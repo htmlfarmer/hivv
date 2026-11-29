@@ -56,7 +56,7 @@ the horizon where "now" is informative; PULSE v1 answers the horizon where it
 is NOT (6 PM tomorrow, next Tuesday overnight), where hour-of-week profiles and
 the dated forecast are the only tools — and v1's demand/congestion/storage
 targets were never in v0's scope. Complementary, zero file collisions
-(`ml/pulse/` vs `scripts/pulse/`); both ship.
+(`ml/hivv_pulse/` vs `scripts/pulse/`); both ship.
 
 **What did NOT exist when this plan was written:** any forecasting code
 anywhere. Exhaustive search for
@@ -320,11 +320,11 @@ api/migrations/039_hivv_pulse.sql     ← hivv_pulse_samples (per-bee, 5-min, 18
 api/lib/pulse-store.js                ← the sampler: hooks the existing 60-min recorder
                                         (orchestrator startHistoryRecorder) → batch INSERT
                                         every 5th tick + daily storage row + throttled prune
-ml/build_series.py                    ← CLI shim → ml/pulse/series.py
-ml/pulse_train.py                     ← CLI shim → ml/pulse/train.py   (floor + optional TCN)
-ml/pulse_export.py                    ← CLI shim → ml/pulse/export.py
-ml/pulse_refresh.py                   ← CLI shim → ml/pulse/refresh.py (--check watchdog)
-ml/pulse/                             ← package: series.py baselines.py tcn.py train.py
+ml/build_series.py                    ← CLI shim → ml/hivv_pulse/series.py
+ml/pulse_train.py                     ← CLI shim → ml/hivv_pulse/train.py   (floor + optional TCN)
+ml/pulse_export.py                    ← CLI shim → ml/hivv_pulse/export.py
+ml/pulse_refresh.py                   ← CLI shim → ml/hivv_pulse/refresh.py (--check watchdog)
+ml/hivv_pulse/                             ← package: series.py baselines.py tcn.py train.py
                                         export.py refresh.py synth.py gru.py (P5)
 api/lib/hivv-pulse.js                 ← fail-open loader (sibling of hivv-net.js)
 api/routes/pulse-routes.js            ← /api/pulse/{status,forecast,schedule}
@@ -381,7 +381,7 @@ forecast · bands propagated to the window · `no_confident_window` refusal · e
 findings, and a wide-band scenario returns the refusal rather than a ranked guess. **Effort: M.**
 
 ### P5 — Lightweight GRU (bees that predict themselves) ☐
-Bee-side hourly ring · `ml/pulse/gru.py` train → `gru.json` · stdlib inference in `hivv-cli.py`
+Bee-side hourly ring · `ml/hivv_pulse/gru.py` train → `gru.json` · stdlib inference in `hivv-cli.py`
 and `hivv-pulse.js` · Python↔torch parity < 2e-3 · works with the hub unreachable.
 **Done when:** a bee forecasts its own next-24h availability offline from a < 50 KB artifact.
 **Effort: M.**
@@ -442,7 +442,7 @@ discipline from `test_hivv_net.py`):
   point-estimate-without-band refused by schema.
 - **Refresh:** failure still writes a receipt · `--check` exit codes (fresh/stale/absent/failed) ·
   unreadable receipt = failed.
-- **Import surface:** AST walk — `ml/pulse/**` imports stdlib ∪ {torch, numpy} only.
+- **Import surface:** AST walk — `ml/hivv_pulse/**` imports stdlib ∪ {torch, numpy} only.
 - **Synthetic canary:** planted 6-PM pattern recovered (torch-gated).
 - **P5:** Python↔JS GRU parity < 2e-3 (torch + node gated).
 

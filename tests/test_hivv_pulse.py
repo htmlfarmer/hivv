@@ -19,7 +19,7 @@ import pytest
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "ml"))
 
-from pulse.series import (  # noqa: E402
+from hivv_pulse.series import (  # noqa: E402
     HOUR_MS, MAX_DAYS, SCHEMA, SeriesRefused, build_series, load_roster,
     series_hash, write_series,
 )
@@ -275,7 +275,7 @@ def test_pulse_imports_are_stdlib_only():
                  "hashlib", "json", "math", "os", "random", "re",
                  "subprocess", "sys", "time"}
     stdlib = getattr(sys, "stdlib_module_names", None) or _fallback
-    allowed_top = set(stdlib) | {"psycopg2", "pulse", "torch", "numpy",
+    allowed_top = set(stdlib) | {"psycopg2", "hivv_pulse", "torch", "numpy",
                                  "hivv_net"}
     bad = []
     for py in sorted((REPO / "ml").rglob("*.py")):
@@ -296,10 +296,10 @@ def test_pulse_imports_are_stdlib_only():
 
 from datetime import datetime, timezone  # noqa: E402
 
-from pulse import baselines as B  # noqa: E402
-from pulse.export import ExportRefused, _apply_band, export  # noqa: E402
-from pulse.refresh import check, run_refresh  # noqa: E402
-from pulse.train import TrainRefused, congestion_index, train  # noqa: E402
+from hivv_pulse import baselines as B  # noqa: E402
+from hivv_pulse.export import ExportRefused, _apply_band, export  # noqa: E402
+from hivv_pulse.refresh import check, run_refresh  # noqa: E402
+from hivv_pulse.train import TrainRefused, congestion_index, train  # noqa: E402
 
 # A SUNDAY 00:00 UTC anchor: with this start, position h maps to cell h
 # (for h < 168) — hand-computable cell expectations without datetime.weekday.
@@ -643,7 +643,7 @@ def test_refresh_success_receipt_and_check(tmp_path):
 
 # ═══════════════ P3 — the ceiling: the TCN and the beat-the-floor law ════════
 
-from pulse import tcn as TCN  # noqa: E402
+from hivv_pulse import tcn as TCN  # noqa: E402
 
 needs_torch = pytest.mark.skipif(not TCN.HAS_TORCH,
                                  reason="torch absent (allowed — floor ships)")
@@ -671,7 +671,7 @@ def test_gate_skips_before_torch_when_floor_is_perfect():
 
 
 def _tcn_gate_helper(fit, y, start_ms, out_dir, key):
-    from pulse.train import _tcn_gate
+    from hivv_pulse.train import _tcn_gate
     return _tcn_gate(fit, y, start_ms, out_dir, key)
 
 

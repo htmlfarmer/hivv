@@ -451,15 +451,15 @@ _brand logo source files_
 - `ml/hivv_net/synth.py` — ml/hivv_net/synth.py — a synthetic hive where the ground truth is PLANTED.
 - `ml/hivv_net/train.py` — ml/hivv_net/train.py — the training loop: losses, masking, eval.
 
-## `ml/pulse/`
+## `ml/hivv_pulse/`
 
-- `ml/pulse/__init__.py` — ml/pulse — HIVV-PULSE: predictive intelligence (plan: HIVV_PULSE_PLAN.md).
-- `ml/pulse/baselines.py` — ml/pulse/baselines.py — HIVV-PULSE's statistical floor. Stdlib only.
-- `ml/pulse/export.py` — ml/pulse/export.py — assemble the HIVV-PULSE artifacts the gateway serves.
-- `ml/pulse/refresh.py` — ml/pulse/refresh.py — the HIVV-PULSE refresh loop (plan §5, the P7 law).
-- `ml/pulse/series.py` — ml/pulse/series.py — build the HIVV-PULSE time series.
-- `ml/pulse/tcn.py` — ml/pulse/tcn.py — the ceiling: a temporal convolutional network (torch).
-- `ml/pulse/train.py` — ml/pulse/train.py — fit the HIVV-PULSE statistical floor.
+- `ml/hivv_pulse/__init__.py` — ml/pulse — HIVV-PULSE: predictive intelligence (plan: HIVV_PULSE_PLAN.md).
+- `ml/hivv_pulse/baselines.py` — ml/pulse/baselines.py — HIVV-PULSE's statistical floor. Stdlib only.
+- `ml/hivv_pulse/export.py` — ml/pulse/export.py — assemble the HIVV-PULSE artifacts the gateway serves.
+- `ml/hivv_pulse/refresh.py` — ml/pulse/refresh.py — the HIVV-PULSE refresh loop (plan §5, the P7 law).
+- `ml/hivv_pulse/series.py` — ml/pulse/series.py — build the HIVV-PULSE time series.
+- `ml/hivv_pulse/tcn.py` — ml/pulse/tcn.py — the ceiling: a temporal convolutional network (torch).
+- `ml/hivv_pulse/train.py` — ml/pulse/train.py — fit the HIVV-PULSE statistical floor.
 
 ## `packaging/`
 

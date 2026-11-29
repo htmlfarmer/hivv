@@ -25,8 +25,8 @@ from datetime import datetime, timedelta, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from pulse import baselines as B  # noqa: E402
-from pulse.series import default_data_dir  # noqa: E402
+from hivv_pulse import baselines as B  # noqa: E402
+from hivv_pulse.series import default_data_dir  # noqa: E402
 
 SCHEMA = "hivv-pulse.profiles.v1"
 MANIFEST_SCHEMA = "hivv-pulse.manifest.v1"
@@ -95,7 +95,7 @@ def _tcn_rollout(series: dict, report: dict, key: str, y: list,
     to the floor with the reason recorded (fail-open: torch absent at export
     or a lost checkpoint must never crash the artifact)."""
     try:
-        from pulse import tcn as TCN
+        from hivv_pulse import tcn as TCN
     except Exception as e:  # noqa: BLE001
         return None, f"tcn import failed: {type(e).__name__}: {e}"
     if not TCN.HAS_TORCH:
@@ -158,7 +158,7 @@ def materialize_forecast(series: dict, report: dict) -> dict:
             continue
         if key == "congestion":
             # rebuild the same index train used (deterministic from series)
-            from pulse.train import congestion_index
+            from hivv_pulse.train import congestion_index
             if index_y is None:
                 index_y, _ = congestion_index(series)
             y = index_y

@@ -26,9 +26,9 @@ from datetime import datetime, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from pulse import baselines as B  # noqa: E402
-from pulse import tcn as TCN  # noqa: E402 — optional by law (HAS_TORCH guard)
-from pulse.series import SeriesRefused, default_data_dir  # noqa: E402
+from hivv_pulse import baselines as B  # noqa: E402
+from hivv_pulse import tcn as TCN  # noqa: E402 — optional by law (HAS_TORCH guard)
+from hivv_pulse.series import SeriesRefused, default_data_dir  # noqa: E402
 
 SCHEMA = "hivv-pulse.train.v1"
 
