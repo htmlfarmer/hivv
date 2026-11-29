@@ -93,6 +93,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `scripts/gen_file_index.py` | `tests/test_file_index.py` |
 | `scripts/health-watchdog.sh` | `tests/test_location_independence.py`, `tests/test_nodes_offline.py`, `tests/test_watchdog.py` |
 | `scripts/lib/deps.sh` | `tests/test_cli_install.py`, `tests/test_cli_link.py`, `tests/test_dev_tools.py`, `tests/test_llm_build_tools.py`, `tests/test_setup_prompts.py`, `tests/test_setup_scripts.py`, `tests/test_testmap.py` |
+| `scripts/nn-bench/bench.py` | `tests/test_nn_bench.py` |
 | `scripts/portability/centre-parity.sh` | `tests/test_portability.py` |
 | `scripts/portability/node-state.sh` | `tests/test_portability.py` |
 | `scripts/scan_secrets.py` | `tests/test_location_independence.py`, `tests/test_scan_secrets.py` |
@@ -190,6 +191,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `tests/test_llm_build_tools.py` | `api/routes/control-routes.js`, `public_html/hivv-cli.py`, `public_html/install-hivv.sh`, `scripts/lib/deps.sh` |
 | `tests/test_location_independence.py` | `api/ecosystem.config.js`, `api/server.js`, `public_html/hivv-cli.py`, `scripts/audit.py`, `scripts/bridge-bench.sh`, `scripts/bridge-canary.py`, `scripts/health-watchdog.sh`, `scripts/scan_secrets.py`, `scripts/secretz-hivv.sh` |
 | `tests/test_muhasabah.py` | `api/lib/ssrf.js`, `public_html/hivv-tools.py` |
+| `tests/test_nn_bench.py` | `scripts/nn-bench/bench.py` |
 | `tests/test_nodes_offline.py` | `api/server.js`, `public_html/hivv-cli.py`, `scripts/health-watchdog.sh` |
 | `tests/test_nodes_table.py` | `public_html/hivv-cli.py` |
 | `tests/test_panel_update.py` | `public_html/panel.html` |
@@ -318,6 +320,7 @@ Editing one of these has no dedicated test — the full suite is your gate.
 - `scripts/gen-place-tz.py`
 - `scripts/kokoro-tts-server.py`
 - `scripts/loadtest.py`
+- `scripts/nn-bench/probe_ollama.py`
 - `scripts/test-attribution.py`
 - `scripts/update-ip.py`
 - `scripts/update-ip.sh`
