@@ -277,6 +277,12 @@ function _stubCount() {
 // reuses it rather than littering the repo with hive/proposal-1a, -1b.
 async function ensurePR({ id, title, body, base = 'main', patch, principal } = {}) {
   if (!id) throw new Error('ensurePR: id required (the idempotency key)');
+  // id is interpolated into a ref name ('hive/proposal-' + id), so refuse
+  // separators/traversal outright — a bee-supplied id must never reshape the
+  // branch path. (Ported from feat/hive-proposal-relay's createBranch guard.)
+  if (!/^[\w.-]+$/.test(String(id)) || String(id).includes('..')) {
+    throw new Error('ensurePR: id must be [A-Za-z0-9._-] only, no ".." — path traversal refused');
+  }
   const gate = await _authorize(principal, 'createPullRequest');
   if (gate.verdict === 'deny') {
     return { ok: false, denied: true, rule: gate.rule, error: 'denied by policy' };

@@ -347,6 +347,21 @@ test('stub: ensurePR reuses the deterministic branch, never hive/proposal-1a', a
   } finally { restore(); backToStub(); }
 });
 
+test('ensurePR refuses an id that would traverse out of the branch name', async () => {
+  // id rides into 'hive/proposal-' + id — separators or .. must never reshape
+  // the ref path (ported from the createBranch guard on feat/hive-proposal-relay).
+  await assert.rejects(
+    () => relay.ensurePR({ id: 'a/../../b', title: 'T', body: 'B',
+      principal: 'hivv_test' }),
+    /traversal refused/
+  );
+  await assert.rejects(
+    () => relay.ensurePR({ id: 'prop_ok..x', title: 'T', body: 'B',
+      principal: 'hivv_test' }),
+    /traversal refused/
+  );
+});
+
 test('stub: two DIFFERENT ids are two different artifacts', async () => {
   const restore = allowWrites();
   try {
