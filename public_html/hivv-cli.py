@@ -9329,7 +9329,8 @@ def cmd_match(args) -> None:
 
 # ── HIVV-MIND ──────────────────────────────────────────────────────────────
 _MIND_SUBS = ("search", "cards", "show", "similar", "advertise",
-              "retract", "link", "dedupe", "topics", "help")
+              "retract", "link", "dedupe", "topics",
+              "solved", "solutions", "expertise", "help")
 _MIND_KINDS = ("research", "project", "problem", "solution", "expertise", "idea")
 
 
@@ -9382,6 +9383,16 @@ def _mind_inner_parser(sub: str):
     elif sub == "topics":
         p.add_argument("--days", type=int, default=30)
         p.add_argument("--limit", type=int, default=20)
+    elif sub == "solved":
+        p.add_argument("query", nargs="*", help="the problem, in your own words")
+        p.add_argument("--top", type=int, default=10)
+    elif sub == "solutions":
+        p.add_argument("card_id", help="a PROBLEM card uuid")
+        p.add_argument("--top", type=int, default=5)
+    elif sub == "expertise":
+        p.add_argument("concept", nargs="?", default=None,
+                       help="concept id (omit to list every holder)")
+        p.add_argument("--limit", type=int, default=20)
     p.add_argument("--json", dest="json_output", action="store_true")
     return p
 
@@ -9404,6 +9415,9 @@ def _mind_help() -> None:
   hivv mind dedupe <file…> | --sha256 HEX   does another home hold this?
              (hashed on THIS box — only the digest travels)
   hivv mind topics [--days N]           what the hive is advertising about
+  hivv mind solved "the problem"        previously solved problems (solution cards)
+  hivv mind solutions <problem-id>      declared (solves) + nearest solutions
+  hivv mind expertise [concept]         who has advertised knowledge of what
 """)
 
 
@@ -9661,6 +9675,86 @@ def cmd_mind(args) -> None:
         for t in rows:
             print(f"  {str(t.get('concept')):<24} {t.get('cards'):>3} card(s)"
                   f" · {t.get('homes')} home(s)")
+        print()
+        return
+
+    if sub == "solved":
+        q = " ".join(getattr(ns, "query", None) or []).strip()
+        if not q:
+            die('usage: hivv mind solved "the problem you have" [--top N]')
+        code, resp = http("POST", "/api/mind/search",
+                          body={"query": q,
+                                "top_k": int(getattr(ns, "top", 10) or 10),
+                                "card_kinds": ["solution"]}, timeout=30)
+        if code != 200 or not isinstance(resp, dict):
+            _mind_fail(code, resp, "mind solved")
+        if json_out:
+            print(json.dumps(resp, indent=2)); return
+        print(f"\n\033[1mHIVV-MIND solved\033[0m · engine={resp.get('engine')}"
+              f" · {resp.get('ms')}ms")
+        results = resp.get("results") or []
+        if not results:
+            print("  \033[2mno home has advertised a solution to that — yet\033[0m")
+            if not resp.get("identified"):
+                print("  \033[2m(hive-tier cards need a signed identity)\033[0m")
+        else:
+            _mind_cards_table(results)
+        print()
+        return
+
+    if sub == "solutions":
+        cid = str(getattr(ns, "card_id", "") or "")
+        code, resp = http("GET",
+                          f"/api/mind/solutions/{cid}"
+                          f"?top_k={int(getattr(ns, 'top', 5) or 5)}",
+                          timeout=30)
+        if code != 200 or not isinstance(resp, dict):
+            _mind_fail(code, resp, "mind solutions")
+        if json_out:
+            print(json.dumps(resp, indent=2)); return
+        problem = resp.get("problem") or {}
+        print(f"\n\033[1mHIVV-MIND solutions\033[0m for: {problem.get('title')}")
+        linked = resp.get("linked") or []
+        if linked:
+            print("  \033[1mdeclared (solves links):\033[0m")
+            for c in linked:
+                print(f"    {str(c.get('card_id'))[:8]}  "
+                      f"{str(c.get('title'))[:58]:<58} {c.get('node_id') or '-'}")
+        similar = resp.get("similar") or []
+        if similar:
+            print("  nearest solutions:")
+            _mind_cards_table(similar)
+        if not linked and not similar:
+            print("  \033[2mno solution cards match this problem yet\033[0m")
+        print()
+        return
+
+    if sub == "expertise":
+        qs = []
+        concept = getattr(ns, "concept", None)
+        if concept:
+            qs.append(f"concept={urllib.parse.quote(str(concept))}")
+        qs.append(f"limit={int(getattr(ns, 'limit', 20) or 20)}")
+        code, resp = http("GET", "/api/mind/expertise?" + "&".join(qs), timeout=20)
+        if code != 200 or not isinstance(resp, dict):
+            _mind_fail(code, resp, "mind expertise")
+        if json_out:
+            print(json.dumps(resp, indent=2)); return
+        rows = resp.get("expertise") or []
+        head = "\n\033[1mHIVV-MIND expertise\033[0m"
+        if resp.get("concept"):
+            head += f" · concept={resp.get('concept')}"
+        head += ("" if resp.get("identified")
+                 else " · \033[2mpublic tier only\033[0m")
+        print(head)
+        if not rows:
+            print("  \033[2mno home has advertised that — yet\033[0m")
+        for row in rows:
+            home = row.get("node_id") or row.get("principal") or "-"
+            kinds = ",".join(row.get("kinds") or [])
+            print(f"  {str(home)[:22]:<22} {row.get('cards'):>2} card(s)  [{kinds}]")
+            for t in (row.get("sample") or [])[:2]:
+                print(f"      · {str(t)[:66]}")
         print()
         return
 
@@ -30941,7 +31035,8 @@ def _print_sub_help(cmd: str) -> None:
                      "  usage: hivv mind <words…> | search Q | cards | show ID | similar ID |\n"
                      "         advertise --title T --abstract A [--kind K] [--tags a,b] [--public] |\n"
                      "         retract ID | link SRC --to DST|URL --as related|cites|solves|extends |\n"
-                     "         dedupe FILE… | --sha256 HEX | topics [--days N]\n"
+                     "         dedupe FILE… | --sha256 HEX | topics [--days N] |\n"
+                     "         solved \"problem\" | solutions <problem-id> | expertise [concept]\n"
                      "  a card is an ADVERTISEMENT (title + declared abstract), never a document;\n"
                      "  the sanitizer refuses any other field at the door (400 refused_field);\n"
                      "  queries are stored as digests; hive-tier cards need a signed identity\n",

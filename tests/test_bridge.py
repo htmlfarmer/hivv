@@ -120,6 +120,43 @@ class TestMigration:
         assert len(set(nums)) == max(nums), sorted(set(nums))
         assert nums[-1] == max(nums), files[-1].name
 
+    def test_no_NEW_migration_number_collisions(self):
+        """015 is the ONLY duplicate allowed — and nothing else may join it.
+
+        The contiguity test above cannot see a collision: `set(nums)`
+        dedupes, so `013 014 015 015 016` still has len(set)==max==16 and
+        passes. It documents the 015 accident in a comment while enforcing
+        nothing about the NEXT one.
+
+        Numbers are a shared namespace across sessions working in parallel,
+        and it bit for real on 2026-11-29: HIVV-MIND and HIVV-GUARD both
+        reached for 039 in the same night. No test failed — the rule lived
+        only as prose in AGENTS.md ("WHOEVER LANDS SECOND RENUMBERS") and
+        was caught because a human read it. 037/038 was the same story.
+
+        A duplicate does not fail the deploy either: every migration here is
+        idempotent (IF NOT EXISTS), so both copies succeed and the collision
+        stays invisible in the schema while the numbering lies.
+
+        So pin the exception explicitly. The moment a second number is
+        reused this fails and names it — the rule stops living in a comment.
+        """
+        files = sorted((REPO / "api" / "migrations").glob("*.sql"))
+        by_num = {}
+        for f in files:
+            by_num.setdefault(int(f.name.split("_", 1)[0]), []).append(f.name)
+
+        dupes = {n: names for n, names in by_num.items() if len(names) > 1}
+        assert set(dupes) <= {15}, (
+            "a SECOND migration number collision — renumber the newer file "
+            "before it lands (numbers are a shared namespace; the 037/038 "
+            "and 039 mind/guard lessons):\n  "
+            + "\n  ".join(
+                f"{n}: " + " · ".join(sorted(v))
+                for n, v in sorted(dupes.items()) if n != 15
+            )
+        )
+
 
 class TestHeartbeatAndAttribution:
     """The cross-network pulse + real per-hive numbers (2026-11-23 additions)."""

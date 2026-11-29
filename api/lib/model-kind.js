@@ -24,6 +24,21 @@ function isEmbedModel(name) {
   return EMBED_MODEL_RE.test(String(name || ''));
 }
 
+// Families that can ACCEPT IMAGE INPUT — the attachment spec. ONE list:
+// capabilities claims `vision` from it, the router filters candidates with
+// it, and /api/models publishes it. Matched as substrings against a
+// lower-cased name; an embedder is never vision (a gemini-embed-* must not
+// claim sight), and a name this list has never heard of is NOT vision —
+// the router fails OPEN when the filter would empty the list, so an
+// unknown-named model is never locked out of ALL traffic, only out of image
+// traffic while a known-vision peer exists.
+const VISION_RE = /(vision|-vl|vl-|llava|moondream|minicpm-v|qwen.*vl|pixtral|gemini|gpt-4|gpt-5|claude-[34]|claude-sonnet|claude-opus|claude-haiku)/i;
+
+function isVisionModel(name) {
+  const n = String(name || '');
+  return !isEmbedModel(n) && VISION_RE.test(n);
+}
+
 // The models on a heartbeat entry list that could actually answer a chat.
 // Reads BOTH keys: heartbeats carry `model` (`_detect_local_ai`) while some
 // fixtures use `name`.
@@ -39,4 +54,4 @@ function hasChatModel(models) {
   return chatModels(models).length > 0;
 }
 
-module.exports = { EMBED_MODEL_RE, isEmbedModel, chatModels, hasChatModel };
+module.exports = { EMBED_MODEL_RE, isEmbedModel, VISION_RE, isVisionModel, chatModels, hasChatModel };

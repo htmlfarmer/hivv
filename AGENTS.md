@@ -344,9 +344,14 @@ card source, the IDF pin) · `tests/test_mind.py` (17 — the JS laws ride
 `node -e` because **pytest is the deploy gate**) · a server-mount pin (deleting
 the mount line fails only this) · 36/36 live HTTP smoke on a no-DB gateway.
 
-**P2–P4 next**: solved problems (`solves` links) + expertise profiles ·
-emerging ideas (temporal rise + linear-AE novelty) · cards join the HIVV-NET
-graph as knowledge nodes (structure only — abstracts never enter the graph).
+**P2 ✅ — previously solved problems + expertise**: `GET /api/mind/solutions/:id`
+(declared `solves` links first, then nearest solution-kind cards via the same
+engine — every solution visibility-checked, law 5 all the way down) · `GET
+/api/mind/expertise` (per-home rollup, `concept` filter, hive holders never
+leak into an anonymous rollup) · `card_kinds` on search (narrow, never widen) ·
+CLI `hivv mind solved|solutions|expertise`. **P3–P4 next**: emerging ideas
+(temporal rise + linear-AE novelty) · cards join the HIVV-NET graph as
+knowledge nodes (structure only — abstracts never enter the graph).
 
 ### HIVV-MEMORY — universal persistent memory (`hivv-mem.js`)
 

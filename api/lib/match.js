@@ -592,6 +592,11 @@ async function match(opts = {}) {
   if (!opts.identified) {
     docs = docs.filter((d) => d.kind !== 'card' || d.visibility !== 'hive');
   }
+  // card SUB-kind filter (P2): e.g. only 'solution' cards for a solved-problem
+  // search. Non-card docs are unaffected — this narrows the card set alone.
+  if (Array.isArray(opts.cardKinds) && opts.cardKinds.length) {
+    docs = docs.filter((d) => d.kind !== 'card' || opts.cardKinds.includes(d.card_kind));
+  }
   const { rows, engine, qVec } = await scoreDocs(query, docs, bucket);
   const top = rows.slice(0, Math.max(1, Math.min(opts.topK || 10, 50)));
 
