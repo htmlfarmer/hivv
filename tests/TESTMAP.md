@@ -263,6 +263,7 @@ Editing one of these has no dedicated test — the full suite is your gate.
 - `api/lib/routes/hivv-routes.js`
 - `api/lib/routes/index.js`
 - `api/lib/sandbox.js`
+- `api/lib/test-runner.js`
 - `api/lib/textparse.js`
 - `api/lib/tool-stream.js`
 - `api/lib/usage-tracker.js`
