@@ -13582,6 +13582,45 @@ def _submit_feedback(kind: str, subject: str, message: str,
     sys.exit(0 if ok else 1)
 
 
+def cmd_events(args) -> None:
+    """hivv events [--json] — active honey events + today's multiplier.
+
+    Backlog C2's leftover: GET /api/hive/events shipped 2026-09-28 (5 seeded
+    events, sweep applies the multiplier to job+token honey) — the CLI
+    command it deserved never got built. This is that door.
+    """
+    as_json = bool(getattr(args, "json_output", False))
+    code, resp = http("GET", "/api/hive/events", timeout=10, sign=False)
+    if code != 200 or not isinstance(resp, dict):
+        die(f"events failed ({code}): {str(resp)[:120]}")
+    if as_json:
+        print(json.dumps(resp, indent=2)); return
+    label = str(resp.get("today_label") or "").strip() or "no active multiplier"
+    mult = resp.get("today_multiplier") or 1
+    print(f"\n\033[1mhivv events\033[0m — {label}"
+          + ("" if mult and mult > 1 else " (honey earns at 1.0x today)"))
+    active = resp.get("active_events") or []
+    for e in active:
+        when = f"{str(e.get('start_date') or '')[:10]} → {str(e.get('end_date') or '')[:10]}"
+        badge = str(e.get("badge") or "\U0001f389")
+        name = str(e.get("name") or e.get("slug") or "?")
+        print(f"  {badge} {name}  \033[33m×{e.get('multiplier')}\033[0m  {when}")
+        desc = str(e.get("description") or "").strip()
+        if desc:
+            print(f"      \033[2m{desc[:110]}\033[0m")
+    if not active:
+        print("  no active events right now")
+    upcoming = resp.get("upcoming_events") or []
+    if upcoming:
+        print("  \033[2mup next:\033[0m")
+        for e in upcoming[:5]:
+            badge = str(e.get("badge") or "·")
+            starts = str(e.get("start_date") or "")[:10]
+            print(f"    {badge} {str(e.get('name') or e.get('slug') or '?')}"
+                  f"  ×{e.get('multiplier')} — starts {starts}")
+    print()
+
+
 def cmd_submit(args) -> None:
     """hivv submit "<what you saw>" [--json] — file a bug report."""
     text = " ".join(getattr(args, "text", []) or []).strip()
@@ -25016,6 +25055,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp_bg.add_argument("--limit", type=int, default=20, help="max entries (default 20)")
     sp_bg.add_argument("--client", default=None, help="filter by client: opencode, continue, cline, vscode, …")
     sp_bg.add_argument("--node", default=None, help="filter by node (e.g. yalla, masjid)")
+    sp_ev = sub.add_parser("events", help="active honey events + today's multiplier")
+    sp_ev.add_argument("--json", dest="json_output", action="store_true", help="output raw JSON")
     sp_sb = sub.add_parser("submit", help="file a bug report to the hub")
     sp_sb.add_argument("text", nargs="+", help="what you saw")
     sp_sb.add_argument("--subject", default=None, help="short summary line")
@@ -29088,6 +29129,7 @@ COMMANDS = _resolve_cmds({
     "volunteer":       "cmd_volunteer",
     "share":           "cmd_share",
     "honey":           "cmd_honey",
+    "events":          "cmd_events",
     "tips":            "cmd_tips",
     "hive-mind":       "cmd_hive_mind",
     "cap":             "cmd_cap",
@@ -29828,6 +29870,7 @@ def _print_sub_help(cmd: str) -> None:
         "contributors": "who is helping — contributors by commit count\n  flag: --github  read straight from the GitHub API",
         "sync":      "two-way check against GitHub (read-only — never merges)\n  flag: --fetch  fetch origin first\n  flag: --check  exit non-zero when out of sync (for CI)",
         "review-diff": "ask the hive whether a change looks safe\n  usage: hivv review-diff [--staged] [--file F] [--votes N]",
+        "events":     "honey events + today's multiplier — what is boosting the hive right now\n  usage: hivv events [--json]\n  5 seeded events (golden weekend, new moon, full moon, anniversaries);\n  the sweep applies the multiplier to job + token honey",
         "propose":    "send a PROPOSAL to the hive — signed, screened, deduped, filed\n  usage: hivv propose \"the thing I noticed\" --evidence \"pid 42335, Sep 16\"\n         hivv propose mypro.md        (a WRITTEN-UP proposal: .md, .txt, .rst…\n                                       the first heading becomes the title)\n         hivv propose \"title\" --type suggestion|bug|patch [--patch FILE]\n         hivv propose \"title\" --staged | --file F | --stdin [--dry-run]\n  alias: hivv proposal <file>\n  flags: --check      ask the HUB to run the whole funnel and report what\n                      WOULD happen — creates nothing, mints no grant\n         --dry-run    local only, talk to nobody\n         --red-team   TAG as hostile-testing traffic: recorded + badged,\n                      kept off the public page, NEVER weakens a check\n  the node only SIGNS and reports. the HUB does everything else:\n         verify -> rate limit -> dedupe -> fastScan -> model board -> policy gate\n         -> filed as a GitHub issue, held for a human, or never filed\n  five bees with the same idea become ONE issue carrying +5 votes\n  read them all in the open: https://hivv.org/proposals/\n  nodes never hold a GitHub credential: --push is refused by design",
         "proposals":  "what I sent to the hive, and where each one got to\n  usage: hivv proposals [--all] [--contributors] [--json]\n  prints each proposal's state, verdict, vote count and issue URL\n  a merged one prints:  ✓ merged — lands in your next hivv update\n  flag: --contributors   who is changing the hive, ranked by merged",
         "contribute": "set up to change the source of the hive\n  usage: hivv contribute [--install] [--clone DIR] [--json]\n  reports git / gh / clone / gh auth, and prints the whole loop\n  nothing here needs a credential - that is the point",
