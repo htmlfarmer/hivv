@@ -265,7 +265,7 @@ probes `/v1/capabilities` learns the matcher exists (name, endpoint, cost
 
 ---
 
-## 6. Schema — migration `037_hivv_match.sql`
+## 6. Schema — migration `038_hivv_match.sql`
 
 ```sql
 CREATE TABLE IF NOT EXISTS hivv_match_log (

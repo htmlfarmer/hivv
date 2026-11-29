@@ -227,10 +227,10 @@ async function ensureSchema() {
   if (_schemaReady) return true;
   try {
     await _pool.query(SCHEMA_SQL);
-    // HIVV-MATCH's learning link (migration 037). A pre-existing table does
+    // HIVV-MATCH's learning link (migration 038). A pre-existing table does
     // not gain columns from CREATE IF NOT EXISTS — and Known Issue 6 says a
     // failed migration only warns on deploy, so the ALTER runs here too:
-    // a box that never applied 037 must not lose provenance writes entirely
+    // a box that never applied 038 must not lose provenance writes entirely
     // the moment a caller passes match_id.
     await _pool.query(
       `ALTER TABLE ${TABLE} ADD COLUMN IF NOT EXISTS match_id TEXT`);

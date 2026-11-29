@@ -1,4 +1,4 @@
--- 037_hivv_match.sql — HIVV-MATCH: semantic capability discovery (HIVV_MATCH_PLAN.md)
+-- 038_hivv_match.sql — HIVV-MATCH: semantic capability discovery (HIVV_MATCH_PLAN.md)
 --
 -- The matcher answers "who/what in this hive can do THIS task?" from free
 -- text. Two tables:
