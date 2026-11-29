@@ -56,7 +56,11 @@ def load_export(args):
     if args.from_json:
         with open(args.from_json, "r", encoding="utf-8") as fh:
             return json.load(fh)
-    url = args.url.rstrip("/") + ("/api/guard/export?min=%d" % args.min_vectors)
+    # The EXPORT's min is the PER-BEE floor (guard's MIN_TRAIN_OBS = 50), NOT
+    # --min-vectors: that one is the TRAINING POOL threshold. Passing 300 here
+    # filtered out every bee with a 200-vector window and reported "no usable
+    # windows" against a perfectly good export.
+    url = args.url.rstrip("/") + "/api/guard/export?min=50"
     req = urllib.request.Request(url, headers={"accept": "application/json"})
     token = args.token or os.environ.get("HIVV_CONTROL_TOKEN") or ""
     if token:
