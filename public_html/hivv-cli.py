@@ -13682,34 +13682,48 @@ def _time_context_system(msg: str):
 # model WHEN to reach for them. Cached briefly so one chat does not fetch the
 # same document twice (schemas + briefing are wanted together on the direct
 # path, and `hivv tools list` fetches it again a moment later).
-_CATALOG_CACHE = {"at": 0.0, "resp": None}
+# The hub's catalog carries the tool schemas AND the briefing that tells a
+# model WHEN to reach for them. Cached briefly, PER PROFILE: `fast` and
+# `all` are different documents, and serving one as the other would instruct
+# a model to use tools it was not given.
+_CATALOG_CACHE = {"at": 0.0, "profile": None, "resp": None}
 
 
-def _fetch_catalog(timeout=6):
-    """GET /api/tools/catalog, cached for 60s. None when the hub is away."""
+def _fetch_catalog(profile=None, timeout=6):
+    """GET /api/tools/catalog[?profile=...], cached for 60s per profile.
+
+    Returns None rather than a catalog for a DIFFERENT profile — a stale
+    `all` payload handed to a `fast` request would defeat the whole point.
+    """
+    profile = None if (not profile or profile == "all") else str(profile)
     now = time.time()
-    cached = _CATALOG_CACHE["resp"]
-    if cached is not None and (now - _CATALOG_CACHE["at"]) < 60:
-        return cached
+    if (_CATALOG_CACHE["resp"] is not None
+            and _CATALOG_CACHE["profile"] == profile
+            and (now - _CATALOG_CACHE["at"]) < 60):
+        return _CATALOG_CACHE["resp"]
+    path = "/api/tools/catalog"
+    if profile:
+        path += "?profile=" + urllib.parse.quote(profile)
     try:
-        code, resp = http("GET", "/api/tools/catalog", timeout=timeout, sign=False)
+        code, resp = http("GET", path, timeout=timeout, sign=False)
         if code == 200 and isinstance(resp, dict) and resp.get("tools"):
-            _CATALOG_CACHE["resp"] = resp
             _CATALOG_CACHE["at"] = now
+            _CATALOG_CACHE["profile"] = profile
+            _CATALOG_CACHE["resp"] = resp
             return resp
     except Exception:
         pass
-    return cached
+    return None
 
 
-def _tool_schemas() -> list:
+def _tool_schemas(profile=None) -> list:
     """The tool schemas to send with a chat request.
 
     The HUB owns the catalog (api/lib/toolkit.js), so we ask it for the
     schemas instead of keeping a second copy here that could drift. The
     static list below is only the offline fallback.
     """
-    cat = _fetch_catalog()
+    cat = _fetch_catalog(profile)
     if cat:
         out = []
         for t in cat.get("tools") or []:
@@ -13728,7 +13742,7 @@ def _tool_schemas() -> list:
     return TOOL_SCHEMAS
 
 
-def _tool_briefing():
+def _tool_briefing(profile=None):
     """The hub's toolkit briefing, or None when it cannot be fetched.
 
     The direct-to-bee path builds its prompt from scratch, so without this a
@@ -13736,9 +13750,41 @@ def _tool_briefing():
     it improvises, which is how a time question ended up calling a tool with a
     zone it had made up. None (offline) is better than a stale guess.
     """
-    cat = _fetch_catalog()
+    cat = _fetch_catalog(profile)
     text = (cat or {}).get("briefing")
     return text if isinstance(text, str) and text else None
+
+
+# ── which profile does THIS message deserve? ────────────────────────────────
+#
+# WHY: the full payload is ~2,116 tokens (schemas + briefing) on EVERY chat.
+# Across 300 recent requests the median prompt was 2,324 tokens to produce a
+# 4-token answer — ~85% of every request was toolkit overhead, not the
+# question. `fast` is ~553 tokens (4x smaller) and carries only ALLOW-tier
+# tools (calculator, current_time, timezone_convert, translate), so it can
+# never stall waiting for a human to approve a grant.
+#
+# The heuristic errs TOWARDS `all`: losing a tool the model needed is a
+# visible failure, while 1,500 wasted prefill tokens are invisible. Anything
+# that smells like web / file / code / memory work escalates; ordinary
+# conversation does not.
+_FULL_TOOL_HINTS = (
+    r"https?://|www\.",
+    r"\b(?:search|look\s+up|google|wikipedia|news|headlines?|latest|recent|current\s+events?)\b",
+    r"\b(?:fetch|scrape|crawl|download|rss|subscribe)\b",
+    r"\b(?:attachments?|upload|files?|documents?|pdf|csv|spreadsheet)\b",
+    r"\b(?:remember|remind)\b",
+    r"\b(?:run|execute|script|python|bash|sandbox)\b",
+)
+
+
+def _choose_profile(msg: str) -> str:
+    """'fast' for ordinary chat; 'all' when the message may need more tools."""
+    m = (msg or "").lower()
+    for pat in _FULL_TOOL_HINTS:
+        if re.search(pat, m):
+            return "all"
+    return "fast"
 
 
 def _ensure_tools_running() -> bool:
@@ -15210,6 +15256,12 @@ def _do_chat(msg: str, stream: bool = True, mode: str | None = None,
     except Exception:
         me_name, me_ip = "", ""
 
+    # Which tool payload THIS message deserves: `fast` is ~4x smaller and
+    # can never stall on an approval; anything that may need web / file /
+    # code tools escalates to the full set. Computed ONCE — the direct path
+    # and the hub fallback both spend it.
+    profile = _choose_profile(msg)
+
     # ── Step 1: Try direct connection to a node (bypass hub) ─────────
     code, nodes_resp = _hub_get("/api/control/nodes", timeout=5)
     if code == 200 and isinstance(nodes_resp, dict):
@@ -15296,10 +15348,10 @@ def _do_chat(msg: str, stream: bool = True, mode: str | None = None,
             # ("Permission denied: /usr/local/lib/hivv/hivv-tools.py" →
             # no tools attached → "I do not have access to real-time
             # information").
-            _tool_schemas_list = _tool_schemas()
+            _tool_schemas_list = _tool_schemas(profile)
             # Fetched ONCE for the whole direct attempt, not per port: a time
             # question would otherwise hit the hub again for every candidate.
-            _briefing_line = _tool_briefing() if _tool_schemas_list else None
+            _briefing_line = _tool_briefing(profile) if _tool_schemas_list else None
             _clock_line = _time_context_system(msg)
 
             for node in online_nodes:
@@ -15589,7 +15641,7 @@ def _do_chat(msg: str, stream: bool = True, mode: str | None = None,
     # ALWAYS attached — a local tool server we failed to start must not cost
     # the model its clock (wahi: "Permission denied: …/hivv-tools.py" → no
     # tools offered → "I do not have access to real-time information").
-    req_body["tools"] = _tool_schemas()
+    req_body["tools"] = _tool_schemas(profile)
     # Hand the tool calls back for LOCAL execution only when we can actually
     # run them here; otherwise the hub runs them itself (one round trip).
     if tools_running:
@@ -17922,13 +17974,20 @@ def _test_toolkit() -> int:
         _chk("web.fetch asks before it runs", False, "HTTP %s %s" % (code, resp.get("error", "")))
 
     code, resp = _hub("web_fetch", {"url": "http://127.0.0.1:3011/api/health"})
+    _err = str(resp.get("error", ""))
     if code == 200 and not resp.get("ok"):
-        _chk("SSRF guard refuses an internal address", "private" in str(resp.get("error", "")),
-             str(resp.get("error", ""))[:70])
+        _chk("SSRF guard refuses an internal address", "private" in _err, _err[:70])
     elif code == 202:
         _chk("SSRF guard refuses an internal address", True, "gated first (MAYBE)")
+    elif code == 400 and resp.get("ok") is False:
+        # Once the caller holds a STANDING GRANT the gate passes and the guard
+        # itself answers: HTTP 400 with a private-network refusal. The Python
+        # suite accepts exactly this (status in (202, 400)) — the old check
+        # only knew 200/202, so any approved caller failed it.
+        _chk("SSRF guard refuses an internal address",
+             ("private" in _err) or ("internal" in _err), _err[:70] or "HTTP 400")
     else:
-        _chk("SSRF guard refuses an internal address", False, "HTTP %s" % code)
+        _chk("SSRF guard refuses an internal address", False, "HTTP %s %s" % (code, _err[:40]))
     print()
 
     # ── 6. the question a human would actually ask ────────────────────────
