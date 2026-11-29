@@ -1508,8 +1508,6 @@ section was 100 KB of changelog and is now just the work ahead.
 - [ ] Audit table pruning with signed monthly snapshots (F5)
 - [ ] Delegation chain enforcement (F1)
 - [ ] `deploy.sh` must FAIL on a migration error, not warn (see Known Issues 6)
-- [ ] **A docs-only PR can never satisfy branch protection** (found 2026-11-28) — `local-install.yml` and `installers.yml` are the two REQUIRED checks on `main`, and both are path-filtered on `pull_request` with no `docs/**`: a docs-only PR triggers **zero** runs, stays `BLOCKED` forever, and repo auto-merge is disabled so `--auto` cannot rescue it. Used `gh pr merge --admin` once for a verified 3-line addition. Real fix: add `docs/**` to both `pull_request.paths` (docs PRs would then get *tested* — the opposite of weakening) or add a fast docs-only job.
-- [ ] **`deploy.sh` refuses to run while another worktree holds `main`** (found 2026-11-28) — rail 2 requires `git symbolic-ref --short HEAD` == `main`, so production sitting on a feature branch (which happens whenever `/tmp/opencode/hivv-selfmod` holds `main` with uncommitted work) makes the ONLY sanctioned deploy path unrunnable — even when the tree is byte-identical to `origin/main`. Either release `main` from the stale worktree, or let `deploy.sh` accept "tree matches origin/main" as an equivalent.
 - [ ] Add Redis for session/scalability
 - [ ] Add integration tests
 - [ ] Add password reset flow
