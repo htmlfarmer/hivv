@@ -39,8 +39,11 @@ on:
       - 'tests/**'
       - 'scripts/portability/**'
       - 'public_html/*.service'
-      - 'docs/RELOCATING.md'
-      - 'docs/DUAL-CENTRE.md'
+      # docs changes must satisfy the required checks TOO. Without these a
+      # docs-only PR triggers ZERO runs and sits BLOCKED forever (branch
+      # protection requires these two checks; auto-merge is disabled).
+      - 'docs/**'
+      - '*.md'
       - '.github/workflows/local-install.yml'
   workflow_dispatch:
 

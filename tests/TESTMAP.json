@@ -47,6 +47,7 @@
   ],
   "api/lib/capabilities.js": [
    "api/tests/embed-model.test.js",
+   "api/tests/match.test.js",
    "tests/test_hivv_net.py"
   ],
   "api/lib/circuit-breaker.js": [
@@ -60,6 +61,9 @@
   ],
   "api/lib/degenerate.js": [
    "api/tests/degenerate.test.js"
+  ],
+  "api/lib/embed.js": [
+   "api/tests/match.test.js"
   ],
   "api/lib/fast-scan.js": [
    "api/tests/fast-scan.test.js",
@@ -101,6 +105,12 @@
   ],
   "api/lib/locked-llm.js": [
    "api/tests/locked-llm.test.js"
+  ],
+  "api/lib/match-ontology.js": [
+   "api/tests/match.test.js"
+  ],
+  "api/lib/match.js": [
+   "api/tests/match.test.js"
   ],
   "api/lib/mcp-client.js": [
    "api/tests/interop.test.js"
@@ -200,6 +210,10 @@
   "api/routes/mcp-routes.js": [
    "tests/test_submission.py"
   ],
+  "api/routes/party-routes.js": [
+   "api/tests/dream-routes.test.js",
+   "tests/test_dreams.py"
+  ],
   "api/routes/proposal-routes.js": [
    "api/tests/proposal-auth.test.js"
   ],
@@ -246,6 +260,9 @@
   "public_html/chat/index.html": [
    "tests/test_personas.py"
   ],
+  "public_html/dreams/index.html": [
+   "tests/test_dreams.py"
+  ],
   "public_html/hivv": [
    "tests/test_cli_install.py",
    "tests/test_fallback.py"
@@ -268,6 +285,7 @@
    "tests/test_dial_startup.py",
    "tests/test_direct_messaging.py",
    "tests/test_direct_tool_loop.py",
+   "tests/test_dreams.py",
    "tests/test_eval_harness.py",
    "tests/test_failure_diagnostics.py",
    "tests/test_fallback.py",
@@ -331,6 +349,9 @@
   "public_html/install-tailscale.sh": [
    "tests/test_tailscale_install.py",
    "tests/test_tailscale_ladder.py"
+  ],
+  "public_html/js/hivv-nav.js": [
+   "tests/test_dreams.py"
   ],
   "public_html/openapi.yaml": [
    "tests/test_api_contract.py"
@@ -437,6 +458,9 @@
   "api/tests/degenerate.test.js": [
    "api/lib/degenerate.js"
   ],
+  "api/tests/dream-routes.test.js": [
+   "api/routes/party-routes.js"
+  ],
   "api/tests/embed-model.test.js": [
    "api/lib/capabilities.js",
    "api/lib/model-kind.js",
@@ -491,6 +515,12 @@
   ],
   "api/tests/locked-llm.test.js": [
    "api/lib/locked-llm.js"
+  ],
+  "api/tests/match.test.js": [
+   "api/lib/capabilities.js",
+   "api/lib/embed.js",
+   "api/lib/match-ontology.js",
+   "api/lib/match.js"
   ],
   "api/tests/nav.test.js": [],
   "api/tests/node-auth.test.js": [],
@@ -653,6 +683,12 @@
   ],
   "tests/test_direct_tool_loop.py": [
    "public_html/hivv-cli.py"
+  ],
+  "tests/test_dreams.py": [
+   "api/routes/party-routes.js",
+   "public_html/dreams/index.html",
+   "public_html/hivv-cli.py",
+   "public_html/js/hivv-nav.js"
   ],
   "tests/test_eval_harness.py": [
    "public_html/hivv-cli.py"
