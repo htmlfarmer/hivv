@@ -76,6 +76,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `docs/INTEGRATION-CONTRACT.md` | `tests/test_cross_network.py` |
 | `docs/PARTNER-API.md` | `tests/test_ship_event.py` |
 | `hivv_init_node.sh` | `tests/test_setup_scripts.py` |
+| `packaging/check_deps.py` | `tests/test_binary_contract.py` |
 | `public_html` | `tests/test_bridge.py`, `tests/test_cli_install.py`, `tests/test_cli_link.py`, `tests/test_tailscale_install.py`, `tests/test_telemetry_tasks_a2a.py`, `tests/test_windows_install.py` |
 | `public_html/.well-known/skills/hivv/SKILL.md` | `tests/test_submission.py` |
 | `public_html/chat/app.js` | `tests/test_personas.py`, `tests/test_testmap.py` |
@@ -178,6 +179,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `tests/test_api_contract.py` | `api/server.js`, `public_html/openapi.yaml` |
 | `tests/test_ask_flags.py` | `public_html/hivv-cli.py` |
 | `tests/test_bee_chat.py` | `public_html/hivv-cli.py` |
+| `tests/test_binary_contract.py` | `packaging/check_deps.py` |
 | `tests/test_board.py` | `AGENTS.md`, `OWNERS.md`, `api/server.js`, `public_html/hivv-cli.py` |
 | `tests/test_boot_command.py` | `public_html/hivv-cli.py` |
 | `tests/test_bridge.py` | `public_html` |
@@ -341,7 +343,6 @@ Editing one of these has no dedicated test — the full suite is your gate.
 - `ml/hivv_net/train.py`
 - `ml/refresh.py`
 - `ml/train.py`
-- `packaging/check_deps.py`
 - `public_html/app.js`
 - `public_html/hivv_worker.py`
 - `public_html/js/hivv-dashboard.js`
