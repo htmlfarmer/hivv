@@ -959,7 +959,7 @@ class AIRouter {
 
     // Dry-run: what WOULD happen — candidates, scores, transports, policy verdict.
     // Executes nothing (the anti-single-protocol test harness).
-    async routePreview({ capability = 'reasoning', mode = 'balanced', privacy = 'any', principal = null, keyScopes = [] } = {}) {
+    async routePreview({ capability = 'reasoning', mode = 'balanced', privacy = 'any', principal = null, keyScopes = [], needs = null, minGpu = null } = {}) {
         if (mode === 'private' && (!privacy || privacy === 'any')) privacy = 'hive'; // same mapping as routeWithFailover
         let gate = null;
         try {
@@ -1008,6 +1008,19 @@ class AIRouter {
         const appliedModes = Object.keys(wCfg).filter(k => wCfg[k] && typeof wCfg[k] === 'object');
         const flatWeights = Object.fromEntries(
             Object.entries(wCfg).filter(([, v]) => typeof v === 'number' && Number.isFinite(v)));
+        // HIVV-NET state — and, when the caller asked for a TEAM (P6), the
+        // combination preview: coverage from graph truth, affinity ranking.
+        const hn = hivvNet.state();
+        if (Array.isArray(needs) && needs.length) {
+            hn.combo = hivvNet.selectCombo(needs, {
+                minGpu,
+                features: {
+                    capability: String(needs[0] || capability), route_mode: mode,
+                    endpoint: '/api/chat', total_tokens: 0,
+                    hour: new Date().getUTCHours(), age_days: 0, tools: [],
+                },
+            });
+        }
         return {
             capability, mode, privacy,
             policy: gate,
@@ -1018,7 +1031,7 @@ class AIRouter {
                 factors: routeFactors.FACTORS,
                 // HIVV-NET, said out loud: which model answered this question
                 // ("absent" is a STATE, not a zero — HIVV_NET_PLAN §6)
-                hivv_net: hivvNet.state(),
+                hivv_net: hn,
                 // 'unknown' → the geography factor is NEUTRAL for everyone right now
                 hub_location: hubLoc ? (hubLoc.city || hubLoc.country_code || 'set') : 'unknown',
                 // modes whose weight table was merged over the defaults

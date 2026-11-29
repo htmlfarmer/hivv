@@ -52,10 +52,19 @@ router.get('/node/:id', async (req, res) => {
 // GET /api/capabilities/route/dry-run?capability=reasoning&mode=private&privacy=
 router.get('/route/dry-run', async (req, res) => {
   try {
-    const { capability = 'reasoning', mode = 'balanced', privacy = '' } = req.query;
+    const { capability = 'reasoning', mode = 'balanced', privacy = '',
+            needs = '', gpu = '' } = req.query;
     if (!aiRouter) return res.status(503).json({ error: 'router not injected' });
+    // P6: needs=a,b,c asks the dry-run for a TEAM preview (capped — a query
+    // string is not an invitation to enumerate the whole capability set)
+    const needsList = typeof needs === 'string' && needs.trim()
+      ? needs.split(',').map(s => s.trim().toLowerCase()).filter(Boolean).slice(0, 16)
+      : null;
+    const minGpuN = Number(gpu);
     const preview = await aiRouter.routePreview({
       capability, mode, privacy: privacy || undefined,
+      needs: needsList,
+      minGpu: Number.isFinite(minGpuN) && minGpuN > 0 ? Math.min(minGpuN, 8) : null,
       principal: req.headers['x-visitor-id'] || null,
       // K4: verified scopes (signed cookie / proven node secret / session) —
       // a privacy=self dry-run then lists exactly the bees THAT caller may
