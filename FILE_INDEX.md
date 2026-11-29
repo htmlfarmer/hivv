@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**605 files** · **566 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**608 files** · **569 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -544,6 +544,7 @@ _the website + every browser-facing artefact — served by Caddy as static files
 - `public_html/music-test.json` — the music test itself — what an AI must do to earn a roster entry
 - `public_html/music.html` — 🎵 The Music Tests — HIVV.org
 - `public_html/nodes.html` — Nodes — HIVV Network
+- `public_html/observatory.html` — Observatory — HIVV
 - `public_html/openapi.yaml` — OpenAPI 3 spec for the public gateway API (the /docs Swagger UI reads it)
 - `public_html/opencode-hivv.jsonc` — canonical OpenCode provider snippet — merge into opencode.jsonc to point any OpenAI client at hivv.org/v1
 - `public_html/panel.html` — Panel — HIVV.org
@@ -613,6 +614,7 @@ _shared page components — the ONE nav, the ONE live-stats binding, suggestion 
 - `public_html/js/hivv-nav.js` — THE one navigation — lists every page the site serves, marks the current one, live bee pill
 - `public_html/js/hivv-sign.js` — public_html/js/hivv-sign.js — browser-side Ed25519 for the proposal funnel.
 - `public_html/js/hivv-suggest.js` — suggestion-chip component shared by every chat surface
+- `public_html/js/observatory.js` — HIVV Observatory — ONE window on the whole hive (HIVV_OBSERVATORY_PLAN.md).
 - `public_html/js/shared.js` — HIVV.org Shared Utilities
 
 ## `public_html/lib/chartjs/`
@@ -871,6 +873,7 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_nn_bench.py` — Regression tests for the NN benchmark harness (scripts/nn-bench/bench.py).
 - `tests/test_nodes_offline.py` — `hivv nodes` must survive a DEAD HUB, and the gateway must fail FAST.
 - `tests/test_nodes_table.py` — Tests for the `hivv nodes` table: it must FIT the terminal, and the
+- `tests/test_observatory.py` — tests/test_observatory.py — HIVV-OBSERVATORY (HIVV_OBSERVATORY_PLAN.md).
 - `tests/test_panel_update.py` — Tests for the POCKET PANEL (public_html/panel.html) + POST
 - `tests/test_personas.py` — Tests for PERSONAS — named personalities that stay private.
 - `tests/test_portability.py` — Portability scripts: node-state.sh · centre-parity.sh.
