@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**548 files** · **509 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**555 files** · **516 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -56,6 +56,7 @@ _repository root — guides, plans, entry scripts_
 - `HIVV_DASHBOARD_SPEC.md` — HIVV Dashboard — Complete Specification
 - `HIVV_DIRECTION.md` — HIVV.org — Direction Notes
 - `HIVV_GUARD_PLAN.md` — HIVV-GUARD — Trust & Anomaly Intelligence
+- `HIVV_MATCH_PLAN.md` — HIVV-MATCH — Capability Discovery (Semantic Intelligence)
 - `HIVV_NET_PLAN.md` — HIVV.org — HIVV-NET: the hive's own graph brain
 - `HIVV_NN_PLAN.md` — HIVV_NN_PLAN.md — the model fleet
 - `HIVV_OPENCODE_PLAN.md` — HIVV.org × OpenCode — Integration Plan
@@ -139,6 +140,7 @@ _the engines — router, policy gate, toolkit, honey, telemetry, task queue, cli
 - `api/lib/crypto-utils.js` — AES-256-GCM helpers — how stored API keys are encrypted at rest
 - `api/lib/degenerate.js` — api/lib/degenerate.js — deterministic garbage detector for model output.
 - `api/lib/dream.js` — api/lib/dream.js — the African login notice.
+- `api/lib/embed.js` — api/lib/embed.js — THE OPTIONAL NEURAL LAYER (HIVV_MATCH_PLAN.md §4).
 - `api/lib/error-log.js` — api/lib/error-log.js — structured, queryable error log.
 - `api/lib/fast-scan.js` — api/lib/fast-scan.js — deterministic, AI-free source screening.
 - `api/lib/file-extract.js` — api/lib/file-extract.js — one place that knows how to turn bytes into text.
@@ -156,6 +158,8 @@ _the engines — router, policy gate, toolkit, honey, telemetry, task queue, cli
 - `api/lib/local-mode.js` — api/lib/local-mode.js — "local-first" operation for self-hosted HIVV.
 - `api/lib/locked-llm.js` — ── keyed ("locked") LLM detection → incident plan ─────────────────────────
 - `api/lib/lyrz.js` — api/lib/lyrz.js — HIVV → LYRz settlement bridge.
+- `api/lib/match-ontology.js` — api/lib/match-ontology.js — THE CAPABILITY ONTOLOGY (HIVV_MATCH_PLAN.md §2).
+- `api/lib/match.js` — api/lib/match.js — THE HIVV-MATCH ENGINE (HIVV_MATCH_PLAN.md §3).
 - `api/lib/math.js` — api/lib/math.js — a real expression evaluator.
 - `api/lib/mcp-client.js` — api/lib/mcp-client.js — the OUTBOUND half of MCP interoperability.
 - `api/lib/memory.js` — api/lib/memory.js — "remember useful information between interactions".
@@ -248,6 +252,7 @@ _SQL schema — numbered and idempotent; 007 honey/perf/relay, 008 capabilities/
 - `api/migrations/035_proposal_funnel.sql` — 035_proposal_funnel.sql — THE INTAKE FUNNEL's columns.
 - `api/migrations/036_ai_keys_principal.sql` — 036_ai_keys_principal.sql — K2: personal key binding (HIVV_PERSONAL_MODELS_PLAN.md §6)
 - `api/migrations/037_hivv_guard.sql` — Migration 037: HIVV-GUARD — trust & anomaly intelligence
+- `api/migrations/038_hivv_match.sql` — 038_hivv_match.sql — HIVV-MATCH: semantic capability discovery (HIVV_MATCH_PLAN.md)
 
 ## `api/routes/`
 
@@ -270,6 +275,7 @@ _HTTP route modules — /api/{nodes,models,control,hive,capabilities,policy,rela
 - `api/routes/identity-routes.js` — api/routes/identity-routes.js — public read + verify surface for the
 - `api/routes/inbox-routes.js` — api/routes/inbox-routes.js — long-poll inbox for hivv agents.
 - `api/routes/lyrz-routes.js` — api/routes/lyrz-routes.js — HIVV ↔ LYRz settlement endpoints.
+- `api/routes/match-routes.js` — api/routes/match-routes.js — HTTP surface for HIVV-MATCH (HIVV_MATCH_PLAN.md §5.1).
 - `api/routes/mcp-routes.js` — api/routes/mcp-routes.js — MCP (Model Context Protocol) server for AI agents.
 - `api/routes/music-routes.js` — api/routes/music-routes.js — The Music Tests, the voting half.
 - `api/routes/partner-routes.js` — api/routes/partner-routes.js — the public, versioned integration surface.
@@ -320,6 +326,7 @@ _live-gateway test suite (node:test — needs a running gateway)_
 - `api/tests/live-numbers.test.js` — api/tests/live-numbers.test.js — the site must never lie about the hive.
 - `api/tests/local-mode.test.js` — api/tests/local-mode.test.js — local-first mode + partner surface contracts.
 - `api/tests/locked-llm.test.js` — node:test suite for the locked-LLM path
+- `api/tests/match.test.js` — api/tests/match.test.js — HIVV-MATCH: the ontology, the engine, the learner.
 - `api/tests/nav.test.js` — api/tests/nav.test.js — ONE navigation, and it must list EVERY page.
 - `api/tests/node-auth.test.js` — api/tests/node-auth.test.js — pins the 2026-11-14 node-secret work:
 - `api/tests/node-name-xss.test.js` — api/tests/node-name-xss.test.js — a bee's name must never be markup.

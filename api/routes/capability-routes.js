@@ -53,7 +53,7 @@ router.get('/node/:id', async (req, res) => {
 router.get('/route/dry-run', async (req, res) => {
   try {
     const { capability = 'reasoning', mode = 'balanced', privacy = '',
-            needs = '', gpu = '' } = req.query;
+            intent, needs = '', gpu = '' } = req.query;
     if (!aiRouter) return res.status(503).json({ error: 'router not injected' });
     // P6: needs=a,b,c asks the dry-run for a TEAM preview (capped — a query
     // string is not an invitation to enumerate the whole capability set)
@@ -63,6 +63,11 @@ router.get('/route/dry-run', async (req, res) => {
     const minGpuN = Number(gpu);
     const preview = await aiRouter.routePreview({
       capability, mode, privacy: privacy || undefined,
+      // HIVV-MATCH: a free-text task (`intent=` or `q=`) makes the dry-run
+      // explain WHO fits it semantically — factors.semantic + match block.
+      intent: typeof intent === 'string' ? intent
+        : (typeof req.query.q === 'string' ? req.query.q : null),
+      // P6 combos: a TEAM of capabilities at once (capped upstream).
       needs: needsList,
       minGpu: Number.isFinite(minGpuN) && minGpuN > 0 ? Math.min(minGpuN, 8) : null,
       principal: req.headers['x-visitor-id'] || null,

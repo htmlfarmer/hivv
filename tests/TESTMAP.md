@@ -22,11 +22,12 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/lib/bee-identity.js` | `api/tests/ritual.test.js` |
 | `api/lib/brainboard.js` | `api/tests/brainboard.test.js` |
 | `api/lib/cache.js` | `api/tests/cache.test.js` |
-| `api/lib/capabilities.js` | `api/tests/embed-model.test.js`, `tests/test_hivv_net.py` |
+| `api/lib/capabilities.js` | `api/tests/embed-model.test.js`, `api/tests/match.test.js`, `tests/test_hivv_net.py` |
 | `api/lib/circuit-breaker.js` | `api/tests/circuit-breaker.test.js` |
 | `api/lib/contributors.js` | `tests/test_contributors.py` |
 | `api/lib/crypto-utils.js` | `api/tests/crypto-utils.test.js` |
 | `api/lib/degenerate.js` | `api/tests/degenerate.test.js` |
+| `api/lib/embed.js` | `api/tests/match.test.js` |
 | `api/lib/fast-scan.js` | `api/tests/fast-scan.test.js`, `tests/test_fast_scan_parity.py` |
 | `api/lib/github-relay.js` | `api/tests/github-relay.test.js`, `api/tests/proposal-funnel.test.js` |
 | `api/lib/guard.js` | `api/tests/guard.test.js` |
@@ -38,6 +39,8 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/lib/licenses.js` | `api/tests/licenses.test.js` |
 | `api/lib/local-mode.js` | `api/tests/local-mode.test.js` |
 | `api/lib/locked-llm.js` | `api/tests/locked-llm.test.js` |
+| `api/lib/match-ontology.js` | `api/tests/match.test.js` |
+| `api/lib/match.js` | `api/tests/match.test.js` |
 | `api/lib/mcp-client.js` | `api/tests/interop.test.js` |
 | `api/lib/model-kind.js` | `api/tests/embed-model.test.js` |
 | `api/lib/moon.js` | `api/tests/ritual.test.js` |
@@ -136,6 +139,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/tests/live-numbers.test.js` | *(no static source reference — part of the full suite)* |
 | `api/tests/local-mode.test.js` | `api/lib/local-mode.js` |
 | `api/tests/locked-llm.test.js` | `api/lib/locked-llm.js` |
+| `api/tests/match.test.js` | `api/lib/capabilities.js`, `api/lib/embed.js`, `api/lib/match-ontology.js`, `api/lib/match.js` |
 | `api/tests/nav.test.js` | *(no static source reference — part of the full suite)* |
 | `api/tests/node-auth.test.js` | *(no static source reference — part of the full suite)* |
 | `api/tests/node-name-xss.test.js` | *(no static source reference — part of the full suite)* |
@@ -287,6 +291,7 @@ Editing one of these has no dedicated test — the full suite is your gate.
 - `api/routes/identity-routes.js`
 - `api/routes/inbox-routes.js`
 - `api/routes/lyrz-routes.js`
+- `api/routes/match-routes.js`
 - `api/routes/music-routes.js`
 - `api/routes/partner-routes.js`
 - `api/routes/party-routes.js`
@@ -310,9 +315,11 @@ Editing one of these has no dedicated test — the full suite is your gate.
 - `docs/usability-evidence/journeys.py`
 - `docs/usability-evidence/score.py`
 - `hivv_node.js`
+- `ml/ablate.py`
 - `ml/build_snapshot.py`
 - `ml/export.py`
 - `ml/hivv_net/__init__.py`
+- `ml/hivv_net/ablate.py`
 - `ml/hivv_net/export.py`
 - `ml/hivv_net/graph.py`
 - `ml/hivv_net/model.py`
