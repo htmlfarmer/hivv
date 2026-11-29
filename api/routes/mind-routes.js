@@ -121,9 +121,9 @@ function _liveNodes() {
 }
 
 // ── the gate (match-routes shape; read the policy, never hardcode it) ──────
-async function _gate(req, res, capability, via) {
+async function _gate(req, res, capability, via, knownScopes = null) {
   try {
-    const scopes = await _scopes(req);
+    const scopes = knownScopes || await _scopes(req);
     const verdict = await policy.gate({
       capability,
       principal: scopes[0] || String(req.headers['x-visitor-id'] || req.ip || 'anon').slice(0, 128),
@@ -165,16 +165,28 @@ function _noIdentity(res) {
   });
 }
 
+// WRITES check identity BEFORE the gate. Gating first would mint a pending
+// grant keyed to a spoofable header for every anonymous attempt (the
+// 2,187-pending-grants lesson) and answer "pending approval" when the truth
+// is "no identity" — there is no principal to grant TO until one exists.
+async function _writeGate(req, res, via) {
+  const scopes = await _scopes(req);
+  if (!scopes.length) {
+    _noIdentity(res);
+    return { ok: false, scopes };
+  }
+  return _gate(req, res, 'knowledge.advertise', via, scopes);
+}
+
 // ── POST /api/mind/cards — publish ─────────────────────────────────────────
 router.post('/mind/cards', express.json({ limit: '64kb' }), async (req, res) => {
-  const rl = _limit(`mw:${_requester(req)}`, WRITE_MAX);
+  const rl = _limit(`mw:${req.ip}`, WRITE_MAX);
   if (!rl.allowed) {
     res.set('Retry-After', '60');
     return res.status(429).json({ error: 'mind write rate limit — 10/min' });
   }
-  const g = await _gate(req, res, 'knowledge.advertise', 'mind.advertise');
+  const g = await _writeGate(req, res, 'mind.advertise');
   if (!g.ok) return;
-  if (!g.scopes.length) return _noIdentity(res);
 
   const out = await mind.publish(req.body || {}, {
     principal: g.scopes[0],
@@ -197,14 +209,13 @@ router.post('/mind/cards', express.json({ limit: '64kb' }), async (req, res) => 
 
 // ── DELETE /api/mind/cards/:id — retract (always free) ─────────────────────
 router.delete('/mind/cards/:id', async (req, res) => {
-  const rl = _limit(`mw:${_requester(req)}`, WRITE_MAX);
+  const rl = _limit(`mw:${req.ip}`, WRITE_MAX);
   if (!rl.allowed) {
     res.set('Retry-After', '60');
     return res.status(429).json({ error: 'mind write rate limit — 10/min' });
   }
-  const g = await _gate(req, res, 'knowledge.advertise', 'mind.retract');
+  const g = await _writeGate(req, res, 'mind.retract');
   if (!g.ok) return;
-  if (!g.scopes.length) return _noIdentity(res);
   const out = await mind.retract(req.params.id, g.scopes[0], { admin: _isAdmin(req) });
   if (out.error) return res.status(404).json(out);
   res.json(out);
@@ -212,7 +223,7 @@ router.delete('/mind/cards/:id', async (req, res) => {
 
 // ── GET /api/mind/cards — list (visibility-filtered inside mind) ───────────
 router.get('/mind/cards', async (req, res) => {
-  const rl = _limit(`mr:${_requester(req)}`, READ_MAX);
+  const rl = _limit(`mr:${req.ip}`, READ_MAX);
   if (!rl.allowed) {
     res.set('Retry-After', '60');
     return res.status(429).json({ error: 'mind read rate limit — 30/min' });
@@ -244,7 +255,7 @@ router.get('/mind/cards', async (req, res) => {
 
 // ── GET /api/mind/cards/:id — one card + its declared links ────────────────
 router.get('/mind/cards/:id', async (req, res) => {
-  const rl = _limit(`mr:${_requester(req)}`, READ_MAX);
+  const rl = _limit(`mr:${req.ip}`, READ_MAX);
   if (!rl.allowed) {
     res.set('Retry-After', '60');
     return res.status(429).json({ error: 'mind read rate limit — 30/min' });
@@ -261,7 +272,7 @@ router.get('/mind/cards/:id', async (req, res) => {
 
 // ── POST /api/mind/search — the MATCH engine, kind=card ────────────────────
 router.post('/mind/search', express.json({ limit: '64kb' }), async (req, res) => {
-  const rl = _limit(`mr:${_requester(req)}`, READ_MAX);
+  const rl = _limit(`mr:${req.ip}`, READ_MAX);
   if (!rl.allowed) {
     res.set('Retry-After', '60');
     return res.status(429).json({ error: 'mind read rate limit — 30/min' });
@@ -296,7 +307,7 @@ router.post('/mind/search', express.json({ limit: '64kb' }), async (req, res) =>
 
 // ── GET /api/mind/similar/:id — related cards, same engine ─────────────────
 router.get('/mind/similar/:id', async (req, res) => {
-  const rl = _limit(`mr:${_requester(req)}`, READ_MAX);
+  const rl = _limit(`mr:${req.ip}`, READ_MAX);
   if (!rl.allowed) {
     res.set('Retry-After', '60');
     return res.status(429).json({ error: 'mind read rate limit — 30/min' });
@@ -318,14 +329,13 @@ router.get('/mind/similar/:id', async (req, res) => {
 
 // ── POST /api/mind/links — declare a relation about YOUR card ──────────────
 router.post('/mind/links', express.json({ limit: '64kb' }), async (req, res) => {
-  const rl = _limit(`mw:${_requester(req)}`, WRITE_MAX);
+  const rl = _limit(`mw:${req.ip}`, WRITE_MAX);
   if (!rl.allowed) {
     res.set('Retry-After', '60');
     return res.status(429).json({ error: 'mind write rate limit — 10/min' });
   }
-  const g = await _gate(req, res, 'knowledge.advertise', 'mind.link');
+  const g = await _writeGate(req, res, 'mind.link');
   if (!g.ok) return;
-  if (!g.scopes.length) return _noIdentity(res);
   const body = req.body || {};
   const out = await mind.addLink(
     { src: body.src, dst: body.dst, kind: body.kind },
@@ -341,7 +351,7 @@ router.post('/mind/links', express.json({ limit: '64kb' }), async (req, res) => 
 
 // ── GET /api/mind/links/:id ────────────────────────────────────────────────
 router.get('/mind/links/:id', async (req, res) => {
-  const rl = _limit(`mr:${_requester(req)}`, READ_MAX);
+  const rl = _limit(`mr:${req.ip}`, READ_MAX);
   if (!rl.allowed) {
     res.set('Retry-After', '60');
     return res.status(429).json({ error: 'mind read rate limit — 30/min' });
@@ -355,7 +365,7 @@ router.get('/mind/links/:id', async (req, res) => {
 
 // ── POST /api/mind/dedupe — query-only fingerprints (plan §4.3) ────────────
 router.post('/mind/dedupe', express.json({ limit: '64kb' }), async (req, res) => {
-  const rl = _limit(`mr:${_requester(req)}`, READ_MAX);
+  const rl = _limit(`mr:${req.ip}`, READ_MAX);
   if (!rl.allowed) {
     res.set('Retry-After', '60');
     return res.status(429).json({ error: 'mind read rate limit — 30/min' });
@@ -373,7 +383,7 @@ router.post('/mind/dedupe', express.json({ limit: '64kb' }), async (req, res) =>
 
 // ── GET /api/mind/topics — what the hive is advertising about ──────────────
 router.get('/mind/topics', async (req, res) => {
-  const rl = _limit(`mr:${_requester(req)}`, READ_MAX);
+  const rl = _limit(`mr:${req.ip}`, READ_MAX);
   if (!rl.allowed) {
     res.set('Retry-After', '60');
     return res.status(429).json({ error: 'mind read rate limit — 30/min' });

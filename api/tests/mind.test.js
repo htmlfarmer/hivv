@@ -246,7 +246,9 @@ test('card docs carry visibility + card_kind into match results', async () => {
 
 // ── links ──────────────────────────────────────────────────────────────────
 test('links: exactly one target, no self-links, own cards only', async () => {
-  const a = await pub({ title: 'Card A' });
+  // A is PUBLIC so a stranger may be told "not yours" without us admitting
+  // that a HIVE card exists (law 5 — pinned in the next assertion)
+  const a = await pub({ title: 'Card A', visibility: 'public' });
   const b = await pub({ title: 'Card B' });
 
   assert.equal((await mind.addLink({ src: a.card_id, dst: 'neither' }, PUB)).error, 'invalid');
@@ -254,9 +256,14 @@ test('links: exactly one target, no self-links, own cards only', async () => {
   assert.equal((await mind.addLink(
     { src: a.card_id, dst: b.card_id, kind: 'made-up' }, PUB)).error, 'invalid');
 
-  // not the owner → refused (you declare relations about YOUR advertisement)
+  // not the owner of a PUBLIC card → refused with the friendly truth
   const other = await mind.addLink({ src: a.card_id, dst: b.card_id }, 'visitor:intruder');
   assert.equal(other.error, 'not_owner');
+
+  // not the owner of a HIVE card → not_found: existence must not leak
+  const hive = await pub({ title: 'Hidden hive card' });
+  const probe = await mind.addLink({ src: hive.card_id, dst: b.card_id }, 'visitor:intruder');
+  assert.equal(probe.error, 'not_found');
 
   const ok = await mind.addLink({ src: a.card_id, dst: b.card_id, kind: 'cites' }, PUB);
   assert.ok(ok.ok);

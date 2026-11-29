@@ -216,6 +216,20 @@ class CliSurface(unittest.TestCase):
             self.assertNotIn(forbidden, body)
 
 
+class ServerMount(unittest.TestCase):
+    """Deleting the mount line would pass EVERY other suite — pin it here."""
+
+    def test_server_requires_injects_and_mounts_mind(self):
+        src = (API / "server.js").read_text()
+        self.assertIn("require('./routes/mind-routes')", src)
+        self.assertIn("MindRoutes.inject(", src)
+        self.assertIn("app.use('/api', MindRoutes)", src)
+        # identity comes from the SAME keyScopesOf the chat path uses
+        self.assertIn("keyScopes: keyScopesOf", src)
+        # and match-routes receives it too (hive-card visibility needs it)
+        self.assertIn("MatchRoutes.inject(orch, pool, keyScopesOf)", src)
+
+
 class JsLaws(unittest.TestCase):
     """The JS laws, pinned through node — pytest is the deploy gate, so
     these are what actually protects a deploy (node --test never runs there)."""

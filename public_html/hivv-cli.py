@@ -9323,14 +9323,13 @@ def cmd_mind(args) -> None:
         return
 
     if sub == "dedupe":
-        import hashlib as _hl
         fps = []
         direct = getattr(ns, "sha256", None)
         if direct:
             fps.append(str(direct).strip().lower())
         for pth in (getattr(ns, "paths", None) or []):
             try:
-                fps.append(_hl.sha256(Path(pth).read_bytes()).hexdigest())
+                fps.append(hashlib.sha256(Path(pth).read_bytes()).hexdigest())
             except Exception as e:
                 die(f"could not read {pth}: {e}")
         if not fps:

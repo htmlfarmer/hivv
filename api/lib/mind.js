@@ -374,10 +374,17 @@ async function addLink({ src, dst, kind = 'related' } = {}, principal, { admin =
   if (dstIsCard && dstStr.toLowerCase() === String(src).toLowerCase()) {
     return { error: 'invalid', field: 'dst', hint: 'a card cannot link to itself' };
   }
-  // you declare relations about YOUR OWN advertisement (or any, as operator)
+  // you declare relations about YOUR OWN advertisement (or any, as operator).
+  // A non-owner may be told "not yours" only when the card is PUBLIC —
+  // answering not_owner for a HIVE card would admit its existence to a
+  // stranger (law 5: existence itself is what visibility protects).
   const owner = await get(src, { scopes: [principal].filter(Boolean), admin: true });
   if (owner.error) return { error: 'not_found', field: 'src' };
-  if (!admin && owner.card.principal !== principal) return { error: 'not_owner', field: 'src' };
+  if (!admin && owner.card.principal !== principal) {
+    return owner.card.visibility === 'public'
+      ? { error: 'not_owner', field: 'src' }
+      : { error: 'not_found', field: 'src' };
+  }
   if (dstIsCard) {
     // the target must exist AND be visible to the caller — linking a hive
     // card would leak its existence through your own public card
@@ -510,8 +517,11 @@ async function listForIndex() {
   if (pool) {
     try {
       await ensureSchema();
+      // bounded: the 60s index rebuild must never scan an unbounded table —
+      // the freshest 2,000 advertisements are the discoverable set
       const r = await pool.query(
-        'SELECT card_id, kind, title, abstract, tags, concepts, visibility, node_id FROM hivv_mind_cards');
+        'SELECT card_id, kind, title, abstract, tags, concepts, visibility, node_id '
+        + 'FROM hivv_mind_cards ORDER BY created_at DESC LIMIT 2000');
       return r.rows.map((row) => ({
         id: row.card_id,
         label: row.title,
