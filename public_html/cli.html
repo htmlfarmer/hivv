@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>hivv CLI — the friendly network-agent gateway</title>
-  <meta name="description" content="One command to install the hivv CLI — join the distributed AI network. Chat across 23 providers. Run open models locally. Your CPU/GPU helps solve Earths hardest problems, together.">
+  <meta name="description" content="One command to install the hivv CLI — join the distributed AI network. Chat across the providers this hive is wired to. Run open models locally. Your CPU/GPU helps solve Earths hardest problems, together.">
   <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🐝</text></svg>">
   <style>
   :root{
@@ -81,7 +81,7 @@ footer a{color:var(--honey-dim)}
     <span class="bee">🐝</span>
     <h1>hivv CLI</h1>
     <div class="tagline">v0.2.0 · MIT · stdlib only</div>
-    <p>One command to install a friendly network-agent gateway. Chat across <strong>23 providers</strong>. Optionally join the hivv bee swarm and earn compute credits.</p>
+    <p>One command to install a friendly network-agent gateway. Chat across <strong><span data-hivv-stat="models.providers_active" data-hivv-default="—">—</span> providers</strong>. Optionally join the hivv bee swarm and earn compute credits.</p>
   </header>
 
   <div class="install-card">
@@ -100,7 +100,7 @@ footer a{color:var(--honey-dim)}
     <button class="copy" onclick="copyCmd(this)">copy</button>
     <div class="install-label">Install <strong>+ local LLM</strong> (llama.cpp · memory-efficient) · one shot</div>
     <pre class="install-cmd" data-tab="unix">curl <span class="flag">-sSL</span> https://hivv.org/install-hivv.sh | bash <span class="flag">-s --</span> <span class="flag">--with-llm --yes</span></pre>
-    <pre class="install-cmd" data-tab="win" style="display:none">iwr <span class="flag">-useb</span> https://hivv.org/install-hivv.ps1 | iex; <span class="flag">Install-Hivv -WithLlm -Yes</span></pre>
+    <pre class="install-cmd" data-tab="win" style="display:none">&amp; <span class="flag">([scriptblock]::Create((iwr -useb https://hivv.org/install-hivv.ps1).Content)) -WithLlm -Yes</span></pre>
     <p class="install-note">Detects your hardware (CPU cores / RAM / GPU), installs llama.cpp (handles many concurrent requests, low memory), and downloads the right model:
     <code>qwen3:8b-q4</code> for NVIDIA 4–12 GB VRAM, <code>qwen3:14b</code> for ≥12 GB,
     <code>gemma4:e2b</code> for 8-core / no-GPU, <code>qwen3:1.7b</code> for 4–7 cores, <code>qwen3:0.6b</code> for tiny boxes.
@@ -118,8 +118,8 @@ footer a{color:var(--honey-dim)}
 
   <div class="grid">
     <div class="card">
-      <h3>🐝 Chat across 23 providers</h3>
-      <p>Anthropic, OpenAI, Google, Mistral, Groq, DeepSeek, OpenRouter, Qwen, Together, plus 14 self-hosted backends (Ollama, llama.cpp, vLLM, LM Studio, KoboldCPP, LocalAI, …).</p>
+      <h3>🐝 Chat across <span data-hivv-stat="models.providers_active" data-hivv-default="—">—</span> providers</h3>
+      <p>Anthropic, OpenAI, Google, Mistral, Groq, DeepSeek, OpenRouter, Qwen, Together, plus <span data-hivv-stat="models.distinct" data-hivv-default="—">—</span> self-hosted models (Ollama, llama.cpp, vLLM, LM Studio, KoboldCPP, LocalAI, …).</p>
     </div>
     <div class="card">
       <h3>🤝 Join the swarm (optional)</h3>
@@ -131,7 +131,7 @@ footer a{color:var(--honey-dim)}
     </div>
     <div class="card">
       <h3>🪶 Zero deps</h3>
-      <p>Just Python 3.7+. No pip packages, no Docker, no Node, no build tools. The whole CLI is ~27 KB.</p>
+      <p>Just Python 3.7+. No pip packages, no Docker, no Node, no build tools. The whole CLI is ~1 MB of stdlib Python.</p>
     </div>
   </div>
 
@@ -243,11 +243,15 @@ hivv test        <span class="comment"># doctor + speed + a remote chat</span></
 
   <h2 id="uninstall"><span class="num">7</span>Uninstall</h2>
   <div class="examples">
-<pre><span class="comment"># remove hivv CLI and service (keeps config + logs)</span>
+<pre><span class="comment"># macOS / Linux / WSL — remove hivv CLI and service (keeps config + logs)</span>
 curl -sSL https://hivv.org/install-hivv.sh | bash -s -- --uninstall
 
+<span class="comment"># Windows PowerShell — same thing</span>
+&amp; ([scriptblock]::Create((iwr -useb https://hivv.org/install-hivv.ps1).Content)) -Uninstall
+
 <span class="comment"># also remove config and state</span>
-rm -rf ~/.config/hivv ~/.local/share/hivv</pre>
+rm -rf ~/.config/hivv ~/.local/share/hivv
+<span class="comment"># Windows:</span> Remove-Item -Recurse -Force ~\.config\hivv, ~\.local\share\hivv</pre>
   </div>
 
 </main>
@@ -263,12 +267,28 @@ document.querySelectorAll('.platform-tabs button').forEach(b=>{
     const t=b.dataset.tab;
     document.querySelectorAll('.platform-tabs button').forEach(x=>x.classList.toggle('active',x===b));
     document.querySelectorAll('.install-cmd').forEach(c=>c.style.display=(c.dataset.tab===t?'block':'none'));
+    try{localStorage.setItem('hivv-cli-platform',t);}catch(e){}
   };
 });
 function copyCmd(btn){
   const cmd=btn.parentElement.querySelector('.install-cmd:not([style*="none"])').textContent;
   navigator.clipboard.writeText(cmd).then(()=>{btn.textContent='copied!';setTimeout(()=>btn.textContent='copy',1500);});
 }
+// A Windows visitor lands on the PowerShell tab — "curl | bash" dies in
+// PowerShell with "bash: not recognized". Their choice is remembered.
+(function(){
+  let p='';
+  try{ p=(navigator.userAgentData&&navigator.userAgentData.platform)||navigator.platform||navigator.userAgent||''; }catch(e){}
+  if(!/win/i.test(p)) return;
+  try{ if(localStorage.getItem('hivv-cli-platform')==='unix') return; }catch(e){}
+  const b=document.querySelector('.platform-tabs button[data-tab="win"]');
+  if(b) b.click();
+})();
 </script>
+<!-- U0001F41D THE live numbers — one endpoint (/api/hivv/stats), one binding,
+     every page. No number on this site is typed into the HTML any more. -->
+<script src="/js/hivv-live.js"></script>
+<script>HIVVLive.start({ intervalMs: 30000 });</script>
+  <script src="/js/hivv-nav.js"></script>
 </body>
 </html>

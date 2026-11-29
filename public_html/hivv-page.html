@@ -663,13 +663,9 @@
     <span>HIVV</span>
   </a>
 
-  <nav class="nav-links">
-    <a href="/">Home</a>
-    <a href="/database.html">Database</a>
-    <a href="/hivv.html" class="active">Neural Command</a>
-    <a href="/nodes.html">Nodes</a>
-    <a href="/bee.html">Account</a>
-  </nav>
+  <!-- This page bounces to /hivv-dashboard.html in a blink, so it carries
+       no nav of its own: a nav on a page you never see is dead code. (Its
+       old nav pointed at a page that never existed.) -->
 
   <div class="connection-status">
     <div class="connection-dot" id="connectionDot"></div>
@@ -1072,7 +1068,9 @@ function updateStats() {
   document.getElementById('statAgents').textContent = agents;
   document.getElementById('statPending').textContent = pending;
   document.getElementById('agentCount').textContent = state.agents.length;
-  document.getElementById('statActions').textContent = state.activities.length || 847;
+  // No invented fallback: zero activities means zero activities. The old
+    // fallback (847) printed a made-up number on a page that had none.
+    document.getElementById('statActions').textContent = state.activities.length;
 }
 
 function renderAgentList(agents) {

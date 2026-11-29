@@ -80,7 +80,9 @@ class TestTheDirectPathOffersTools:
         optimisation, never a prerequisite.
         """
         src = _src()
-        assert "_tool_schemas_list = _tool_schemas()" in src, (
+        # The call may carry a profile argument (_tool_schemas(profile)) —
+        # what matters is that it is UNCONDITIONAL, not gated on the server.
+        assert "_tool_schemas_list = _tool_schemas(" in src, (
             "the direct path must attach the hub's schemas unconditionally")
         assert "if tools_running else None" not in src, (
             "the tool schemas are gated on the local server again — a server "
@@ -88,7 +90,8 @@ class TestTheDirectPathOffersTools:
 
     def test_the_hub_path_attaches_tools_too(self):
         src = _src()
-        assert 'req_body["tools"] = _tool_schemas()' in src, (
+        # May carry a profile argument — the point is it is unconditional.
+        assert 'req_body["tools"] = _tool_schemas(' in src, (
             "the hub chat path must offer tools whether or not the local "
             "server is running")
         assert "if tools_running:\n        req_body[\"tools\"]" not in src

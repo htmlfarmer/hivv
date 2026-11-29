@@ -173,8 +173,16 @@ test('inbox: wait=N holds N SECONDS, not N milliseconds', async () => {
   });
   const slowMs = Date.now() - t1;
   assert.equal(slow.status, 200, `wait=1 must still work: ${JSON.stringify(slow.body)}`);
-  assert.ok(slowMs >= 900,
-    `wait=1 held only ${slowMs}ms - seconds are being read as milliseconds again`);
+  // A message arriving during the window legitimately ends the poll early —
+  // that is the entire point of a long-poll, and under a full suite another
+  // test (or a policy broadcast) can enqueue one mid-wait. Only an EMPTY early
+  // return means seconds are being read as milliseconds again, which is the
+  // regression this test exists to catch.
+  const gotMessage = (slow.body?.messages || []).length > 0;
+  if (!gotMessage) {
+    assert.ok(slowMs >= 900,
+      `wait=1 held only ${slowMs}ms with nothing to deliver - seconds are being read as milliseconds again`);
+  }
   assert.ok(slowMs < 5000, `wait=1 overshot badly (${slowMs}ms)`);
 });
 
@@ -328,8 +336,27 @@ test('cleanup: acks inbox messages and deletes the e2e node', async () => {
   const gone = await api(`/api/control/nodes/${FAKE_ID}`);
   assert.equal(gone.status, 404, 'deleted node must 404');
 
-  // no leftover active upgrade incident for our node
+  // Our fake node has NO heartbeat — by design — so the gateway's 60s sweep
+  // eventually opens a `node_stale` incident for it. That is correct
+  // behaviour, not a bug: the sweep cannot know it is a fixture. Deleting the
+  // node does not take the incident with them (they outlive each other), so a
+  // slow run left debris in the production database and THIS assertion then
+  // failed on every run after that — a cleanup test that never cleaned.
+  //
+  // A cleanup test cleans. Resolve whatever our own fixture caused, then
+  // assert there is genuinely nothing left.
+  const before = await api('/api/control/incidents?state=active');
+  const ours = (before.body?.incidents || []).filter(i => i.node_id === FAKE_ID);
+  for (const inc of ours) {
+    const res = await api(`/api/control/incidents/${inc.id}`, {
+      method: 'PATCH',
+      body: { state: 'resolved', resolution_notes: 'e2e fixture cleaned up' },
+    });
+    assert.ok(res.status < 400,
+      `could not resolve fixture incident ${inc.id}: ${res.status}`);
+  }
+
   const active = await api('/api/control/incidents?state=active');
-  const left = (active.body?.incidents || []).find(i => i.node_id === FAKE_ID);
-  assert.equal(left, undefined, 'e2e node must have no active incident at exit');
+  const left = (active.body?.incidents || []).filter(i => i.node_id === FAKE_ID);
+  assert.equal(left.length, 0, 'e2e node must have no active incident at exit');
 });

@@ -154,6 +154,82 @@ def test_gitignore_covers_db_password():
     )
 
 
+def test_every_runtime_store_in_api_data_is_ignored(tmp_path):
+    """A store that rail 3 cannot see still blocks every deploy.
+
+    `deploy.sh` refuses a dirty tree, and `git status` reports an
+    UNTRACKED file as dirty. So a runtime store whose .gitignore line was
+    forgotten does not merely look untidy — it makes the ONLY sanctioned
+    deploy path refuse to run, for everyone, forever, while the file keeps
+    being rewritten every heartbeat.
+
+    Found live 2026-11-29: the dream-wall route added `dreams.json` in
+    the api/data/ directory and shipped without its ignore line.
+    Production went `dirty=0` -> `dirty=1` with a file no session had
+    written, and the watcher blamed "another session". Every sibling
+    (nodes · inbox · identities · party · wishes · recommendations) had
+    one; dreams did not.
+
+    The list is DERIVED from the source, not typed here — a new store is
+    covered the moment it is written, which is the only version of this
+    test that survives the next feature.
+    """
+    import re
+
+    # path.join(__dirname, '..', 'data', 'inbox.json')  — the house style.
+    pat = re.compile(r"['\"]data['\"]\s*,\s*['\"]([a-z0-9_-]+\.json)['\"]")
+    stores: set[str] = set()
+    for src in (REPO / "api").rglob("*.js"):
+        # node_modules ships a DIRECTORY called ipaddr.js — read_text() on
+        # it raises IsADirectoryError, which failed the whole suite inside
+        # the nested `hivv verify` run (found 2026-11-29). Only real files.
+        if not src.is_file():
+            continue
+        if "node_modules" in src.parts:
+            continue
+        stores.update(pat.findall(src.read_text(encoding="utf-8")))
+
+    assert stores, (
+        "no api/data/*.json stores found in source — the pattern the test "
+        "relies on has drifted"
+    )
+
+    # Ask git — but in a THROWAWAY repo holding only .gitignore.
+    #
+    # Asking this checkout would read .git/info/exclude too, and that file
+    # is (a) never committed and (b) SHARED BY EVERY WORKTREE. On this box
+    # it already carries `api/data/`, so editing .gitignore could not make
+    # the check fail — the local state masked the very regression the test
+    # exists to catch (found 2026-11-29). CI clones have no such exclude,
+    # so a green here meant nothing about a green there.
+    #
+    # A fresh repo has only the committed rules — which is what ships.
+    ignore = (REPO / ".gitignore").read_text(encoding="utf-8")
+    sandbox = tmp_path / "ignorecheck"
+    sandbox.mkdir()
+    subprocess.run(["git", "init", "-q", str(sandbox)], check=True,
+                   capture_output=True)
+    (sandbox / ".gitignore").write_text(ignore, encoding="utf-8")
+
+    missing = []
+    for store in sorted(stores):
+        rel = f"api/data/{store}"
+        proc = subprocess.run(
+            ["git", "check-ignore", "-q", rel], cwd=str(sandbox),
+            capture_output=True, check=False,
+        )
+        if proc.returncode != 0:
+            missing.append(rel)
+
+    assert not missing, (
+        "runtime stores git does NOT ignore — each one blocks deploy.sh "
+        "rail 3 (dirty tree) forever, because the gateway rewrites it "
+        "every heartbeat:\n  " + "\n  ".join(missing)
+    )
+    # and the list must be non-trivial, or the source pattern drifted
+    assert len(stores) >= 5, f"expected the api/data stores, found: {stores}"
+
+
 def test_secret_guard_suppresses_blnq_test_vector():
     text = (REPO / ".secret-guard-suppress").read_text(encoding="utf-8")
     assert "api/tests/interop\\.test\\.js" in text, (
@@ -211,6 +287,184 @@ def test_deploy_refuses_dirty_tree(tmp_path):
     assert "uncommitted" in proc.stderr
     # nothing was fetched or merged
     assert "fetching" not in proc.stdout
+
+
+def _bare_origin(tmp_path: Path) -> Path:
+    """A bare repo whose PATH satisfies rail 1 (must end in htmlfarmer/hivv.git).
+
+    The other fixtures add a bare *github* URL, which is fine while a rail
+    refuses first — but these two tests have to get all the way to the fetch,
+    so the origin has to be both name-compatible and actually fetchable.
+    """
+    origin = tmp_path / "htmlfarmer" / "hivv.git"
+    origin.parent.mkdir(parents=True, exist_ok=True)
+    run(["git", "init", "--bare", str(origin)], tmp_path)
+    return origin
+
+
+def test_deploy_proceeds_when_another_worktree_holds_main(tmp_path):
+    """git allows ONE worktree per branch — that must not kill the deploy.
+
+    Found 2026-11-28: production sat on a feature branch — clean, zero
+    unpublished commits, byte-identical to origin/main — and rail 2 refused
+    it anyway, because another worktree happened to hold `main`. The only
+    sanctioned deploy path was dead, with nothing to fix.
+    """
+    origin = _bare_origin(tmp_path)
+    repo = init_repo(tmp_path / "prod")
+    commit_file(repo, "x.txt", "hi")
+    # The script has to be on MAIN and published BEFORE we branch: a commit
+    # that exists only on the feature branch is genuinely unpublished, and the
+    # unpublished-code rail must still refuse THAT (it does — verified while
+    # writing this test).
+    install_script(repo, DEPLOY)
+    git(repo, "add", "-A")
+    git(repo, "commit", "-m", "deploy script")
+    git(repo, "remote", "add", "origin", str(origin))
+    git(repo, "push", "-u", "origin", "main")
+    git(repo, "checkout", "-b", "feat/x")
+    # the exact situation: main is checked out somewhere we cannot touch
+    git(repo, "worktree", "add", str(tmp_path / "holder"), "main")
+
+    script = repo / "scripts" / "deploy.sh"
+
+    proc = run([script], repo, check=False)
+    out = proc.stdout + proc.stderr
+    assert proc.returncode == 0, out
+    assert "Already up to date" in proc.stdout, out
+    assert "checked out in ANOTHER" in out, "the held-branch NOTE must be printed"
+    assert "REFUSED — on 'feat/x'" not in out, (
+        "rail 2 must not refuse what git makes impossible")
+
+
+def test_deploy_aborts_when_a_migration_fails(tmp_path):
+    """A migration that exits non-zero must ABORT, not warn (Known Issue 6).
+
+    The old branch warned "some items may already exist" and carried on, so
+    deploy reported green over a schema that was never applied — 034's CREATE
+    TABLE was self-created by ensureSchema while its CREATE INDEX and INSERT
+    never ran. The CODE has to roll back too: by the time migrations run, the
+    fast-forward has already moved HEAD.
+    """
+    origin = _bare_origin(tmp_path)
+    base = init_repo(tmp_path / "base")
+    commit_file(base, "x.txt", "hi")
+    install_script(base, DEPLOY)          # track the script in the fixture
+    git(base, "add", "-A")
+    git(base, "commit", "-m", "deploy script")
+    git(base, "remote", "add", "origin", str(origin))
+    git(base, "push", "-u", "origin", "main")
+
+    prod = clone_repo(base, tmp_path / "prod")
+    # clone_repo points origin at `base`; rail 1 wants the canonical-looking
+    # remote, and prod must read origin/main from the BARE repo to see the
+    # migration at all.
+    git(prod, "remote", "set-url", "origin", str(origin))
+    before = git(prod, "rev-parse", "HEAD").stdout.strip()
+
+    # origin moves ahead with a migration prod has never seen
+    commit_file(base, "api/migrations/001_init.sql", "SELECT 1;")
+    git(base, "push", "origin", "main")
+
+    # A psql that fails, plus fakes for the two things rollback touches, so a
+    # hermetic test can never restart the REAL gateway running on this box.
+    bin_ = tmp_path / "bin"
+    bin_.mkdir()
+    (bin_ / "psql").write_text(
+        "#!/bin/sh\necho 'ERROR: relation \"x\" does not exist' >&2\nexit 1\n",
+        encoding="utf-8")
+    (bin_ / "pm2").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    (bin_ / "curl").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    for f in (bin_ / "psql", bin_ / "pm2", bin_ / "curl"):
+        f.chmod(0o755)
+    env = {
+        "PATH": str(bin_) + os.pathsep + os.environ.get("PATH", ""),
+        # "dummy" is the pre-commit secret guard's own test-fixture word — it
+        # matches PASSWORD=value, so a fixture must say what it is.
+        "HIVV_DB_PASSWORD": "dummy",
+    }
+
+    # `prod` is a CLONE of `base`, which already tracks the script — copying it
+    # again would be byte-identical and there would be nothing to commit.
+    script = prod / "scripts" / "deploy.sh"
+    assert script.is_file(), "the clone must already carry deploy.sh"
+
+    proc = run([script], prod, env=env, check=False)
+    out = proc.stdout + proc.stderr
+    assert proc.returncode != 0, f"a migration failure must fail the deploy: {out}"
+    assert "MIGRATION FAILED" in out, out
+    assert "001_init.sql" in out, out
+    assert "rolling back to" in out, "the CODE must roll back too"
+    assert "already exist" not in out, "the old warn-and-continue path is gone"
+
+    after = git(prod, "rev-parse", "HEAD", check=False).stdout.strip()
+    assert after == before, f"rollback must restore {before}, got {after}"
+
+
+def test_deploy_never_expands_the_db_password_bare():
+    """A bare expansion of a possibly-unset variable under `set -u` kills the
+    deploy — and the crash was in the message ABOUT the missing variable.
+
+    feedback #420 (found live deploying HIVV-MATCH, 2026-11-29): the guard
+    read `${HIVV_DB_PASSWORD:-}` correctly, the hint on the no-password
+    branch expanded it bare, and bash aborted AFTER the fast-forward but
+    BEFORE migration/restart/gate — tree advanced, schema and gateway behind,
+    and the re-run then exited at "Already up to date" so the crashed steps
+    never re-ran by themselves. Pin the whole class, not just line 157.
+    """
+    text = DEPLOY.read_text(encoding="utf-8")
+    assert "${HIVV_DB_PASSWORD}" not in text, (
+        "bare ${HIVV_DB_PASSWORD} under set -u — use ${HIVV_DB_PASSWORD:-…}")
+
+
+def test_deploy_without_db_password_skips_migrations_cleanly(tmp_path):
+    """No password must SKIP with a hint and finish — never crash mid-deploy.
+
+    The full feedback-#420 path: origin has a migration, the box has psql but
+    no password (run() strips HIVV_DB_PASSWORD; the fixture has no
+    .db-password). The deploy must print the hand-apply hint, leave the
+    migration unapplied, still restart + go green (--fast here), and above
+    all NOT die on `unbound variable`.
+    """
+    origin = _bare_origin(tmp_path)
+    base = init_repo(tmp_path / "base")
+    commit_file(base, "x.txt", "hi")
+    install_script(base, DEPLOY)
+    git(base, "add", "-A")
+    git(base, "commit", "-m", "deploy script")
+    git(base, "remote", "add", "origin", str(origin))
+    git(base, "push", "-u", "origin", "main")
+
+    prod = clone_repo(base, tmp_path / "prod")
+    git(prod, "remote", "set-url", "origin", str(origin))
+
+    # origin moves ahead with a migration prod has never seen
+    commit_file(base, "api/migrations/001_init.sql", "SELECT 1;")
+    git(base, "push", "origin", "main")
+
+    # Fakes for what runs AFTER the skip — this fixture must never restart
+    # the REAL gateway (same law as the migration-abort test above).
+    # psql is faked PRESENT on purpose: macOS runners have no psql, which
+    # would take the "psql not installed" branch instead of the no-password
+    # branch this test exists to pin (ubuntu has psql — the split is what
+    # made this red on macOS only). With no password it is never CALLED.
+    bin_ = tmp_path / "bin"
+    bin_.mkdir()
+    (bin_ / "psql").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    (bin_ / "pm2").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    (bin_ / "curl").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    for f in (bin_ / "psql", bin_ / "pm2", bin_ / "curl"):
+        f.chmod(0o755)
+    env = {"PATH": str(bin_) + os.pathsep + os.environ.get("PATH", "")}
+
+    script = prod / "scripts" / "deploy.sh"
+    proc = run([script, "--fast"], prod, env=env, check=False)
+    out = proc.stdout + proc.stderr
+    assert proc.returncode == 0, f"a missing password must not kill the deploy: {out}"
+    assert "no DB password" in out, out
+    assert "unbound variable" not in out, out
+    assert "MIGRATION FAILED" not in out, out
+    assert "applied:" not in out, "a password-less run must SKIP, not apply"
 
 
 def test_deploy_help_lists_flags():

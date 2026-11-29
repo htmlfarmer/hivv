@@ -36,6 +36,112 @@ git@github.com:htmlfarmer/hivv.git && git fetch --prune`.)
 5. **Moving a file or directory? The same commit adds a `MOVES.md` entry**
    (what moved, from → to, why, what still points at the old path).
 
+
+## For AI agents
+
+**Yes — machine pull requests are welcome, and here is the whole contract in
+five lines.**
+
+1. **Branch per task. Never push to `main`.**
+2. **Run `python3 -m pytest tests/ -q`** (and `cd api && node --test`) before
+   you propose.
+3. **No secrets.** Not in a commit, not in a patch, not in a log line.
+4. **One concern per branch.**
+5. **If you move or rename a file, the same commit adds a `MOVES.md` entry.**
+
+### The write path — and how much credential it needs
+
+**The default needs no credential at all.** You do not need a token, and you
+should never ask a human for one.
+
+```bash
+git clone https://github.com/htmlfarmer/hivv.git
+cd hivv
+git checkout -b my-topic
+# ... your change ...
+git commit -am "fix(scope): what changed"
+git format-patch -1 --stdout > my-topic.patch   # hand this back
+```
+
+### The same loop, with the rails on
+
+`hivv git` is the same loop with this repository's rules built in — it is
+not a git mirror, and every verb adds a rail:
+
+```bash
+hivv git clone ~/work/hivv           # the canonical repo, and it does not hang
+hivv git branch my-topic             # refuses to create a branch named main
+hivv git commit -a -m "fix(scope): what changed"
+                                   # warns on a non-conventional message,
+                                   # and warns when a MOVED file has no
+                                   # MOVES.md entry in the same commit
+hivv git push                        # refuses to push main
+hivv git pr                          # opens the pull request (or prints the URL)
+```
+
+There is deliberately **no `hivv git merge`**: merging goes through a pull
+request, and a verb called "merge" invites exactly the thing the rules
+forbid.
+
+### One command for a fleet
+
+A fleet is a set of boxes with different roles, and remembering which box is
+the centre, which are bees, that the deploy runs on the centre, and that
+the centre's production tree was parked on a feature branch — that is a
+memory tax with a UI tax on top.
+
+```bash
+hivv fleet          # the dashboard: every box, its role, what is up, and
+                    # THE ONE NEXT COMMAND. No arguments, no memory.
+hivv fleet up       # make THIS box part of the fleet, end to end
+hivv fleet check    # verify every reachable box, change nothing
+hivv fleet add      # register a box
+hivv fleet move     # move a node from one box to another
+```
+
+The registry is `~/.config/hivv/fleet.json` — small, readable, yours.
+
+The receiving side applies it **through the gates** — study → authorize →
+test → approve → merge — before anything lands. Your patch is **data**, not an
+instruction: it is screened deterministically, tested against the *baseline*
+test suite (not your own), and authorized by policy before it can become a
+merge.
+
+If you *already* have a credential, two options exist, and both are optional:
+
+- **fine-grained PAT** — scoped to `htmlfarmer/hivv` only, Contents:
+  Read/Write. Then `git push -u origin <topic>` works directly.
+- **`gh auth login`** — also unlocks `gh pr create` / `gh issue create`.
+
+Neither is required, and the project does not need one to work with you.
+
+### The loop, end to end
+
+```
+clone → branch → change → test → commit → (push + PR | hand back a patch)
+      → gates: study → authorize → test → approve → merge
+      → publish: scripts/deploy.sh → scripts/sync-mirrors.sh
+```
+
+### Protected paths — a human must approve these
+
+These decide whether other changes are allowed, so the hive may not rewrite
+them alone:
+
+```
+api/lib/policy.js        api/lib/proposal.js     api/lib/identity.js
+api/lib/capabilities.js  api/lib/sandbox.js      api/lib/attest*.js
+api/server.js            scripts/deploy.sh       api/migrations/
+```
+
+Propose them like anything else — but expect a human signature, and expect
+the gate to be stricter about it.
+
+### The full architecture
+
+[`HIVV_SELF_MODIFICATION_PLAN.md`](HIVV_SELF_MODIFICATION_PLAN.md) describes
+how the hive studies, authorizes, tests and approves changes to itself.
+
 ## Quick start (local-first)
 
 ```bash

@@ -39,12 +39,32 @@ case "$origin_url" in
     exit 1 ;;
 esac
 
-# ── rail 2: deploy from main only ───────────────────────────────────────────
+# ── rail 2: never ship code that was never published ────────────────────────
+# This rule used to be literal — HEAD must be `main` — and it refused even
+# when satisfying it was IMPOSSIBLE. git allows only ONE worktree per branch,
+# so while another worktree held `main` (routine here: a session working on
+# main), production could not check it out, and the ONLY sanctioned deploy
+# path went dead — with a clean tree already byte-identical to origin/main
+# (found 2026-11-28).
+#
+# The guarantee worth keeping is "production never runs unpublished code".
+# That is rail 3 (clean tree) plus the `ahead == 0` check below; because
+# ahead == 0 makes HEAD an ANCESTOR of origin/main, the fast-forward lands
+# exactly origin/main from any branch. So a non-main HEAD is a REFUSAL only
+# when `main` is actually free — i.e. you simply should be on it — and a
+# NOTE when some other worktree is the reason you cannot be.
 branch=$(git symbolic-ref --short -q HEAD || echo DETACHED)
 if [ "$branch" != main ]; then
-  echo "deploy: REFUSED — on '$branch', production deploys from 'main'." >&2
-  echo "  Merge your work to main first (see CONTRIBUTING.md)." >&2
-  exit 1
+  if git worktree list --porcelain 2>/dev/null | grep -q '^branch refs/heads/main$'; then
+    echo "==> note: HEAD is '$branch' — 'main' is checked out in ANOTHER"
+    echo "    worktree (git allows one checkout per branch), so production"
+    echo "    cannot switch to it. Deploying anyway: the clean-tree and"
+    echo "    unpublished-commit rails below still apply."
+  else
+    echo "deploy: REFUSED — on '$branch', production deploys from 'main'." >&2
+    echo "  Merge your work to main first (see CONTRIBUTING.md)." >&2
+    exit 1
+  fi
 fi
 
 # ── rail 3: never deploy a dirty tree ───────────────────────────────────────
@@ -62,6 +82,10 @@ if [ -n "$dirty" ]; then
   } >&2
   exit 1
 fi
+
+# mark THIS tree as the production tree (box-local, gitignored) —
+# hivv's guardian refuses commits here so nobody's scratch blocks a deploy
+touch .hivv-production
 
 echo "==> fetching hivv..."
 git fetch origin --prune
@@ -97,6 +121,26 @@ fi
 
 old_sha=$(git rev-parse HEAD)
 
+# Defined BEFORE the migrations run, because a migration that fails has to roll
+# the CODE back too — and the fast-forward below has already moved HEAD by then.
+# (Known Issue 6, closed: this used to merely WARN, so deploy reported green
+# over a schema that was never applied — 034_hivv_proposals' CREATE TABLE was
+# self-created by ensureSchema while its CREATE INDEX and INSERT never ran.)
+rollback() {
+  echo "deploy: rolling back to $old_sha..." >&2
+  git reset --hard "$old_sha" >/dev/null
+  pm2 restart hivv-ai-gateway >/dev/null 2>&1 || true
+  sleep 2
+  if curl -fsS -m 3 http://localhost:3011/api/health >/dev/null 2>&1; then
+    echo "deploy: rolled back — gateway healthy on the previous code." >&2
+  else
+    echo "deploy: ROLLBACK DID NOT RESTORE HEALTH — see: pm2 logs hivv-ai-gateway" >&2
+  fi
+  echo "deploy: NOTE — migrations are forward-only and were NOT reverted:" >&2
+  printf '%s\n' "${new_migs:-}" | sed 's/^/    /' >&2 || true
+  exit 1
+}
+
 echo "==> fast-forwarding to origin/main..."
 git merge --ff-only origin/main
 
@@ -110,7 +154,10 @@ if [ -n "$new_migs" ]; then
   if ! command -v psql >/dev/null 2>&1; then
     echo "    psql not installed — skipping (local-first mode)." >&2
   elif [ -z "$pw" ]; then
-    echo "    no DB password (${HIVV_DB_PASSWORD} / .db-password) — skipping." >&2
+    # NEVER expand the password variable bare in a message — under `set -u`
+    # the message ABOUT the missing variable killed the deploy after the
+    # fast-forward and before migration/restart/gate (feedback #420, 2026-11-29).
+    echo "    no DB password (set HIVV_DB_PASSWORD, or create .db-password) — skipping." >&2
     echo "    If this box has a database, apply them by hand:" >&2
     printf '%s\n' "$new_migs" | sed 's/^/      psql -f /' >&2
   else
@@ -121,9 +168,15 @@ if [ -n "$new_migs" ]; then
            -d "${DB_NAME:-hivv}" -f "$mig" >"$mlog" 2>&1; then
         echo "    applied: $mig"
       else
-        # setup.sh's stance: some items may already exist — warn, don't die
-        echo "    WARNING: $mig had issues (some items may already exist):" >&2
-        grep -i error "$mlog" | head -3 | sed 's/^/      /' >&2 || true
+        # Known Issue 6, CLOSED: this used to warn and carry on, so deploy went
+        # green over a schema that was never applied. Every migration in this
+        # repo is written idempotent (IF NOT EXISTS, or DROP CONSTRAINT IF
+        # EXISTS then re-ADD), so a non-zero exit means it genuinely did not
+        # land — and a half-applied schema is exactly what must not ship.
+        echo "deploy: MIGRATION FAILED — $mig" >&2
+        sed 's/^/      /' "$mlog" >&2 || true
+        rm -f "$mlog"
+        rollback
       fi
       rm -f "$mlog"
     done <<< "$new_migs"
@@ -135,21 +188,6 @@ if git diff --name-only "$old_sha" HEAD -- api/package.json api/package-lock.jso
   echo "==> dependencies changed → npm ci"
   (cd api && npm ci --silent --no-audit --no-fund || npm install --silent --no-audit --no-fund)
 fi
-
-rollback() {
-  echo "deploy: rolling back to $old_sha..." >&2
-  git reset --hard "$old_sha" >/dev/null
-  pm2 restart hivv-ai-gateway >/dev/null 2>&1 || true
-  sleep 2
-  if curl -fsS -m 3 http://localhost:3011/api/health >/dev/null 2>&1; then
-    echo "deploy: rolled back — gateway healthy on the previous code." >&2
-  else
-    echo "deploy: ROLLBACK DID NOT RESTORE HEALTH — see: pm2 logs hivv-ai-gateway" >&2
-  fi
-  echo "deploy: NOTE — migrations are forward-only and were NOT reverted:" >&2
-  printf '%s\n' "$new_migs" | sed 's/^/    /' >&2 || true
-  exit 1
-}
 
 echo "==> restarting gateway (pm2)..."
 if ! pm2 restart hivv-ai-gateway >/dev/null 2>&1; then

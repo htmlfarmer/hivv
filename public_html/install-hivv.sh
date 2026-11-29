@@ -38,6 +38,12 @@ fi
 # ── globals ────────────────────────────────────────────────────────────
 APP="hivv"
 HUB="${HIVV_HUB:-https://hivv.org}"   # env-overridable (offline tests, self-host)
+# THE FALLBACK SOURCE. hivv.org serves the CLI and the wrapper, so it is a
+# single point of failure for the install itself. The GitHub repo has the
+# same files under public_html/ — ONE extra request, only when the hub does
+# not answer, only because a human ran the installer. The automatic update
+# path never touches GitHub: that is the flood law.
+FALLBACK_RAW="${HIVV_FALLBACK_RAW:-https://raw.githubusercontent.com/htmlfarmer/hivv/main/public_html}"
 PREFIX="/usr/local"
 DO_UNINSTALL=0
 DO_EXPERIMENT=0
@@ -46,6 +52,7 @@ ASSUME_YES=0
 HIVV_MODE="auto"   # auto | system | user — explicit install scope (2026-11-18 rethink)
 QUIET=0
 WITH_LLM=0   # 0 = auto-prompt if interactive, 1 = yes, -1 = no
+WITH_GIT=0   # 0 = auto-prompt if interactive, 1 = yes, -1 = no (git + gh)
 WITH_SERVICE=1  # 1 = install service by default when sudo available, 0 = skip
 LLM_MODEL=""
 
@@ -296,6 +303,8 @@ while [[ $# -gt 0 ]]; do
         --yes|-y)   ASSUME_YES=1      ; shift ;;
         --with-llm) WITH_LLM=1        ; shift ;;
         --no-llm)   WITH_LLM=-1       ; shift ;;
+        --with-git) WITH_GIT=1        ; shift ;;
+        --no-git)   WITH_GIT=-1       ; shift ;;
         --mode=*)  HIVV_MODE="${1#*=}"  ; shift ;;
         --mode)    HIVV_MODE="$2"      ; shift 2 ;;
         --no-service)  WITH_SERVICE=0  ; shift ;;
@@ -313,6 +322,8 @@ while [[ $# -gt 0 ]]; do
               "  --with-llm     also install llama.cpp + a recommended open model" \
               "  --no-llm       skip the LLM prompt" \
               "  --no-service   skip the boot-time background service" \
+              "  --with-git     also install git + the GitHub CLI (to contribute)" \
+              "  --no-git       skip the contributor-tools prompt" \
               "  --experiment   dry-run pre-flight check — changes nothing" \
               "  --uninstall    remove what we installed" \
               "  --quiet        less output" \
@@ -333,6 +344,61 @@ _log()  { [[ "$QUIET" -eq 1 ]] || printf '  %s%s%s\n' "$BLU" "$*" "$RST"; }
 _say()  { printf '  %s✓%s %s\n' "$GRN" "$RST" "$*"; }
 _warn() { printf '  %s!%s %s\n' "$YLW" "$RST" "$*" >&2; }
 _die()  { printf '  %s✗%s %s\n' "$RED" "$RST" "$*" >&2; exit 1; }
+
+# ── the tailscale ladder ──────────────────────────────────────────────
+# Installing tailscale is FOUR steps, but this script used to print only
+# the one you had just reached — "run: sudo tailscale up" — and stop. So
+# a user who saw "Success." never learned that confirming the VPN address
+# and opening the LLM port are SEPARATE steps (the same gap the CLI fills
+# with _print_tailscale_ladder; yalla 2026-11-27).
+#
+# $1 = the next step to do (1..4); 5 means every step is finished.
+# State is derived, never assumed, so an already-configured box is told
+# it is done rather than being nagged to redo steps 1-3.
+_ts_next_step() {
+    command -v tailscale >/dev/null 2>&1 || { printf '1'; return; }
+    local ip
+    ip=$(tailscale ip -4 2>/dev/null || true)
+    [[ -n "$ip" ]] || { printf '2'; return; }
+    # installed + logged in + address seen -> only the port rule is left.
+    # Claim step 4 done ONLY when we can actually read it: an unreadable
+    # ufw must never be reported as configured (the CLI's ladder marks
+    # this case '?' for the same reason).
+    local rules=""
+    if command -v ufw >/dev/null 2>&1; then
+        rules=$(ufw status 2>/dev/null || true)
+        [[ -n "$rules" ]] || rules=$(sudo -n ufw status 2>/dev/null || true)
+    fi
+    if [[ -n "$rules" && "$rules" == *"100.64.0.0/10"* ]]; then
+        printf '5'
+    else
+        printf '4'
+    fi
+}
+
+_ts_ladder() {
+    local nxt="${1:-$(_ts_next_step)}" i=1 line
+    printf '  %stailscale setup%s — four steps, in order\n' "$BLD" "$RST"
+    while [ "$i" -le 4 ]; do
+        case "$i" in
+            1) line="hivv install tailscale" ;;
+            2) line="sudo tailscale up   (then OPEN the URL it prints)" ;;
+            3) line="tailscale ip -4     (expect a 100.x.x.x address)" ;;
+            4) line="hivv firewall --apply --mode tailscale" ;;
+        esac
+        if [ "$i" -lt "$nxt" ]; then
+            printf '    %s✓%s step %d   %s\n' "$GRN" "$RST" "$i" "$line"
+        elif [ "$i" -eq "$nxt" ]; then
+            printf '    %s→%s step %d   %s   %sdo this NEXT%s\n' "$YLW" "$RST" "$i" "$line" "$BLD" "$RST"
+        else
+            printf '    %s·%s step %d   %s\n' "$DIM" "$RST" "$i" "$line"
+        fi
+        i=$((i+1))
+    done
+    if [ "$nxt" -ge 5 ]; then
+        printf '    %s✓ all four done%s — then check from another machine: hivv reach <this-bee>\n' "$GRN" "$RST"
+    fi
+}
 
 # ── spinner (runs in foreground while $1 sleeps) ──────────────────────
 _spin() {
@@ -376,13 +442,33 @@ _pkg_of() {
             pacman|brew)    echo "gcc" ;;
             *)              echo "g++" ;;
         esac
+    elif [[ "$2" == "gh" ]]; then
+        # The GitHub CLI is spelled "github-cli" on some distros.
+        case "$1" in
+            pacman|apk|zypper) echo "github-cli" ;;
+            winget) echo "GitHub.cli" ;;
+            *) echo "gh" ;;
+        esac
+    elif [[ "$2" == "gh" ]]; then
+        # The GitHub CLI is spelled "github-cli" on some distros.
+        case "$1" in
+            pacman|apk|zypper) echo "github-cli" ;;
+            winget) echo "GitHub.cli" ;;
+            *) echo "gh" ;;
+        esac
     else
         echo "$2"
     fi
 }
 
 # _tool_label <tool> — human name for a tool key
-_tool_label() { if [[ "$1" == "cxx" ]]; then echo "c++ compiler"; else echo "$1"; fi; }
+_tool_label() {
+    case "$1" in
+        cxx) echo "c++ compiler" ;;
+        gh)  echo "GitHub CLI" ;;
+        *)   echo "$1" ;;
+    esac
+}
 _can_sudo() { sudo -n true 2>/dev/null; }
 
 # _can_ask_sudo — a HUMAN is watching this install: safe to let sudo ask
@@ -455,6 +541,10 @@ _pkg_manual_hint() {
 #   EXACT command to run and returns 1. NEVER exits, NEVER hangs.
 ensure_build_tools() {
     local missing=() pkgs=() names=() all_pkgs=() t pm cmd hint sudo_cmd="" note="" attempt=0
+    # The label names the KIND of tool, so the same machinery installs the
+    # compiler toolchain ("build tool") and the contributor tools
+    # ("contributor tool") without a second copy of the escalation ladder.
+    local label="${_TOOLS_LABEL:-build tool}"
     for t in "$@"; do
         need "$t" || missing+=("$t")
     done
@@ -487,7 +577,7 @@ ensure_build_tools() {
         fi
 
         if [[ "$attempt" -eq 1 ]]; then
-            printf '  %s→%s installing build tools: %s (via %s)%s…\n' "$BLU" "$RST" "${names[*]}" "$pm" "$note"
+            printf '  %s→%s installing %s(s): %s (via %s)%s…\n' "$BLU" "$RST" "$label" "${names[*]}" "$pm" "$note"
             if [[ "$pm" == "apt" ]]; then $sudo_cmd apt-get update >/dev/null 2>&1 || true; fi
             cmd="$(_pkg_install_cmd "$pm" "${pkgs[@]}")"
             if [[ -n "$cmd" ]]; then
@@ -495,7 +585,7 @@ ensure_build_tools() {
                     missing=()
                     for t in "$@"; do need "$t" || missing+=("$t"); done
                     if [[ ${#missing[@]} -eq 0 ]]; then
-                        printf '  %s✓%s installed: %s\n' "$GRN" "$RST" "$*"
+                        printf '  %s✓%s installed %s(s): %s\n' "$GRN" "$RST" "$label" "$*"
                         return 0
                     fi
                 fi
@@ -504,13 +594,44 @@ ensure_build_tools() {
     fi
 
     hint="$(_pkg_manual_hint "$pm" "${all_pkgs[@]}")"
-    printf '  %s!%s missing build tool(s): %s\n' "$YLW" "$RST" "${names[*]}" >&2
+    printf '  %s!%s missing %s(s): %s\n' "$YLW" "$RST" "$label" "${names[*]}" >&2
     if [[ -n "$hint" ]]; then
         printf '    %sinstall them:%s %s\n' "$DIM" "$RST" "$hint" >&2
+    elif [[ "$(uname -s)" == "Darwin" ]]; then
+        # A Mac with NO Homebrew has no package manager to name, so "with your
+        # package manager" below is a dead end — and it asks for git, a C++
+        # compiler and make, which this Mac already has (Xcode Command Line
+        # Tools). Only cmake was missing, and there was no way to get it.
+        # Same wall the CLI hit (2026-11-28).
+        printf '    %sthis Mac needs cmake — git, your C++ compiler and make are already installed%s\n' "$DIM" "$RST" >&2
+        printf '    %sinstall Homebrew, then cmake:%s\n' "$DIM" "$RST" >&2
+        printf '      %s/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"%s\n' "$CYN" "$RST" >&2
+        printf '      %sbrew install cmake%s\n' "$CYN" "$RST" >&2
+        printf '    %s…or skip the build entirely — llama.cpp ships prebuilt macOS binaries:%s\n' "$DIM" "$RST" >&2
+        printf '      %shivv llm install-llama --auto%s\n' "$CYN" "$RST" >&2
     else
         printf '    %sinstall %s with your package manager, then re-run this command%s\n' "$DIM" "${names[*]}" "$RST" >&2
     fi
     return 1
+}
+
+# ensure_dev_tools — git + the GitHub CLI, for CONTRIBUTING to the source.
+# Neither is needed to RUN hivv; both are needed to open a pull request.
+# Same contract as the build tools: auto-install when we safely can, else
+# print the EXACT command. Never exits, never hangs.
+ensure_dev_tools() {
+    local have_git=0 have_gh=0
+    need git && have_git=1
+    need gh   && have_gh=1
+    if [[ "$have_git" -eq 1 && "$have_gh" -eq 1 ]]; then
+        printf '  %s\u2713%s contributor tools present (git, gh)\n' "$GRN" "$RST"
+        return 0
+    fi
+    _TOOLS_LABEL="contributor tool"
+    ensure_build_tools git gh
+    local rc=$?
+    _TOOLS_LABEL=""
+    return $rc
 }
 
 if [[ "$DO_UNINSTALL" == "1" ]]; then
@@ -819,6 +940,29 @@ dl() {
             sleep 2
         fi
     done
+    # THE HUB DID NOT ANSWER. One more try — the GitHub copy of the same
+    # file (public_html/ mirrors what the site serves, so the basename is
+    # the same). ONE extra request, only because a human ran the
+    # installer. The automatic update path never touches GitHub: that is
+    # the flood law.
+    if [[ -n "${FALLBACK_RAW:-}" ]]; then
+        local fb_url="$FALLBACK_RAW/$(basename "$url")"
+        local fb_cmd=""
+        if need curl; then
+            fb_cmd="curl -fsSL --connect-timeout 15 --max-time 90 -o '$tmp' '$fb_url'"
+        else
+            fb_cmd="wget -q --timeout=90 -O '$tmp' '$fb_url'"
+        fi
+        if bash -c "$fb_cmd" 2>/dev/null && [[ -s "$tmp" ]] \
+           && ! head -1 "$tmp" 2>/dev/null | grep -qiE "<!DOCTYPE|<html"; then
+            printf '[hivv] hub unreachable — using the GitHub copy (%s)\n' "$fb_url" >&2
+            if [[ -n "$SUDO" ]]; then
+                $SUDO cp "$tmp" "$out" && $SUDO chmod 0644 "$out" && rm -f "$tmp" && return 0
+            else
+                mv "$tmp" "$out" && return 0
+            fi
+        fi
+    fi
     rm -f "$tmp"
     return 1
 }
@@ -883,16 +1027,33 @@ if ! command -v tailscale >/dev/null 2>&1; then
         fi
         if [[ "$INSTALL_TS" -eq 1 ]]; then
             if ! _can_sudo && [[ "${EUID:-$(id -u)}" -ne 0 ]]; then
-                _warn "Tailscale needs admin rights — run manually: curl -fsSL https://tailscale.com/install.sh | sh"
+                _warn "Tailscale needs admin rights — run manually: hivv install tailscale"
             else
                 _log "installing tailscale..."
-                curl -fsSL https://tailscale.com/install.sh | sh 2>/dev/null || true
+                # Three tiers (official installer -> apt -> static tarball).
+                # tailscale.com's own installer exits 1 on any distro it does
+                # not recognize from ID= — ID=boss (BOSS GNU/Linux, a Debian 12
+                # fork) installed NOTHING. Download to a FILE, then run the
+                # file: never pipe a download into a shell.
+                TS_SCRIPT="$(mktemp 2>/dev/null || echo /tmp/hivv-ts.$$)"
+                if curl -fsSL --connect-timeout 10 --max-time 120 \
+                        "$HUB/install-tailscale.sh" -o "$TS_SCRIPT" 2>/dev/null \
+                        && [[ -s "$TS_SCRIPT" ]]; then
+                    sh "$TS_SCRIPT" 2>/dev/null || true
+                else
+                    _warn "could not fetch install-tailscale.sh from $HUB"
+                fi
+                rm -f "$TS_SCRIPT" 2>/dev/null || true
                 if command -v tailscale >/dev/null 2>&1; then
                     _say "tailscale installed"
-                    printf '  run: %ssudo tailscale up%s\n' "$CYN" "$RST"
-                    printf '  then: %shivv firewall --apply --mode tailscale%s\n\n' "$CYN" "$RST"
+                    # step 1 just finished — say what comes NEXT, not only
+                    # what to run now (the old two-liner skipped the auth URL
+                    # and the address check entirely).
+                    printf '\n'
+                    _ts_ladder 2
                 else
-                    _warn "tailscale install failed — install manually: curl -fsSL https://tailscale.com/install.sh | sh"
+                    _warn "tailscale install failed — run manually: hivv install tailscale"
+                    _warn "or the static fallback: https://pkgs.tailscale.com/stable/#static"
                 fi
             fi
         fi
@@ -902,8 +1063,12 @@ else
     TS_IP=$(tailscale ip -4 2>/dev/null || true)
     if [[ -n "$TS_IP" ]]; then
         printf '\n  %s✓ tailscale active%s — VPN IP: %s%s%s\n' "$GRN" "$RST" "$CYN" "$TS_IP" "$RST"
+        # derive what is actually left (a box that already opened the port
+        # is told it is DONE, not nagged to redo step 4)
+        _ts_ladder "$(_ts_next_step)"
     else
-        printf '\n  %s! tailscale installed but not running%s — run: %ssudo tailscale up%s\n' "$YLW" "$RST" "$CYN" "$RST"
+        printf '\n  %s! tailscale installed but not running%s\n' "$YLW" "$RST"
+        _ts_ladder 2
     fi
 fi
 
@@ -1443,6 +1608,35 @@ if should_install_llm; then
     printf '  %sto enable local AI later:%s\n' "$BLD" "$RST"
     printf '    curl -sSL %s/install-%s.sh | bash -s -- --with-llm\n\n' "$HUB" "$APP"
   fi
+fi
+
+
+# ── optional: contributor tools (git + gh) ─────────────────────────────────
+# HIVV's source is open and AI agents are explicitly welcome to change it
+# (see CONTRIBUTING.md "For AI agents" and /ai.txt). git + gh are NOT needed
+# to RUN the network — only to CONTRIBUTE to it — so this is asked, and the
+# default answer is "no".
+should_install_git() {
+  [[ "$WITH_GIT" -eq  1 ]] && return 0
+  [[ "$WITH_GIT" -eq -1 ]] && return 1
+  [[ -t 0 ]] || return 1
+  printf '  %sContribute to HIVV%s (install git + GitHub CLI)? [y/N] %s' "$BLD" "$RST" "$RST"
+  local ans=""
+  read -r ans </dev/tty || return 1
+  [[ "$ans" =~ ^[Yy] ]]
+}
+
+if should_install_git; then
+  printf '
+  %s%s🐝 contributor tools — for changing HIVV itself%s
+
+' "$BLD" "$HIVE" "$RST"
+  ensure_dev_tools
+  printf '  %s→%s branch, commit, open a PR: see CONTRIBUTING.md%s
+' "$DIM" "$RST" "$RST"
+  printf '  %s→%s or set it all up later: %s contribute%s
+
+' "$DIM" "$RST" "$APP" "$RST"
 fi
 
 # ── PATH advice ──────────────────────────────────────────────────────

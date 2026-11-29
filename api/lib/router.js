@@ -1,11 +1,17 @@
 const { AIProvider, AIKey, ProviderClient, StreamCapture } = require('./providers');
 const CircuitBreaker = require('./circuit-breaker');
+const keyDonation = require('./key-donation');   // K2: spend caps + donor guard-rails
 
 const { PROVIDER_DEFAULTS } = require('./providers');
 const { looksDegenerate } = require('./degenerate');
 // The scoring vector: every candidate gets the same factors, a mode is a
 // weight table over them. See HIVV_ROUTING_PLAN.md §7.
 const routeFactors = require('./route-factors');
+const matchLib = require('./match');       // HIVV-MATCH: intent → semantic factor
+const hivvNet = require('./hivv-net');   // HIVV-NET graph affinity (HIVV_NET_PLAN §6)
+// ONE definition of "what kind of model is this" — shared with capabilities,
+// so a bee the router refuses to offer is also one that cannot CLAIM the cap.
+const modelKind = require('./model-kind');
 const trustLib = require('./trust');
 const identityLib = require('./identity');
 const horizonLib = require('./horizon');
@@ -448,17 +454,84 @@ class AIRouter {
         return `${this._routeLabel(t)}::${AIRouter._prettyModel(t.model || 'local')}`;
     }
 
+    // The parameter count in a model NAME, in billions. 0 = not stated.
+    //
+    // A FAMILY is not a size. "qwen" covers 0.5B and 72B; "gemma" covers 1B
+    // and 27B. The tier table is per family, so it is a statement about the
+    // family's FLAGSHIP, not about every model wearing its name.
+    static _paramBillions(modelStr) {
+        const s = String(modelStr || '').toLowerCase();
+        // MoE ("235b-a22b"): the ACTIVE count is what runs per token.
+        const moe = s.match(/a(\d+(?:\.\d+)?)b/);
+        if (moe) return Number(moe[1]);
+        // "e2b" (effective 2B -- Gemma 3n) beats the family number.
+        const eff = s.match(/e(\d+(?:\.\d+)?)b/);
+        if (eff) return Number(eff[1]);
+        const m = s.match(/(\d+(?:\.\d+)?)b(?![a-z0-9])/);
+        return m ? Number(m[1]) : 0;
+    }
+
+    // The tier a model of THIS SIZE can honestly hold. Only ever caps: a
+    // size we cannot read leaves the family tier alone.
+    //
+    // Why this exists: quality carries the heaviest weight in quality mode
+    // (6 of 11.3), and the family table gave "qwen" 8 - so a Qwen2.5-0.5B
+    // outranked a 4.6B gemma in EVERY mode. OpenCode was served by the 0.5B
+    // model while a gemma-4-E2B sat idle on the same LAN (yalla
+    // 2026-11-27). A tier is a claim about capability, and a 0.5B model
+    // cannot carry the claim of a 72B one.
+    static _sizeCapTier(params) {
+        if (!(params > 0)) return 10;   // size not stated: no cap
+        if (params < 1) return 4;
+        if (params < 2) return 5;
+        if (params < 4) return 6;
+        if (params < 8) return 7;
+        if (params < 16) return 8;
+        if (params < 32) return 9;
+        return 10;
+    }
+
     _qualityOf(modelStr) {
         const s = String(modelStr || '').toLowerCase();
         let best = 5;
         for (const [k, v] of Object.entries(this._routeCfg.quality_weights || {})) {
             if (s.includes(k)) best = Math.max(best, v);
         }
-        return best;
+        // Then the size: a small model may not keep a tier that is really a
+        // statement about its family's flagship.
+        return Math.min(best, AIRouter._sizeCapTier(AIRouter._paramBillions(modelStr)));
     }
 
     // Model families known to emit OpenAI tool_calls through /v1/chat/completions.
     static TOOL_CAPABLE_RE = /(gpt-|gpt-?oss|\bo[134]\b|claude|gemini|gemma|qwen|llama-?3|llama3|mistral|ministral|codestral|devstral|command-r|nemo|granite|codellama|starcoder|deepseek|phi-?[34]|glm|kimi|minicpm|aya)/i;
+
+    // An EMBEDDING model turns text into vectors — it can never answer a chat.
+    // A heartbeat advertises whatever the box actually runs, and ashy runs
+    // nomic-embed-text:latest beside qwen2.5:0.5b, so a candidate built from
+    // local_models could BE an embedder: the server then answers HTTP 400
+    // "does not support chat" and we have spent a round-trip to learn nothing.
+    // Not a candidate at all. Same families as the CLI's `_is_embed_model`
+    // — two implementations, so a parity test pins the lists together
+    // (api/tests/embed-model.test.js reads _EMBED_NAME_HINTS out of the CLI).
+    // No chat model ships "embed" in its tag, so this cannot take an answer
+    // away; a name we cannot identify stays eligible.
+    // Delegates to api/lib/model-kind.js — the ONE family list, shared with
+    // capabilities.js. Kept as statics so callers (and tests) read naturally.
+    static EMBED_MODEL_RE = modelKind.EMBED_MODEL_RE;
+
+    static isEmbedModel(name) {
+        return modelKind.isEmbedModel(name);
+    }
+
+    // The first model on this bee that can actually CHAT — what a relay job
+    // should name. Heartbeats carry `model` (`_detect_local_ai`) while some
+    // fixtures use `name`, so read BOTH; and skip embedders, which can no
+    // more answer a relay job than a direct one. Falls back to 'local'
+    // (llama.cpp tolerates it) when nothing usable is advertised.
+    static firstChatModel(models) {
+        const first = modelKind.chatModels(models)[0];
+        return (first && (first.model || first.name)) || 'local';
+    }
 
     // ── target introspection (feeds the factor vector) ──────────────────────
     // The registered node behind a target. Capacity, queue and geography all
@@ -467,7 +540,64 @@ class AIRouter {
     _nodeForTarget(t) {
         if (!this.orchestrator) return null;
         if (t.nodeId) return this.orchestrator.nodes.get(t.nodeId) || null;
-        try { return this._nodeByHost(new URL(t.url).hostname); } catch (_e) { return null; }
+        try {
+            const byHost = this._nodeByHost(new URL(t.url).hostname);
+            if (byHost) return byHost;
+        } catch (_e) { /* fall through */ }
+        // A LOCALHOST target on the hub box is still a BEE serving traffic —
+        // the hub machine is usually registered as a bee itself (its own
+        // llama-server on :8080). Without this the hub's own answers were
+        // attributed to nobody.
+        try {
+            if (this._isLocalUrl(t.url)) return this._nodeForThisBox();
+        } catch (_e) { /* fall through */ }
+        return null;
+    }
+
+    // The registered bee that IS this machine (its lan_ip is one of our
+    // interface addresses). Used to credit hub-local answers to a bee.
+    _nodeForThisBox() {
+        if (!this.orchestrator) return null;
+        if (this._thisBoxNode && this.orchestrator.nodes.has(this._thisBoxNode.node_id)) {
+            return this.orchestrator.nodes.get(this._thisBoxNode.node_id);
+        }
+        let myIps = new Set();
+        try {
+            const ifaces = require('os').networkInterfaces();
+            for (const list of Object.values(ifaces)) {
+                for (const i of (list || [])) myIps.add(i.address);
+            }
+        } catch (_e) { return null; }
+        const matches = [];
+        for (const n of this.orchestrator.nodes.values()) {
+            if (myIps.has(n.lan_ip) || myIps.has(n.ip)) matches.push(n);
+        }
+        if (!matches.length) return null;
+        // Prefer the LAN address over a docker/bridge address (this box also
+        // owns 172.17-21.x docker interfaces) — a bee on the LAN is the one
+        // whose llama-server the hub is really talking to.
+        const lan = matches.find(n => /^(192\.168\.|10\.)/.test(String(n.lan_ip || n.ip || '')));
+        this._thisBoxNode = lan || matches[0];
+        return this._thisBoxNode;
+    }
+
+    // ── SERVED-TRAFFIC accounting ────────────────────────────────────────
+    // The hub is the only place where BOTH transports are visible, so the
+    // hub counts what each bee actually served. Without this the REQS column
+    // of `hivv stats` was a structural zero (the bee's agent is not in the
+    // direct path and the bee never reported anything either).
+    _creditAnswer(target, { tokens = 0, transport = 'direct', model = null } = {}) {
+        try {
+            // The caller may hand over a TARGET (a route candidate) or the bee
+            // itself (the relay path already holds the node object).
+            const node = (target && target.node_id && !target.url)
+                ? target
+                : this._nodeForTarget(target);
+            if (!node || !this.orchestrator?.creditNodeAnswer) return null;
+            return this.orchestrator.creditNodeAnswer(node, { tokens, transport, model });
+        } catch (_e) {
+            return null;   // accounting must NEVER break an answer
+        }
     }
 
     // Address used to reach this candidate (for the LAN/public privacy split).
@@ -497,6 +627,37 @@ class AIRouter {
         return false;
     }
 
+    // The window a BEE can really hold, as published in its heartbeat.
+    //
+    // A model NAME is not a context window. llama.cpp divides its context
+    // across parallel slots, so "-c 4096 -np 4" is FOUR 1024-token slots
+    // behind a model name the table below calls 32768. The hub guessed
+    // (CONTEXT_WINDOWS) and routed a 5k-token OpenCode prompt into a
+    // 1024-token slot, which answered HTTP 400 "request (4702 tokens)
+    // exceeds the available context size (1024 tokens)" -- and the router
+    // reported every candidate as fine (yalla 2026-11-27).
+    //
+    // The bee knows the real number (llama-server /props); it is published
+    // as local_models[].ctx_slot. Use it whenever it is there.
+    _publishedCtxSlot(t) {
+        const node = this._nodeForTarget(t);
+        const models = Array.isArray(node?.local_models) ? node.local_models : [];
+        if (!models.length) return 0;
+        const want = AIRouter._prettyModel(t.model || '').toLowerCase();
+        let only = 0;
+        for (const m of models) {
+            const ctx = Number(m?.ctx_slot) || 0;
+            if (!(ctx > 0)) continue;
+            const name = String(m?.model || '').toLowerCase();
+            if (want && name && (name === want || name.includes(want) || want.includes(name))) {
+                return ctx;
+            }
+            if (!only) only = ctx;
+        }
+        // ONE model on the bee: its window is the only one that matters.
+        return models.length === 1 ? only : 0;
+    }
+
     // What does THIS request need from a candidate? Tri-state: null = not
     // applicable, so an ordinary chat message scores capability NEUTRAL rather
     // than a meaningless 1.0. Tools stay a hard filter upstream too — this is
@@ -505,7 +666,10 @@ class AIRouter {
         let contextOk = null;
         const promptEst = Number(options.promptEst) || 0;
         if (promptEst > 0) {
-            const ctx = contextWindowFor(t.model || '', options.contextWindow);
+            // The bee's PUBLISHED window beats a guess from the model name:
+            // the name is identical on every box, the window is not.
+            const published = this._publishedCtxSlot(t);
+            const ctx = published || contextWindowFor(t.model || '', options.contextWindow);
             // prompt + room to actually answer: a model that cannot hold it will
             // 413 anyway, so prefer one that can instead of discovering it late.
             contextOk = ctx >= promptEst + 512;
@@ -612,8 +776,48 @@ class AIRouter {
         const RANK_SCORE = { 'queen-bee': 6, 'royal-jelly': 5, scout: 4, forager: 3, worker: 2, larva: 1 };
         const cfg = this._routeCfg;
         const weights = routeFactors.weightsFor(mode, cfg.weights);
+        // HIVV-NET: encode THIS request once, then score every candidate's
+        // home against the same embedding (the tower runs in JS, no torch).
+        // FAIL-OPEN BY CONSTRUCTION: no model loaded -> hivvReq null -> every
+        // affinity null -> NEUTRAL for all -> the score is arithmetically
+        // what it was before HIVV-NET existed.
+        let hivvReq = null;
+        try {
+            hivvReq = hivvNet.encode({
+                capability: options.capability || 'reasoning',
+                route_mode: mode,
+                endpoint: options.endpoint || '/api/chat',
+                total_tokens: options.promptEst || 0,
+                hour: new Date().getUTCHours(),
+                age_days: 0,
+                tools: Array.isArray(options.tools) ? options.tools.slice(0, 32) : [],
+            });
+        } catch (_e) { hivvReq = null; }
         const stick = this._stickyGet(options);
         const bigPrompt = (options.promptEst || 0) > 1200; // ≈OpenCode's 5k-token system prompt
+        // HIVV-MATCH: a free-text intent turns the `semantic` factor from
+        // NEUTRAL into this request's per-bee fit. No intent → no map →
+        // every candidate reads 0.5 → ordering is unchanged (the weight
+        // table shifts all scores by the same affine amount — mode-intent
+        // contracts hold; api/tests/route-factors.test.js pins it).
+        // The hard gates (privacy / tool-capability) are untouched: semantic
+        // only ranks what already passed them.
+        let semanticByNode = options.semanticByNode || null;
+        if (!semanticByNode && typeof options.intent === 'string' && options.intent.trim()) {
+            try {
+                const live = [];
+                if (this.orchestrator && this.orchestrator.nodes) {
+                    for (const n of this.orchestrator.nodes.values()) {
+                        const ok = typeof this.orchestrator.isLive === 'function'
+                            ? this.orchestrator.isLive(n) : n.status !== 'offline';
+                        if (ok) live.push(n);
+                    }
+                }
+                semanticByNode = await matchLib.scoreNodes(options.intent, live);
+            } catch (e) {
+                console.warn('[MATCH] intent scoring skipped:', e.message);
+            }
+        }
         const hubLoc = this._hubLocation();
         horizonLib.setHubLoc(hubLoc);   // the horizon's fixed reference point
         // Prefer the EXACT (node, model) pair: a bee serving two models must not
@@ -666,6 +870,9 @@ class AIRouter {
             // legacy honey-only score when there is no data to measure.
             const trust = trustLib.routerTrustScore(node, honeyRankScore);
             const reqs = this._taskRequirements(t, options);
+            const semHit = semanticByNode && node
+                ? (semanticByNode.get(node.node_id) || semanticByNode.get(node.name) || null)
+                : null;
             const price = this._priceMap.get(t.provider) || this._priceMap.get(t.name);
             const priceUsd = price ? (price.in * 256 + price.out * 512) / 1e6 : null;
             const built = routeFactors.computeFactors({
@@ -683,7 +890,10 @@ class AIRouter {
                 isPublicPeer: isPeer && !this._isPrivateAddress(this._addressOf(t, node)),
                 hubLoc, nodeLoc: node?.location || null,
                 contextOk: reqs.contextOk, toolsOk: reqs.toolsOk,
+                semantic: semHit ? semHit.score : null,   // HIVV-MATCH (NEUTRAL without intent)
                 trustScore: trust,
+                // null (no model / unknown home) -> NEUTRAL, never 0
+                affinity: hivvReq ? hivvNet.affinityOf(label, hivvReq) : null,
             });
             const f = built.factors;
             let score = routeFactors.scoreWith(weights, f);
@@ -726,21 +936,79 @@ class AIRouter {
         return scored.map(s => s.t);
     }
 
+    // ── K3/K4 (HIVV_PERSONAL_MODELS_PLAN.md §6) ─────────────────────────────
+    // principal_defaults + self_owners ride the SAME gateway_config.routing
+    // merge loadConfig already does — no extra load, no per-request query.
+
+    /** The stored defaults for this caller's scopes (null when none match). */
+    routeDefaultFor(scopes) {
+        const map = this._routeCfg && this._routeCfg.principal_defaults;
+        if (!map || typeof map !== 'object' || !Array.isArray(scopes)) {return null;}
+        const modes = Object.keys(routeFactors.DEFAULT_WEIGHTS);
+        for (const s of scopes) {
+            const v = map[s];
+            if (!v || typeof v !== 'object') {continue;}
+            const out = {};
+            if (v.mode && modes.includes(v.mode)) {out.mode = v.mode;}
+            if (v.privacy && ['localhost', 'hive', 'self', 'any'].includes(v.privacy)) {out.privacy = v.privacy;}
+            if (out.mode || out.privacy) {return out;}
+        }
+        return null;
+    }
+
+    /**
+     * K4 — the nodeIds this caller may reach under privacy 'self':
+     *   · the bee they can PROVE (a node:<id> scope — proven x-node-secret),
+     *   · nodes they claimed through PUT /api/prefs {self_nodes} (self_owners).
+     * No verified scopes → owns nothing (an empty Set, never "everything").
+     */
+    selfAllowedNodes(scopes) {
+        const allowed = new Set();
+        if (!Array.isArray(scopes)) {return allowed;}
+        const owners = this._routeCfg && this._routeCfg.self_owners;
+        for (const s of scopes) {
+            if (typeof s !== 'string') {continue;}
+            if (s.startsWith('node:')) {allowed.add(s.slice(5));}
+            if (owners && typeof owners === 'object') {
+                for (const [nid, sc] of Object.entries(owners)) {
+                    if (Array.isArray(sc) && sc.includes(s)) {allowed.add(nid);}
+                }
+            }
+        }
+        return allowed;
+    }
+
+    /** K4 — endpoint candidates: hub-local entries (no nodeId) always stay,
+     *  registered-bee entries stay only when this caller may reach them. */
+    filterSelfTargets(targets, scopes) {
+        const allowed = this.selfAllowedNodes(scopes);
+        return (targets || []).filter(t => !t.nodeId || allowed.has(t.nodeId));
+    }
+
     // Dry-run: what WOULD happen — candidates, scores, transports, policy verdict.
     // Executes nothing (the anti-single-protocol test harness).
-    async routePreview({ capability = 'reasoning', mode = 'balanced', privacy = 'any', principal = null } = {}) {
+    async routePreview({ capability = 'reasoning', mode = 'balanced', privacy = 'any', principal = null, keyScopes = [], intent = null, needs = null, minGpu = null } = {}) {
         if (mode === 'private' && (!privacy || privacy === 'any')) privacy = 'hive'; // same mapping as routeWithFailover
         let gate = null;
         try {
             if (this.policy) gate = await this.policy.gate({ capability, principal, mode, transport: 'preview' }, { dryRun: true });
         } catch (e) { gate = { verdict: 'error', rule: e.message }; }
         const targets = this.getAllEndpoints();
-        const filtered = privacy === 'localhost' ? targets.filter(t => this._isLocalUrl(t.url)) : targets;
-        const scored = await this._scoreTargets(filtered, mode);
+        // K4: 'self' shows exactly what a self request would be allowed to touch.
+        const selfAllowed = privacy === 'self' ? this.selfAllowedNodes(keyScopes) : null;
+        const filtered = privacy === 'localhost' ? targets.filter(t => this._isLocalUrl(t.url))
+            : privacy === 'self' ? this.filterSelfTargets(targets, keyScopes)
+                : targets;
+        const intentText = typeof intent === 'string' && intent.trim() ? intent.slice(0, 2000) : null;
+        // capability rides along so the affinity tower scores the preview
+        // exactly as the real request would (same features, same embedding);
+        // intent turns the semantic factor from NEUTRAL into this task's fit.
+        const scored = await this._scoreTargets(filtered, mode, { capability, intent: intentText });
         const relay = [];
         if (this.orchestrator && privacy !== 'localhost') {
             for (const n of this.orchestrator.nodes.values()) {
                 if (n.status === 'online' && (n.volunteer === true || n.volunteer?.on === true)) {
+                    if (selfAllowed && !selfAllowed.has(n.node_id)) {continue;}
                     relay.push({ node: n.name || n.node_id, models: (n.local_models || []).length });
                 }
             }
@@ -770,14 +1038,37 @@ class AIRouter {
         const appliedModes = Object.keys(wCfg).filter(k => wCfg[k] && typeof wCfg[k] === 'object');
         const flatWeights = Object.fromEntries(
             Object.entries(wCfg).filter(([, v]) => typeof v === 'number' && Number.isFinite(v)));
+        // HIVV-NET state — and, when the caller asked for a TEAM (P6), the
+        // combination preview: coverage from graph truth, affinity ranking.
+        const hn = hivvNet.state();
+        if (Array.isArray(needs) && needs.length) {
+            hn.combo = hivvNet.selectCombo(needs, {
+                minGpu,
+                features: {
+                    capability: String(needs[0] || capability), route_mode: mode,
+                    endpoint: '/api/chat', total_tokens: 0,
+                    hour: new Date().getUTCHours(), age_days: 0, tools: [],
+                },
+            });
+        }
         return {
             capability, mode, privacy,
             policy: gate,
+            // HIVV-MATCH: what the intent resolved to, and where its evidence
+            // sits (per-candidate `factors.semantic` above). Absent intent →
+            // null: the dry-run never pretends it understood anything.
+            match: intentText ? {
+                ...matchLib.intentOf(intentText),
+                note: 'factors.semantic carries this intent\'s per-candidate fit (NEUTRAL 0.5 where absent)',
+            } : null,
             routing: {
                 score: '100 · Σ(weight × factor) / Σ(weight)',
                 weights,
                 weight_total: +routeFactors.weightTotal(weights).toFixed(2),
                 factors: routeFactors.FACTORS,
+                // HIVV-NET, said out loud: which model answered this question
+                // ("absent" is a STATE, not a zero — HIVV_NET_PLAN §6)
+                hivv_net: hn,
                 // 'unknown' → the geography factor is NEUTRAL for everyone right now
                 hub_location: hubLoc ? (hubLoc.city || hubLoc.country_code || 'set') : 'unknown',
                 // modes whose weight table was merged over the defaults
@@ -793,7 +1084,9 @@ class AIRouter {
                 relay,
                 cloud,
             },
-            order: privacy === 'localhost' ? ['local'] : privacy === 'hive' ? ['local', 'direct', 'relay'] : ['local', 'direct', 'relay', 'cloud'],
+            order: privacy === 'localhost' ? ['local']
+                : privacy === 'self' ? ['local', 'direct', 'relay']   // bees filtered to YOURS; cloud hard-blocked
+                    : privacy === 'hive' ? ['local', 'direct', 'relay'] : ['local', 'direct', 'relay', 'cloud'],
             ts: Date.now(),
         };
     }
@@ -1102,13 +1395,35 @@ class AIRouter {
         }
     }
 
-    selectKey(providerId, preferredModel = null, userId = null) {
+    selectKey(providerId, preferredModel = null, userId = null, principals = null) {
         const keys = this.keysByProvider.get(providerId);
         if (!keys || keys.length === 0) {return null;}
 
+        // K2 (HIVV_PERSONAL_MODELS_PLAN.md §6): verified identity scopes for
+        // THIS caller — `user:<id>` (session/Bearer), `visitor:<id>` (SIGNED
+        // cookie only), `node:<id>` (proven x-node-secret). A key with no
+        // owner bindings (donated) answers to everyone; a bound key answers
+        // only to a matching scope. The raw `x-visitor-id` header is spoofable
+        // and is deliberately NOT a scope.
+        const scopes = principals == null ? []
+            : (Array.isArray(principals) ? principals : [principals]).filter(Boolean);
+
+        // Is this key owned by somebody who is NOT the current caller?
+        const ownedByOther = (k) => {
+            const kk = k.key;
+            if (!kk.userId && !kk.principal) {return false;}   // donated / system key
+            if (kk.isShared) {return false;}
+            if (userId != null && kk.userId && kk.userId === userId) {return false;}
+            if (kk.principal && scopes.includes(kk.principal)) {return false;}
+            return true;
+        };
+
+        // Available AND within its spend caps (key-donation.js windows).
+        const usable = (k) => k.key.isAvailable() && !keyDonation.keyOverBudget(k.key);
+
         let candidates = keys.filter(k => {
-            if (!k.key.isAvailable()) {return false;}
-            if (k.key.userId && k.key.userId !== userId && !k.key.isShared) {return false;}
+            if (!usable(k)) {return false;}
+            if (ownedByOther(k)) {return false;}
             if (preferredModel && k.key.model !== '*' && k.key.model !== preferredModel) {
                 return false;
             }
@@ -1116,7 +1431,13 @@ class AIRouter {
         });
 
         if (candidates.length === 0) {
-            candidates = keys.filter(k => k.key.isAvailable());
+            // K1 (HIVV_PERSONAL_MODELS_PLAN.md §5 P1): the fallback may relax the
+            // MODEL pin, never ownership — and K2 never relaxes budget either.
+            // The old `keys.filter(k => k.key.isAvailable())` dropped both
+            // filters, so a private key became the catch-all for every OTHER
+            // user — and for anonymous visitors — whenever their own filtered
+            // set came up empty.
+            candidates = keys.filter(k => usable(k) && !ownedByOther(k));
         }
 
         if (candidates.length === 0) {return null;}
@@ -1140,7 +1461,23 @@ class AIRouter {
             break;
         }
 
-        return candidates[0];
+        const chosen = candidates[0];
+        // Spend one hourly slot NOW: a selected key is an attempted spend,
+        // success or failure (that is what stops a hammering loop).
+        try { keyDonation.noteKeyRequest(chosen.key.id); } catch (_e) { /* never break selection */ }
+        return chosen;
+    }
+
+    // Account provider-reported usage against the key's daily token budget.
+    // Fire-and-forget: a missing `usage` block simply counts nothing extra.
+    _noteProviderSpend(key, res) {
+        try {
+            if (!res || !res.ok) {return;}
+            const u = (res.data && res.data.usage) || res.usage || null;
+            if (!u) {return;}
+            const total = u.total_tokens || ((u.prompt_tokens || 0) + (u.completion_tokens || 0));
+            keyDonation.noteKeyTokens(key.id, total);
+        } catch (_e) { /* accounting never breaks a reply */ }
     }
 
     async routeToProvider(providerName, model, messages, streamToRes, options = {}) {
@@ -1149,7 +1486,7 @@ class AIRouter {
             return { ok: false, error: `Unknown provider: ${providerName}` };
         }
 
-        const keyPair = this.selectKey(provider.id, model, options.userId);
+        const keyPair = this.selectKey(provider.id, model, options.userId, options.keyScopes);
         if (!keyPair) {
             return { ok: false, error: `No available keys for provider: ${providerName}` };
         }
@@ -1157,7 +1494,9 @@ class AIRouter {
         try {
             return await this.circuitBreaker.execute(providerName, async () => {
                 const client = new ProviderClient(keyPair.key, keyPair.provider);
-                return await client.makeRequest(model, messages, streamToRes, options);
+                const res = await client.makeRequest(model, messages, streamToRes, options);
+                this._noteProviderSpend(keyPair.key, res);
+                return res;
             });
         } catch (err) {
             return { ok: false, error: err.message, circuitBreakerOpen: this.circuitBreaker.isOpen(providerName) };
@@ -1197,6 +1536,9 @@ class AIRouter {
                 for (const m of (node.local_models || [])) {
                     if (m.locked) continue; // keyed LLM (api-key) — visible in
                     // `hivv nodes` but unusable: peers can't auth either
+                    // An embedder answers vectors, not chats — never a
+                    // chat/completions target (nomic-embed-text on ashy).
+                    if (AIRouter.isEmbedModel(m.model || m.name)) continue;
                     const ip = node.lan_ip || node.ip;
                     if (!ip) continue;
                     const port = m.port || 8080;
@@ -1230,6 +1572,13 @@ class AIRouter {
                 (l.provider && l.provider.toLowerCase() === pLower)
             );
             if (matched.length > 0) targets = matched;
+        }
+
+        // K4: privacy 'self' — only hub-local endpoints (no nodeId) and the
+        // caller's own bees survive. Applied AFTER the preferred-name pin so
+        // a pin can never reach around it.
+        if (options.privacy === 'self') {
+            targets = this.filterSelfTargets(targets, options.keyScopes);
         }
 
         // MODEL PINNING for local bees. Every bee serves exactly one model, so
@@ -1612,6 +1961,9 @@ class AIRouter {
                     telemetry.counter('bee_completions_total', { node: routeNode, model: routeModel, status: looksDegenerate(qualityBuf) ? 'degenerate' : 'ok' });
                 } catch (_e) { /* telemetry must never break a completion */ }
                 // warm-cache stickiness: same principal back within 3 min → same bee
+                // The bee SERVED this request — credit it. The hub counts both
+                // transports (the bee's own agent cannot see direct calls).
+                this._creditAnswer(local, { tokens: totalTokens, transport: 'direct', model: routeModel });
                 this._stickySet(options, `${routeNode}::${AIRouter._prettyModel(local.model || 'local')}`);
 
                 // Send stats as a final SSE event before [DONE]
@@ -1829,8 +2181,20 @@ class AIRouter {
         let cands = Array.from(this.orchestrator.nodes.values()).filter(n =>
             n.status === 'online' &&
             (n.volunteer === true || n.volunteer?.on === true) &&
-            (n.local_models || []).some(m => !m.locked) &&   // locked (keyed) LLMs can't serve relay jobs
+            // A servable model: NOT keyed (peers can't auth a locked LLM) and
+            // NOT an embedder (nomic-embed-text answers vectors, not chats —
+            // it would be picked, firstChatModel would fall back to 'local',
+            // and the job would come back HTTP 400 "does not support chat").
+            // Same predicate the direct path and capabilities already use.
+            (n.local_models || []).some(m =>
+                !m.locked && !modelKind.isEmbedModel(m.model || m.name)) &&
             this.relay.activeForNode(n.node_id) < (relayCfg.maxActivePerNode || 2));
+        // K4: privacy 'self' — relay crosses NAT to ANOTHER machine, so under
+        // 'self' it may only reach the caller's own bees.
+        if (options.privacy === 'self') {
+            const allowed = this.selfAllowedNodes(options.keyScopes);
+            cands = cands.filter(n => allowed.has(n.node_id));
+        }
         // Same model pin as the direct path — a relay bee that only serves
         // Qwen2.5-0.5B must not answer a request that asked for gemma-4-E2B.
         const wantModel = options.preferredModel || options.model;
@@ -1854,7 +2218,13 @@ class AIRouter {
             const created = this.relay.createJob({
                 nodeId: node.node_id,
                 request: {
-                    model: options.model || node.local_models[0]?.name || 'local',
+                    // First model this bee can actually CHAT with. The old
+                    // code took the FIRST entry's `name` field — but heartbeats
+                    // carry `model` (`_detect_local_ai`), so that read was
+                    // always undefined and every relay job said 'local', which
+                    // ollama 404s. Also skips embedders: nomic-embed-text
+                    // cannot answer a relay job any more than a direct one.
+                    model: options.model || AIRouter.firstChatModel(node.local_models),
                     messages: relayMessages,
                     max_tokens: options.gen?.max_tokens || (relayCfg.defaultTokens || 700),
                     temperature: options.gen?.temperature,
@@ -1933,6 +2303,9 @@ class AIRouter {
                         telemetry.counter('bee_completions_total', { node: nodeName, model, status: 'ok' });
                     } catch (_e) { /* telemetry must never break a completion */ }
                     options.onRoute?.({ node: nodeName, model, via: 'relay' });
+                    // The bee SERVED this request (through its inbox) — credit it,
+                    // so a relay-only bee is not invisible in the traffic table.
+                    this._creditAnswer(node, { tokens: approxTokens, transport: 'relay', model });
                     return { ok: true, provider: route, tokensPerSec: tps, totalTokens: approxTokens, servedModel: model, answeredBy: route };
                 }
                 if (job.status === 'error' || job.status === 'expired') {
@@ -1957,9 +2330,24 @@ class AIRouter {
         // ── hivv OS §3: THE GATE. Every action enters YES / MAYBE / NO here. ──
         // Chat (capability 'reasoning') lands on the cached allow fast-path —
         // policy is a map lookup, not a DB write, so conversation stays free.
-        const routeSpec = options.route || {};
+        // K3 (HIVV_PERSONAL_MODELS_PLAN.md §6): per-principal defaults from
+        // gateway_config.routing.principal_defaults fill in ONLY the fields
+        // this request did not set — an explicit route.mode / route.privacy
+        // from the caller always wins. keyScopes are VERIFIED identities
+        // (session · signed cookie · proven node secret), never the raw
+        // x-visitor-id header.
+        let routeSpec = options.route || {};
+        if (Array.isArray(options.keyScopes) && options.keyScopes.length) {
+            const pref = this.routeDefaultFor(options.keyScopes);
+            if (pref) {
+                if (pref.mode && !routeSpec.mode) routeSpec = { ...routeSpec, mode: pref.mode };
+                if (pref.privacy && !routeSpec.privacy) routeSpec = { ...routeSpec, privacy: pref.privacy };
+            }
+        }
+        // privacy 'self' (K4) passes through like any other value: it blocks
+        // cloud (privacy !== 'any' below) and filters direct/relay candidates.
         let privacy = routeSpec.privacy || (routeSpec.mode === 'private' ? 'hive' : 'any');
-        if (options.privacy && ['localhost', 'hive', 'any'].includes(options.privacy)) privacy = options.privacy;
+        if (options.privacy && ['localhost', 'hive', 'any', 'self'].includes(options.privacy)) privacy = options.privacy;
         options.privacy = privacy;
         options.route = { ...routeSpec, privacy };
         if (this.policy) {
@@ -2013,6 +2401,7 @@ class AIRouter {
                 plainStream: !!options.plainStream,
                 principal: options.principal,
                 userId: options.userId,
+                keyScopes: options.keyScopes,
                 onRoute: options.onRoute,
                 route: options.route,
                 privacy: options.privacy,
@@ -2064,7 +2453,7 @@ class AIRouter {
             .filter(p => !this._overCostBudget(p.name, options.route)); // §2 COST signal: respect max_cost
 
         for (const provider of sortedProviders) {
-            const keyPair = this.selectKey(provider.id, preferredModel, userId);
+            const keyPair = this.selectKey(provider.id, preferredModel, userId, options.keyScopes);
             if (!keyPair) {continue;}
 
             const client = new ProviderClient(keyPair.key, provider);
@@ -2078,7 +2467,10 @@ class AIRouter {
                     toolChoice: options.toolChoice ?? null,
                     gen: options.gen,
                 });
-                if (res.ok) {return { ...res, provider: provider.name };}
+                if (res.ok) {
+                    this._noteProviderSpend(keyPair.key, res);
+                    return { ...res, provider: provider.name };
+                }
 
                 console.log(`Provider ${provider.name} attempt ${attempt + 1} failed: ${res.error}`);
                 // A context overflow is the CLIENT's prompt being too big.
@@ -2124,7 +2516,9 @@ class AIRouter {
             toolChoice,
             capability: options.capability,
             route: options.route,
+            intent: options.intent,   // HIVV-MATCH: free-text task → semantic factor
             principal: options.principal,
+            keyScopes: options.keyScopes,   // K2: verified scopes → selectKey
             data_class: options.data_class,
             capability_args: options.capability_args,
             reason: options.reason,

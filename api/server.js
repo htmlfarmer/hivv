@@ -17,12 +17,16 @@ const AIRouter = require('./lib/router');
 const { RateLimiter, IPBasedLimiter } = require('./lib/rate-limiter');
 const UsageTracker = require('./lib/usage-tracker');
 const requestProvenance = require('./lib/request-provenance');
+const matchLib = require('./lib/match');
 const localMode = require('./lib/local-mode');
 const errorLog = require('./lib/error-log');
 const { encryptKey, decryptKey, hashToken } = require('./lib/crypto-utils');
 const { createCache } = require('./lib/cache');
 const { createAuthRoutes } = require('./lib/routes');
 const lockedLlm = require('./lib/locked-llm');
+const keyDonation = require('./lib/key-donation');   // K2: donor guard-rails + spend caps
+const nodeAuth = require('./lib/node-auth');         // K2: prove the CLI's node identity
+const placeTzLib = require('./lib/place-tz');        // place → IANA zone + the measured clock
 
 const cache = createCache({ ttl: 30000, localTtl: 300000 });
 
@@ -40,6 +44,53 @@ const HIVV_IDENTITY_MSG = {
 // to use web_search it was not given. Pass the resolved schema list.
 function toolSystemMessage(attached) {
     return { role: 'system', content: toolkitLib.toolBriefing(attached) };
+}
+
+/**
+ * The last thing the user actually said, as plain text.
+ *
+ * Content may be a string or an array of content parts (the OpenAI shape),
+ * so both are unwrapped — otherwise a client that sends parts gets an empty
+ * clock line and the whole point is lost.
+ */
+function lastUserText(messages) {
+    if (!Array.isArray(messages)) {
+        return '';
+    }
+    for (let i = messages.length - 1; i >= 0; i--) {
+        const m = messages[i];
+        if (!m || m.role !== 'user') {
+            continue;
+        }
+        const c = m.content;
+        if (typeof c === 'string') {
+            return c;
+        }
+        if (Array.isArray(c)) {
+            return c.map((p) => (p && p.text) || '').join(' ');
+        }
+    }
+    return '';
+}
+
+/**
+ * The measured clock, for questions about time ONLY.
+ *
+ * WHY THIS EXISTS — "hivv what time is it now in jinja uganda" answered
+ * "2026-11-28 07:08:13 UTC" labelled as Uganda. Uganda is UTC+03:00. The
+ * model had to resolve the place itself, got it wrong, and had no ground
+ * truth in the prompt to catch the mistake — so it just stamped the UTC
+ * value with the place the user named.
+ *
+ * Now the HUB resolves the place and states the measured local time, so the
+ * model only has to repeat a number it can see. It returns [] for everything
+ * that is not about time on purpose: a system message that changes every
+ * second would rewrite the prompt prefix and throw away the prefix cache
+ * (a warm run reports ~2,560 cached tokens).
+ */
+function timeSystemMessages(messages) {
+    const ctx = placeTzLib.timeContext(lastUserText(messages));
+    return ctx ? [{ role: 'system', content: ctx }] : [];
 }
 
 /**
@@ -533,6 +584,43 @@ function _nodeFromReceipt(receipt) {
     return /^[A-Za-z0-9._-]+$/.test(s) ? s : null;
 }
 
+// K2 (HIVV_PERSONAL_MODELS_PLAN.md §6) — VERIFIED identity scopes for key
+// binding. Unlike getVisitorId(), which deliberately falls back to the
+// spoofable `x-visitor-id` header (rate-limiting wants a cheap label, not a
+// proof), every scope here is something the hub itself can verify:
+//   user:<id>     a signed session (or Bearer users.api_key on /v1)
+//   visitor:<id>  the SIGNED hivv_visitor cookie — forging it needs the secret
+//   node:<id>     x-hivv-node + x-node-secret, timing-safe, enrolled bees only
+// Returns an ARRAY, strongest first: a key bound while logged out keeps
+// working after login, because both scopes are presented at selection time.
+async function keyScopesOf(req, knownUserId = null) {
+    const scopes = [];
+    if (knownUserId) {
+        scopes.push(`user:${knownUserId}`);
+    } else {
+        try {
+            const session = await getSession(req);
+            if (session && session.userId) {scopes.push(`user:${session.userId}`);}
+        } catch (_e) { /* no session */ }
+    }
+    const signed = req.signedCookies && req.signedCookies.hivv_visitor;
+    if (signed) {scopes.push(`visitor:${signed}`);}
+    try {
+        const nid = _nodeIdOf(req);
+        const provided = req.headers['x-node-secret'];
+        if (nid && provided && orch && orch.nodes) {
+            const node = orch.nodes.get(nid);
+            // node-auth.verify() is deliberately lenient for legacy bees that
+            // have not enrolled yet — but a KEY BINDING must be proven, so
+            // require secret_seen here.
+            if (node && node.secret_seen && nodeAuth.verify(node, provided).ok) {
+                scopes.push(`node:${nid}`);
+            }
+        }
+    } catch (_e) { /* no node identity */ }
+    return scopes;
+}
+
 function getVisitorId(req, res) {
     let visitorId = req.signedCookies?.hivv_visitor
         || req.headers['x-visitor-id']
@@ -634,7 +722,7 @@ app.use(cors({
             callback(new Error('Not allowed by CORS'));
         }
     },
-    methods: ['GET', 'POST'],
+    methods: ['GET', 'POST', 'PUT'],
     allowedHeaders: ['Content-Type', 'X-Session-Token', 'X-Visitor-Id', 'X-CSRF-Token', 'X-Node-Token', 'X-Node-Secret', 'Authorization'],
     credentials: true
 }));
@@ -1120,6 +1208,20 @@ app.get('/api/public/status', async (req, res) => {
                 local_backends: localEndpoints,
                 ts: Date.now()
             },
+            // Where THIS hive actually is. The maps used to bake a coordinate
+            // pair into the page ("Moscow, Idaho") — true until the box moved,
+            // then a lie forever. The router already resolves the hub's own
+            // location; publish it instead of guessing.
+            hub: (() => {
+                try {
+                    const loc = typeof router._hubLocation === 'function' ? router._hubLocation() : null;
+                    if (!loc || !Number.isFinite(Number(loc.lat))) return null;
+                    return {
+                        lat: Number(loc.lat), lon: Number(loc.lon),
+                        city: loc.city || null, country_code: loc.country_code || null,
+                    };
+                } catch (_e) { return null; }
+            })(),
             totals,
             today: {
                 requests: parseInt(todayActivity.rows[0].requests),
@@ -1220,8 +1322,8 @@ app.get('/api/public/dashboard-stats', async (req, res) => {
         ] = await Promise.all([
             Promise.resolve({
                 total: orch.nodes.size,
-                online: Array.from(orch.nodes.values()).filter(n => n.status !== 'offline').length,
-                stressed: Array.from(orch.nodes.values()).filter(n => n.status === 'stressed').length
+                online: Array.from(orch.nodes.values()).filter(n => orch.isLive(n)).length,
+                stressed: Array.from(orch.nodes.values()).filter(n => orch.isLive(n) && n.status === 'stressed').length
             }),
             pool.query(`
                 SELECT
@@ -1258,7 +1360,7 @@ app.get('/api/public/dashboard-stats', async (req, res) => {
             `)
         ]);
 
-        const onlineNodes = Array.from(orch.nodes.values()).filter(n => n.status !== 'offline');
+        const onlineNodes = Array.from(orch.nodes.values()).filter(n => orch.isLive(n));
         let totalCapacity = 0;
         let totalWorkers = 0;
         let activeJobs = 0;
@@ -1893,16 +1995,43 @@ app.get('/api/providers', async (req, res) => {
     }
 });
 
+// The visitor's own IP + a coarse location. Cached, and it FALLS BACK to
+// the hub's own resolved location (the router already knows where this box
+// is) instead of 502-ing when the external service is rate-limited.
+let _ipInfoCache = { at: 0, value: null };
 app.get('/api/ip-info', async (req, res) => {
+    res.set('Cache-Control', 'public, max-age=60');
+    if (_ipInfoCache.value && Date.now() - _ipInfoCache.at < 60000) {
+        return res.json(_ipInfoCache.value);
+    }
     try {
-        const response = await fetch('https://ipapi.co/json/');
+        const response = await fetch('https://ipapi.co/json/', { signal: AbortSignal.timeout(4000) });
         if (response.ok) {
             const data = await response.json();
+            _ipInfoCache = { at: Date.now(), value: data };
             return res.json(data);
         }
-        res.status(502).json({ error: 'Failed to fetch IP info' });
+    } catch (err) { /* fall through to the hub's own location */ }
+
+    // Fallback: this box's own resolved location, and the request's address.
+    // Better than a 502 with nothing in it - and never a guess.
+    try {
+        const hubLoc = typeof router._hubLocation === 'function' ? router._hubLocation() : null;
+        const data = {
+            ip: req.ip || null,
+            city: hubLoc?.city || null,
+            region: hubLoc?.region || null,
+            country: hubLoc?.country_code || null,
+            country_code: hubLoc?.country_code || null,
+            latitude: hubLoc?.lat ?? null,
+            longitude: hubLoc?.lon ?? null,
+            source: 'hub',
+            note: "external ip lookup unavailable - this is the HIVE location, not necessarily yours",
+        };
+        _ipInfoCache = { at: Date.now(), value: data };
+        return res.json(data);
     } catch (err) {
-        res.status(500).json({ error: err.message });
+        res.status(502).json({ error: 'Failed to fetch IP info', detail: String(err.message).slice(0, 160) });
     }
 });
 
@@ -2208,9 +2337,28 @@ app.get('/api/usage/summary', async (req, res) => {
     });
 });
 
+// HIVV-MATCH: the match_id a chat request may carry (header or body) — the
+// link that lets a real outcome settle the match that produced it.
+function hivvMatchIdOf(req) {
+    const raw = String(req.headers['x-hivv-match-id'] || req.body?.match_id || '');
+    return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(raw)
+        ? raw : null;
+}
+
 app.post('/v1/chat/completions', async (req, res) => {
     const startTime = Date.now();
     let { model, messages, stream, temperature, top_p, max_tokens, provider, api_url, apiUrl, capability, route, tools, tool_choice, frequency_penalty, presence_penalty, stop, thinking } = req.body || {};
+    // HIVV-MATCH learning link: this request may carry the match_id it came
+    // from. Provenance's real success bit then settles the match — the
+    // automatic half of "learn from whether previous matches succeeded".
+    // A malformed id is dropped, never trusted (it only writes its own row).
+    const hivvMatchId = hivvMatchIdOf(req);
+    const _settleMatch = (ok) => {
+        if (hivvMatchId) matchLib.settle(hivvMatchId, !!ok, 'provenance').catch(() => {});
+    };
+    // HIVV-MATCH: a free-text task in the body ranks candidates by semantic
+    // fit (factors.semantic). Absent → NEUTRAL → unchanged routing.
+    const hivvIntent = typeof req.body?.intent === 'string' ? req.body.intent.slice(0, 2000) : undefined;
     const targetApiUrl = api_url || apiUrl || (req.query?.api_url ? String(req.query.api_url) : null);
 
     // A5: model aliases double as route modes for ANY OpenAI client — picking
@@ -2291,6 +2439,8 @@ app.post('/v1/chat/completions', async (req, res) => {
         route: route || {},
         node: _nodeIdOf(req),
         gen,
+        // K2: verified scopes for personal-key selection (selectKey).
+        keyScopes: await keyScopesOf(req, userId || null),
     };
 
     const ipCheck = ipLimiter.check(ip);
@@ -2328,7 +2478,7 @@ app.post('/v1/chat/completions', async (req, res) => {
     // its own tools keeps them.
     const effectiveTools = resolveToolAttachment(req, tools);
     const toolsAttached = Array.isArray(effectiveTools) && effectiveTools.length > 0;
-    const toolMsgList = [HIVV_IDENTITY_MSG, ...(toolsAttached ? [toolSystemMessage(effectiveTools)] : []), ...messages];
+    const toolMsgList = [HIVV_IDENTITY_MSG, ...(toolsAttached ? [toolSystemMessage(effectiveTools), ...timeSystemMessages(messages)] : []), ...messages];
 
     const useStream = stream === true || stream === 'true' || (req.headers.accept && req.headers.accept.includes('text/event-stream'));
 
@@ -2372,6 +2522,7 @@ app.post('/v1/chat/completions', async (req, res) => {
                     apiUrl: targetApiUrl,
                     tools: effectiveTools,
                     toolChoice: tool_choice ?? null,
+                    intent: hivvIntent,   // HIVV-MATCH: semantic ranking
                     ...osOpts,
                     // DEEPER TELEMETRY: the caller's trace travels with the
                     // request, so a trace that started at a peer hive stays
@@ -2438,6 +2589,7 @@ app.post('/v1/chat/completions', async (req, res) => {
                 method: req.method,
                 feature: 'chat',
                 status: 'success',
+                match_id: hivvMatchId,
                 user_id: userId || null,
                 anonymous_visitor_id: userId ? null : visitorId,
                 principal: osOpts.principal,
@@ -2471,6 +2623,7 @@ app.post('/v1/chat/completions', async (req, res) => {
                 success: true,
                 privacy: { privacy_class: 'private' },
             });
+            _settleMatch(true);   // answered for real → the match succeeded
             await usageTracker.logRequest({
                 peerHive: req._peerHive || null,
                 userId: userId || null,
@@ -2537,6 +2690,7 @@ app.post('/v1/chat/completions', async (req, res) => {
                 stream: useStream,
                 tools: effectiveTools,
                 toolChoice: tool_choice ?? null,
+                intent: hivvIntent,   // HIVV-MATCH: semantic ranking
                 plainStream: req.headers['x-hivv-plain'] === '1',
                 ...osOpts,
                 response: interceptor,
@@ -2672,6 +2826,7 @@ app.post('/v1/chat/completions', async (req, res) => {
             feature: 'chat',
             status: 'success',
             success: true,
+            match_id: hivvMatchId,
             user_id: userId || null,
             anonymous_visitor_id: userId ? null : visitorId,
             principal: osOpts.principal,
@@ -2701,9 +2856,11 @@ app.post('/v1/chat/completions', async (req, res) => {
             tokens_per_sec: result.tokensPerSec || null,
             privacy: { privacy_class: 'private' },
         });
+        _settleMatch(true);   // streamed a real answer → the match succeeded
 
     } catch (err) {
         console.error('Chat completion error:', err);
+        _settleMatch(false);  // the request carrying this match_id blew up
         errorLog.recordAsync({
             error: err,
             endpoint: '/v1/chat/completions',
@@ -2807,6 +2964,11 @@ app.post(['/api/chat', '/v1/chat/stream'], async (req, res) => {
     const userId = session?.userId;
     const useStream = stream !== false;
     const chatStartTime = Date.now();
+    // HIVV-MATCH learning link: this request may carry the match_id it came
+    // from; _provRecord settles it from the real success bit below.
+    const hivvMatchId = hivvMatchIdOf(req);
+    // HIVV-MATCH: free-text task → semantic ranking (factors.semantic)
+    const hivvIntent = typeof req.body?.intent === 'string' ? req.body.intent.slice(0, 2000) : undefined;
     const chatVisitorId = userId ? null : getVisitorId(req, res);
     const chatIp = req.headers['x-forwarded-for']?.split(',')[0]?.trim() || req.ip;
     // First-TOKEN latency for SSE (the default): stamp the first frame that
@@ -2860,6 +3022,8 @@ app.post(['/api/chat', '/v1/chat/stream'], async (req, res) => {
         route: route || {},
         node: _nodeIdOf(req),
         gen,
+        // K2: verified scopes for personal-key selection (selectKey).
+        keyScopes: await keyScopesOf(req, userId || null),
     };
 
     // Durable provenance for hivv's native surface (/api/chat — CLI, web chat,
@@ -2885,6 +3049,7 @@ app.post(['/api/chat', '/v1/chat/stream'], async (req, res) => {
             feature: 'chat',
             status: isErr ? 'error' : 'success',
             success: !isErr,
+            match_id: hivvMatchId,
             user_id: userId || null,
             anonymous_visitor_id: chatVisitorId,
             principal: osOpts.principal,
@@ -2916,7 +3081,15 @@ app.post(['/api/chat', '/v1/chat/stream'], async (req, res) => {
             cost_estimated: false,
             error_message: isErr ? String(extra.error || '').slice(0, 500) || null : null,
             privacy: { privacy_class: 'private' },
+            // Which tools ran, and how many EXTRA model turns they cost —
+            // both were accepted by the recorder but never passed in, so the
+            // ledger answered 0 for every request.
+            tool_call_count: Number.isFinite(extra.tool_call_count) ? extra.tool_call_count : 0,
+            tool_names: Array.isArray(extra.tool_names) ? extra.tool_names.slice(0, 32) : [],
         });
+        // HIVV-MATCH: the outcome of THIS request settles the match that
+        // produced it (explicit feedback may still override later).
+        if (hivvMatchId) matchLib.settle(hivvMatchId, !isErr, 'provenance').catch(() => {});
     };
 
     try {
@@ -2924,11 +3097,18 @@ app.post(['/api/chat', '/v1/chat/stream'], async (req, res) => {
             const localTools = req.body.local_tools === true;
             // ── Non-streaming: support tool_call loop ───────────────────────────
             const MAX_TOOL_ROUNDS = 5;
-            let msgList = [HIVV_IDENTITY_MSG, ...(toolsAttached ? [toolSystemMessage(effectiveTools)] : []), ...messages.slice()];
+            let msgList = [HIVV_IDENTITY_MSG, ...(toolsAttached ? [toolSystemMessage(effectiveTools), ...timeSystemMessages(messages)] : []), ...messages.slice()];
             let lastData = null;
+            // The provenance ledger has tool_call_count / tool_names columns
+            // that the recorder accepted but nobody ever filled — so every
+            // request recorded 0 tools and nobody could tell which tools ran
+            // or how many EXTRA model turns a request cost.
+            let toolCallCount = 0;
+            const usedToolNames = [];
             for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
                 const data = await router.chatCompletion(msgList, {
                     model, provider, userId, apiUrl: targetApiUrl, stream: false, tools: effectiveTools, ...osOpts,
+                    intent: hivvIntent,   // HIVV-MATCH: semantic ranking
                     traceparent: req.headers.traceparent || null
                 });
                 if (!data.ok) {
@@ -2939,6 +3119,13 @@ app.post(['/api/chat', '/v1/chat/stream'], async (req, res) => {
                 }
                 const assistantMsg = data.data?.choices?.[0]?.message;
                 const toolCalls = assistantMsg?.tool_calls;
+                if (toolCalls && toolCalls.length) {
+                    toolCallCount += toolCalls.length;
+                    for (const tc of toolCalls) {
+                        const nm = tc && tc.function && tc.function.name;
+                        if (nm && !usedToolNames.includes(nm)) usedToolNames.push(nm);
+                    }
+                }
                 if (!toolCalls || toolCalls.length === 0) {
                     // No more tool calls — return this response
                     const usage = data.data?.usage || {};
@@ -2954,6 +3141,8 @@ app.post(['/api/chat', '/v1/chat/stream'], async (req, res) => {
                         model: data.servedModel || model || 'auto',
                         answeredBy: data.answeredBy || null,
                         policyReceipt: data.policyReceipt || null,
+                        tool_call_count: toolCallCount,
+                        tool_names: usedToolNames,
                     });
                     if (data.answeredBy && !res.headersSent) {
                         res.setHeader('X-Hivv-Answered-By', data.answeredBy);
@@ -2999,7 +3188,8 @@ app.post(['/api/chat', '/v1/chat/stream'], async (req, res) => {
                 // Continue the loop with updated messages
             }
             // Exceeded max rounds
-            _provRecord({ model: model || 'auto', provider: provider || null });
+            _provRecord({ model: model || 'auto', provider: provider || null,
+                tool_call_count: toolCallCount, tool_names: usedToolNames });
             _sendSigned(lastData, data.answeredBy);
             console.log('[SIGNED-DEBUG] exit3 lastData len=' + JSON.stringify(lastData || {}).length);
             return res.json(lastData);
@@ -3014,8 +3204,10 @@ app.post(['/api/chat', '/v1/chat/stream'], async (req, res) => {
         // back, forwards content frames live, and lets the hub run the tool
         // and ask the model again. The client sees one clean answer.
         const MAX_TOOL_ROUNDS = 5;
-        const streamMsgList = [HIVV_IDENTITY_MSG, ...(toolsAttached ? [toolSystemMessage(effectiveTools)] : []), ...messages];
+        const streamMsgList = [HIVV_IDENTITY_MSG, ...(toolsAttached ? [toolSystemMessage(effectiveTools), ...timeSystemMessages(messages)] : []), ...messages];
         let result = null;
+        let toolCallCount = 0;
+        const usedToolNames = [];
         for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
             const interceptor = new toolStreamLib.ToolStreamInterceptor(res, { maxRounds: MAX_TOOL_ROUNDS });
             result = await router.routeWithFailover(streamMsgList, {
@@ -3025,6 +3217,7 @@ app.post(['/api/chat', '/v1/chat/stream'], async (req, res) => {
                 apiUrl: targetApiUrl,
                 stream: true,
                 tools: effectiveTools,
+                intent: hivvIntent,   // HIVV-MATCH: semantic ranking
                 ...osOpts,
                 response: interceptor
             });
@@ -3052,6 +3245,11 @@ app.post(['/api/chat', '/v1/chat/stream'], async (req, res) => {
             // The model asked for tools. They never reached the client; the
             // hub runs them and the model continues.
             const calls = interceptor.toolCalls();
+            toolCallCount += calls.length;
+            for (const c of calls) {
+                const nm = c && c.function && c.function.name;
+                if (nm && !usedToolNames.includes(nm)) usedToolNames.push(nm);
+            }
             const assistantMsg = interceptor.assistantMessage();
             streamMsgList.push(assistantMsg);
             if (!toolsAttached) {
@@ -3099,6 +3297,8 @@ app.post(['/api/chat', '/v1/chat/stream'], async (req, res) => {
                 model: result.servedModel || model || 'auto',
                 answeredBy: result.answeredBy || null,
                 policyReceipt: result.policyReceipt || null,
+                tool_call_count: toolCallCount,
+                tool_names: usedToolNames,
             });
         }
     } catch (err) {
@@ -3137,7 +3337,7 @@ app.post('/api/chat/continue', async (req, res) => {
     const toolsAttached = Array.isArray(effectiveTools) && effectiveTools.length > 0;
 
     // Build full message list: system + user msg + assistant tool_call msg + tool result
-    const msgList = [HIVV_IDENTITY_MSG, ...(toolsAttached ? [toolSystemMessage(effectiveTools)] : []), ...messages];
+    const msgList = [HIVV_IDENTITY_MSG, ...(toolsAttached ? [toolSystemMessage(effectiveTools), ...timeSystemMessages(messages)] : []), ...messages];
     if (assistant_message) {
         msgList.push(assistant_message);  // assistant's original tool_call message
     }
@@ -3548,11 +3748,24 @@ app.get('/api/keys/stats', async (req, res) => {
 });
 
 // ---- Key Donation: add any AI to the network ----
-// POST /api/keys/donate { provider, api_key, endpoint?, name? }
+// POST /api/keys/donate { provider, api_key, endpoint?, name?, model?,
+//                         personal?, max_requests_per_hour?, max_tokens_per_day? }
 // provider: "openai", "anthropic", "google", "groq", "ollama", "llamacpp", or custom
-// endpoint: optional custom URL (for self-hosted or non-standard providers)
+// endpoint: optional custom URL — stored ON THE KEY (ai_keys.api_endpoint),
+//           NEVER on the shared provider row (one donor must not redirect
+//           every other user's keys of that provider — P3).
+// personal: true binds the key to the CALLER's verified identity (session →
+//           user:<id>, signed cookie → visitor:<id>, proven node secret →
+//           node:<id>) with is_shared=false — only their requests can spend
+//           it (selectKey). Anonymous callers get 401 IDENTITY_REQUIRED:
+//           a key bound to nothing would be nobody's, i.e. everyone's.
+// default:  a DONATION — hive-shared by design, now SAYING SO, with the
+//           guard-rails from lib/key-donation.js actually enforced (they
+//           were exported-but-dead until K2): provider allow-list, key
+//           sanity, endpoint SSRF check, 5 keys/donor/day, spend caps.
 app.post('/api/keys/donate', async (req, res) => {
-    const { provider, api_key, endpoint, name, model } = req.body || {};
+    const { provider, api_key, endpoint, name, model, personal,
+            max_requests_per_hour, max_tokens_per_day } = req.body || {};
 
     if (!provider || !api_key) {
         return res.status(400).json({
@@ -3563,8 +3776,30 @@ app.post('/api/keys/donate', async (req, res) => {
     }
 
     try {
-        // Check if provider exists, create if not
-        let providerRow = await pool.query('SELECT * FROM ai_providers WHERE name = $1', [provider]);
+        const isPersonal = personal === true || personal === 'true';
+
+        // WHO is binding this key? Verified scopes only (see keyScopesOf).
+        const scopes = await keyScopesOf(req);
+        if (isPersonal && scopes.length === 0) {
+            return res.status(401).json({
+                error: 'personal keys need a verified identity',
+                code: 'IDENTITY_REQUIRED',
+                hint: 'log in on hivv.org first — or run `hivv add --personal` from a registered bee (hivv start)',
+            });
+        }
+
+        // THE GUARD-RAILS — live as of K2 (this endpoint used to skip all of it).
+        const v = await keyDonation.validateDonation(req,
+            { provider, api_key, endpoint, name, model, max_requests_per_hour, max_tokens_per_day },
+            { personal: isPersonal });
+        if (!v.ok) {
+            return res.status(v.status).json({ error: v.error, ...(v.detail ? { detail: v.detail } : {}) });
+        }
+        const plan = v.plan;
+
+        // Provider row: created ONCE with defaults. The endpoint never
+        // mutates this shared row — it lives on the key below.
+        let providerRow = await pool.query('SELECT * FROM ai_providers WHERE name = $1', [plan.provider]);
         if (providerRow.rows.length === 0) {
             // Auto-configure known providers
             const defaults = {
@@ -3575,41 +3810,59 @@ app.post('/api/keys/donate', async (req, res) => {
                 ollama: { api_format: 'openai', default_endpoint: 'http://localhost:11434/v1', is_cloud: false },
                 llamacpp: { api_format: 'openai', default_endpoint: 'http://localhost:8080/v1', is_cloud: false },
             };
-            const d = defaults[provider] || { api_format: 'openai', default_endpoint: endpoint || '', is_cloud: !!endpoint };
+            const d = defaults[plan.provider]
+                || { api_format: 'openai', default_endpoint: '', is_cloud: !!plan.endpoint };
             await pool.query(
                 'INSERT INTO ai_providers (name, display_name, api_format, default_endpoint, is_cloud, is_active) VALUES ($1, $2, $3, $4, $5, TRUE)',
-                [provider, provider.charAt(0).toUpperCase() + provider.slice(1), d.api_format, d.default_endpoint, d.is_cloud]
+                [plan.provider, plan.provider.charAt(0).toUpperCase() + plan.provider.slice(1), d.api_format, d.default_endpoint, d.is_cloud]
             );
-            providerRow = await pool.query('SELECT * FROM ai_providers WHERE name = $1', [provider]);
+            providerRow = await pool.query('SELECT * FROM ai_providers WHERE name = $1', [plan.provider]);
         }
-
         const prov = providerRow.rows[0];
 
-        // If custom endpoint provided, update it
-        if (endpoint) {
-            await pool.query('UPDATE ai_providers SET default_endpoint = $1 WHERE id = $2', [endpoint, prov.id]);
-        }
-
-        // Insert the API key (encrypted)
-        const keyName = name || `${provider}-donated`;
-        const encryptedKey = encryptKey(api_key);
+        // THE KEY. Personal → bound (principal = strongest verified scope,
+        // user_id when that scope is a user, no donation caps — only the
+        // owner can reach it, so throttling them protects nobody). Donation
+        // → unbound (user_id NULL = hive-wide, exactly as before) WITH caps.
+        const boundPrincipal = isPersonal ? scopes[0] : null;
+        const boundUserId = (isPersonal && scopes[0].startsWith('user:'))
+            ? parseInt(scopes[0].slice(5), 10) : null;
+        const keyName = plan.name;
+        const encryptedKey = encryptKey(plan.api_key);
         await pool.query(
-            'INSERT INTO ai_keys (provider_id, key_value, key_name, model, priority, is_active) VALUES ($1, $2, $3, $4, 10, TRUE)',
-            [prov.id, encryptedKey, keyName, model || '*']
+            `INSERT INTO ai_keys
+                (provider_id, user_id, key_value, key_name, api_endpoint, model,
+                 priority, is_active, is_shared, principal,
+                 max_requests_per_hour, max_tokens_per_day)
+             VALUES ($1, $2, $3, $4, $5, $6, 10, TRUE, FALSE, $7, $8, $9)`,
+            [prov.id, boundUserId, encryptedKey, keyName, plan.endpoint, plan.model,
+             boundPrincipal, plan.max_requests_per_hour, plan.max_tokens_per_day]
         );
+
+        // Count it against the donor's daily limit — both kinds: a personal
+        // key is just as good a spam vehicle as a donated one.
+        keyDonation.noteDonorKey(plan.donor_fingerprint);
 
         // Reload providers in the router
         await router.loadProviders();
         await router.loadKeys();
 
-        console.log(`[KEYS] New key donated: ${provider} (${keyName})`);
+        console.log(`[KEYS] ${isPersonal ? 'personal key' : 'key donated'}: ${plan.provider} (${keyName})${boundPrincipal ? ` → ${boundPrincipal}` : ' → hive-wide'}`);
 
         res.json({
             success: true,
-            provider: provider,
+            personal: isPersonal,
+            provider: plan.provider,
             name: keyName,
-            endpoint: endpoint || prov.default_endpoint,
-            message: `Key added! ${provider} is now available to the network.`
+            endpoint: plan.endpoint || prov.default_endpoint,
+            bound_to: boundPrincipal,
+            ...(plan.max_requests_per_hour != null
+                ? { max_requests_per_hour: plan.max_requests_per_hour } : {}),
+            ...(plan.max_tokens_per_day != null
+                ? { max_tokens_per_day: plan.max_tokens_per_day } : {}),
+            message: isPersonal
+                ? `Personal key added — only YOUR requests can spend it (bound to ${boundPrincipal}).`
+                : `Key added to the HIVE — every bee on hivv.org can spend it, capped at ${plan.max_requests_per_hour} req/hour and ${plan.max_tokens_per_day} tokens/day. Send personal:true (hivv add --personal) to keep it yours.`,
         });
     } catch (err) {
         console.error('[KEYS] donate error:', err);
@@ -3743,13 +3996,16 @@ app.use('/api/files', FilesRoutes);
 const honeyLib = require('./lib/honey');
 const perfLib = require('./lib/perf');
 const relayLib = require('./lib/relay');
+const guardLib = require('./lib/guard');
 const HoneyRoutes = require('./routes/honey-routes');
 const RelayRoutes = require('./routes/relay-routes');
+const GuardRoutes = require('./routes/guard-routes');
 
 router.setPerf(perfLib);
 router.setRelay(relayLib);
 HoneyRoutes.inject(orch, usageTracker);
 RelayRoutes.inject(orch);
+GuardRoutes.inject(orch, guardLib);
  // BRAND RULE (2026-11-25, the founder's question: "we want hivv, right?"):
  // hivv is the brand — /api/hivv is the CANONICAL namespace for new docs
  // and new consumers. /api/hive stays mounted FOREVER: the share command
@@ -3759,6 +4015,7 @@ RelayRoutes.inject(orch);
  app.use('/api/hivv', HoneyRoutes);
  app.use('/api/hive', HoneyRoutes);
  app.use('/api/relay', RelayRoutes);
+ app.use('/api/guard', GuardRoutes);
 
  const TipsRoutes = require('./routes/tips-routes');
  TipsRoutes.inject(pool);
@@ -3777,6 +4034,7 @@ LyRzRoutes.inject(pool, lyrzLib);
 app.use('/api/lyrz', LyRzRoutes);
 
  honeyLib.start(orch, pool);
+guardLib.start(orch, pool);   // HIVV-GUARD: trust & anomaly intelligence (HIVV_GUARD_PLAN.md)
 perfLib.start(pool);
 
 // The queue table must exist before honey starts accruing, otherwise the
@@ -3796,6 +4054,9 @@ const toolkitLib = require('./lib/toolkit');
 const toolStreamLib = require('./lib/tool-stream');
 const memoryLib = require('./lib/memory');
 const CapabilityRoutes = require('./routes/capability-routes');
+const MatchRoutes = require('./routes/match-routes');   // HIVV-MATCH: semantic discovery
+const MindRoutes = require('./routes/mind-routes');     // HIVV-MIND: knowledge cards
+const PrefsRoutes = require('./routes/prefs-routes');   // K3/K4: per-principal route defaults
 const PolicyRoutes = require('./routes/policy-routes');
 const DatabaseRoutes = require('./routes/database-routes');
 const ToolRoutes = require('./routes/tool-routes');
@@ -3805,13 +4066,28 @@ memoryLib.init(pool);
 toolkitLib.inject(router);
 router.setCapabilities(capsLib);
 router.setPolicy(policyLib);
-CapabilityRoutes.inject(orch, router);
+CapabilityRoutes.inject(orch, router, keyScopesOf);
+MatchRoutes.inject(orch, pool, keyScopesOf);
+// MIND reads/writes VERIFIED scopes (prefs law) and shares match's index —
+// the card source lives inside match.buildIndex, mind supplies the rows.
+MindRoutes.inject({ pool, orchestrator: orch, keyScopes: keyScopesOf });
+// K3/K4: prefs read/write the caller's VERIFIED scopes (same identity the
+// chat path uses) and refresh the router's in-memory config after a write.
+PrefsRoutes.inject({ pool, router, keyScopes: keyScopesOf, orchestrator: orch });
 PolicyRoutes.inject(orch);
 DatabaseRoutes.inject(pool);
 ToolRoutes.inject(orch, router);
 app.use('/api/capabilities', CapabilityRoutes);
+app.use('/api', MatchRoutes);   // /api/match, /api/match/:id/feedback, /api/match/ontology, /api/match/log
+app.use('/api', MindRoutes);    // /api/mind/cards, /search, /similar, /links, /dedupe, /topics
+app.use('/api/prefs', PrefsRoutes);
 app.use('/api/policy', PolicyRoutes);
 app.use('/api/database', DatabaseRoutes);
+// The suggestions door — ONE engine, its own endpoint, never inside the
+// chat stream (the tool contract must stay consistent).
+const SuggestionRoutes = require('./routes/suggestion-routes');
+SuggestionRoutes.inject(orch, router);
+app.use('/api/suggestions', SuggestionRoutes);
 // The tool surface: the catalog + invocation. The old inline handlers in
 // this file were removed — api/routes/tool-routes.js owns them now, and it
 // runs the ONE implementation in api/lib/toolkit.js.
@@ -3829,6 +4105,11 @@ app.use('/api/provenance', ProvenanceRoutes);
 const PurposeRoutes = require('./routes/purpose-routes');
 PurposeRoutes.inject(pool);
 app.use('/api/purpose', PurposeRoutes);
+
+// GITHUB, SERVER-SIDE — the CSP forbids a browser talking to api.github.com
+// (connect-src 'self') and forbids github avatars (img-src 'self' data:).
+// The hub has no CSP, so the hub is the door.
+app.use('/api/github', require('./routes/github-routes'));
 
 // PUBLIC PARTNER SURFACE — the stable, versioned integration API for any
 // website, agent, or tool that wants to use HIVV (not just OpenCode).
@@ -3972,6 +4253,19 @@ if (typeof IdentityRoutes.inject === 'function') {
 const CodingRoutes = require('./routes/coding-routes');
 CodingRoutes.inject(orch);
 app.use('/api/coding', CodingRoutes);
+
+// ---- THE PROPOSAL PIPELINE: a change to the source, with the evidence ----
+// A proposal is one proposed change travelling from a diff to a merge.
+// The gates (study -> authorize -> test -> approve -> merge) live in
+// api/lib/proposal.js and are enforced by the STATE MACHINE, not by a
+// reviewer remembering to check. See HIVV_SELF_MODIFICATION_PLAN.md.
+const ProposalRoutes = require('./routes/proposal-routes');
+const proposalLib = require('./lib/proposal');
+proposalLib.init(pool);
+// The funnel needs the LIVE AIRouter (its model board votes with the brains
+// this hive runs) — the same hand-down ScanRoutes gets at line 4042.
+ProposalRoutes.inject(router, pool);
+app.use('/api/proposals', ProposalRoutes);
 
 // ---- BLNQ trust layer: purpose-built signed code-safety scan ----
 // blnq submits source here, gets back a structured verdict signed with HIVV's
@@ -4639,7 +4933,11 @@ app.get('/api/feedback', async (req, res) => {
   const params = session?.userId ? [visitorId, session.userId] : [visitorId];
   try {
     const result = await pool.query(
-      `SELECT id, type, subject, message, status, created_at
+      // review_notes IS the reply — the maintainer's answer. It was never
+      // selected, so a submitter could see that a report was "reviewed" but
+      // never read a word back: hivv.org could reply and nobody would ever
+      // know. updated_at tells them WHEN the status last moved.
+      `SELECT id, type, subject, message, status, review_notes, created_at, updated_at
        FROM hivv_feedback
        WHERE 1=1 ${userFilter}
        ORDER BY created_at DESC
@@ -4651,6 +4949,123 @@ app.get('/api/feedback', async (req, res) => {
     console.error('[FEEDBACK] list error:', e.message);
     res.status(500).json({ error: 'could not retrieve feedback' });
   }
+});
+
+// ── The reply loop ──────────────────────────────────────────────────────────
+// A submitter could FILE, but for a long time could never be ANSWERED: the
+// reply column (review_notes) existed and NOTHING wrote it, and the list
+// SELECT withheld it. Three doors close that — read one, answer one, remove
+// one — and all three are pinned by tests/test_submission.py.
+//
+// The status lifecycle the schema allows and nothing used until now:
+const FB_STATUSES = ['open', 'reviewed', 'in_progress', 'resolved', 'dismissed'];
+
+// Who may answer. The same rule the control routes use: an admin session,
+// the control token, or an operator on this box (loopback). Never the
+// public — a reply is published back to the submitter, so it is spoken
+// FOR them, not BY them.
+async function _canModerateFeedback(req) {
+    if (isAdminRequest(req)) return true;
+    try {
+        const session = await getSession(req);
+        return !!(session && (session.role === 'admin' || session.role === 'owner'));
+    } catch (_e) {
+        return false;
+    }
+}
+
+// GET /api/feedback/:id — ONE report, for the person who filed it.
+// The list gives you 50; a client polling for THE answer to ITS report
+// should not have to pull the whole list to find it.
+app.get('/api/feedback/:id', async (req, res) => {
+    const id = Number.parseInt(req.params.id, 10);
+    if (!Number.isFinite(id)) return res.status(400).json({ error: 'bad id' });
+    const visitorId = getVisitorId(req, res);
+    const session = await getSession(req);
+    const moderate = await _canModerateFeedback(req);
+    const params = [id];
+    let where = 'id = $1';
+    if (!moderate) {
+        // you see your own reports; you never see anyone else's
+        where += session?.userId
+            ? ' AND (visitor_id = $2 OR user_id = $3)'
+            : ' AND visitor_id = $2';
+        params.push(visitorId);
+        if (session?.userId) params.push(session.userId);
+    }
+    try {
+        const r = await pool.query(
+            `SELECT id, type, subject, message, status, review_notes, created_at, updated_at
+               FROM hivv_feedback
+              WHERE ${where}
+              LIMIT 1`, params);
+        if (!r.rows.length) return res.status(404).json({ error: 'no such report' });
+        res.json({ feedback: r.rows[0] });
+    } catch (e) {
+        console.error('[FEEDBACK] get error:', e.message);
+        res.status(500).json({ error: 'could not read feedback' });
+    }
+});
+
+// PATCH /api/feedback/:id — ANSWER a report: set the status and/or leave a
+// note. This is the write half the schema always had and nothing ever used —
+// without it review_notes is a decorative column and hivv.org cannot reply.
+app.patch('/api/feedback/:id', async (req, res) => {
+    if (!(await _canModerateFeedback(req))) {
+        return res.status(403).json({ error: 'admin access required to answer a report',
+                                      code: 'ADMIN_REQUIRED' });
+    }
+    const id = Number.parseInt(req.params.id, 10);
+    if (!Number.isFinite(id)) return res.status(400).json({ error: 'bad id' });
+    const { status, review_notes } = req.body || {};
+    if (status === undefined && review_notes === undefined) {
+        return res.status(400).json({ error: 'send status and/or review_notes' });
+    }
+    if (status !== undefined && !FB_STATUSES.includes(status)) {
+        return res.status(400).json({
+            error: `status must be one of: ${FB_STATUSES.join(', ')}` });
+    }
+    const session = await getSession(req);
+    try {
+        const r = await pool.query(
+            `UPDATE hivv_feedback
+                SET status = COALESCE($2, status),
+                    review_notes = COALESCE($3, review_notes),
+                    reviewed_at = NOW(),
+                    reviewed_by = COALESCE($4, reviewed_by),
+                    updated_at = NOW()
+              WHERE id = $1
+              RETURNING id, type, subject, message, status, review_notes, created_at, updated_at`,
+            [id, status === undefined ? null : status,
+             review_notes === undefined ? null : review_notes,
+             session?.userId || null]);
+        if (!r.rows.length) return res.status(404).json({ error: 'no such report' });
+        res.json({ ok: true, feedback: r.rows[0] });
+    } catch (e) {
+        console.error('[FEEDBACK] reply error:', e.message);
+        res.status(500).json({ error: 'could not save the reply' });
+    }
+});
+
+// DELETE /api/feedback/:id — remove one (spam, an accidental test row, a
+// duplicate). Admin only: a submitter quietly erasing their own history
+// would make the ledger untrustworthy for everyone reading it.
+app.delete('/api/feedback/:id', async (req, res) => {
+    if (!(await _canModerateFeedback(req))) {
+        return res.status(403).json({ error: 'admin access required',
+                                      code: 'ADMIN_REQUIRED' });
+    }
+    const id = Number.parseInt(req.params.id, 10);
+    if (!Number.isFinite(id)) return res.status(400).json({ error: 'bad id' });
+    try {
+        const r = await pool.query(
+            'DELETE FROM hivv_feedback WHERE id = $1 RETURNING id', [id]);
+        if (!r.rows.length) return res.status(404).json({ error: 'no such report' });
+        res.json({ ok: true, deleted: id });
+    } catch (e) {
+        console.error('[FEEDBACK] delete error:', e.message);
+        res.status(500).json({ error: 'could not delete' });
+    }
 });
 
 // ---- Fetch Tasks (per-node) ----
@@ -4782,13 +5197,45 @@ app.get('/omni/stats', (req, res) => { res.json(omni.getStats()); });
 
 
 
+// ---- A JSON 404 for the API surface (2026-11-26) --------------------
+//
+// THE LAW: a blocked or failed request may DEGRADE the page, never BREAK
+// it. An API that answers an unknown path with an HTML page breaks every
+// reader that does `await res.json()` — the HTML body throws
+// `SyntaxError: Unexpected token '<'`, the live panel freezes on stale data,
+// and the console fills with errors that look like the site's fault (they are
+// not: the endpoint was renamed, or the gateway was restarting).
+//
+// So the API always answers JSON, even when it says no. A PAGE path still
+// gets the friendly 404 page.
+app.use((req, res) => {
+    const p = req.path || '';
+    const isApi = p === '/v1' || p === '/mcp' || p === '/bee' || p === '/omni'
+        || p.startsWith('/api/') || p.startsWith('/v1/') || p.startsWith('/mcp/')
+        || p.startsWith('/nodes/') || p.startsWith('/control/') || p.startsWith('/bee/')
+        || p.startsWith('/think/') || p.startsWith('/stream/');
+    if (isApi) {
+        return res.status(404).json({
+            error: 'no such endpoint',
+            path: p,
+            method: req.method,
+            hint: 'this API answers JSON — a page asking for this path should check res.ok before parsing',
+        });
+    }
+    return res.status(404).sendFile(path.join(__dirname, '..', 'public_html', '404.html'));
+});
+
 // ---- Export for other modules ----
 module.exports.distributedState = { orchestrator: orch };
 const finalExports = {
     getSession, getVisitorId, createSession, pool,
     SESSION_TTL, ANONYMOUS_TTL, sessions: sessionCache,
     anonymousSessions, csrfValidate, requireAuth,
-    orchestrator: orch
+    orchestrator: orch,
+    // The AI router instance — routes that need the hub's own resolved
+    // location (the maps) read it from here instead of baking a coordinate
+    // pair into a page.
+    router
 };
 module.exports = finalExports;
 

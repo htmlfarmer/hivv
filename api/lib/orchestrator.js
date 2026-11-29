@@ -208,12 +208,67 @@ class Orchestrator {
     }
   }
 
+  // ---- Per-bee SERVED-TRAFFIC accounting -------------------------------
+  //
+  // WHY THIS EXISTS (the "hivv stats shows REQS 0" bug):
+  // `hivv stats` printed a REQS column that was 0 for EVERY bee, forever.
+  // Two independent reasons, both real:
+  //
+  //   1. The BEE never reported any. The agent's heartbeat sends
+  //      `stats.total_requests`, computed from a state key (`local_requests`)
+  //      that the CLI never wrote — so the number was a structural zero.
+  //   2. The HUB never counted either. Almost every answer is routed
+  //      DIRECTLY (hub -> bee's llama-server); the bee's own agent is not in
+  //      that path, so the bee cannot see the request and the hub did not
+  //      tally it. Only RELAY work (bee behind NAT) was ever counted, which
+  //      is why TASKS/TOKENS showed a few dozen while the hive actually
+  //      served hundreds of requests — including every call xyzo.org makes
+  //      through this hub.
+  //
+  // The hub is the only place where BOTH transports are visible, so the hub
+  // counts. `routed_*` = what this hub handed to that bee (direct + relay).
+  // The bee-reported counters stay separate (see updateHeartbeat) so the two
+  // sides can be cross-checked instead of silently summed.
+  creditNodeAnswer(nodeOrId, { tokens = 0, transport = 'direct', model = null } = {}) {
+    const node = (typeof nodeOrId === 'string')
+      ? this.nodes.get(nodeOrId)
+      : nodeOrId;
+    if (!node) return null;
+    node.stats = node.stats || {};
+    node.stats.routed_requests = (node.stats.routed_requests || 0) + 1;
+    node.stats.routed_tokens = (node.stats.routed_tokens || 0) + (Number(tokens) || 0);
+    node.stats.routed_by_transport = node.stats.routed_by_transport || {};
+    const tKey = transport || 'direct';
+    node.stats.routed_by_transport[tKey] = (node.stats.routed_by_transport[tKey] || 0) + 1;
+    if (model) node.stats.routed_last_model = String(model).slice(0, 60);
+    node.last_served_at = Date.now();
+    this._debouncedSave();
+    return node;
+  }
+
   // ---- Node Management ----
 
   registerNode(nodeData) {
     let nodeId = nodeData.token || nodeData.id;
     const now = Date.now();
     const STALE_MS = 300000; // 5 minutes
+
+    // A bee's name is DISPLAY TEXT that lands in innerHTML on the homepage
+    // and the Command Center. It arrives in the request body and was never
+    // cleaned - so POST /api/nodes/register with an <img onerror=...> name
+    // put a payload in EVERY visitor's page. Reproduced end-to-end: the
+    // document.title of both pages became XSS-FIRED.
+    //
+    // Strip the markup here, at the one place every registration passes
+    // through: defense at the boundary, so no new render site can reopen it.
+    // Angle brackets are what make a tag; without them a name is still a name.
+    if (nodeData && typeof nodeData.name === 'string') {
+      nodeData.name = nodeData.name
+        .replace(/[<>]/g, '')
+        .replace(/[\u0000-\u001f\u007f]/g, ' ')
+        .trim()
+        .slice(0, 64);
+    }
 
     // If a node with this name already exists, handle collision
     if (this.nodes.has(nodeId)) {
@@ -273,7 +328,13 @@ class Orchestrator {
       // verification of repair plans. Same treatment as tools/registered_at.
       secret: nodeData.secret || existing?.secret,
       secret_seen: existing?.secret_seen || false,
-      hw_id: nodeData.hw_id || existingNode?.hw_id || '',
+      // `existing` (function scope, declared above) - NOT `existingNode`,
+      // which lives inside the `if (this.nodes.has(nodeId))` block and is
+      // out of scope here. It only ever worked because `||` short-circuits:
+      // with hw_id present the right side is never evaluated. Register with
+      // a TOKEN instead (which this endpoint explicitly allows) and it
+      // threw ReferenceError: existingNode is not defined -> HTTP 500.
+      hw_id: nodeData.hw_id || existing?.hw_id || '',
       name: nodeData.name || `node-${nodeId.slice(0,6)}`,
       ip: nodeData.ip || nodeData.lan_ip || '',
       version: nodeData.version || '2.0.0',
@@ -317,6 +378,14 @@ class Orchestrator {
       last_heartbeat: existing?.last_heartbeat || now,
       volunteer: nodeData.volunteer ?? existing?.volunteer ?? false,
       cum: existing?.cum || null,
+      // The SERVED-TRAFFIC counters live in `stats` — and this object is
+      // REBUILT on every registration. Without this line a bee that
+      // re-registered (every agent restart) silently lost its whole
+      // request/token history, and `hivv stats` fell back to 0 for a bee
+      // that had been serving traffic all along. Same trap as secret/tools:
+      // the object is rebuilt, so anything worth keeping must be carried
+      // over explicitly.
+      stats: existing?.stats || {},
       last_result_type: null,
       tasks_completed: existing?.tasks_completed || 0,
       tasks_failed: existing?.tasks_failed || 0,
@@ -330,6 +399,9 @@ class Orchestrator {
       total_cost: 0,
       // Hardware & location
       lan_ip: nodeData.lan_ip || '',
+      // Tailscale IPv4 — advertised by the bee so peers can dial the tunnel
+      // instead of falling back to RELAY (empty string = no VPN).
+      tailscale_ip: nodeData.tailscale_ip || '',
       location: nodeData.location || {},
       cpu_model: nodeData.cpu_model || '',
       // Collaboration
@@ -491,6 +563,10 @@ class Orchestrator {
     }
     // Hardware/location — update if provided (some nodes get detected after registration)
     if (data.lan_ip) node.lan_ip = data.lan_ip;
+    // Heartbeat-truth, unlike lan_ip (register-only): always assign, so a bee
+    // that logs out of tailscale CLEARS its address rather than leaving a
+    // stale 100.x for peers to dial into a hole.
+    if (m.tailscale_ip !== undefined) node.tailscale_ip = m.tailscale_ip || '';
     if (data.location && Object.keys(data.location).length > 0) node.location = data.location;
     if (data.cpu_model) node.cpu_model = data.cpu_model;
     if (m.gpus) node.gpus = m.gpus;
@@ -515,10 +591,30 @@ class Orchestrator {
     return 'online';
   }
 
+  /**
+   * Is this bee ACTUALLY alive right now?
+   *
+   * The 'status' label alone is not enough. A gateway restart rehydrates the
+   * roster from disk and labels every bee 'online' or 'stale' by the age of
+   * its LAST HEARTBEAT — a heartbeat that may be days old. Counting
+   * 'status !== offline' then counted three week-old boxes as LIVE, and the
+   * website published "6 bees online" when only three could answer.
+   *
+   * The truth is the heartbeat: a bee is alive when it has spoken within the
+   * stale threshold (3 min). Everything that counts "online" must use this.
+   */
+  isLive(node, now = Date.now()) {
+    if (!node) return false;
+    if (node.status === 'offline') return false;
+    if (!node.last_heartbeat) return false;
+    return (now - node.last_heartbeat) <= this.config.staleThresholdMs;
+  }
+
   getOnlineNodes(options = {}) {
     const { role, capability, excludeStressed = false } = options;
+    const now = Date.now();
     return Array.from(this.nodes.values()).filter(n => {
-      if (n.status === 'offline') return false;
+      if (!this.isLive(n, now)) return false;
       if (excludeStressed && n.status === 'stressed') return false;
       if (role && !n.capabilities.includes(role)) return false;
       if (capability && !n.capabilities.includes(capability)) return false;
@@ -528,9 +624,13 @@ class Orchestrator {
 
   getGlobalStats() {
     const all = Array.from(this.nodes.values());
-    const online = all.filter(n => n.status !== 'offline');
-    const stressed = all.filter(n => n.status === 'stressed');
-    const offline = all.filter(n => n.status === 'offline');
+    const now = Date.now();
+    const online = all.filter(n => this.isLive(n, now));
+    const stressed = all.filter(n => this.isLive(n, now) && n.status === 'stressed');
+    // A bee that stopped answering is OFFLINE whether the label says so yet
+    // or not — the heartbeat monitor flips the label every 30s, the heartbeat
+    // itself is never late.
+    const offline = all.filter(n => !this.isLive(n, now));
 
     const totalCpus = online.reduce((s, n) => s + (n.metrics?.cpu_count || n.system?.cpus || 0), 0);
     const totalMemGB = online.reduce((s, n) => s + ((n.metrics?.mem_total_mb || 0) / 1024), 0);
@@ -540,9 +640,12 @@ class Orchestrator {
     const activeJobs = online.reduce((s, n) => s + (n.active_tasks || 0), 0);
     // Aggregate from node stats (updated by heartbeat)
     const stats = (n) => n.stats || {};
-    const totalCompleted = online.reduce((s, n) => s + (stats(n).tasks_completed || n.tasks_completed || 0), 0);
+    // routed_* = what the HUB handed to that bee (every transport). The
+    // bee-reported counters only see RELAY work, so they used to report a
+    // hive that served "1 completion" while it was serving hundreds.
+    const totalCompleted = online.reduce((s, n) => s + (stats(n).routed_requests || stats(n).tasks_completed || n.tasks_completed || 0), 0);
     const totalFailed = online.reduce((s, n) => s + (stats(n).tasks_failed || n.tasks_failed || 0), 0);
-    const totalTokens = online.reduce((s, n) => s + (stats(n).total_tokens_processed || n.total_tokens_processed || 0), 0);
+    const totalTokens = online.reduce((s, n) => s + (stats(n).routed_tokens || stats(n).total_tokens_processed || n.total_tokens_processed || 0), 0);
     const totalCost = online.reduce((s, n) => s + (stats(n).total_cost || 0), 0);
     const totalRequests = online.reduce((s, n) => s + (stats(n).total_requests || 0), 0);
     // Sum uptime across online nodes to compute tokens/sec

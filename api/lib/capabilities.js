@@ -13,6 +13,11 @@ const REGISTRY_TTL_MS = 60000;
 // the hub-side mirror so a tool called by ANY name — canonical, alias, or a
 // name a bee invented — lands on the right capability. Unknown tools still
 // fall through to `tool.<name>` → MAYBE (see toolToCap below).
+// "could this bee actually ANSWER?" — shared with the router, so the gate that
+// decides whether chat may be offered and the gate that decides what a bee may
+// CLAIM are the same decision.
+const { chatModels } = require('./model-kind');
+
 const TOOL_CAPS = {
   time: 'local.computation',
   calculate: 'local.computation',
@@ -86,6 +91,8 @@ const BUILTIN_CAPABILITIES = [
   { key: 'translation', label: 'Translation', tier: 'compute', default_verdict: 'allow', requires_consent: false, description: 'Translate between languages' },
   { key: 'coding', label: 'Coding', tier: 'compute', default_verdict: 'allow', requires_consent: false, description: 'Generate and edit code' },
   { key: 'coding.execute', label: 'Execute code', tier: 'side-effect', default_verdict: 'ask', requires_consent: true, description: 'Run code in an ephemeral docker/bwrap sandbox — no network, capped resources, read-only' },
+  { key: 'source.modify', label: 'Modify the source', tier: 'side-effect', default_verdict: 'ask', requires_consent: true, description: 'Change the source of the hive itself — gated by the proposal pipeline: study, authorize, test, approve, merge' },
+  { key: 'github.write', label: 'Write to GitHub', tier: 'side-effect', default_verdict: 'ask', requires_consent: true, description: 'File an issue, open a PR, comment or close on the repository — the hub is the ONLY credential holder, and every write passes this gate' },
   { key: 'local.computation', label: 'Local computation', tier: 'compute', default_verdict: 'allow', requires_consent: false, description: 'Local CPU/math/time work' },
   { key: 'image.generate', label: 'Image generation', tier: 'compute', default_verdict: 'allow', requires_consent: false, description: 'Generate images' },
   { key: 'web.search', label: 'Web search', tier: 'side-effect', default_verdict: 'ask', requires_consent: true, description: 'Query the open internet — human-approved per grant' },
@@ -93,6 +100,8 @@ const BUILTIN_CAPABILITIES = [
   { key: 'data.file.read', label: 'Read & search files', tier: 'data', default_verdict: 'ask', requires_consent: true, description: 'Read and search documents — human-approved per grant' },
   { key: 'data.memory', label: 'Remember between chats', tier: 'data', default_verdict: 'allow', requires_consent: false, description: 'Store and recall notes scoped to the requester' },
   { key: 'database.query', label: 'Database query', tier: 'data', default_verdict: 'ask', requires_consent: true, description: 'Read-only queries against stored state' },
+  { key: 'knowledge.advertise', label: 'HIVV-MIND — advertise knowledge', tier: 'side-effect', default_verdict: 'ask', requires_consent: true, description: 'Publish or retract a knowledge card or fingerprint — an abstraction of private knowledge leaves the home' },
+  { key: 'knowledge.discover', label: 'HIVV-MIND — discover knowledge', tier: 'read', default_verdict: 'allow', requires_consent: false, description: 'Search, list and relate knowledge cards that were PUBLISHED — reads only what already left the home' },
   { key: 'human.approval', label: 'Ask a human', tier: 'control', default_verdict: 'allow', requires_consent: false, description: 'The MAYBE path itself' },
   { key: 'financial.transaction', label: 'Spend money', tier: 'money', default_verdict: 'deny', requires_consent: true, description: 'Reserved — no backend yet' },
   { key: 'physical.world', label: 'Act on the physical world', tier: 'physical', default_verdict: 'deny', requires_consent: true, description: 'Reserved — printers / IoT / robots' },
@@ -137,11 +146,20 @@ function toolToCap(tool) { return TOOL_CAPS[tool] || `tool.${String(tool || 'unk
 function deriveNodeCaps(node) {
   const caps = new Set();
   const models = node.local_models || [];
-  if (models.length) {
+  // A model is only evidence of a CAPABILITY if it could ANSWER. The old test
+  // was `models.length`, which counted embedders too: a bee running only
+  // nomic-embed-text claimed reasoning/coding/translation — and capability is
+  // a HARD routing gate, so chat would be routed straight into the HTTP 400
+  // "does not support chat" that the router now refuses to send. One shared
+  // predicate decides both (api/lib/model-kind.js).
+  // The vision check runs over the same set: VISION_RE contains 'gemini', so
+  // a gemini-embed-* model would otherwise claim vision from an embedder.
+  const answerers = chatModels(models);
+  if (answerers.length) {
     caps.add('reasoning');
     caps.add('coding');
     caps.add('translation');
-    if (models.some(m => VISION_RE.test(`${m.model || m.name || ''} ${m.provider || ''}`))) caps.add('vision');
+    if (answerers.some(m => VISION_RE.test(`${m.model || m.name || ''} ${m.provider || ''}`))) caps.add('vision');
   }
   for (const t of (node.tools || [])) caps.add(toolToCap(t));
   if (node.volunteer === true || node.volunteer?.on === true) caps.add('compute.donated'); // relay-tier spare cycles
@@ -164,7 +182,9 @@ async function hiveSummary(orchestrator) {
     for (const c of caps) {
       const e = ensure(c);
       e.bees++;
-      if (node.status !== 'offline') { e.online++; e.nodes.push(node.name || node.node_id); }
+      // heartbeat-fresh — a rehydrated 'stale' bee is not online
+      const live = typeof orchestrator.isLive === 'function' ? orchestrator.isLive(node) : node.status !== 'offline';
+      if (live) { e.online++; e.nodes.push(node.name || node.node_id); }
     }
   }
   // hub services count as always-online capacity

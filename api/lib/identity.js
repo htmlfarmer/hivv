@@ -112,7 +112,8 @@ function _pruneNonces(nowMs) {
 //   advisory  — non-fatal observations (e.g. clock skew)
 //   principal — the self-certifying id derived from the presented key
 //   action    — 'bound' | 'verified' | 'replaced' | 'failed'
-function verifyIncoming({ nodeId, identity, kind, legacyProof = false, now = _nowS() }) {
+function verifyIncoming({ nodeId, identity, kind, legacyProof = false,
+                          consumeNonce = true, now = _nowS() }) {
   const fatal = [];
   const advisory = [];
   let principal = null;
@@ -198,6 +199,15 @@ function verifyIncoming({ nodeId, identity, kind, legacyProof = false, now = _no
   const nonceKey = `${nodeId}:${statement.nonce}`;
   const nowMs = Date.now();
   _pruneNonces(nowMs);
+  // consumeNonce=false means "this is a WHO-ARE-YOU check, not the
+  // submission": a route that first resolves the principal and then runs the
+  // real verify would otherwise CONSUME the nonce on the first call and report
+  // the second one as a replay — the browser-signed proposal path did exactly
+  // that, so every signed proposal from the page came back 403.
+  //
+  // The READ still happens either way: a principal lookup must still refuse a
+  // spent nonce (that is the replay property the auth tests pin). Only the
+  // WRITE is suppressed — peek, never commit.
   if (_nonces.has(nonceKey)) {
     fatal.push('replayed nonce');
     // fall through to signature check for a complete report, then finish
@@ -218,7 +228,7 @@ function verifyIncoming({ nodeId, identity, kind, legacyProof = false, now = _no
     fatal.push(`verify error: ${e.message}`);
   }
   if (fatal.length === 0 && !sigOk) fatal.push('signature mismatch');
-  if (fatal.length === 0 && sigOk) _nonces.set(nonceKey, nowMs + NONCE_TTL_MS);
+  if (consumeNonce && fatal.length === 0 && sigOk) _nonces.set(nonceKey, nowMs + NONCE_TTL_MS);
 
   // shape/claim problems already short-circuited above
   if (fatal.length) return finish();
@@ -412,6 +422,42 @@ function routeReceiptHeader(opts) {
   }
 }
 
+// Build + sign a PROPOSAL GATE receipt — the hub's statement that one gate
+// of one change was decided, bound to the exact patch bytes.
+//
+// This is a different statement KIND from a route receipt (it says nothing
+// about who answered a chat), but it reuses the same key, the same
+// canonical-JSON rules and the same verification path — so a third party
+// checks a proposal receipt and a route receipt the same way.
+function proposalReceipt({ proposalId, gate, outcome, patchSha256,
+                            evidenceSha256 = null, now = _nowS() }) {
+  const k = hubSigningKey();
+  if (!k) return null;
+  const GATES = ['study', 'authorize', 'test', 'approve', 'merge'];
+  const OUTCOMES = ['passed', 'failed', 'asked', 'rejected', 'expired'];
+  const statement = {
+    v: 1,
+    kind: 'proposal.gate',
+    ts: now,
+    nonce: crypto.randomBytes(8).toString('hex'),
+    proposal_id: String(proposalId || '').slice(0, 128),
+    gate: GATES.includes(String(gate)) ? String(gate) : 'study',
+    outcome: OUTCOMES.includes(String(outcome)) ? String(outcome) : 'failed',
+    patch_sha256: String(patchSha256 || '').slice(0, 64),
+  };
+  if (evidenceSha256 && /^[0-9a-f]{64}$/.test(String(evidenceSha256))) {
+    statement.evidence_sha256 = String(evidenceSha256);
+  }
+  try {
+    const signature = crypto.sign(
+      null, Buffer.from(attest.canonicalize(statement), 'utf8'), k.privateKey
+    ).toString('base64');
+    return { statement, signature, public_key: k.rawPublicKey.toString('base64') };
+  } catch (e) {
+    console.error('[IDENTITY] proposal receipt sign failed: ' + e.message);
+    return null;
+  }
+}
 // ── nonce cache (shared) ────────────────────────────────────────────────────
 // Keyed WITH the statement kind: an identity nonce and a manifest nonce are
 // different statements and must not collide into a false replay.
@@ -1002,6 +1048,7 @@ module.exports = {
   hubKeyInfo,
   routeReceipt,
   routeReceiptHeader,
+  proposalReceipt,
   enforcementRequired,
   publicSummary,
   getRecord,

@@ -14,7 +14,6 @@ h1{font-size:24px;margin:0 0 4px}.sub{color:var(--dim);margin:0 0 18px;font-size
 .lbl{display:inline-block;font-size:11px;padding:1px 8px;border-radius:20px;border:1px solid var(--line);color:var(--dim);margin-right:6px}
 a{color:var(--gold)}
 </style></head><body>
-<nav><span class="brand">🐝 hivv.org</span><a href="/map/">🗺 Map</a><a href="/live/">📡 Live</a><a href="/watch.html">Watch</a><a href="/connect.html">Connect</a><a href="/nodes.html">Bees</a><a href="/logs/">Logs</a><a href="/bugs/" style="color:var(--green)">Bugs</a><a href="/docs">API</a></nav>
 <div class="wrap">
 <h1>🪲 Bugs &amp; work in progress</h1>
 <p class="sub">open issues on <a href="https://github.com/htmlfarmer/hivv">github.com/htmlfarmer/hivv</a> · live from the GitHub API</p>
@@ -25,6 +24,7 @@ a{color:var(--gold)}
 <span style="font-family:ui-monospace">GET /api/bridge/problems</span></p>
 <div id="problems">loading…</div>
 <p class="sub" style="margin-top:18px">Found something? <a href="https://github.com/htmlfarmer/hivv/issues/new">open an issue</a> ·
+<a href="/proposals/">or propose a change — what the hive thinks of each one</a> ·
 watch the build: <a href="/watch.html">/watch.html</a></p>
 </div>
 <script>
@@ -41,13 +41,17 @@ fetch('/api/bridge/problems',{cache:'no-store'}).then(r=>r.json()).then(d=>{
     : '<div class="item">✓ no bridge problems right now.</div>';
 }).catch(e=>{ document.getElementById('problems').innerHTML = '<div class="item">unreachable: '+e.message+'</div>'; });
 
-fetch('https://api.github.com/repos/htmlfarmer/hivv/issues?state=open&per_page=30',{headers:{Accept:'application/vnd.github+json'}})
+// Through the HUB, not straight to GitHub: the CSP is connect-src 'self',
+// so a browser fetch to api.github.com is blocked. The hub has no CSP.
+fetch('/api/github/issues')
  .then(r=>r.json()).then(d=>{
-   const items = Array.isArray(d)? d.filter(i=>!i.pull_request) : [];
+   const items = Array.isArray(d.issues)? d.issues : [];
    document.getElementById('list').innerHTML = items.length? items.map(i=>
      '<div class="item"><a href="'+i.html_url+'">#'+i.number+' — '+i.title+'</a>'+
-     '<div class="meta">'+(i.labels||[]).map(l=>'<span class="lbl">'+l.name+'</span>').join('')+
+     '<div class="meta">'+(i.is_pr?'<span class="lbl">pull request</span>':'')+
+     (i.labels||[]).map(l=>'<span class="lbl">'+l.name+'</span>').join('')+
      'opened '+new Date(i.created_at).toLocaleDateString()+' · comments '+(i.comments||0)+'</div></div>').join('')
-     : '<div class="item">no open issues — or GitHub is unreachable from the browser.</div>';
+     : '<div class="item">no open issues — or GitHub is unreachable right now.</div>';
  }).catch(e=>{ document.getElementById('list').innerHTML = '<div class="item">GitHub unreachable: '+e.message+'</div>'; });
-</script></body></html>
+</script>  <script src="/js/hivv-nav.js"></script>
+</body></html>

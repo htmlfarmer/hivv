@@ -20,10 +20,6 @@ a{color:var(--gold)}
 #seen div{padding:5px 0;border-bottom:1px dashed #1a2130}
 .small{color:var(--dim);font-size:13px}
 </style></head><body>
-<nav><span class="brand">🐝 hivv.org</span>
-<a href="/">🏠 Home</a><a href="/map/">🗺 Map</a><a href="/live/">📡 Live</a>
-<a href="/yalla/" style="color:var(--green);font-weight:700">🐾 Yalla</a>
-<a href="/style/">✨ Style</a><a href="/bugs/">🪲 Bugs</a><a href="/docs">API</a></nav>
 <div class="wrap">
 <h1>🐾 THE YALLA PROTOCOL</h1>
 <p class="sub">finding one dog with a whole hive — the high-tech hivv, pointed at what we love</p>
@@ -155,9 +151,10 @@ document.getElementById('send').onclick=async()=>{
   const r=await fetch('/api/dog/sightings',{method:'POST',headers:{'Content-Type':'application/json'},
     body:JSON.stringify({dog:'yalla',where,note,...geo})}).then(r=>r.json()).catch(()=>({}));
   document.getElementById('sent').textContent = r.ok
-    ? (r.duplicate?'already reported (someone beat you to it — good sign!)':'✓ sent to the hive — it's on the map')
+    ? (r.duplicate?'already reported (someone beat you to it — good sign!)':"✓ sent to the hive — it's on the map")
     : 'failed — text instead: 773-321-8181';
   if(r.ok && !r.duplicate){ document.getElementById('where').value=''; document.getElementById('note').value=''; load(); }
 };
 </script>
+  <script src="/js/hivv-nav.js"></script>
 </body></html>

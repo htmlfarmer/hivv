@@ -247,6 +247,45 @@ test('every scored candidate carries a full factor vector in dbg', async () => {
   assert.strictEqual(scored[0].dbg.ttfb_ms, 300, 'TTFT is reported alongside total latency');
 });
 
+// A bee that publishes its REAL slot window. llama.cpp divides its context
+// across parallel slots, so "-c 4096 -np 4" is FOUR 1024-token slots behind
+// a model name the name-table calls 32768 (yalla 2026-11-27).
+function beeWithSlot(name, ctxSlot, slots, model = 'gemma-4-E2B-it-Q4_K_M.gguf') {
+  return { node_id: name, name,
+           local_models: [{ provider: 'llama.cpp:8080', model, ctx_slot: ctxSlot, slots }] };
+}
+
+test('a bee PUBLISHED slot window beats the model-name table', async () => {
+  const r = makeRouter({ perfRows: [row('small-slot', 'gemma-4-E2B')] });
+  r.orchestrator = { nodes: new Map([
+    ['small-slot', beeWithSlot('small-slot', 1024, 4)],
+  ]) };
+  const scored = await rank(r, [target('small-slot', 'gemma-4-E2B-it-Q4_K_M.gguf')],
+                            'balanced', { promptEst: 5000 });
+  assert.strictEqual(scored[0].dbg.factors.capability, 0,
+    'a 5k-token prompt does NOT fit in a published 1024-token slot');
+
+  // The SAME bee without a published number: the name table says 32768, so
+  // the router believes the prompt fits. That guess is what produced the
+  // HTTP 400 (yalla 2026-11-27).
+  const r2 = makeRouter({ perfRows: [row('small-slot', 'gemma-4-E2B')] });
+  const s2 = await rank(r2, [target('small-slot', 'gemma-4-E2B-it-Q4_K_M.gguf')],
+                        'balanced', { promptEst: 5000 });
+  assert.strictEqual(s2[0].dbg.factors.capability, 1,
+    'with no published window the name table still guesses');
+});
+
+test('a published window big enough keeps the candidate', async () => {
+  const r = makeRouter({ perfRows: [row('big-slot', 'gemma-4-E2B')] });
+  r.orchestrator = { nodes: new Map([
+    ['big-slot', beeWithSlot('big-slot', 32768, 1)],
+  ]) };
+  const scored = await rank(r, [target('big-slot', 'gemma-4-E2B-it-Q4_K_M.gguf')],
+                            'balanced', { promptEst: 5000 });
+  assert.strictEqual(scored[0].dbg.factors.capability, 1,
+    'a 32k slot holds a 5k prompt');
+});
+
 test('fast mode: the bee with the lower TTFT wins', async () => {
   const r = makeRouter({
     perfRows: [row('quick', 'gemma-4-E2B', { ttfb_ms: 150, latency_ms: 400 }),
@@ -276,6 +315,46 @@ test('quality mode: the better model wins when speed is equal', async () => {
   const r = makeRouter({ perfRows: [row('bee-a', 'gpt-4o'), row('bee-b', 'gemma-4-E2B')] });
   const scored = await rank(r, [target('bee-b', 'gemma-4-E2B'), target('bee-a', 'gpt-4o')], 'quality');
   assert.strictEqual(names(scored)[0], 'bee-a');
+});
+
+test('the quality tier is SIZE-aware: a 0.5B model is not a 72B model', () => {
+  const r = makeRouter();
+  // The tier table is per FAMILY, so "qwen" handed a 0.5B model the tier of
+  // the family's flagship -- and quality carries the heaviest weight in
+  // quality mode (6 of 11.3). A 0.5B outranked a 4.6B gemma in EVERY mode
+  // (yalla 2026-11-27: OpenCode was served by the 0.5B while a gemma-4-E2B
+  // sat idle on the same LAN).
+  assert.strictEqual(r._qualityOf('Qwen2.5-0.5B-Instruct-GGUF'), 4);
+  assert.ok(r._qualityOf('Qwen2.5-0.5B-Instruct-GGUF')
+          < r._qualityOf('gemma-4-E2B-it-Q4_K_M.gguf'),
+    'a 0.5B model must not outrank a 2B-effective gemma');
+});
+
+test('the size cap never RAISES a tier, and never touches an unstated size', () => {
+  const r = makeRouter();
+  // A model whose size is not in its name keeps its family tier.
+  assert.strictEqual(r._qualityOf('gpt-4o'), 10);
+  assert.strictEqual(r._qualityOf('claude-3-5-sonnet'), 10);
+  // A big model of a low-tier family is not promoted.
+  assert.strictEqual(r._qualityOf('codestral-22b'), 5);
+  // A big model of a high-tier family keeps its tier.
+  assert.strictEqual(r._qualityOf('Qwen2.5-72B-Instruct'), 8);
+});
+
+test('a MoE model is judged by its ACTIVE parameters', () => {
+  const r = makeRouter();
+  // "235b-a22b" runs 22B per token, so it is a tier-8 model.
+  assert.strictEqual(r._qualityOf('Qwen3-235B-A22B'), 8);
+});
+
+test('quality mode: the bigger model wins when speed is equal', async () => {
+  const r = makeRouter({
+    perfRows: [row('bee-a', 'Qwen2.5-0.5B-Instruct'), row('bee-b', 'gemma-4-E2B')],
+  });
+  const scored = await rank(r, [target('bee-a', 'Qwen2.5-0.5B-Instruct'),
+                                target('bee-b', 'gemma-4-E2B')], 'quality');
+  assert.strictEqual(names(scored)[0], 'bee-b',
+    'the 0.5B model must not win quality mode on a name match alone');
 });
 
 test('cost mode: donated compute beats a priced endpoint by a wide margin', async () => {
@@ -557,4 +636,72 @@ test('CANARY: the ad-hoc switch(mode) formulas are gone from the scorer', () => 
   assert.ok(!src.includes("score = free + tps * 0.1 * rel"), 'cost mode regressed to the binary free term');
   assert.ok(src.includes('routeFactors.computeFactors'), 'scorer no longer builds a factor vector');
   assert.ok(src.includes('firstTokenAt'), 'TTFT is no longer captured from the stream');
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// HIVV-MATCH — the `semantic` factor (added 2026-11-28)
+// ═══════════════════════════════════════════════════════════════════════════
+
+test('semantic: declared, neutral with no intent, clamped, monotone', () => {
+  assert.ok(rf.FACTORS.includes('semantic'), 'semantic must be a declared factor');
+  assert.strictEqual(rf.semanticFactor({}), rf.NEUTRAL);
+  assert.strictEqual(rf.semanticFactor({ semantic: null }), rf.NEUTRAL);
+  assert.strictEqual(rf.semanticFactor({ semantic: undefined }), rf.NEUTRAL);
+  assert.strictEqual(rf.semanticFactor({ semantic: NaN }), rf.NEUTRAL, 'NaN must fall to NEUTRAL');
+  assert.strictEqual(rf.semanticFactor({ semantic: 0.8 }), 0.8);
+  assert.strictEqual(rf.semanticFactor({ semantic: 1.7 }), 1, 'clamped high');
+  assert.strictEqual(rf.semanticFactor({ semantic: -3 }), 0, 'clamped low');
+  assert.ok(rf.semanticFactor({ semantic: 0.9 }) > rf.semanticFactor({ semantic: 0.2 }));
+  const { factors } = rf.computeFactors({ semantic: 0.42 });
+  assert.strictEqual(factors.semantic, 0.42);
+});
+
+test('semantic: EVERY mode has a weight row for it (the module contract)', () => {
+  for (const [mode, row] of Object.entries(rf.DEFAULT_WEIGHTS)) {
+    assert.ok(Object.prototype.hasOwnProperty.call(row, 'semantic'),
+      `mode ${mode} is missing a semantic weight`);
+    assert.ok(Number.isFinite(row.semantic) && row.semantic >= 0,
+      `mode ${mode} semantic weight is ${row.semantic}`);
+    // a ranking nudge, never a new dictator: it must not outweigh the
+    // mode's own headline factors
+    const headline = Math.max(row.capability ?? 0, row.quality ?? 0, row.latency ?? 0);
+    assert.ok(row.semantic <= headline,
+      `mode ${mode}: semantic (${row.semantic}) outweighs capability/quality/latency`);
+  }
+});
+
+test('semantic: differentiates candidates — higher fit wins in EVERY mode', () => {
+  const base = {
+    ttfbMs: 300, tps: 20, okRate: 0.95, qualityScore: 0.7, priceUsd: null,
+    free: true, isLocal: true, isPeer: false, trustScore: 3,
+    contextOk: null, toolsOk: null,
+  };
+  for (const mode of Object.keys(rf.DEFAULT_WEIGHTS)) {
+    const w = rf.weightsFor(mode, {});
+    const low = rf.computeFactors({ ...base, semantic: 0.1 }).factors;
+    const high = rf.computeFactors({ ...base, semantic: 0.9 }).factors;
+    assert.ok(rf.scoreWith(w, high) > rf.scoreWith(w, low),
+      `${mode}: a better semantic fit must score higher`);
+  }
+});
+
+test('semantic: NO intent (all-neutral) preserves the old ordering exactly', () => {
+  // The law of the router hook: a request without intent must rank exactly as
+  // it did before the factor existed. The added weight is affine in the score
+  // (same shift for every candidate) — so pairwise ORDER is invariant.
+  const w = rf.weightsFor('balanced', {});
+  const a = { ttfbMs: 100, tps: 30, okRate: 1, qualityScore: 0.9, free: true, isLocal: true };
+  const b = { ttfbMs: 900, tps: 5, okRate: 0.6, qualityScore: 0.5, free: false, isLocal: false, priceUsd: 1 };
+  const withoutSemantic = (f) => {
+    const copy = { ...f };
+    delete copy.semantic;
+    return rf.scoreWith(w, copy);
+  };
+  const fa = rf.computeFactors(a).factors;
+  const fb = rf.computeFactors(b).factors;
+  assert.strictEqual(fa.semantic, rf.NEUTRAL);
+  assert.strictEqual(fb.semantic, rf.NEUTRAL);
+  const orderBefore = withoutSemantic(fa) > withoutSemantic(fb);
+  const orderAfter = rf.scoreWith(w, fa) > rf.scoreWith(w, fb);
+  assert.strictEqual(orderAfter, orderBefore, 'neutral semantic must not reorder anything');
 });

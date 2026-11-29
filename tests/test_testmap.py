@@ -55,7 +55,9 @@ class TestMapIsFresh:
         assert committed == fresh, (
             "tests/TESTMAP.json is STALE — regenerate it:\n"
             "    python3 tests/gen_testmap.py\n"
-            "(or: hivv tests-for --refresh <any file>)"
+            "(or: hivv tests-for --refresh <any file>)\n"
+            "TESTMAP is GENERATED — on a merge conflict, regenerate; "
+            "never hand-merge it."
         )
 
     def test_committed_markdown_matches_regeneration(self):
@@ -63,7 +65,10 @@ class TestMapIsFresh:
         committed = MAP_MD.read_text(encoding="utf-8")
         assert committed == fresh, (
             "tests/TESTMAP.md is STALE — regenerate it:\n"
-            "    python3 tests/gen_testmap.py"
+            "    python3 tests/gen_testmap.py\n"
+            "(or: hivv tests-for --refresh <any file>)\n"
+            "TESTMAP is GENERATED — on a merge conflict, regenerate; "
+            "never hand-merge it."
         )
 
 

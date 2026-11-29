@@ -50,18 +50,7 @@
 <body style="background: #050508;">
 <div class="dashboard-container">
 
-  <nav class="site-nav" style="margin-bottom: 30px;">
-    <a href="/" class="brand"> HIVV.org</a>
-    <div class="nav-links">
-      <a href="/">🏠 Home</a>
-    <a href="/live/">📡 Live</a>
-    <a href="/connect.html">🔗 Connect</a>
-      <a href="/dashboard.html" class="active">My Account</a>
-      <a href="/admin.html" id="nav-admin" style="display:none;">Admin</a>
-    </div>
-  </nav>
-
-  <main id="main">
+<main id="main">
 
   <div id="login-required" class="login-prompt" style="display: none;">
     <h2>Login Required</h2>
@@ -404,6 +393,23 @@ async function loadUserKeys() {
 
 async function loadUsageSummary() {
   try {
+    // The summary endpoint carries TODAY's real counts (requests, tokens,
+    // cost). The cards used to show a hard 0 because nothing ever wrote
+    // them - they looked measured and were not.
+    try {
+      const sres = await fetch('/api/usage/summary', { headers: { 'X-Session-Token': sessionToken } });
+      if (sres.ok) {
+        const s = await sres.json();
+        const t = s.today || {};
+        const setNum = (id, v) => {
+          document.getElementById(id).textContent = (v == null ? '—' : Number(v).toLocaleString());
+        };
+        setNum('stat-requests-today', t.requests);
+        setNum('stat-tokens-today', t.tokens);
+        document.getElementById('stat-cost-today').textContent = '$' + Number(t.cost || 0).toFixed(4);
+      }
+    } catch (e) { /* not logged in - leave the cards alone */ }
+
     const res = await fetch('/api/usage?limit=20', {
       headers: { 'X-Session-Token': sessionToken }
     });
@@ -601,5 +607,6 @@ async function logout() {
 checkSession();
 </script>
   </main>
+  <script src="/js/hivv-nav.js"></script>
 </body>
 </html>

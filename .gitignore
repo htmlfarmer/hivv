@@ -19,11 +19,16 @@ api/.secrets.key
 api/.control-token
 api/.session-secret
 api/.encryption-key
+api/.encryption-key
 api/.lyrz-api-key
 api/.db-password
 api/.p2p.json
 # setup.sh writes the DB password to the repo root — never commit it
 .db-password
+api/data/
+# ↑ the WHOLE runtime-data directory: every fun feature's first POST
+# creates a new *.json here (dreams.json broke a production gate by being
+# untracked-but-unignored — enumerate nothing, ignore the directory).
 api/data/nodes.json
 api/data/party.json
 api/data/recommendations.json
@@ -88,3 +93,6 @@ htmlcov/
 # ── local scratch ──────────────────────────────────────────────────────────
 *.local
 public_html/bridge-status.json
+
+# ── box-local: marks THE deploy source tree (the guardian reads it) ────────
+.hivv-production

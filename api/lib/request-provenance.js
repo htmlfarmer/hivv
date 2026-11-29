@@ -122,6 +122,7 @@ CREATE TABLE IF NOT EXISTS ${TABLE} (
   transport VARCHAR(24),
   route_mode VARCHAR(24),
   capability VARCHAR(64),
+  match_id TEXT,
   privacy_filter VARCHAR(32),
   policy_receipt VARCHAR(160),
   policy_verdict VARCHAR(16),
@@ -226,6 +227,13 @@ async function ensureSchema() {
   if (_schemaReady) return true;
   try {
     await _pool.query(SCHEMA_SQL);
+    // HIVV-MATCH's learning link (migration 038). A pre-existing table does
+    // not gain columns from CREATE IF NOT EXISTS — and Known Issue 6 says a
+    // failed migration only warns on deploy, so the ALTER runs here too:
+    // a box that never applied 038 must not lose provenance writes entirely
+    // the moment a caller passes match_id.
+    await _pool.query(
+      `ALTER TABLE ${TABLE} ADD COLUMN IF NOT EXISTS match_id TEXT`);
     _schemaReady = true;
     return true;
   } catch (err) {
@@ -281,7 +289,11 @@ function buildRow(input = {}) {
     output_tokens: nonNegInt(input.output_tokens) || 0,
     total_tokens: nonNegInt(input.input_tokens) || 0,
     tool_call_count: nonNegInt(input.tool_call_count) || 0,
-    tool_names: JSON.stringify(Array.isArray(input.tool_names) ? input.tool_names.slice(0, 32).map(clampText) : []),
+    // NOT `.map(clampText)` — Array.map passes (value, INDEX, array), and
+    // clampText's second parameter is `max`, so element 0 got max=0 and
+    // slice(0,0) turned every first tool name into "". Latent until anything
+    // actually populated this column; tool usage was never recorded before.
+    tool_names: JSON.stringify(Array.isArray(input.tool_names) ? input.tool_names.slice(0, 32).map((n) => clampText(n)) : []),
     provider: clampText(input.provider, 64) || null,
     provider_id: nonNegInt(input.provider_id),
     model: clampText(input.model, 160) || null,
@@ -291,6 +303,7 @@ function buildRow(input = {}) {
     transport: clampText(input.transport, 24) || null,
     route_mode: clampText(input.route_mode, 24) || null,
     capability: clampText(input.capability, 64) || null,
+    match_id: clampText(input.match_id, 40) || null,
     privacy_filter: clampText(input.privacy_filter, 32) || null,
     policy_receipt: clampText(input.policy_receipt, 160) || null,
     policy_verdict: clampText(input.policy_verdict, 16) || null,
