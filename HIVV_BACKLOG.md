@@ -35,7 +35,7 @@
 | # | Feature | Plan ref | What's missing | Est |
 |---|---------|---------|----------------|-----|
 | C1 | ✅ DONE 2026-09-25: rank-up celebration | #1.4 | live in `hivv up` via `_celebrate_rank_up()` (tested worker→scout banner) | ✅ |
-| C2 | ✅ DONE 2026-09-28: honey multipliers via `hivv_hive_events` table (5 seeded events: golden-weekend ×1.5, new-moon ×2, hivv-anniversary ×3, first-of-month ×2, full-moon ×1.5); `GET /api/hive/events` returns active + upcoming events + current multiplier; honey sweep applies multiplier to job+token honey (not online-minute loyalty); multiplier cached 60s; `hivv events` CLI shows active + upcoming events with multiplier. Per-node opt-out table `hivv_event_participation` ready. **TODO:** `hivv events` CLI command (nice-to-have, not yet built) | #1.6 | | ✅ |
+| C2 | ✅ DONE 2026-09-28: honey multipliers via `hivv_hive_events` table (5 seeded events: golden-weekend ×1.5, new-moon ×2, hivv-anniversary ×3, first-of-month ×2, full-moon ×1.5); `GET /api/hive/events` returns active + upcoming events + current multiplier; honey sweep applies multiplier to job+token honey (not online-minute loyalty); multiplier cached 60s; `hivv events` CLI shows active + upcoming events with multiplier. Per-node opt-out table `hivv_event_participation` ready. **CLI BUILT 2026-11-29** (was the TODO): `hivv events [--json]` — multiplier headline, active + up-next lists, honest empty state; `tests/test_events_cli.py` (5); PR #46 | #1.6 | | ✅ |
 | C3 | ✅ DONE 2026-09-28: `hive-mind --json` (full JSON output: question, brains, answers+verdict), `--quiet` (verdict-only, skips per-brain output), `POST /api/hive/log-feature` endpoint, migration 012 adds `feature` column to `usage_logs`, UsageTracker accepts `feature` param, CLI fires fire-and-forget log on completion | `hivv-cli.py` cmd_hive_mind, `honey-routes.js`, `usage-tracker.js`, migration 012 | #2.5 | | ✅ |
 | C4 | ✅ DONE 2026-09-28: `hivv_tips` table (13 seeded tips with `shown_count/click_count`); `GET /api/tips` returns all tips with CTR%; `POST /api/tips/log` increments shown/clicked; CLI `_print_tips()` fires fire-and-forget shown-log per tip; `hivv tips` command shows bar chart + CTR%; subparser + dispatch in CLI. `GET /api/tips` confirmed 13 tips, totals all 0 (fresh DB) | `routes/tips-routes.js`, `server.js`, `hivv-cli.py` | #4.4 | | ✅ |
 | C5 | Bee-card: PNG rendering (`sharp`/`resvg`), `/wall` page, per-node card opt-in flag | #6.1/#6.4 | cards currently public SVG for ANY node id — add consent | 3h |
@@ -185,10 +185,11 @@ never answered. Pinned as an xfail in `tests/test_submission.py::test_the_reply_
 | R3 | ✅ DONE 2026-11-27: **One-report door.** `GET /api/feedback/:id` — the owner sees their own (404 to anyone else), an operator sees any. Plus `DELETE /api/feedback/:id` (admin only) so a submitter cannot quietly erase their own history. | `api/server.js` | 🟡 | | ✅ |
 | R4 | ✅ DONE 2026-11-27: **The xfail is deleted.** `test_the_reply_write_path` became `test_the_reply_write_path_exists` (a real assertion), joined by `test_the_reply_round_trip` (file → read → answer → read → clean up, self-cleaning) and `test_a_stranger_cannot_read_or_answer_your_report` (through the PUBLIC door: 404 · 403 · 403 — and `X-Forwarded-For: 127.0.0.1` is NOT trusted as admin, which matters because the app sets `trust proxy`). 43 tests, no xfails. | `tests/test_submission.py` | 🟡 | | ✅ |
 
-**Also open (small):** `hivv bug` *searches* the live error log — it does not file anything.
-If `hivv bugs` should mean "file a bug", that is a one-line dispatch change to route it at
-`cmd_submit` instead of the log search; today the filing doors are `hivv submit` and
-`hivv feedback`.
+**✅ DONE 2026-11-29 (PR #45):** `hivv bug --file "what you saw"` hands the words to
+`cmd_submit` while bare `hivv bug` keeps the research door it was built for (--client/--node
+log study) — filing ADDED, never swapped in; empty `--file` dies with a usage line naming
+the flag. `tests/test_submission.py` →46 (+3, zero network). The filing doors are now
+`hivv bug --file` · `hivv submit` · `hivv feedback`.
 
 
 ## S. Custom neural networks / the model fleet (2026-11-29 — plan in `HIVV_NN_PLAN.md`)
