@@ -512,3 +512,40 @@ class TestReplyPath:
                 urllib.request.urlopen(req, timeout=15).read()
             except Exception:
                 pass
+
+
+# =============================================================================
+# The --file door — hivv bug can now FILE a report (the open R-item)
+# =============================================================================
+
+class TestBugFileDoor:
+    """hivv bug gained --file without losing its research door: bare
+    hivv bug still searches the log; --file files the words. All three pins
+    run WITHOUT the network (in-process dispatch + argparse's own reaction)."""
+
+    def test_file_flag_routes_words_to_submit(self, monkeypatch):
+        import argparse
+        ns = argparse.Namespace(query=["stream", "froze", "after", "30s"],
+                                file_report=True, json_output=True)
+        called: dict = {}
+        monkeypatch.setattr(cli, "cmd_submit",
+                            lambda a: called.update(text=getattr(a, "text", None)))
+        cli.cmd_bug(ns)
+        assert called.get("text") == ["stream froze after 30s"], (
+            "--file must hand the joined words to cmd_submit verbatim")
+
+    def test_file_flag_with_no_words_dies_with_usage(self):
+        import argparse
+        ns = argparse.Namespace(query=[], file_report=True, json_output=False)
+        with pytest.raises(SystemExit):
+            cli.cmd_bug(ns)
+
+    def test_parser_actually_declares_the_flag(self):
+        # subprocess: WITHOUT the flag argparse rejects with "unrecognized
+        # arguments"; WITH it we must reach OUR usage line instead — the
+        # whole wiring proven before any network would be attempted.
+        p = _run(["bug", "--file"], timeout=60)
+        out = ((p.stdout or "") + (p.stderr or "")).lower()
+        assert p.returncode != 0
+        assert "unrecognized" not in out, "the --file flag is not wired"
+        assert "--file" in out and "usage" in out

@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**578 files** · **539 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**592 files** · **553 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -54,12 +54,15 @@ _repository root — guides, plans, entry scripts_
 - `HIVV_CODE_PLAN.md` — HIVV-CODE — The Collective Intelligence Engine for AI Software Development
 - `HIVV_COMPLETE_AUDIT.md` — HIVV COMPLETE ARCHITECTURE & PRODUCT AUDIT
 - `HIVV_DASHBOARD_SPEC.md` — HIVV Dashboard — Complete Specification
+- `HIVV_DATA_CATALOG.md` — HIVV_DATA_CATALOG - what the hive recorded, and what it should record next
 - `HIVV_DIRECTION.md` — HIVV.org — Direction Notes
 - `HIVV_GUARD_PLAN.md` — HIVV-GUARD — Trust & Anomaly Intelligence
 - `HIVV_MATCH_PLAN.md` — HIVV-MATCH — Capability Discovery (Semantic Intelligence)
+- `HIVV_MIND_PLAN.md` — HIVV-MIND — Knowledge Intelligence (privacy-preserving discovery)
 - `HIVV_NET_PLAN.md` — HIVV.org — HIVV-NET: the hive's own graph brain
 - `HIVV_NN_PLAN.md` — HIVV_NN_PLAN.md — the model fleet
 - `HIVV_OPENCODE_PLAN.md` — HIVV.org × OpenCode — Integration Plan
+- `HIVV_ORBIT_PLAN.md` — HIVV-ORBIT — THE ORCHESTRATION BRAIN: a declared DAG of tasks, scheduled across the hive
 - `HIVV_PERSONAL_MODELS_PLAN.md` — HIVV — Personal Models & Scoped Access: YOUR gemma, YOUR muse, free, and only when YOU talk
 - `HIVV_PLAN.md` — HIVV.org — Plan: Fun · Easy · Helpful
 - `HIVV_PULSE_PLAN.md` — HIVV-PULSE — Predictive Intelligence
@@ -165,6 +168,7 @@ _the engines — router, policy gate, toolkit, honey, telemetry, task queue, cli
 - `api/lib/math.js` — api/lib/math.js — a real expression evaluator.
 - `api/lib/mcp-client.js` — api/lib/mcp-client.js — the OUTBOUND half of MCP interoperability.
 - `api/lib/memory.js` — api/lib/memory.js — "remember useful information between interactions".
+- `api/lib/mind.js` — api/lib/mind.js — HIVV-MIND: the card layer (HIVV_MIND_PLAN.md).
 - `api/lib/model-kind.js` — api/lib/model-kind.js — ONE definition of "what kind of model is this".
 - `api/lib/moon.js` — api/lib/moon.js — moon phase for the hive's ritual layer. Pure synodic
 - `api/lib/node-auth.js` — api/lib/node-auth.js — per-node shared secret: bee ↔ hub.
@@ -256,6 +260,7 @@ _SQL schema — numbered and idempotent; 007 honey/perf/relay, 008 capabilities/
 - `api/migrations/036_ai_keys_principal.sql` — 036_ai_keys_principal.sql — K2: personal key binding (HIVV_PERSONAL_MODELS_PLAN.md §6)
 - `api/migrations/037_hivv_guard.sql` — Migration 037: HIVV-GUARD — trust & anomaly intelligence
 - `api/migrations/038_hivv_match.sql` — 038_hivv_match.sql — HIVV-MATCH: semantic capability discovery (HIVV_MATCH_PLAN.md)
+- `api/migrations/039_hivv_mind.sql` — 039_hivv_mind.sql — HIVV-MIND: knowledge cards across homes (HIVV_MIND_PLAN.md)
 - `api/migrations/039_hivv_pulse.sql` — Migration 039: HIVV-PULSE — the capacity/storage history PULSE trains on
 
 ## `api/routes/`
@@ -281,6 +286,7 @@ _HTTP route modules — /api/{nodes,models,control,hive,capabilities,policy,rela
 - `api/routes/lyrz-routes.js` — api/routes/lyrz-routes.js — HIVV ↔ LYRz settlement endpoints.
 - `api/routes/match-routes.js` — api/routes/match-routes.js — HTTP surface for HIVV-MATCH (HIVV_MATCH_PLAN.md §5.1).
 - `api/routes/mcp-routes.js` — api/routes/mcp-routes.js — MCP (Model Context Protocol) server for AI agents.
+- `api/routes/mind-routes.js` — api/routes/mind-routes.js — HTTP surface for HIVV-MIND (HIVV_MIND_PLAN.md §5.1).
 - `api/routes/music-routes.js` — api/routes/music-routes.js — The Music Tests, the voting half.
 - `api/routes/partner-routes.js` — api/routes/partner-routes.js — the public, versioned integration surface.
 - `api/routes/party-routes.js` — api/routes/party-routes.js — the offline party RSVP.
@@ -333,6 +339,7 @@ _live-gateway test suite (node:test — needs a running gateway)_
 - `api/tests/local-mode.test.js` — api/tests/local-mode.test.js — local-first mode + partner surface contracts.
 - `api/tests/locked-llm.test.js` — node:test suite for the locked-LLM path
 - `api/tests/match.test.js` — api/tests/match.test.js — HIVV-MATCH: the ontology, the engine, the learner.
+- `api/tests/mind.test.js` — api/tests/mind.test.js — HIVV-MIND unit suite (no gateway, no DB).
 - `api/tests/nav.test.js` — api/tests/nav.test.js — ONE navigation, and it must list EVERY page.
 - `api/tests/node-auth.test.js` — api/tests/node-auth.test.js — pins the 2026-11-14 node-secret work:
 - `api/tests/node-name-xss.test.js` — api/tests/node-name-xss.test.js — a bee's name must never be markup.
@@ -735,6 +742,7 @@ _ops — deploy, sync-mirrors, secret scan, setup, generators, canaries_
 - `scripts/fleet-probe.py` — fleet-probe.py — print this box's fleet status as JSON.
 - `scripts/gen-agent-card.js` — scripts/gen-agent-card.js — regenerate the static A2A agent card.
 - `scripts/gen-place-tz.py` — Generate api/lib/place-tz-data.js from the system's IANA tzdata.
+- `scripts/gen_data_catalog.py` — gen_data_catalog.py -> HIVV_DATA_CATALOG.md
 - `scripts/gen_file_index.py` — gen_file_index.py — the map of every file, and the shareable hivv.zip.
 - `scripts/health-watchdog.sh` — hivv gateway health watchdog — restart a DEAD or WEDGED gateway automatically.
 - `scripts/kokoro-tts-server.py` — Kokoro TTS microservice — runs on port 3012
@@ -767,6 +775,10 @@ _portability helpers_
 
 - `scripts/portability/centre-parity.sh` — scripts/portability/centre-parity.sh — can these two boxes serve the
 - `scripts/portability/node-state.sh` — scripts/portability/node-state.sh — what state does this bee hold, and
+
+## `scripts/pulse/`
+
+- `scripts/pulse/pulse.py` — HIVV-PULSE v0 — "predict what the network will need before it needs it."
 
 ## `scripts/tzdata/`
 
@@ -806,6 +818,7 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_api_contract.py` — openapi.yaml PROMISES these endpoints — this proves they exist.
 - `tests/test_ask_flags.py` — Tests for the `hivv ask` output modes: --json · --quiet · --details.
 - `tests/test_bee_chat.py` — `hivv ask` / `hivv talk` — chat with ONE bee (2026-11-19).
+- `tests/test_binary_contract.py` — tests/test_binary_contract.py — packaging/check_deps.py is the gate that
 - `tests/test_board.py` — hivv board + claims (MERGEWISE v0) + OWNERS — the swarm's visibility layer.
 - `tests/test_boot_command.py` — Tests for `hivv boot` — the auto-start-at-login toggle — and for the
 - `tests/test_bridge.py` — Bridge tests — the kwaai <-> hivv.org hive-to-hive link (open-hives/0.1).
@@ -818,6 +831,7 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_codemem.py` — hivv learn / hivv recall — CODEMEM v0, the shared engineering memory.
 - `tests/test_contributors.py` — Tests for the contributor stats — the hub module and the CLI command.
 - `tests/test_cross_network.py` — Cross-network integration test: HIVV ↔ BLNQ.
+- `tests/test_data_catalog.py` — Tests for scripts/gen_data_catalog.py + HIVV_DATA_CATALOG.md.
 - `tests/test_dev_tools.py` — git + gh at install time — for people who want to work with the source.
 - `tests/test_dial_setup.py` — P2P default for OpenCode: the local dial shim, with the hub as the fallback.
 - `tests/test_dial_startup.py` — The dial shim must not depend on DNS to start.
@@ -825,6 +839,7 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_direct_tool_loop.py` — tests/test_direct_tool_loop.py — the CLI's direct path must offer tools.
 - `tests/test_dreams.py` — hivv dream — the terminal half of the Dream Wall.
 - `tests/test_eval_harness.py` — Regression tests: the eval study bench (hivv eval run).
+- `tests/test_events_cli.py` — tests/test_events_cli.py — hivv events: the C2 leftover, finally built.
 - `tests/test_failure_diagnostics.py` — Failure forensics on upgrade reports: the specific problem, not prose.
 - `tests/test_fallback.py` — The escape hatch: hivv.org is a single point of failure, and GitHub must
 - `tests/test_fast_scan_parity.py` — Cross-implementation parity for the deterministic fast scanner.
@@ -840,6 +855,7 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_installer_ci.py` — CI must run the ONE-LINE installers on every OS we ship them for.
 - `tests/test_llm_build_tools.py` — Regression tests: installing the local LLM must NEVER dead-end.
 - `tests/test_location_independence.py` — Location independence — the repo must work from ANY clone path.
+- `tests/test_mind.py` — tests/test_mind.py — HIVV-MIND (HIVV_MIND_PLAN.md): knowledge discovery
 - `tests/test_muhasabah.py` — MUHASABAH — our guards, accounting for themselves.
 - `tests/test_nn_bench.py` — Regression tests for the NN benchmark harness (scripts/nn-bench/bench.py).
 - `tests/test_nodes_offline.py` — `hivv nodes` must survive a DEAD HUB, and the gateway must fail FAST.
@@ -850,6 +866,7 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_prefs_cli.py` — Tests for `hivv prefs` — the per-principal routing defaults (K3/K4).
 - `tests/test_propose_cli.py` — The contributor path: `hivv propose` and `hivv contribute`.
 - `tests/test_propose_funnel_cli.py` — Regression tests: `hivv propose` + `hivv proposals` (the proposal funnel).
+- `tests/test_pulse.py` — Regression tests for HIVV-PULSE (scripts/pulse/pulse.py).
 - `tests/test_repo_scripts.py` — Repo workflow scripts: deploy.sh · sync-mirrors.sh · MOVES.md.
 - `tests/test_rescue.py` — Tests for public_html/rescue — the ONE emergency command.
 - `tests/test_resume_not_reregister.py` — Regression tests: an agent restart must RESUME, not re-register.

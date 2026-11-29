@@ -4061,6 +4061,7 @@ const toolStreamLib = require('./lib/tool-stream');
 const memoryLib = require('./lib/memory');
 const CapabilityRoutes = require('./routes/capability-routes');
 const MatchRoutes = require('./routes/match-routes');   // HIVV-MATCH: semantic discovery
+const MindRoutes = require('./routes/mind-routes');     // HIVV-MIND: knowledge cards
 const PrefsRoutes = require('./routes/prefs-routes');   // K3/K4: per-principal route defaults
 const PolicyRoutes = require('./routes/policy-routes');
 const DatabaseRoutes = require('./routes/database-routes');
@@ -4072,7 +4073,10 @@ toolkitLib.inject(router);
 router.setCapabilities(capsLib);
 router.setPolicy(policyLib);
 CapabilityRoutes.inject(orch, router, keyScopesOf);
-MatchRoutes.inject(orch, pool);
+MatchRoutes.inject(orch, pool, keyScopesOf);
+// MIND reads/writes VERIFIED scopes (prefs law) and shares match's index —
+// the card source lives inside match.buildIndex, mind supplies the rows.
+MindRoutes.inject({ pool, orchestrator: orch, keyScopes: keyScopesOf });
 // K3/K4: prefs read/write the caller's VERIFIED scopes (same identity the
 // chat path uses) and refresh the router's in-memory config after a write.
 PrefsRoutes.inject({ pool, router, keyScopes: keyScopesOf, orchestrator: orch });
@@ -4081,6 +4085,7 @@ DatabaseRoutes.inject(pool);
 ToolRoutes.inject(orch, router);
 app.use('/api/capabilities', CapabilityRoutes);
 app.use('/api', MatchRoutes);   // /api/match, /api/match/:id/feedback, /api/match/ontology, /api/match/log
+app.use('/api', MindRoutes);    // /api/mind/cards, /search, /similar, /links, /dedupe, /topics
 app.use('/api/prefs', PrefsRoutes);
 app.use('/api/policy', PolicyRoutes);
 app.use('/api/database', DatabaseRoutes);

@@ -3,6 +3,7 @@
   "AGENTS.md": [
    "tests/test_board.py",
    "tests/test_file_index.py",
+   "tests/test_mind.py",
    "tests/test_repo_scripts.py"
   ],
   "FILE_INDEX.md": [
@@ -16,6 +17,7 @@
    "tests/test_ship_event.py"
   ],
   "api": [
+   "tests/test_mind.py",
    "tests/test_telemetry_tasks_a2a.py",
    "tests/test_toolkit.py"
   ],
@@ -113,10 +115,15 @@
    "api/tests/match.test.js"
   ],
   "api/lib/match.js": [
-   "api/tests/match.test.js"
+   "api/tests/match.test.js",
+   "api/tests/mind.test.js"
   ],
   "api/lib/mcp-client.js": [
    "api/tests/interop.test.js"
+  ],
+  "api/lib/mind.js": [
+   "api/tests/match.test.js",
+   "api/tests/mind.test.js"
   ],
   "api/lib/model-kind.js": [
    "api/tests/embed-model.test.js"
@@ -248,6 +255,9 @@
   "hivv_init_node.sh": [
    "tests/test_setup_scripts.py"
   ],
+  "packaging/check_deps.py": [
+   "tests/test_binary_contract.py"
+  ],
   "public_html": [
    "tests/test_bridge.py",
    "tests/test_cli_install.py",
@@ -294,6 +304,7 @@
    "tests/test_direct_tool_loop.py",
    "tests/test_dreams.py",
    "tests/test_eval_harness.py",
+   "tests/test_events_cli.py",
    "tests/test_failure_diagnostics.py",
    "tests/test_fallback.py",
    "tests/test_fast_scan_parity.py",
@@ -307,6 +318,7 @@
    "tests/test_installer_ci.py",
    "tests/test_llm_build_tools.py",
    "tests/test_location_independence.py",
+   "tests/test_mind.py",
    "tests/test_nodes_offline.py",
    "tests/test_nodes_table.py",
    "tests/test_prefs_cli.py",
@@ -393,6 +405,9 @@
   "scripts/fleet-probe.py": [
    "tests/test_fleet.py"
   ],
+  "scripts/gen_data_catalog.py": [
+   "tests/test_data_catalog.py"
+  ],
   "scripts/gen_file_index.py": [
    "tests/test_file_index.py"
   ],
@@ -418,6 +433,9 @@
   ],
   "scripts/portability/node-state.sh": [
    "tests/test_portability.py"
+  ],
+  "scripts/pulse/pulse.py": [
+   "tests/test_pulse.py"
   ],
   "scripts/scan_secrets.py": [
    "tests/test_location_independence.py",
@@ -527,7 +545,12 @@
    "api/lib/capabilities.js",
    "api/lib/embed.js",
    "api/lib/match-ontology.js",
-   "api/lib/match.js"
+   "api/lib/match.js",
+   "api/lib/mind.js"
+  ],
+  "api/tests/mind.test.js": [
+   "api/lib/match.js",
+   "api/lib/mind.js"
   ],
   "api/tests/nav.test.js": [],
   "api/tests/node-auth.test.js": [],
@@ -632,6 +655,9 @@
   "tests/test_bee_chat.py": [
    "public_html/hivv-cli.py"
   ],
+  "tests/test_binary_contract.py": [
+   "packaging/check_deps.py"
+  ],
   "tests/test_board.py": [
    "AGENTS.md",
    "OWNERS.md",
@@ -680,6 +706,9 @@
   "tests/test_cross_network.py": [
    "docs/INTEGRATION-CONTRACT.md"
   ],
+  "tests/test_data_catalog.py": [
+   "scripts/gen_data_catalog.py"
+  ],
   "tests/test_dev_tools.py": [
    "public_html/hivv-cli.py",
    "public_html/install-hivv.sh",
@@ -705,6 +734,9 @@
    "public_html/js/hivv-nav.js"
   ],
   "tests/test_eval_harness.py": [
+   "public_html/hivv-cli.py"
+  ],
+  "tests/test_events_cli.py": [
    "public_html/hivv-cli.py"
   ],
   "tests/test_failure_diagnostics.py": [
@@ -780,6 +812,11 @@
    "scripts/scan_secrets.py",
    "scripts/secretz-hivv.sh"
   ],
+  "tests/test_mind.py": [
+   "AGENTS.md",
+   "api",
+   "public_html/hivv-cli.py"
+  ],
   "tests/test_muhasabah.py": [
    "api/lib/ssrf.js",
    "public_html/hivv-tools.py"
@@ -814,6 +851,9 @@
   ],
   "tests/test_propose_funnel_cli.py": [
    "public_html/hivv-cli.py"
+  ],
+  "tests/test_pulse.py": [
+   "scripts/pulse/pulse.py"
   ],
   "tests/test_repo_scripts.py": [
    "AGENTS.md",

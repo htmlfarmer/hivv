@@ -9317,6 +9317,346 @@ def cmd_match(args) -> None:
         print(f"  it didn't?  hivv match --feedback {mid} bad")
     print()
 
+# ── HIVV-MIND ──────────────────────────────────────────────────────────────
+_MIND_SUBS = ("search", "cards", "show", "similar", "advertise",
+              "retract", "link", "dedupe", "topics", "help")
+_MIND_KINDS = ("research", "project", "problem", "solution", "expertise", "idea")
+
+
+def _mind_inner_parser(sub: str):
+    """Per-subcommand flags, parsed AFTER dispatch.
+
+    The top-level parser takes everything as raw words so that
+    `hivv mind distributed task leasing` searches, while known verbs still
+    get real flags, choices and per-sub --help."""
+    p = argparse.ArgumentParser(
+        prog=f"hivv mind {sub}",
+        description="HIVV-MIND — knowledge discovery (advertisements only)")
+    if sub == "search":
+        p.add_argument("query", nargs="*", help="what you are looking for")
+        p.add_argument("--top", type=int, default=10, help="how many cards (default 10)")
+    elif sub == "cards":
+        p.add_argument("--kind", default=None, choices=list(_MIND_KINDS),
+                       help="filter by kind")
+        p.add_argument("--limit", type=int, default=25)
+    elif sub in ("show", "similar"):
+        p.add_argument("card_id", help="card uuid")
+        if sub == "similar":
+            p.add_argument("--top", type=int, default=10)
+    elif sub == "retract":
+        p.add_argument("card_id", help="card uuid")
+    elif sub == "advertise":
+        p.add_argument("--title", default=None, help="1..200 chars")
+        p.add_argument("--abstract", default=None,
+                       help="1..1000 chars — DECLARED PUBLIC by publishing")
+        p.add_argument("--kind", default="research", choices=list(_MIND_KINDS))
+        p.add_argument("--tags", default=None,
+                       help="comma-separated (<=10, each <=40 chars)")
+        p.add_argument("--public", action="store_true",
+                       help="world-visible (default: hive = signed identities)")
+        p.add_argument("--url", default=None, help="public http(s) link")
+        p.add_argument("--doc-count", type=int, default=None, dest="doc_count",
+                       help="size of the underlying KB (a number, never its contents)")
+        p.add_argument("--file", default=None,
+                       help="JSON file with title/abstract/kind/tags (still sanitized at the door)")
+    elif sub == "link":
+        p.add_argument("src", help="YOUR card uuid")
+        p.add_argument("--to", required=True, dest="dst",
+                       help="target card uuid or http(s) url")
+        p.add_argument("--as", dest="kind", default="related",
+                       choices=["related", "cites", "solves", "extends"])
+    elif sub == "dedupe":
+        p.add_argument("paths", nargs="*",
+                       help="files — hashed LOCALLY, only the sha256 travels")
+        p.add_argument("--sha256", default=None, help="or pass a hex digest directly")
+    elif sub == "topics":
+        p.add_argument("--days", type=int, default=30)
+        p.add_argument("--limit", type=int, default=20)
+    p.add_argument("--json", dest="json_output", action="store_true")
+    return p
+
+
+def _mind_help() -> None:
+    print("\n\033[1mHIVV-MIND\033[0m — discover knowledge across homes (advertisements only)")
+    print("  a card is what a home CHOSE to publish — title + declared abstract.")
+    print("  private documents never leave the home; your query is stored as a")
+    print("  digest only; hive-tier cards need a signed identity.")
+    print("""
+  hivv mind <words…>                    search (the forgiving default)
+  hivv mind search "q" [--top N]        find related knowledge cards
+  hivv mind cards [--kind K] [--limit N]  list advertised cards
+  hivv mind show <id>                   one card + its declared links
+  hivv mind similar <id>                cards related to a card
+  hivv mind advertise --title T --abstract A [--kind K] [--tags a,b]
+             [--public] [--url U] [--doc-count N] [--file f.json]
+  hivv mind retract <id>                remove your card (always free)
+  hivv mind link <src> --to <dst|url> --as related|cites|solves|extends
+  hivv mind dedupe <file…> | --sha256 HEX   does another home hold this?
+             (hashed on THIS box — only the digest travels)
+  hivv mind topics [--days N]           what the hive is advertising about
+""")
+
+
+def _mind_fail(code, resp, what: str) -> None:
+    """Non-success → a loud, actionable death (never a silent empty result)."""
+    if code == 202 and isinstance(resp, dict):
+        die(f"{what} pending approval — {resp.get('hint') or 'hivv approve --list'}")
+    if code == 403 and isinstance(resp, dict) and resp.get("code") == "NO_IDENTITY":
+        die(f"{what} needs a verified identity — {resp.get('hint')}")
+    if code == 404 and isinstance(resp, dict) and resp.get("error") == "not_found":
+        die(f"{what}: not found — (or it is hive-tier and this box has no signed identity)")
+    die(f"{what} failed ({code}): {str(resp)[:200]}")
+
+
+def _mind_cards_table(results) -> None:
+    print(f"  {'#':<3} {'KIND':<10} {'TITLE':<40} {'HOME':<10} {'SCORE':<6} WHY")
+    for i, r in enumerate(results, 1):
+        why = " · ".join(r.get("why") or []) or "-"
+        home = str(r.get("node_id") or "-")[:9]
+        title = str(r.get("label") or "")[:39]
+        kind = str(r.get("card_kind") or "card")[:9]
+        print(f"  {i:<3} {kind:<10} {title:<40} {home:<10} {r.get('score', 0):<6} {why}")
+
+
+def cmd_mind(args) -> None:
+    """hivv mind … — HIVV-MIND: knowledge discovery across homes.
+
+    Privacy by construction: a card is an ADVERTISEMENT (title + declared
+    public abstract), never a document — the sanitizer refuses any other
+    field at the door. `hivv mind <words…>` searches the hive's ads."""
+    words = list(getattr(args, "words", None) or [])
+    json_top = bool(getattr(args, "json_output", False))
+    if "--json" in words:
+        json_top = True
+        words = [w for w in words if w != "--json"]
+    if not words or str(words[0]).lower() in ("help", "-h", "--help"):
+        _mind_help()
+        return
+    sub = str(words[0]).lower()
+    if sub not in _MIND_SUBS:
+        sub, rest = "search", words      # forgiving default — NEVER chat
+    else:
+        rest = words[1:]
+    ns = _mind_inner_parser(sub).parse_args(rest)
+    json_out = json_top or bool(getattr(ns, "json_output", False))
+
+    if sub == "search":
+        q = " ".join(getattr(ns, "query", None) or []).strip()
+        if not q:
+            die('usage: hivv mind search "what you seek" [--top N]')
+        code, resp = http("POST", "/api/mind/search",
+                          body={"query": q, "top_k": int(getattr(ns, "top", 10) or 10)},
+                          timeout=30)
+        if code != 200 or not isinstance(resp, dict):
+            _mind_fail(code, resp, "mind search")
+        if json_out:
+            print(json.dumps(resp, indent=2)); return
+        mid = str(resp.get("match_id") or "")
+        head = f"\n\033[1mHIVV-MIND\033[0m · engine={resp.get('engine')} · {resp.get('ms')}ms"
+        if mid:
+            head += f" · match_id={mid[:8]}…"
+        print(head)
+        concepts = resp.get("concepts") or []
+        if concepts:
+            print("  concepts: " + " · ".join(
+                f"{c.get('id')}:{c.get('weight')}" for c in concepts))
+        results = resp.get("results") or []
+        if not results:
+            print("  \033[2mno advertised card matches that — a home has not published it (yet)\033[0m")
+            if not resp.get("identified"):
+                print("  \033[2m(hive-tier cards need a signed identity — log in, or run on a registered bee)\033[0m")
+        else:
+            _mind_cards_table(results)
+        print()
+        return
+
+    if sub == "cards":
+        qs = []
+        if getattr(ns, "kind", None):
+            qs.append(f"kind={ns.kind}")
+        qs.append(f"limit={int(getattr(ns, 'limit', 25) or 25)}")
+        code, resp = http("GET", "/api/mind/cards?" + "&".join(qs), timeout=20)
+        if code != 200 or not isinstance(resp, dict):
+            _mind_fail(code, resp, "mind cards")
+        if json_out:
+            print(json.dumps(resp, indent=2)); return
+        cards = resp.get("cards") or []
+        tier = "" if resp.get("identified") else " · \033[2mpublic tier only (no signed identity)\033[0m"
+        print(f"\n\033[1mHIVV-MIND\033[0m · {resp.get('count', len(cards))} card(s){tier}")
+        if not cards:
+            print("  \033[2mnothing advertised yet — hivv mind advertise --title T --abstract A\033[0m")
+        for c in cards:
+            print(f"  {str(c.get('card_id'))[:8]}  {str(c.get('kind')):<10} "
+                  f"{str(c.get('visibility')):<8} {str(c.get('title'))[:44]:<44} "
+                  f"{c.get('node_id') or '-'}")
+        print()
+        return
+
+    if sub in ("show", "similar"):
+        cid = str(getattr(ns, "card_id", "") or "")
+        if sub == "show":
+            code, resp = http("GET", f"/api/mind/cards/{cid}", timeout=20)
+        else:
+            code, resp = http("GET",
+                              f"/api/mind/similar/{cid}?top_k={int(getattr(ns, 'top', 10) or 10)}",
+                              timeout=30)
+        if code != 200 or not isinstance(resp, dict):
+            _mind_fail(code, resp, f"mind {sub}")
+        if json_out:
+            print(json.dumps(resp, indent=2)); return
+        if sub == "show":
+            card = resp.get("card") or {}
+            print(f"\n\033[1m{card.get('title')}\033[0m  [{card.get('kind')} · {card.get('visibility')}]")
+            print(f"  id {str(card.get('card_id'))[:8]} · home {card.get('node_id') or '-'}"
+                  f" · by {card.get('principal')}")
+            if card.get("tags"):
+                print("  tags: " + " · ".join(card.get("tags")))
+            if card.get("concepts"):
+                print("  concepts: " + " · ".join(card.get("concepts")))
+            if card.get("doc_count") is not None:
+                print(f"  underlying KB: {card.get('doc_count')} document(s) (declared — none of them left home)")
+            if card.get("url"):
+                print(f"  url: {card.get('url')}")
+            print(f"\n  {card.get('abstract')}")
+            links = resp.get("links") or {}
+            for direction in ("outgoing", "incoming"):
+                for l in (links.get(direction) or []):
+                    arrow = "--" + str(l.get("kind")) + "-->"
+                    print(f"  {arrow} {str(l.get('dst'))[:8]}  ({l.get('principal')})")
+            print()
+        else:
+            results = resp.get("results") or []
+            print(f"\n\033[1mHIVV-MIND\033[0m · related to {str(resp.get('card_id'))[:8]}…"
+                  f" · engine={resp.get('engine')}")
+            if not results:
+                print("  \033[2mno other advertised card is related to this one\033[0m")
+            else:
+                _mind_cards_table(results)
+            print()
+        return
+
+    if sub == "advertise":
+        body = {}
+        fpath = getattr(ns, "file", None)
+        if fpath:
+            try:
+                body = json.loads(Path(fpath).read_text())
+            except Exception as e:
+                die(f"could not read --file {fpath}: {e}")
+            if not isinstance(body, dict):
+                die("--file must contain a JSON object")
+        if getattr(ns, "title", None):
+            body["title"] = ns.title
+        if getattr(ns, "abstract", None):
+            body["abstract"] = ns.abstract
+        if getattr(ns, "kind", None):
+            body["kind"] = ns.kind
+        if getattr(ns, "tags", None):
+            body["tags"] = [t.strip() for t in str(ns.tags).split(",") if t.strip()]
+        if getattr(ns, "public", False):
+            body["visibility"] = "public"
+        if getattr(ns, "url", None):
+            body["url"] = ns.url
+        if getattr(ns, "doc_count", None) is not None:
+            body["doc_count"] = ns.doc_count
+        if not str(body.get("title") or "").strip() or not str(body.get("abstract") or "").strip():
+            die('usage: hivv mind advertise --title T --abstract A  (or --file f.json)')
+        code, resp = http("POST", "/api/mind/cards", body=body, timeout=30)
+        if code not in (200, 201) or not isinstance(resp, dict):
+            _mind_fail(code, resp, "advertise")
+        if json_out:
+            print(json.dumps(resp, indent=2)); return
+        card = resp.get("card") or {}
+        print(f"\n\033[1mpublished\033[0m {str(resp.get('card_id'))[:8]} · "
+              f"{resp.get('kind')} · {resp.get('visibility')}")
+        if resp.get("concepts"):
+            print("  concepts: " + " · ".join(resp.get("concepts")))
+        if resp.get("fingerprint_opt_in"):
+            print("  fingerprint: opt-in — query-only, never listed (dedupe)")
+        print("  your ADVERTISEMENT is live: title + abstract + tags only.")
+        print("  no document left this machine. retract anytime: hivv mind retract <id>")
+        print()
+        return
+
+    if sub == "retract":
+        cid = str(getattr(ns, "card_id", "") or "")
+        code, resp = http("DELETE", f"/api/mind/cards/{cid}", timeout=20)
+        if code != 200 or not isinstance(resp, dict):
+            _mind_fail(code, resp, "retract")
+        if json_out:
+            print(json.dumps(resp, indent=2)); return
+        print(f"retracted {str(resp.get('card_id'))[:8]} — it leaves the index immediately")
+        return
+
+    if sub == "link":
+        body = {"src": getattr(ns, "src", None), "dst": getattr(ns, "dst", None),
+                "kind": getattr(ns, "kind", "related")}
+        code, resp = http("POST", "/api/mind/links", body=body, timeout=20)
+        if code not in (200, 201) or not isinstance(resp, dict):
+            if code == 403 and isinstance(resp, dict) and resp.get("error") == "not_owner":
+                die("link refused — you can only declare relations about YOUR OWN card")
+            _mind_fail(code, resp, "link")
+        if json_out:
+            print(json.dumps(resp, indent=2)); return
+        print(f"linked {str(resp.get('src'))[:8]} --{resp.get('kind')}--> {str(resp.get('dst'))[:8]}")
+        return
+
+    if sub == "dedupe":
+        fps = []
+        direct = getattr(ns, "sha256", None)
+        if direct:
+            fps.append(str(direct).strip().lower())
+        for pth in (getattr(ns, "paths", None) or []):
+            try:
+                fps.append(hashlib.sha256(Path(pth).read_bytes()).hexdigest())
+            except Exception as e:
+                die(f"could not read {pth}: {e}")
+        if not fps:
+            die("usage: hivv mind dedupe <file…> | --sha256 HEX   "
+                "(hashed on THIS box — only the digest travels)")
+        code, resp = http("POST", "/api/mind/dedupe", body={"sha256s": fps}, timeout=30)
+        if code != 200 or not isinstance(resp, dict):
+            _mind_fail(code, resp, "dedupe")
+        if json_out:
+            print(json.dumps(resp, indent=2)); return
+        print(f"\n\033[1mHIVV-MIND dedupe\033[0m · {len(fps)} digest(s) · "
+              "computed on this box — no file content travelled")
+        any_hit = False
+        for m in (resp.get("matches") or []):
+            if m.get("count"):
+                any_hit = True
+                print(f"  {str(m.get('fp'))[:16]}…  held by {m.get('count')} home(s)")
+                for h in (m.get("holders") or []):
+                    print(f"      → {h.get('home') or h.get('principal')}  "
+                          f"card {str(h.get('card_id'))[:8]}  {h.get('title') or ''}")
+        if not any_hit:
+            print("  \033[2mno other home advertised this fingerprint — no known duplicate\033[0m")
+        print()
+        return
+
+    if sub == "topics":
+        code, resp = http("GET",
+                          f"/api/mind/topics?days={int(getattr(ns, 'days', 30) or 30)}"
+                          f"&limit={int(getattr(ns, 'limit', 20) or 20)}",
+                          timeout=20)
+        if code != 200 or not isinstance(resp, dict):
+            _mind_fail(code, resp, "mind topics")
+        if json_out:
+            print(json.dumps(resp, indent=2)); return
+        rows = resp.get("topics") or []
+        print(f"\n\033[1mHIVV-MIND topics\033[0m · last {resp.get('days')} days"
+              + ("" if resp.get("identified") else " · \033[2mpublic tier only\033[0m"))
+        if not rows:
+            print("  \033[2mno cards in this window\033[0m")
+        for t in rows:
+            print(f"  {str(t.get('concept')):<24} {t.get('cards'):>3} card(s)"
+                  f" · {t.get('homes')} home(s)")
+        print()
+        return
+
+    _mind_help()
+
+
 def cmd_exec(args) -> None:
     """hivv exec '<code>' [--lang python|bash|node] [--file F] — run code in an
     ISOLATED sandbox on the hub (no network, RAM/CPU/pids quotas, read-only,
@@ -13717,7 +14057,18 @@ def cmd_bug(args) -> None:
     cline, vscode, …) so you can study what OpenCode specifically is doing.
     Falls back to the local agent log when the hub has nothing.
     """
-    query = " ".join(getattr(args, "query", []) or []).strip().lower()
+    raw_query = " ".join(getattr(args, "query", []) or []).strip()
+    # --file: the words are a REPORT, not a query (the open R-item: "hivv bug
+    # does not file anything"). Research stays the DEFAULT — --client/--node
+    # log study is what this command is really for — so both doors survive.
+    if getattr(args, "file_report", False):
+        if not raw_query:
+            die(f'usage: {APP} bug --file "<what you saw>"'
+                f'   (without --file, hivv bug searches the live error log)')
+        args.text = [raw_query]          # cmd_submit's contract
+        args.subject = None
+        return cmd_submit(args)
+    query = raw_query.lower()
     as_json = bool(getattr(args, "json_output", False))
     limit = int(getattr(args, "limit", 0) or 20)
     client = (getattr(args, "client", None) or "").strip().lower() or None
@@ -13859,6 +14210,45 @@ def _submit_feedback(kind: str, subject: str, message: str,
         print(f"\n  paste this into {APP} support instead:")
         print(json.dumps({**body, "context": ctx}, indent=2))
     sys.exit(0 if ok else 1)
+
+
+def cmd_events(args) -> None:
+    """hivv events [--json] — active honey events + today's multiplier.
+
+    Backlog C2's leftover: GET /api/hive/events shipped 2026-09-28 (5 seeded
+    events, sweep applies the multiplier to job+token honey) — the CLI
+    command it deserved never got built. This is that door.
+    """
+    as_json = bool(getattr(args, "json_output", False))
+    code, resp = http("GET", "/api/hive/events", timeout=10, sign=False)
+    if code != 200 or not isinstance(resp, dict):
+        die(f"events failed ({code}): {str(resp)[:120]}")
+    if as_json:
+        print(json.dumps(resp, indent=2)); return
+    label = str(resp.get("today_label") or "").strip() or "no active multiplier"
+    mult = resp.get("today_multiplier") or 1
+    print(f"\n\033[1mhivv events\033[0m — {label}"
+          + ("" if mult and mult > 1 else " (honey earns at 1.0x today)"))
+    active = resp.get("active_events") or []
+    for e in active:
+        when = f"{str(e.get('start_date') or '')[:10]} → {str(e.get('end_date') or '')[:10]}"
+        badge = str(e.get("badge") or "\U0001f389")
+        name = str(e.get("name") or e.get("slug") or "?")
+        print(f"  {badge} {name}  \033[33m×{e.get('multiplier')}\033[0m  {when}")
+        desc = str(e.get("description") or "").strip()
+        if desc:
+            print(f"      \033[2m{desc[:110]}\033[0m")
+    if not active:
+        print("  no active events right now")
+    upcoming = resp.get("upcoming_events") or []
+    if upcoming:
+        print("  \033[2mup next:\033[0m")
+        for e in upcoming[:5]:
+            badge = str(e.get("badge") or "·")
+            starts = str(e.get("start_date") or "")[:10]
+            print(f"    {badge} {str(e.get('name') or e.get('slug') or '?')}"
+                  f"  ×{e.get('multiplier')} — starts {starts}")
+    print()
 
 
 def cmd_submit(args) -> None:
@@ -25289,12 +25679,16 @@ def build_parser() -> argparse.ArgumentParser:
     sp_pb.add_argument("--window", type=int, default=3600, help="look-back window in seconds (default 3600)")
     sp_pb.add_argument("--node", default=None, help="filter to one node (e.g. yalla, masjid)")
     sub.add_parser("errors", help="alias for problems")
-    sp_bg = sub.add_parser("bug", help="research a specific problem (searches the live error log)")
-    sp_bg.add_argument("query", nargs="*", help="what broke (class, endpoint, or message fragment)")
+    sp_bg = sub.add_parser("bug", help="research a problem in the live error log — or FILE it with --file")
+    sp_bg.add_argument("query", nargs="*", help="what broke (class, endpoint, message fragment — or the report itself with --file)")
+    sp_bg.add_argument("--file", dest="file_report", action="store_true",
+                       help='file these words as a bug report to the hub instead of searching (hivv bug --file "what you saw")')
     sp_bg.add_argument("--json", dest="json_output", action="store_true", help="output raw JSON")
     sp_bg.add_argument("--limit", type=int, default=20, help="max entries (default 20)")
     sp_bg.add_argument("--client", default=None, help="filter by client: opencode, continue, cline, vscode, …")
     sp_bg.add_argument("--node", default=None, help="filter by node (e.g. yalla, masjid)")
+    sp_ev = sub.add_parser("events", help="active honey events + today's multiplier")
+    sp_ev.add_argument("--json", dest="json_output", action="store_true", help="output raw JSON")
     sp_sb = sub.add_parser("submit", help="file a bug report to the hub")
     sp_sb.add_argument("text", nargs="+", help="what you saw")
     sp_sb.add_argument("--subject", default=None, help="short summary line")
@@ -25625,6 +26019,15 @@ def build_parser() -> argparse.ArgumentParser:
     sp_mt.add_argument("--feedback", default=None, metavar="MATCH_ID",
                        help="settle a previous match — then say good or bad")
     sp_mt.add_argument("--json", dest="json_output", action="store_true", help="output raw JSON")
+
+    # HIVV-MIND — everything after `mind` arrives as raw words (REMAINDER):
+    # `hivv mind distributed leasing` searches (discovery is the point), while
+    # `hivv mind advertise --title …` gets real flags via the per-sub parser
+    # in cmd_mind. Never falls through to chat — it is in COMMANDS.
+    sp_mn = sub.add_parser("mind",
+                           help="HIVV-MIND — knowledge discovery across homes (advertisements only; documents never leave home)")
+    sp_mn.add_argument("words", nargs=argparse.REMAINDER,
+                       help="search Q | cards | show ID | similar ID | advertise --title T --abstract A | retract ID | link SRC --to DST | dedupe FILE | topics | help")
 
     sp_ex = sub.add_parser("exec", help="run code in an isolated hub sandbox (no net, quotas, ephemeral) — gated by coding.execute")
     sp_ex.add_argument("code", nargs="*", help="code to run (or use --file / pipe via stdin)")
@@ -29380,6 +29783,7 @@ COMMANDS = _resolve_cmds({
     "volunteer":       "cmd_volunteer",
     "share":           "cmd_share",
     "honey":           "cmd_honey",
+    "events":          "cmd_events",
     "tips":            "cmd_tips",
     "hive-mind":       "cmd_hive_mind",
     "cap":             "cmd_cap",
@@ -29391,6 +29795,7 @@ COMMANDS = _resolve_cmds({
     "route":           "cmd_route",
     "pulse":           "cmd_pulse",
     "match":           "cmd_match",
+    "mind":            "cmd_mind",
     "exec":            "cmd_exec",
     "setup":           "cmd_setup",
     "code":            "cmd_code",
@@ -30121,6 +30526,7 @@ def _print_sub_help(cmd: str) -> None:
         "contributors": "who is helping — contributors by commit count\n  flag: --github  read straight from the GitHub API",
         "sync":      "two-way check against GitHub (read-only — never merges)\n  flag: --fetch  fetch origin first\n  flag: --check  exit non-zero when out of sync (for CI)",
         "review-diff": "ask the hive whether a change looks safe\n  usage: hivv review-diff [--staged] [--file F] [--votes N]",
+        "events":     "honey events + today's multiplier — what is boosting the hive right now\n  usage: hivv events [--json]\n  5 seeded events (golden weekend, new moon, full moon, anniversaries);\n  the sweep applies the multiplier to job + token honey",
         "propose":    "send a PROPOSAL to the hive — signed, screened, deduped, filed\n  usage: hivv propose \"the thing I noticed\" --evidence \"pid 42335, Sep 16\"\n         hivv propose mypro.md        (a WRITTEN-UP proposal: .md, .txt, .rst…\n                                       the first heading becomes the title)\n         hivv propose \"title\" --type suggestion|bug|patch [--patch FILE]\n         hivv propose \"title\" --staged | --file F | --stdin [--dry-run]\n  alias: hivv proposal <file>\n  flags: --check      ask the HUB to run the whole funnel and report what\n                      WOULD happen — creates nothing, mints no grant\n         --dry-run    local only, talk to nobody\n         --red-team   TAG as hostile-testing traffic: recorded + badged,\n                      kept off the public page, NEVER weakens a check\n  the node only SIGNS and reports. the HUB does everything else:\n         verify -> rate limit -> dedupe -> fastScan -> model board -> policy gate\n         -> filed as a GitHub issue, held for a human, or never filed\n  five bees with the same idea become ONE issue carrying +5 votes\n  read them all in the open: https://hivv.org/proposals/\n  nodes never hold a GitHub credential: --push is refused by design",
         "proposals":  "what I sent to the hive, and where each one got to\n  usage: hivv proposals [--all] [--contributors] [--json]\n  prints each proposal's state, verdict, vote count and issue URL\n  a merged one prints:  ✓ merged — lands in your next hivv update\n  flag: --contributors   who is changing the hive, ranked by merged",
         "contribute": "set up to change the source of the hive\n  usage: hivv contribute [--install] [--clone DIR] [--json]\n  reports git / gh / clone / gh auth, and prints the whole loop\n  nothing here needs a credential - that is the point",
@@ -30185,6 +30591,14 @@ def _print_sub_help(cmd: str) -> None:
                      "  usage: hivv match \"analyze satellite imagery and identify agricultural changes\" [--top N] [--kinds node,capability,tool] [--json]\n"
                      "  closes the loop: hivv match --feedback <match_id> good|bad\n"
                      "  the planner shows the same fit: hivv route \"your task\" --mode=quality",
+        "mind":      "HIVV-MIND — discover knowledge across homes (advertisements only — documents never leave home)\n"
+                     "  usage: hivv mind <words…> | search Q | cards | show ID | similar ID |\n"
+                     "         advertise --title T --abstract A [--kind K] [--tags a,b] [--public] |\n"
+                     "         retract ID | link SRC --to DST|URL --as related|cites|solves|extends |\n"
+                     "         dedupe FILE… | --sha256 HEX | topics [--days N]\n"
+                     "  a card is an ADVERTISEMENT (title + declared abstract), never a document;\n"
+                     "  the sanitizer refuses any other field at the door (400 refused_field);\n"
+                     "  queries are stored as digests; hive-tier cards need a signed identity\n",
         "llm":       "local AI runtime helper (ollama, llama.cpp, ...)\n  subcommands: detect, suggest, bench, status, install, pull, serve\n  usage: hivv llm <sub> [--flag]",
         "llm detect":  "scan this box for ollama / llama.cpp / lm-studio / vllm",
         "llm suggest": "recommend a model for this hardware (CPU/RAM/GPU)\n  flag: --json   emit machine-readable JSON",

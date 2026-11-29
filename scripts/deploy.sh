@@ -154,7 +154,10 @@ if [ -n "$new_migs" ]; then
   if ! command -v psql >/dev/null 2>&1; then
     echo "    psql not installed — skipping (local-first mode)." >&2
   elif [ -z "$pw" ]; then
-    echo "    no DB password (${HIVV_DB_PASSWORD} / .db-password) — skipping." >&2
+    # NEVER expand the password variable bare in a message — under `set -u`
+    # the message ABOUT the missing variable killed the deploy after the
+    # fast-forward and before migration/restart/gate (feedback #420, 2026-11-29).
+    echo "    no DB password (set HIVV_DB_PASSWORD, or create .db-password) — skipping." >&2
     echo "    If this box has a database, apply them by hand:" >&2
     printf '%s\n' "$new_migs" | sed 's/^/      psql -f /' >&2
   else
