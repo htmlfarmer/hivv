@@ -265,11 +265,24 @@ Temporal Graph Networks later (P4–P7 in the plan).
   ml/refresh.py >> logs/hivv-net-refresh.log 2>&1`. A graph with no request
   nodes exports `request_encoder: null` instead of crashing (affinity
   neutral by absence; P6 combos still work).
-- **Tests**: `tests/test_hivv_net.py` (25 — data laws, `TOOL_CAPS` /
+- **P4 GAT (experimental, opt-in)**: `--agg gat` behind the same class
+  boundary. **A/B measured on identical splits** (synth 500 · seed 7 ·
+  400 epochs): mean-GraphSAGE **wins every metric** (H1 0.985 vs 0.888 ·
+  H2 MRR 0.075 vs 0.038 · hit@10 16.6% vs 6.0%) → mean stays default,
+  GAT ships opt-in as the plan always called it. The explicit self-loop
+  makes softmax({self}) = 1 for zero neighbors → tower math IDENTICAL for
+  both aggregators → **zero JS changes** (train/serve test parametrized
+  over both; mean-default init byte-identical vs pristine main). Table in
+  the plan §4.2.
+- **The ablation** (`ml/ablate.py`): propagated vs feature-only (same
+  weights, neighbors zeroed) — aggregation wins **every measured cell**
+  (10k warm hit@10 2×, cold mrr ~1.75×, real 0.679 vs 0.664); the
+  cold-start ABSOLUTE gap stays the P4–P7 objective (plan §4.1).
+- **Tests**: `tests/test_hivv_net.py` (31 — data laws, `TOOL_CAPS` /
   `deriveNodeCaps` drift-detectors against `capabilities.js`, leak rule,
-  tower parity, overfit canary, **Python→JS affinity parity < 2e-3**,
-  refresh receipts/atomicity/watchdog, import surface = torch+stdlib only;
-  skips cleanly without torch) ·
+  tower parity (mean AND gat), overfit canary, **Python→JS affinity
+  parity < 2e-3**, refresh receipts/atomicity/watchdog, ablation contract,
+  import surface = torch+stdlib only; skips cleanly without torch) ·
   `api/tests/hivv-net-factor.test.js` (17 — factor contract, loader
   fail-open matrix, hand-computed tower math, P6 combos, P7 refresh
   receipt, dry-run block).
@@ -699,7 +712,7 @@ already do it).
 - Ranks: larva → worker → forager → scout → royal-jelly → queen-bee (see `HIVV_PLAN.md` #1)
 - Streaks reset after >1 day offline; weekly hive goal in `hivv_hive_goal`
 - Public read API: `/api/hive/{leaderboard,honey/:node,goal,perf,share-card/:node.svg}` · relay API: `/api/relay/*`
-- CLI: `hivv honey [--board]`, `hivv hive-mind "q"` (family-diverse fan-out + judge), `hivv share --card`
+- CLI: `hivv honey [--board]`, `hivv hive-mind "q"` (family-diverse fan-out + judge), `hivv share --card`, `hivv events [--json]` (active honey events + today's multiplier)
 
 ### HIVV-GUARD — trust & anomaly intelligence (`guard.js`)
 
@@ -1431,6 +1444,7 @@ pm2 logs hivv-ai-gateway --lines 20 | grep -i "discover\|register"
 - `hivv incidents create --node-id NODE --title TEXT [--type TYPE] [--severity LEVEL]` — create incident (for testing)
 - `hivv health` — GET /api/health
 - `hivv metrics` — GET /api/control/metrics/global
+- `hivv bug [query] [--client X --node Y | --file "…"]` — research the live error log (the research door) or FILE the words as a report
 - `hivv up` — quick 3-line status check
 - `hivv upgrades [--flagged] [--node N]` — recent upgrade review outcomes across the hive (applied/blocked/failed + brain votes)
 
