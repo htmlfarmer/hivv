@@ -401,6 +401,67 @@ def test_deploy_aborts_when_a_migration_fails(tmp_path):
     assert after == before, f"rollback must restore {before}, got {after}"
 
 
+def test_deploy_never_expands_the_db_password_bare():
+    """A bare expansion of a possibly-unset variable under `set -u` kills the
+    deploy — and the crash was in the message ABOUT the missing variable.
+
+    feedback #420 (found live deploying HIVV-MATCH, 2026-11-29): the guard
+    read `${HIVV_DB_PASSWORD:-}` correctly, the hint on the no-password
+    branch expanded it bare, and bash aborted AFTER the fast-forward but
+    BEFORE migration/restart/gate — tree advanced, schema and gateway behind,
+    and the re-run then exited at "Already up to date" so the crashed steps
+    never re-ran by themselves. Pin the whole class, not just line 157.
+    """
+    text = DEPLOY.read_text(encoding="utf-8")
+    assert "${HIVV_DB_PASSWORD}" not in text, (
+        "bare ${HIVV_DB_PASSWORD} under set -u — use ${HIVV_DB_PASSWORD:-…}")
+
+
+def test_deploy_without_db_password_skips_migrations_cleanly(tmp_path):
+    """No password must SKIP with a hint and finish — never crash mid-deploy.
+
+    The full feedback-#420 path: origin has a migration, the box has psql but
+    no password (run() strips HIVV_DB_PASSWORD; the fixture has no
+    .db-password). The deploy must print the hand-apply hint, leave the
+    migration unapplied, still restart + go green (--fast here), and above
+    all NOT die on `unbound variable`.
+    """
+    origin = _bare_origin(tmp_path)
+    base = init_repo(tmp_path / "base")
+    commit_file(base, "x.txt", "hi")
+    install_script(base, DEPLOY)
+    git(base, "add", "-A")
+    git(base, "commit", "-m", "deploy script")
+    git(base, "remote", "add", "origin", str(origin))
+    git(base, "push", "-u", "origin", "main")
+
+    prod = clone_repo(base, tmp_path / "prod")
+    git(prod, "remote", "set-url", "origin", str(origin))
+
+    # origin moves ahead with a migration prod has never seen
+    commit_file(base, "api/migrations/001_init.sql", "SELECT 1;")
+    git(base, "push", "origin", "main")
+
+    # Fakes for what runs AFTER the skip — this fixture must never restart
+    # the REAL gateway (same law as the migration-abort test above).
+    bin_ = tmp_path / "bin"
+    bin_.mkdir()
+    (bin_ / "pm2").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    (bin_ / "curl").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    for f in (bin_ / "pm2", bin_ / "curl"):
+        f.chmod(0o755)
+    env = {"PATH": str(bin_) + os.pathsep + os.environ.get("PATH", "")}
+
+    script = prod / "scripts" / "deploy.sh"
+    proc = run([script, "--fast"], prod, env=env, check=False)
+    out = proc.stdout + proc.stderr
+    assert proc.returncode == 0, f"a missing password must not kill the deploy: {out}"
+    assert "no DB password" in out, out
+    assert "unbound variable" not in out, out
+    assert "MIGRATION FAILED" not in out, out
+    assert "applied:" not in out, "a password-less run must SKIP, not apply"
+
+
 def test_deploy_help_lists_flags():
     # --help exits during argument parsing, before any git/network work
     proc = run([DEPLOY, "--help"], REPO)
