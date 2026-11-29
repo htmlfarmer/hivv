@@ -13438,7 +13438,18 @@ def cmd_bug(args) -> None:
     cline, vscode, …) so you can study what OpenCode specifically is doing.
     Falls back to the local agent log when the hub has nothing.
     """
-    query = " ".join(getattr(args, "query", []) or []).strip().lower()
+    raw_query = " ".join(getattr(args, "query", []) or []).strip()
+    # --file: the words are a REPORT, not a query (the open R-item: "hivv bug
+    # does not file anything"). Research stays the DEFAULT — --client/--node
+    # log study is what this command is really for — so both doors survive.
+    if getattr(args, "file_report", False):
+        if not raw_query:
+            die(f'usage: {APP} bug --file "<what you saw>"'
+                f'   (without --file, hivv bug searches the live error log)')
+        args.text = [raw_query]          # cmd_submit's contract
+        args.subject = None
+        return cmd_submit(args)
+    query = raw_query.lower()
     as_json = bool(getattr(args, "json_output", False))
     limit = int(getattr(args, "limit", 0) or 20)
     client = (getattr(args, "client", None) or "").strip().lower() or None
@@ -25010,8 +25021,10 @@ def build_parser() -> argparse.ArgumentParser:
     sp_pb.add_argument("--window", type=int, default=3600, help="look-back window in seconds (default 3600)")
     sp_pb.add_argument("--node", default=None, help="filter to one node (e.g. yalla, masjid)")
     sub.add_parser("errors", help="alias for problems")
-    sp_bg = sub.add_parser("bug", help="research a specific problem (searches the live error log)")
-    sp_bg.add_argument("query", nargs="*", help="what broke (class, endpoint, or message fragment)")
+    sp_bg = sub.add_parser("bug", help="research a problem in the live error log — or FILE it with --file")
+    sp_bg.add_argument("query", nargs="*", help="what broke (class, endpoint, message fragment — or the report itself with --file)")
+    sp_bg.add_argument("--file", dest="file_report", action="store_true",
+                       help='file these words as a bug report to the hub instead of searching (hivv bug --file "what you saw")')
     sp_bg.add_argument("--json", dest="json_output", action="store_true", help="output raw JSON")
     sp_bg.add_argument("--limit", type=int, default=20, help="max entries (default 20)")
     sp_bg.add_argument("--client", default=None, help="filter by client: opencode, continue, cline, vscode, …")

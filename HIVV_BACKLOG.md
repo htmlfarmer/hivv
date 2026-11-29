@@ -35,7 +35,7 @@
 | # | Feature | Plan ref | What's missing | Est |
 |---|---------|---------|----------------|-----|
 | C1 | ✅ DONE 2026-09-25: rank-up celebration | #1.4 | live in `hivv up` via `_celebrate_rank_up()` (tested worker→scout banner) | ✅ |
-| C2 | ✅ DONE 2026-09-28: honey multipliers via `hivv_hive_events` table (5 seeded events: golden-weekend ×1.5, new-moon ×2, hivv-anniversary ×3, first-of-month ×2, full-moon ×1.5); `GET /api/hive/events` returns active + upcoming events + current multiplier; honey sweep applies multiplier to job+token honey (not online-minute loyalty); multiplier cached 60s; `hivv events` CLI shows active + upcoming events with multiplier. Per-node opt-out table `hivv_event_participation` ready. **TODO:** `hivv events` CLI command (nice-to-have, not yet built) | #1.6 | | ✅ |
+| C2 | ✅ DONE 2026-09-28: honey multipliers via `hivv_hive_events` table (5 seeded events: golden-weekend ×1.5, new-moon ×2, hivv-anniversary ×3, first-of-month ×2, full-moon ×1.5); `GET /api/hive/events` returns active + upcoming events + current multiplier; honey sweep applies multiplier to job+token honey (not online-minute loyalty); multiplier cached 60s; `hivv events` CLI shows active + upcoming events with multiplier. Per-node opt-out table `hivv_event_participation` ready. **CLI BUILT 2026-11-29** (was the TODO): `hivv events [--json]` — multiplier headline, active + up-next lists, honest empty state; `tests/test_events_cli.py` (5); PR #46 | #1.6 | | ✅ |
 | C3 | ✅ DONE 2026-09-28: `hive-mind --json` (full JSON output: question, brains, answers+verdict), `--quiet` (verdict-only, skips per-brain output), `POST /api/hive/log-feature` endpoint, migration 012 adds `feature` column to `usage_logs`, UsageTracker accepts `feature` param, CLI fires fire-and-forget log on completion | `hivv-cli.py` cmd_hive_mind, `honey-routes.js`, `usage-tracker.js`, migration 012 | #2.5 | | ✅ |
 | C4 | ✅ DONE 2026-09-28: `hivv_tips` table (13 seeded tips with `shown_count/click_count`); `GET /api/tips` returns all tips with CTR%; `POST /api/tips/log` increments shown/clicked; CLI `_print_tips()` fires fire-and-forget shown-log per tip; `hivv tips` command shows bar chart + CTR%; subparser + dispatch in CLI. `GET /api/tips` confirmed 13 tips, totals all 0 (fresh DB) | `routes/tips-routes.js`, `server.js`, `hivv-cli.py` | #4.4 | | ✅ |
 | C5 | Bee-card: PNG rendering (`sharp`/`resvg`), `/wall` page, per-node card opt-in flag | #6.1/#6.4 | cards currently public SVG for ANY node id — add consent | 3h |
@@ -185,11 +185,71 @@ never answered. Pinned as an xfail in `tests/test_submission.py::test_the_reply_
 | R3 | ✅ DONE 2026-11-27: **One-report door.** `GET /api/feedback/:id` — the owner sees their own (404 to anyone else), an operator sees any. Plus `DELETE /api/feedback/:id` (admin only) so a submitter cannot quietly erase their own history. | `api/server.js` | 🟡 | | ✅ |
 | R4 | ✅ DONE 2026-11-27: **The xfail is deleted.** `test_the_reply_write_path` became `test_the_reply_write_path_exists` (a real assertion), joined by `test_the_reply_round_trip` (file → read → answer → read → clean up, self-cleaning) and `test_a_stranger_cannot_read_or_answer_your_report` (through the PUBLIC door: 404 · 403 · 403 — and `X-Forwarded-For: 127.0.0.1` is NOT trusted as admin, which matters because the app sets `trust proxy`). 43 tests, no xfails. | `tests/test_submission.py` | 🟡 | | ✅ |
 
-**Also open (small):** `hivv bug` *searches* the live error log — it does not file anything.
-If `hivv bugs` should mean "file a bug", that is a one-line dispatch change to route it at
-`cmd_submit` instead of the log search; today the filing doors are `hivv submit` and
-`hivv feedback`.
+**✅ DONE 2026-11-29 (PR #45):** `hivv bug --file "what you saw"` hands the words to
+`cmd_submit` while bare `hivv bug` keeps the research door it was built for (--client/--node
+log study) — filing ADDED, never swapped in; empty `--file` dies with a usage line naming
+the flag. `tests/test_submission.py` →46 (+3, zero network). The filing doors are now
+`hivv bug --file` · `hivv submit` · `hivv feedback`.
 
+
+## S. Custom neural networks / the model fleet (2026-11-29 — plan in `HIVV_NN_PLAN.md`)
+
+The first session to measure what the hive could learn from instead of arguing about it.
+Everything below is **benchmarked, not asserted** — the plan exists so the next builder does
+not re-discover that data they assumed was missing was sitting in the database the whole time.
+
+**Start here:** `HIVV_DATA_CATALOG.md` is GENERATED from the database (row counts + date
+spans, stamped). **Read it before claiming HIVV has no training data** — this session claimed
+that twice and was wrong both times (4,798 routing labels; 249,987 presence events).
+
+### What landed
+
+| # | Item | Where | Status |
+|---|------|-------|--------|
+| S1 | **15-family model catalog** — route · tool selector · injection guard · output-length · semantic cache · anomaly · visualisation · diffusion · siamese · attention recommender · vision · speech · temporal · tiny generative · feature discovery — each with its seam, training data and honest failure mode. **11 remain unclaimed**; NN-1 defers to HIVV-NET and NN-6 to HIVV-GUARD rather than duplicating them. | `HIVV_NN_PLAN.md` | ✅ |
+| S2 | **Speed bench** (`scripts/nn-bench/`) — seven runtimes on the real 12-tool task. ONNX **0.995 macro-F1 @ 0.351 ms, 2 MB** vs a hand-written keyword floor of 0.885 and a 0.5B LLM at **0.168 @ 11.2 s**. The LLM row needed a hand-tuned prompt to reach 0.168; the NN sees **0 prompt tokens** vs the 2,116 the hub injects. | `scripts/nn-bench/bench.py` | ✅ |
+| S3 | **HIVV-PULSE v0** — presence forecasting from 249,987 minute-level events over 65 days. **Persistence wins** (F1 0.959 vs model 0.953); hour-of-day climatology collapsed to precision 0.700 / recall 1.000. Printed by the tool, not buried. | `scripts/pulse/pulse.py` | ✅ |
+| S4 | **Data catalog** — generated inventory (17 tables, measured counts/spans), 7 privacy laws, query recipes, and 5 GATHERING GAPS each naming its call site. Includes a CLOSED section for gaps that were *reported* but already fixed. | `HIVV_DATA_CATALOG.md` + `scripts/gen_data_catalog.py` | ✅ |
+| S5 | **`tool_calls_total` now counted** — it existed only in `SLO_DEFS`, so `tool.availability` was measuring nothing. Bumped at the three run-it exits in `toolkit.js`; policy denials excluded on purpose. | `api/lib/toolkit.js` | ✅ |
+| S6 | Catalog joined `scripts/refresh-generated.sh` (4th frozen artifact) with a no-database guard so a box without psql can never wipe measured numbers. | `scripts/refresh-generated.sh` | ✅ |
+
+### Open — suggested order
+
+| # | Task | Where | Pri | Notes |
+|---|------|-------|-----|-------|
+| S7 | **Donor spend controls** — per-key daily/monthly caps, model allow/deny lists, per-key request limits, per-donor usage reporting. Grants/expiry/revocation already exist (`hivv_grants`), so this is the *missing* half. | new migration + control routes | 🔴 | **highest value per line in the whole roadmap** — nobody donates a key they cannot cap |
+| S8 | **PULSE v1 — task-duration prediction** | `scripts/pulse/` | 🔴 | `usage_logs` has **56,261 rows / 84 days** of `latency_ms`, `tokens_per_sec`, `model`, `feature`. Unlike presence (where persistence wins) a model should beat the floor here. |
+| S9 | **NN-2 tool selector** — drops ~1,500 tokens/request | needs building | 🟠 | **the logging blocker is already gone**: `tool_names` has been written since `server.js:3107`. Only the selector itself remains. |
+| S10 | **Homes/projects API** (`/v1/homes`, `/v1/projects`, `/v1/federation/*`) | write a PLAN first | 🟠 | `nodes` already *are* homes — the proposal lists both `/v1/nodes/*` and `/v1/homes/*`. Do not rename `hivv-cli.py` (18k lines) + `hivv-nav.js` (40 pages) without a plan. `/v1/projects` alone is bigger than the rest combined. |
+| S11 | **MIND duplicate discovery** over proposal + memory keys | embeddings over `hivv_proposals` titles | 🟡 | `nomic-embed-text` already runs locally. Feeds `proposal-funnel.js` dedupe — string matching cannot see that "speed up routing" ≡ "make routing faster". |
+| S12 | **Route verdict features** (gap #1, verified still open) | `router.js` `_scoreTargets` | 🟡 | the 11-dim factor vector is computed per candidate and never persisted; the LABEL side already exists in provenance. ~8 lines. |
+
+### Lessons this session earned (cost: real time, all avoidable)
+
+1. **Read the DATA, not the schema.** A gap written as "nothing is persisted" routinely hides
+   a table thousands of rows deep. Checked twice, wrong twice.
+2. **A JS template literal eats backslashes.** A grep pattern written as `a\|b` inside one
+   reaches the shell as the literal string `a|b` and matches *nothing* — an empty result from
+   a broken pattern is indistinguishable from an empty result from a true one. I nearly
+   reported "the provenance writer is never invoked" about code running at three call sites.
+   **Verify negative findings with `grep -E` and a plain alternation.**
+3. **CI takes ~8 minutes; `main` merges faster than that.** This branch went stale FOUR times
+   (7 → 13 → 31 → 23 commits) and every failure looked like my bug. Green locally + red in CI
+   usually means *fetch and re-run on `origin/main`* before diagnosing anything.
+4. **Index-based generators: stage BEFORE you regenerate.** `gen_testmap` reads `git ls-files`,
+   so an untracked test is invisible and the freshness gate stays green *for the wrong reason*.
+   Order: `git add` → `scripts/refresh-generated.sh` → gates.
+5. **A guard must precede what it guards.** `import numpy` sat at line 19, `importorskip("numpy")`
+   at line 31 — so on CI the file ERRORED at collection instead of skipping. Simulated CI by
+   blocking the import on `sys.meta_path` rather than trusting the skip. It did not work.
+6. **Your baseline can be broken.** The persistence floor read the *last* column for
+   "online now"; appending features silently changed what that column was and its F1 fell
+   0.657 → 0.306. Every comparison above a broken floor is meaningless.
+7. **`GROUP BY hour` drops absent hours.** Offline hours produced no row, so the dataset was
+   99.1% positive and a constant predictor scored 0.982 while the real question was never
+   asked. Materialise a dense grid before training.
+8. **Never hand-merge a generated file.** Resolve `FILE_INDEX.md` / `TESTMAP.*` conflicts by
+   running `scripts/refresh-generated.sh`, never by editing.
 ## K. Architecture review (2026-11-29) — the five asks, verified
 
 Every claim below was checked against the tree, not taken from the report.
