@@ -324,6 +324,7 @@
    "tests/test_prefs_cli.py",
    "tests/test_propose_cli.py",
    "tests/test_propose_funnel_cli.py",
+   "tests/test_release_version.py",
    "tests/test_resume_not_reregister.py",
    "tests/test_rollback.py",
    "tests/test_salah_cli.py",
@@ -854,6 +855,9 @@
   ],
   "tests/test_pulse.py": [
    "scripts/pulse/pulse.py"
+  ],
+  "tests/test_release_version.py": [
+   "public_html/hivv-cli.py"
   ],
   "tests/test_repo_scripts.py": [
    "AGENTS.md",

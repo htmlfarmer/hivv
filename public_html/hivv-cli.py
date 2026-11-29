@@ -70,8 +70,11 @@ from pathlib import Path
 APP       = "hivv"
 HUB       = os.environ.get("HIVV_HUB",  "https://hivv.org")
 HUB_NAME  = "HIVV.org"
-# HIVV_CLI_VERSION: 0.2.0 — used by /api/version to sync CLI + API versions
-CLI_VERSION = "0.2.0"
+# HIVV_CLI_VERSION: 0.3.0 — used by /api/version to sync CLI + API versions
+# Bumped WITH the release tag (v0.3.0 binaries must report 0.3.0; the first
+# tagged build reported 0.2.0 — caught by running the frozen binary's
+# --version, not by anything automated... until tests/test_release_version.py).
+CLI_VERSION = "0.3.0"
 # Version is content-derived — changes on every update
 def _get_version(data: bytes | None = None):
     try:

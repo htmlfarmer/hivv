@@ -10,8 +10,8 @@
 
 | # | Task | Where | Pri | Needs | Est |
 |---|------|-------|-----|-------|-----|
-| A1 | `git init`, create GitHub repo, push (working dir is NOT a git repo yet) | `/var/www/vhosts/hivv.org` | 🔴 | you | 10m |
-| A2 | Tag `v0.3.0`, run `build-cli-binaries.yml`, verify all 5 binaries | `.github/workflows/` | 🔴 | A1 | 20m |
+| A1 | ✅ DONE (by reality — this row was stale): the box IS a git repo with full history, `origin` = `htmlfarmer/hivv`, everything pushed (verified 2026-11-29: dozens of merges through `feat/hivv-net` etc.) | `/var/www/vhosts/hivv.org` | ✅ | — | — |
+| A2 | ✅ DONE 2026-11-29: tag `v0.3.0` on `1cb2441` · run `46258764346` · **5/5 green** (linux x86_64+arm64 · macos x86_64+arm64 · windows) · release `github.com/htmlfarmer/hivv/releases/tag/v0.3.0` (9–23 MB each) · frozen `hivv-linux-x86_64` downloaded and `--healthcheck` → `{"ok": true}` exit 0. **The run found THREE bugs before shipping**: check_deps could not see guarded optional imports (fixed: guard-aware contract + 4 tests) · both macOS labels were RETIRED (macos-13 died 2025-12-04, macos-14 2026-11-02 — matrix now macos-15-intel/macos-15 + a permanent retired-label test) · `CLI_VERSION` still said 0.2.0 under a v0.3.0 tag (bumped + floor test). A5/A6 now unblocked | `.github/workflows/` | ✅ | A1 | ✅ |
 | A3 | Windows code signing — Azure Trusted Signing (free for OSS), workflow has TODO slot | workflow | 🟠 | you: account | 1h |
 | A4 | macOS notarization (else Gatekeeper warnings) | workflow | 🟡 | you | 1–2h |
 | A5 | Fill SHA256s/version, submit winget PR to `Microsoft/winget-pkgs` | `packaging/winget/` | 🟠 | A2 | 30m |
