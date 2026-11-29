@@ -27,6 +27,7 @@ import json
 import os
 import sys
 import time
+from collections import defaultdict
 from datetime import datetime, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -114,10 +115,31 @@ def export(graph_path: str, model_path: str, out_dir: str, log=print) -> dict:
         if i is None:
             continue
         vectors[node["id"]] = _round(h[i].tolist(), 5)
+
+    # ---- home profile: capability adjacency + gpu_count (P6 COMBINATIONS).
+    # COVERAGE IS GRAPH TRUTH, NOT MODEL OPINION — a team picked from these
+    # edges stays correct even when the model is absent; affinity only
+    # RANKS homes that actually hold the capability. Derived from
+    # has_capability edges (the deriveNodeCaps mirror), so what the combo
+    # claims a home can do is the same claim routing's capability gate uses.
+    caps_by_home: dict[str, list[str]] = defaultdict(list)
+    for e in graph["edges"]:
+        if e["type"] == "has_capability" and e["dst"].startswith("capability:"):
+            caps_by_home[e["src"]].append(e["dst"])
+    home_profile = {}
+    for node in graph["nodes"]:
+        if node["type"] != "home":
+            continue
+        gpu = node["features"].get("gpu_count")
+        home_profile[node["id"]] = {
+            "caps": sorted(caps_by_home.get(node["id"], [])),
+            "gpu_count": int(gpu) if isinstance(gpu, (int, float)) else None,
+        }
     emb_path = os.path.join(out_dir, "embeddings.json")
     with open(emb_path, "w", encoding="utf-8") as f:
         json.dump({"schema": EMBEDDINGS_SCHEMA, "dim": model.dim,
-                   "count": len(vectors), "vectors": vectors},
+                   "count": len(vectors), "vectors": vectors,
+                   "home_profile": home_profile},
                   f, ensure_ascii=False, separators=(",", ":"))
 
     # ---- weights: the request tower, exactly as inference runs it ----------
@@ -170,7 +192,8 @@ def export(graph_path: str, model_path: str, out_dir: str, log=print) -> dict:
                      "loss_best", "wall_time_s", "epochs_run")},
         "trained_on": metrics.get("trained_on"),
         "counts": {"nodes": len(vectors), "homes": sum(
-            1 for n in vectors if n.startswith("home:"))},
+            1 for n in vectors if n.startswith("home:")),
+            "profiled_homes": len(home_profile)},
         "files": {
             "weights": {"name": "weights.json",
                         "sha256": _sha256_file(w_path)},
