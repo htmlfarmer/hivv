@@ -100,6 +100,7 @@ let pool = null;
 let orch = null;
 let timer = null;
 let schemaReady = false;
+let schemaInflight = null;   // single-flight: start() + first sweep race
 const models = new Map();       // nodeId → model state (see _freshState)
 
 // ── Phase 2: the router-facing view (rebuilt wholesale every sweep) ────────
@@ -949,6 +950,15 @@ function planIncidentWrites(activeIncidents, insertedSignals, nodeId) {
 async function ensureSchema() {
   if (!pool) return false;
   if (schemaReady) return true;
+  if (!schemaInflight) {
+    schemaInflight = _ensureSchemaOnce()
+      .finally(() => { schemaInflight = null; });
+  }
+  return schemaInflight;
+}
+
+async function _ensureSchemaOnce() {
+  if (schemaReady) return true;
   try {
     await pool.query(`
       CREATE TABLE IF NOT EXISTS hivv_guard_baselines (
@@ -1081,8 +1091,11 @@ function principalDigest(who) {
 
 async function fetchEdgeRows() {
   try {
+    // answered_by_node is what the recorder actually fills (worker_node_id
+    // is null in every live row — found on the first real harvest); the
+    // rollup at request-provenance.js:401 uses the same column.
     const r = await pool.query(`
-      SELECT worker_node_id AS node_id,
+      SELECT COALESCE(worker_node_id, answered_by_node) AS node_id,
              COALESCE(principal, anonymous_visitor_id,
                       CASE WHEN user_id IS NOT NULL THEN 'user:' || user_id::text END,
                       'anon') AS who,
@@ -1091,7 +1104,7 @@ async function fetchEdgeRows() {
              COUNT(*) FILTER (WHERE status = 'success')::int AS ok
         FROM hivv_request_provenance
        WHERE created_at > NOW() - interval '25 hours'
-         AND worker_node_id IS NOT NULL
+         AND COALESCE(worker_node_id, answered_by_node) IS NOT NULL
        GROUP BY 1, 2, 3`);
     return r.rows.map(row => ({ ...row, d: principalDigest(row.who) }));
   } catch (e) {
