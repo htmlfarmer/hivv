@@ -19,13 +19,23 @@ test('migration file exists and covers the same tables', () => {
   assert.ok(sql.includes('hivv_provenance_daily'));
 });
 
-test('every column in the code schema appears in the migration', () => {
-  const sql = fs.readFileSync(MIGRATION, 'utf8');
+test('every column in the code schema appears in a migration', () => {
+  // The schema EVOLVES across migrations (018 created the table; later
+  // migrations ALTER it — match_id arrived in 038_hivv_match.sql). Scanning
+  // only 018 would force every future column to be retro-edited into an
+  // already-applied file, which is a lie about where it came from. The
+  // invariant that matters: a buildRow column exists SOMEWHERE in
+  // api/migrations, or a production box will fail to insert it.
+  const dir = path.join(__dirname, '..', 'migrations');
+  const sql = fs.readdirSync(dir)
+    .filter((f) => f.endsWith('.sql'))
+    .map((f) => fs.readFileSync(path.join(dir, f), 'utf8'))
+    .join('\n');
   const row = prov.buildRow({ request_id: 'r', endpoint: '/api/chat' });
   for (const col of Object.keys(row)) {
     assert.ok(
       new RegExp(`\\b${col}\\b`).test(sql),
-      `migration is missing column: ${col}`
+      `no migration contains column: ${col}`
     );
   }
 });
