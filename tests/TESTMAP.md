@@ -280,8 +280,6 @@ Editing one of these has no dedicated test — the full suite is your gate.
 - `api/routes/bridge-routes.js`
 - `api/routes/capability-discovery.js`
 - `api/routes/capability-routes.js`
-- `api/routes/capability-routes.js`
-- `api/routes/capability-routes.js`
 - `api/routes/coding-routes.js`
 - `api/routes/database-routes.js`
 - `api/routes/dial-routes.js`
