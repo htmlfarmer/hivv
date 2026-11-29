@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**524 files** · **485 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**525 files** · **486 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -682,6 +682,7 @@ _ops — deploy, sync-mirrors, secret scan, setup, generators, canaries_
 - `scripts/health-watchdog.sh` — hivv gateway health watchdog — restart a DEAD or WEDGED gateway automatically.
 - `scripts/kokoro-tts-server.py` — Kokoro TTS microservice — runs on port 3012
 - `scripts/loadtest.py` — Load test for the HIVV gateway.
+- `scripts/refresh-generated.sh` — scripts/refresh-generated.sh — regenerate EVERY frozen artifact in one shot.
 - `scripts/scan_secrets.py` — Pre-push secret scanner for the HIVV repository.
 - `scripts/secretz-hivv.sh` — secretz-hivv — scan the ENTIRE hivv.org deployment for leaked secrets.
 - `scripts/setup-local.ps1` — scripts/setup-local.ps1 — clone-and-run setup for a SELF-HOSTED HIVV on Windows.
