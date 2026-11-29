@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**523 files** · **484 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**525 files** · **486 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -709,6 +709,10 @@ _portability helpers_
 - `scripts/portability/centre-parity.sh` — scripts/portability/centre-parity.sh — can these two boxes serve the
 - `scripts/portability/node-state.sh` — scripts/portability/node-state.sh — what state does this bee hold, and
 
+## `scripts/pulse/`
+
+- `scripts/pulse/pulse.py` — HIVV-PULSE v0 — "predict what the network will need before it needs it."
+
 ## `scripts/tzdata/`
 
 _canonical tzdata used by the place→zone generator_
@@ -784,6 +788,7 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_prefs_cli.py` — Tests for `hivv prefs` — the per-principal routing defaults (K3/K4).
 - `tests/test_propose_cli.py` — The contributor path: `hivv propose` and `hivv contribute`.
 - `tests/test_propose_funnel_cli.py` — Regression tests: `hivv propose` + `hivv proposals` (the proposal funnel).
+- `tests/test_pulse.py` — Regression tests for HIVV-PULSE (scripts/pulse/pulse.py).
 - `tests/test_repo_scripts.py` — Repo workflow scripts: deploy.sh · sync-mirrors.sh · MOVES.md.
 - `tests/test_rescue.py` — Tests for public_html/rescue — the ONE emergency command.
 - `tests/test_resume_not_reregister.py` — Regression tests: an agent restart must RESUME, not re-register.

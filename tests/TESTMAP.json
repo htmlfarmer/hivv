@@ -366,6 +366,9 @@
   "scripts/portability/node-state.sh": [
    "tests/test_portability.py"
   ],
+  "scripts/pulse/pulse.py": [
+   "tests/test_pulse.py"
+  ],
   "scripts/scan_secrets.py": [
    "tests/test_location_independence.py",
    "tests/test_scan_secrets.py"
@@ -717,6 +720,9 @@
   ],
   "tests/test_propose_funnel_cli.py": [
    "public_html/hivv-cli.py"
+  ],
+  "tests/test_pulse.py": [
+   "scripts/pulse/pulse.py"
   ],
   "tests/test_repo_scripts.py": [
    "AGENTS.md",
