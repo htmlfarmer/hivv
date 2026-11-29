@@ -217,6 +217,75 @@ class CliSurface(unittest.TestCase):
             self.assertNotIn(forbidden, body)
 
 
+class P2Doors(unittest.TestCase):
+    """P2 — previously solved problems + expertise reach their doors."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.cli = _load_cli()
+
+    def _run(self, argv, response):
+        calls = []
+        def fake_http(method, path, **kw):
+            calls.append((method, path, kw.get("body")))
+            return 200, response
+        self.cli.http = fake_http
+        import io
+        import contextlib
+        parser = self.cli.build_parser()
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            self.cli.cmd_mind(parser.parse_args(argv))
+        return calls, buf.getvalue()
+
+    def test_solved_searches_solution_cards_only(self):
+        calls, out = self._run(
+            ["mind", "solved", "relay", "double", "delivery"],
+            {"engine": "deterministic", "ms": 2, "concepts": [],
+             "results": [], "identified": False})
+        self.assertEqual(len(calls), 1)
+        method, path, body = calls[0]
+        self.assertEqual(path, "/api/mind/search")
+        self.assertEqual(body["card_kinds"], ["solution"])
+        self.assertEqual(body["query"], "relay double delivery")
+        self.assertIn("HIVV-MIND solved", out)
+
+    def test_solutions_reads_the_problem_door(self):
+        pid = "11111111-2222-3333-4444-555555555555"
+        calls, out = self._run(
+            ["mind", "solutions", pid],
+            {"problem": {"title": "Relay double delivery"},
+             "linked": [], "similar": [], "engine": "deterministic"})
+        self.assertEqual(calls[0][1], f"/api/mind/solutions/{pid}?top_k=5")
+        self.assertIn("HIVV-MIND solutions", out)
+        self.assertIn("Relay double delivery", out)
+
+    def test_expertise_reads_the_rollup_door(self):
+        calls, out = self._run(
+            ["mind", "expertise", "networking", "--limit", "5"],
+            {"expertise": [{"principal": "node:ashy", "node_id": "ashy",
+                            "cards": 3, "sample": ["Lease recovery"],
+                            "kinds": ["research"]}],
+             "concept": "networking", "identified": True})
+        self.assertEqual(calls[0][1],
+                         "/api/mind/expertise?concept=networking&limit=5")
+        self.assertIn("HIVV-MIND expertise", out)
+        self.assertIn("ashy", out)
+
+    def test_expertise_without_concept_lists_holders(self):
+        calls, _ = self._run(
+            ["mind", "expertise"], {"expertise": [], "concept": None,
+                                    "identified": True})
+        self.assertEqual(calls[0][1], "/api/mind/expertise?limit=20")
+
+    def test_parser_accepts_the_p2_words(self):
+        parser = self.cli.build_parser()
+        a = parser.parse_args(["mind", "solved", "my", "problem"])
+        self.assertEqual(a.words, ["solved", "my", "problem"])
+        b = parser.parse_args(["mind", "expertise", "geospatial"])
+        self.assertEqual(b.words, ["expertise", "geospatial"])
+
+
 class ServerMount(unittest.TestCase):
     """Deleting the mount line would pass EVERY other suite — pin it here."""
 
@@ -294,6 +363,62 @@ class JsLaws(unittest.TestCase):
         self.assertNotIn("Hive-only satellite annotation study", out["anonLabels"])
         self.assertTrue(out["signedHasHive"], "a signed identity sees hive cards")
         self.assertTrue(out["anonHasPublic"], "public cards stay discoverable")
+
+    def test_p2_doors_keep_law5(self):
+        """solutions + expertise are law-5 doors too: hive holders and hive
+        solutions never reach an anonymous caller."""
+        out = _node("""
+        (async () => {
+          const mind = require('./lib/mind');
+          mind._reset(); mind.init(null);
+          const P = 'visitor:p2';
+          const pub = async (body, who = P) => {
+            const o = await mind.publish(body, {principal: who});
+            if (o.error) { console.log(JSON.stringify({setup: o.error})); process.exit(0); }
+            return o.card;
+          };
+          const problem = await pub({title: 'Relay double delivery problem',
+            abstract: 'Jobs answered twice after timeout.', visibility: 'public'});
+          const solPub = await pub({title: 'Solution: lease tokens',
+            abstract: 'Single-flight tokens stop double delivery.', kind: 'solution',
+            visibility: 'public'});
+          const solHive = await mind.publish(
+            {title: 'Solution: hive dedupe ledger', abstract: 'Dedupe by digest.',
+             kind: 'solution'}, {principal: 'visitor:other'});
+          if (solHive.error) { console.log(JSON.stringify({setup: solHive.error})); process.exit(0); }
+          await mind.addLink({src: solPub.card_id, dst: problem.card_id,
+                              kind: 'solves'}, P);
+          await mind.addLink({src: solHive.card.card_id, dst: problem.card_id,
+                              kind: 'solves'}, 'visitor:other');
+          await pub({title: 'Satellite expertise public',
+            abstract: 'Geospatial crop imagery.', kind: 'expertise',
+            visibility: 'public'});
+          await mind.publish(
+            {title: 'Satellite expertise hive', abstract: 'Geospatial secrets.',
+             kind: 'expertise'}, {principal: 'visitor:other'});
+
+          const anonSol = await mind.solutionsFor(problem.card_id, {scopes: []});
+          const anonExp = await mind.expertise({concept: 'geospatial', scopes: []});
+          const signedSol = await mind.solutionsFor(problem.card_id,
+                                                    {scopes: ['visitor:x']});
+          const signedExp = await mind.expertise({concept: 'geospatial',
+                                                  scopes: ['visitor:x']});
+          console.log(JSON.stringify({
+            anonLinked: anonSol.linked.map(c => c.card_id),
+            anonHasHiveSol: anonSol.linked.some(
+              c => c.title === 'Solution: hive dedupe ledger'),
+            anonExpCards: anonExp.expertise.reduce((n, h) => n + h.cards, 0),
+            signedLinked: signedSol.linked.length,
+            signedExpCards: signedExp.expertise.reduce((n, h) => n + h.cards, 0),
+          }));
+          mind._reset();
+        })()""")
+        self.assertEqual(out["anonHasHiveSol"], False,
+                         "a linked hive solution leaked to anonymous")
+        self.assertEqual(out["anonExpCards"], 1,
+                         "anon expertise must count only public cards")
+        self.assertEqual(out["signedLinked"], 2, "signed sees both solutions")
+        self.assertEqual(out["signedExpCards"], 2, "signed sees every card")
 
     def test_the_query_vector_uses_the_corpus_idf(self):
         out = _node("""

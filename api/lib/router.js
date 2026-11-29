@@ -2,7 +2,7 @@ const { AIProvider, AIKey, ProviderClient, StreamCapture } = require('./provider
 const CircuitBreaker = require('./circuit-breaker');
 const keyDonation = require('./key-donation');   // K2: spend caps + donor guard-rails
 
-const { PROVIDER_DEFAULTS } = require('./providers');
+const { PROVIDER_DEFAULTS, providerVisionOk } = require('./providers');
 const { looksDegenerate } = require('./degenerate');
 // The scoring vector: every candidate gets the same factors, a mode is a
 // weight table over them. See HIVV_ROUTING_PLAN.md §7.
@@ -81,10 +81,48 @@ function contextWindowFor(modelName, override) {
 }
 
 // Rough token estimate: ~4 chars/token, with a floor so an empty prompt is 0.
+// One image part costs ≈1500 tokens of BUDGET (vision models bill per tile,
+// not per base64 character). Counting the raw data-URL made a single photo
+// look like 100k tokens, which made _budgetTokens "truncate" the message by
+// slicing its JSON — turning a valid image part into broken text.
+const IMAGE_PART_CHARS = 6000; // ≈1500 tokens × 4 chars/token
+
+function _isImagePart(p) {
+    return !!p && typeof p === 'object'
+        && (p.type === 'image_url' || p.type === 'image' || p.type === 'input_image');
+}
+
+// Size of a message's content in characters, WITHOUT counting image base64.
+function contentChars(c) {
+    if (typeof c === 'string') return c.length;
+    if (Array.isArray(c)) {
+        return c.reduce((sum, p) => sum + (_isImagePart(p) ? IMAGE_PART_CHARS
+            : (p && typeof p === 'object' && typeof p.text === 'string' ? p.text.length
+                : JSON.stringify(p ?? '').length)), 0);
+    }
+    return JSON.stringify(c ?? '').length;
+}
+
+// Truncate content to maxChars WITHOUT ever slicing an image part: text is
+// cut first, images survive whole — a sliced base64 blob is not a smaller
+// image, it is a broken request.
+function sliceContent(c, maxChars) {
+    if (typeof c === 'string') return c.slice(0, maxChars);
+    if (!Array.isArray(c)) return JSON.stringify(c ?? '').slice(0, maxChars);
+    let used = 0;
+    return c.map(p => {
+        if (_isImagePart(p)) return p;
+        const t = p && typeof p === 'object' && typeof p.text === 'string' ? p.text : null;
+        if (t === null) return p;
+        const room = Math.max(0, maxChars - used);
+        used += t.length;
+        return room >= t.length ? p : { ...p, text: t.slice(0, room) };
+    });
+}
+
 function estimateTokens(messages) {
     const chars = (messages || []).reduce(
-        (sum, m) => sum + (typeof m?.content === 'string' ? m.content.length
-            : JSON.stringify(m?.content ?? '').length), 0);
+        (sum, m) => sum + contentChars(m?.content), 0);
     return Math.ceil(chars / 4);
 }
 
@@ -196,8 +234,7 @@ function _budgetTokens(messages, { modelName, requestedMax, contextWindow } = {}
         // NO room for the system prompt and silently dropped it.
         const systemMsgs = out.filter((m) => m?.role === 'system');
         const convMsgs = out.filter((m) => m?.role !== 'system');
-        const sysChars = systemMsgs.reduce((sum, m) => sum + (typeof m?.content === 'string' ? m.content.length
-            : JSON.stringify(m?.content ?? '').length), 0);
+        const sysChars = systemMsgs.reduce((sum, m) => sum + contentChars(m?.content), 0);
         // The system prompt gets at most half the budget, and at least
         // enough to carry an identity and a tool list.
         const sysBudget = Math.min(sysChars, Math.max(4000, Math.floor(charBudget / 2)));
@@ -207,16 +244,14 @@ function _budgetTokens(messages, { modelName, requestedMax, contextWindow } = {}
         const keptSystem = [];
         let sysUsed = 0;
         for (const m of systemMsgs) {
-            const len = (typeof m?.content === 'string') ? m.content.length
-                : JSON.stringify(m?.content ?? '').length;
+            const len = contentChars(m?.content);
             const room = Math.max(0, sysBudget - sysUsed);
             if (room <= 0) { dropped += 1; continue; }
             if (len <= room) {
                 keptSystem.push(m);
                 sysUsed += len;
             } else {
-                const c = typeof m.content === 'string' ? m.content : JSON.stringify(m.content ?? '');
-                keptSystem.push({ ...m, content: c.slice(0, room) });
+                keptSystem.push({ ...m, content: sliceContent(m.content, room) });
                 sysUsed += room;
                 dropped += 1;
             }
@@ -229,8 +264,7 @@ function _budgetTokens(messages, { modelName, requestedMax, contextWindow } = {}
         let convUsed = 0;
         for (let i = convMsgs.length - 1; i >= 0; i--) {
             const m = convMsgs[i];
-            const len = (typeof m?.content === 'string') ? m.content.length
-                : JSON.stringify(m?.content ?? '').length;
+            const len = contentChars(m?.content);
             if (convUsed + len <= convBudget) {
                 keptConv.unshift(m);
                 convUsed += len;
@@ -238,9 +272,8 @@ function _budgetTokens(messages, { modelName, requestedMax, contextWindow } = {}
             }
             const room = Math.max(0, convBudget - convUsed);
             if (room > 0) {
-                const c = typeof m?.content === 'string' ? m.content : JSON.stringify(m?.content ?? '');
-                keptConv.unshift({ ...m, content: c.slice(0, room) });
-                convUsed += room;
+                keptConv.unshift({ ...m, content: sliceContent(m?.content, room) });
+                convUsed += Math.min(room, len);
             }
             dropped += 1;
         }
@@ -504,6 +537,43 @@ class AIRouter {
 
     // Model families known to emit OpenAI tool_calls through /v1/chat/completions.
     static TOOL_CAPABLE_RE = /(gpt-|gpt-?oss|\bo[134]\b|claude|gemini|gemma|qwen|llama-?3|llama3|mistral|ministral|codestral|devstral|command-r|nemo|granite|codellama|starcoder|deepseek|phi-?[34]|glm|kimi|minicpm|aya)/i;
+
+    // ── VISION (image attachments) ────────────────────────────────────────
+    // Does THIS request carry an image? Any OpenAI/Anthropic/Responses-style
+    // image part counts; a plain string content never does. Cheap: one pass
+    // over part types, no base64 inspection.
+    static messagesNeedVision(messages) {
+        if (!Array.isArray(messages)) return false;
+        return messages.some(m => {
+            const c = m && m.content;
+            if (!Array.isArray(c)) return false;
+            return c.some(p => p && typeof p === 'object'
+                && (p.type === 'image_url' || p.type === 'image' || p.type === 'input_image'));
+        });
+    }
+
+    // Can this CANDIDATE receive an image request? The same law as the
+    // embedder filter: a name we know is text-only must not receive the
+    // image; an unknown/absent model name stays eligible (we cannot prove
+    // it cannot), and _visionFilter fails open if nothing survives.
+    static _visionCapable(t) {
+        const m = t && t.model;
+        if (!m || m === 'local' || m === 'auto') return true;   // unknown → eligible
+        return modelKind.isVisionModel(m);
+    }
+
+    // Prefer vision-capable candidates; if the filter would empty the list,
+    // keep the original (A3: never route a request to NOWHERE). A wrong
+    // guess then fails over to the next candidate or the cloud, which is
+    // recoverable — refusing to route is not.
+    static _visionFilter(targets) {
+        const capable = (targets || []).filter(AIRouter._visionCapable);
+        if (capable.length) return capable;
+        if (targets && targets.length) {
+            console.log('[ROUTE] no vision-capable candidate known — routing unfiltered (fail-open)');
+        }
+        return targets;
+    }
 
     // An EMBEDDING model turns text into vectors — it can never answer a chat.
     // A heartbeat advertises whatever the box actually runs, and ashy runs
@@ -930,6 +1000,13 @@ class AIRouter {
             const capable = targets.filter(t => this._toolCapable(t));
             if (capable.length) targets = capable;
             else console.log('[ROUTE] no tool-capable candidate known — routing unfiltered');
+        }
+        // IMAGE ATTACHMENTS: prefer candidates that can actually see the
+        // picture (model-kind.isVisionModel on the advertised model name).
+        // Same fail-open law as the tools filter above — an empty result
+        // keeps the original list rather than routing the request nowhere.
+        if (options.vision) {
+            targets = AIRouter._visionFilter(targets);
         }
         // HIVV-GUARD quarantine (HIVV_GUARD_PLAN §3): a bee with an ACTIVE
         // CRITICAL signal stops receiving work — isolation, in the same
@@ -1650,7 +1727,10 @@ class AIRouter {
             // rough prompt size (tokens ≈ chars/4) — big prompts care about
             // PROMPT speed (cold 5k-token OpenCode system prompts = 15-45s),
             // not generation tps. Feeds _scoreTargets' big-prompt formula.
-            options.promptEst = Math.round((JSON.stringify(messages) || '').length / 4);
+            // estimateTokens, not JSON.stringify: a base64 image would count
+            // its whole data-URL as prompt text and distort the bigPrompt
+            // routing heuristic by orders of magnitude.
+            options.promptEst = estimateTokens(messages);
             targets = await this._orderByMode(targets, mode, options);
         }
 
@@ -2244,6 +2324,16 @@ class AIRouter {
                 m.model && String(m.model).toLowerCase().includes(want)));
             if (pinned.length) cands = pinned;
         }
+        // IMAGE ATTACHMENTS: a bee whose only model is text-only cannot see
+        // the picture — prefer bees advertising a vision model. Fail-open
+        // (same law as _orderByMode): if none claim vision, send anyway —
+        // a wrong guess fails over, refusing to send goes nowhere.
+        if (options.vision) {
+            const visCands = cands.filter(n => (n.local_models || [])
+                .some(m => !m.locked && modelKind.isVisionModel(m.model || m.name)));
+            if (visCands.length) cands = visCands;
+            else console.log('[RELAY] no vision-capable volunteer — queueing unfiltered (fail-open)');
+        }
         if (!cands.length) return { ok: false };
         cands.sort(() => Math.random() - 0.5);
 
@@ -2359,6 +2449,10 @@ class AIRouter {
     }
 
     async routeWithFailover(messages, options = {}) {
+        // IMAGE ATTACHMENTS travel as content parts — detect them ONCE here
+        // so every entry point (/api/chat, /v1, MCP, A2A, bridge) gets the
+        // same routing without each caller remembering to pass a flag.
+        if (options.vision == null) options.vision = AIRouter.messagesNeedVision(messages);
         const preferredProvider = options.preferredProvider || options.provider;
         const preferredModel = options.preferredModel || options.model;
         const userId = options.userId;
@@ -2392,8 +2486,16 @@ class AIRouter {
         options.route = { ...routeSpec, privacy };
         if (this.policy) {
             try {
+                // An image request IS the vision capability — same
+                // compute/allow tier as reasoning (fast path unchanged:
+                // both are allow/ASk-never), but the receipt and the audit
+                // chain say what actually happened. The caller's explicit
+                // capability always wins; we only upgrade the default.
+                const gateCap = options.vision
+                    && (!options.capability || options.capability === 'reasoning')
+                    ? 'vision' : (options.capability || 'reasoning');
                 const gate = await this.policy.gate({
-                    capability: options.capability || 'reasoning',
+                    capability: gateCap,
                     principal: options.principal || (userId ? `user:${userId}` : null),
                     provider: preferredProvider || null,
                     mode: routeSpec.mode || 'balanced',
@@ -2435,6 +2537,7 @@ class AIRouter {
                 timeout: 15000,
                 preferredName: preferredProvider,
                 preferredModel: preferredModel,
+                vision: options.vision,
                 stream: options.stream,
                 tools: options.tools || null,
                 toolChoice: options.toolChoice ?? null,
@@ -2468,12 +2571,19 @@ class AIRouter {
             if (this._overCostBudget(preferredProvider, options.route)) {
                 return { ok: false, costBlocked: true, error: `'${preferredProvider}' exceeds the request's max_cost` };
             }
+            // IMAGE + a pinned provider whose default model is text-only:
+            // say so NOW instead of burning maxRetries on guaranteed 400s.
+            if (options.vision && !providerVisionOk(preferredProvider, preferredModel)) {
+                return { ok: false, visionBlocked: true, status: 400,
+                    error: `'${preferredProvider}' cannot view images — detach the image, or pick Auto, OpenAI, Anthropic or Google` };
+            }
             for (let attempt = 0; attempt < this.maxRetries; attempt++) {
                 const res = await this.routeToProvider(preferredProvider, preferredModel, messages, streamToRes, {
                     userId,
                     timeout: options.timeout,
                     tools: options.tools || null,
                     toolChoice: options.toolChoice ?? null,
+                    vision: options.vision,
                     gen: options.gen,
                 });
                 if (res.ok) {return res;}
@@ -2487,11 +2597,20 @@ class AIRouter {
             return { ok: false, error: `All retries exhausted for ${preferredProvider}` };
         }
 
-        const sortedProviders = Array.from(this.providers.values())
+        let sortedProviders = Array.from(this.providers.values())
             .filter(p => !isLocalProvider(p.name))
             .filter(p => privacy === 'any')                       // §2: privacy filter is a hard gate, not a weight
             .filter(p => !this._overCostBudget(p.name, options.route)); // §2 COST signal: respect max_cost
+        // IMAGE ATTACHMENTS: skip providers whose default model is known
+        // text-only (deepseek-chat, groq's llama, mistral-large …). Fail-open
+        // if the filter empties the list — same law as every other filter.
+        if (options.vision) {
+            const ok = sortedProviders.filter(p => providerVisionOk(p.name, preferredModel));
+            if (ok.length) sortedProviders = ok;
+            else if (sortedProviders.length) console.log('[ROUTE] no vision-capable provider default known — trying all (fail-open)');
+        }
 
+        let visionBlockedAny = false;
         for (const provider of sortedProviders) {
             const keyPair = this.selectKey(provider.id, preferredModel, userId, options.keyScopes);
             if (!keyPair) {continue;}
@@ -2503,10 +2622,12 @@ class AIRouter {
                     userId,
                     timeout: options.timeout,
                     passThrough: true,
+                    vision: options.vision,
                     tools: options.tools || null,
                     toolChoice: options.toolChoice ?? null,
                     gen: options.gen,
                 });
+                if (res.visionBlocked) { visionBlockedAny = true; break; } // this provider's KEY pins a text-only model — no point retrying it
                 if (res.ok) {
                     this._noteProviderSpend(keyPair.key, res);
                     return { ...res, provider: provider.name };
@@ -2524,6 +2645,10 @@ class AIRouter {
             }
         }
 
+        if (options.vision && visionBlockedAny) {
+            return { ok: false, visionBlocked: true, status: 400,
+                error: 'no reachable model here can view images — detach the image, or pick Auto/OpenAI/Anthropic/Google' };
+        }
         return { ok: false, error: 'All providers unavailable' };
     }
 

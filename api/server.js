@@ -14,6 +14,7 @@ const helmet = require('helmet');
 const compression = require('compression');
 
 const AIRouter = require('./lib/router');
+const { isVisionModel } = require('./lib/model-kind');
 const { RateLimiter, IPBasedLimiter } = require('./lib/rate-limiter');
 const UsageTracker = require('./lib/usage-tracker');
 const requestProvenance = require('./lib/request-provenance');
@@ -3419,7 +3420,10 @@ app.get('/api/models', (req, res) => {
             context_window: m.ctx,
             model_size: m.size,
             speed: m.speed_tps,
-            description: m.desc
+            description: m.desc,
+            // THE ATTACHMENT SPEC, machine-readable: computed from the one
+            // vision list in model-kind.js — never hand-flagged per row.
+            vision: isVisionModel(m.id)
         }))
     });
 });

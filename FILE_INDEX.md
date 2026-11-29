@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**605 files** · **566 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**599 files** · **560 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -72,7 +72,6 @@ _repository root — guides, plans, entry scripts_
 - `HIVV_SELF_MODIFICATION_PLAN.md` — HIVV Self-Modification Plan — a hivv.org that can rewrite itself, and know when not to
 - `HIVV_SWARM_PLAN.md` — HIVV Swarm Plan — 12+ AIs, One Codebase, Fast & Wise & Fun
 - `HIVV_TELEMETRY_TASKS_PLAN.md` — HIVV — DEEPER TELEMETRY & DISTRIBUTED TASK EXECUTION
-- `HIVV_TEN_RECOMMENDATIONS.md` — The Ten Recommendations — Research, Evidence, and What Shipped
 - `HIVV_TOOLKIT_PLAN.md` — HIVV Toolkit Plan — twelve tools for every bee, every AI
 - `LICENSE` — the project licence — GNU GPLv3
 - `MOVES.md` — MOVES.md — the ledger of structural changes
@@ -140,7 +139,6 @@ _the engines — router, policy gate, toolkit, honey, telemetry, task queue, cli
 - `api/lib/capabilities.js` — api/lib/capabilities.js — §1 of HIVV_CAPABILITY_POLICY_PLAN.md.
 - `api/lib/circuit-breaker.js` — fault tolerance — stops hammering a provider that is failing, probes half-open
 - `api/lib/code-analysis.js` — api/lib/code-analysis.js — deterministic, signed source-analysis metadata.
-- `api/lib/code-store.js` — api/lib/code-store.js — the hub's shared engineering state (CODEMEM v0).
 - `api/lib/context-manager.js` — api/lib/context-manager.js — Context window manager for max-safe LLM operation
 - `api/lib/contributors.js` — api/lib/contributors.js — who is helping, published.
 - `api/lib/crypto-utils.js` — AES-256-GCM helpers — how stored API keys are encrypted at rest
@@ -274,7 +272,6 @@ _HTTP route modules — /api/{nodes,models,control,hive,capabilities,policy,rela
 - `api/routes/bridge-routes.js` — api/routes/bridge-routes.js — hive-to-hive load & allowance (open-hives/0.1).
 - `api/routes/capability-discovery.js` — api/routes/capability-discovery.js — tell clients what HIVV adds.
 - `api/routes/capability-routes.js` — api/routes/capability-routes.js — §1 of the capability/policy plan.
-- `api/routes/code-routes.js` — api/routes/code-routes.js — /api/code: the shared-memory door (Stage 1).
 - `api/routes/coding-routes.js` — api/routes/coding-routes.js — HTTP surface for coder bees (HIVV_OPENCODE_PLAN §4).
 - `api/routes/control-routes.js` — api/routes/control-routes.js — Full distributed AI control panel API
 - `api/routes/database-routes.js` — api/routes/database-routes.js — public table browser for database.html.
@@ -320,7 +317,6 @@ _live-gateway test suite (node:test — needs a running gateway)_
 - `api/tests/brainboard.test.js` — Brain board: power = IQ × speed-factor, fair sorting, needs-hand flag.
 - `api/tests/cache.test.js` — node:test suite for the cache layer
 - `api/tests/circuit-breaker.test.js` — node:test suite for the circuit breaker
-- `api/tests/code-store.test.js` — api/tests/code-store.test.js — the shared-memory door (CODEMEM Stage 1).
 - `api/tests/context-budget.test.js` — api/tests/context-budget.test.js — the prompt-too-big path.
 - `api/tests/crypto-utils.test.js` — node:test suite for key encryption
 - `api/tests/dashboard.test.js` — node:test suite for the dashboard API
@@ -332,7 +328,6 @@ _live-gateway test suite (node:test — needs a running gateway)_
 - `api/tests/github-relay.test.js` — api/tests/github-relay.test.js — the relay's OWN surface.
 - `api/tests/guard.test.js` — api/tests/guard.test.js — HIVV-GUARD: detection, scoring, and THE LAW.
 - `api/tests/hivv-net-factor.test.js` — api/tests/hivv-net-factor.test.js — HIVV-NET's factor + loader contracts.
-- `api/tests/hivv-ownership.test.js` — api/tests/hivv-ownership.test.js — the cross-user laws of /api/hivv/*.
 - `api/tests/horizon.test.js` — api/tests/horizon.test.js — pins the physical-horizon layer:
 - `api/tests/identity.test.js` — api/tests/identity.test.js — pins the Ed25519 bee identity layer (Phase 1).
 - `api/tests/install-tabs.test.js` — api/tests/install-tabs.test.js — the homepage install command, per OS.
@@ -830,6 +825,7 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_board.py` — hivv board + claims (MERGEWISE v0) + OWNERS — the swarm's visibility layer.
 - `tests/test_boot_command.py` — Tests for `hivv boot` — the auto-start-at-login toggle — and for the
 - `tests/test_bridge.py` — Bridge tests — the kwaai <-> hivv.org hive-to-hive link (open-hives/0.1).
+- `tests/test_chat_attachments.py` — Chat attachments — the laws, pinned.
 - `tests/test_cli_chat_diagnostics.py` — Regression tests for the CLI's chat-silence diagnostic + volunteer copy.
 - `tests/test_cli_discovery.py` — Discovery + surgery: `hivv help <anything>` (fuzzy search) and `hivv remove`.
 - `tests/test_cli_install.py` — Regression tests: the `hivv` COMMAND must exist, and `hivv update` must
@@ -862,7 +858,6 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_hivv_pulse.py` — tests/test_hivv_pulse.py — HIVV-PULSE data laws (plan: HIVV_PULSE_PLAN.md §2, §11).
 - `tests/test_identity_cli.py` — Regression tests: the bee's Ed25519 identity (Phase 1) in hivv-cli.py.
 - `tests/test_installer_ci.py` — CI must run the ONE-LINE installers on every OS we ship them for.
-- `tests/test_isolation_fixes.py` — The cross-user isolation fixes — pinned where the deploy gate can see them.
 - `tests/test_llm_build_tools.py` — Regression tests: installing the local LLM must NEVER dead-end.
 - `tests/test_location_independence.py` — Location independence — the repo must work from ANY clone path.
 - `tests/test_mind.py` — tests/test_mind.py — HIVV-MIND (HIVV_MIND_PLAN.md): knowledge discovery
@@ -898,7 +893,6 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_toolkit.py` — tests/test_toolkit.py — the twelve tools (HIVV_TOOLKIT_PLAN.md).
 - `tests/test_tools_test_cmd.py` — tests/test_tools_test_cmd.py — `hivv tools test` / `hivv test [all|tools]`.
 - `tests/test_traffic_count.py` — The SERVED-TRAFFIC accounting — why `hivv stats` showed REQS 0.
-- `tests/test_trust_proxy.py` — `trust proxy` must trust LOOPBACK ONLY — the admin bypass stays closed.
 - `tests/test_upgrade_review.py` — Regression tests for the hivv CLI upgrade-review machinery + display helpers.
 - `tests/test_user_install_cmd.py` — Tests for the ONE no-sudo command: root-owned installs, regular users.
 - `tests/test_verify_drift.py` — Tests for `hivv verify` (run the shipped suite against YOUR changes) and

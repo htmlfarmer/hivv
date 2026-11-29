@@ -8,7 +8,7 @@
 :root{--bg:#0a0e14;--surface:#101620;--border:#1e2735;--text:#c9d1d9;--dim:#6b7280;--green:#00ff88;--purple:#c084fc;--blue:#74b9ff;--red:#ff4466;--orange:#ffa94d;--yellow:#ffd43b;--radius:8px;--font:'SF Mono',Monaco,'Cascadia Code','Fira Code',monospace}
 *{margin:0;padding:0;box-sizing:border-box}body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:13px;line-height:1.5;overflow-x:hidden}
 /* Layout */
-#app{display:flex;height:100vh}
+#app{display:flex;height:100vh;height:calc(100dvh - var(--hivv-nav-h,0px))}
 #sidebar{width:220px;background:var(--surface);border-right:1px solid var(--border);padding:20px 0;flex-shrink:0;overflow-y:auto}
 #sidebar .logo{padding:0 20px 20px;font-size:16px;font-weight:bold;color:var(--green);letter-spacing:1px;border-bottom:1px solid var(--border);margin-bottom:10px}
 #sidebar .logo span{color:var(--text);font-weight:normal}
