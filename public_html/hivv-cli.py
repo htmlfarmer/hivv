@@ -460,6 +460,26 @@ def _repoint_agent_unit(script: Path) -> str:
     Never raises.
     """
     try:
+        # A BOOT-TIME UNIT MUST NAME A PATH THAT SURVIVES A REBOOT — that is
+        # the entire point of the unit. /tmp does not survive one: pytest
+        # (and any temp-dir install) prunes it, so the unit would name a
+        # script that no longer exists and the agent would silently fail to
+        # start on the next restart — the box looks fine until it reboots,
+        # then never comes back.
+        #
+        # Found live 2026-11-28: running the suite in production rewrote the
+        # REAL agent unit to /tmp/pytest-of-asher/pytest-NNNN/.../hivv-cli.py
+        # over and over, from two different tests — because this function
+        # took the path it was handed and wrote it to Path.home(), which the
+        # tests never redirected. Refusing a temp path fixes every caller
+        # at once instead of playing whack-a-mole with the tests.
+        try:
+            if Path(script).resolve().is_relative_to(
+                    Path(tempfile.gettempdir()).resolve()):
+                return (f"unit not repointed — script lives under "
+                        f"{tempfile.gettempdir()}, which does not survive a reboot")
+        except Exception:
+            pass
         unit = Path.home() / ".config" / "systemd" / "user" / "hivv-agent.service"
         if not unit.exists():
             return "no user unit"

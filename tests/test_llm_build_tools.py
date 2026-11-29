@@ -689,6 +689,30 @@ class TestUnwritableInstallFallback:
             mod.STATE_DIR, mod.SAFETY_NET_FILE = real_state, real_net
             mod.USER_BIN_DIR = real_bin
 
+    def test_the_agent_unit_is_never_repointed_at_a_temp_path(self):
+        """A BOOT-TIME UNIT MUST SURVIVE A REBOOT — /tmp does not.
+
+        Found live 2026-11-28: running the suite in production rewrote the
+        REAL agent unit (~/.config/systemd/user/hivv-agent.service) to
+        /tmp/pytest-of-asher/pytest-NNNN/.../hivv-cli.py — from TWO different
+        tests, over and over. pytest prunes those directories, so the next
+        agent restart would have found no script and the box would never
+        come back after a reboot: healthy until reboot, then dead.
+
+        The guard lives in _repoint_agent_unit — one place, every caller —
+        so this asserts the RETURN VALUE: if it refuses, it never opened the
+        unit for write. Comparing the real file instead would be racy while
+        other suites run concurrently.
+        """
+        mod = _load_cli()
+        with tempfile.TemporaryDirectory() as d:
+            script = os.path.join(d, "hivv-cli.py")
+            with open(script, "w") as fh:
+                fh.write("x")
+            note = mod._repoint_agent_unit(Path(script))
+        assert "not repointed" in note, (
+            "a temp-dir script must never be written into the agent unit: "
+            + str(note))
     def test_atomic_write_creates_the_parent_dir(self, tmp_path):
         """The fresh fallback dir does not exist yet — the write must make it."""
         mod = _load_cli()
@@ -748,6 +772,15 @@ class TestUnwritableInstallFallback:
         real_bin = mod.USER_BIN_DIR
         real_state = mod.STATE_DIR
         real_net = mod.SAFETY_NET_FILE
+        real_home = os.environ.get("HOME")
+        # HOME IS THE LEAK. The module attrs above are redirected to tmp_path,
+        # but _repoint_agent_unit() writes Path.home()/.config/systemd/user/
+        # hivv-agent.service — the PRODUCTION agent unit — pointing at the
+        # script it was handed. Path.home() reads $HOME, which this test never
+        # redirected, so every run of the suite rewrote the real unit to point
+        # at /tmp/pytest-of-asher/pytest-NNNN/.../hivv-cli.py. pytest prunes
+        # those directories, so the next agent restart would find no script
+        # and the box would go offline (found live 2026-11-28).
         try:
             sysdir = tmp_path / "usr" / "local" / "lib" / "hivv"
             sysdir.mkdir(parents=True)
@@ -757,6 +790,8 @@ class TestUnwritableInstallFallback:
             mod.USER_BIN_DIR = tmp_path / "home" / ".local" / "bin"
             mod.STATE_DIR = tmp_path / "home" / ".local" / "share" / "hivv"
             mod.SAFETY_NET_FILE = mod.STATE_DIR / "cli-known-good.py"
+            # ...and HOME, so Path.home() resolves inside tmp_path too.
+            os.environ["HOME"] = str(tmp_path / "home")
             log = open(tmp_path / "agent.log", "a")
             try:
                 note = mod._repair_bootstrap_user_install(log, "rp_test")
@@ -769,12 +804,25 @@ class TestUnwritableInstallFallback:
             # the root-owned copy is untouched
             assert (sysdir / "hivv-cli.py").read_text() == "# old\n"
         finally:
+            if real_home is None:
+                os.environ.pop("HOME", None)
+            else:
+                os.environ["HOME"] = real_home
             mod.INSTALL_DIR = mod.INSTALL_DIR
             mod.INSTALL_DIR = real_install
             mod.USER_INSTALL_DIR = real_user
             mod.USER_BIN_DIR = real_bin
             mod.STATE_DIR = real_state
             mod.SAFETY_NET_FILE = real_net
+        # The production unit must NOT have been rewritten. Three different
+        # correct outcomes satisfy this — HOME redirected (no unit found),
+        # the temp-path guard refusing, or no unit on the box — and the one
+        # FAILURE is the old behaviour: "unit repointed → /tmp/...". Note
+        # "unit not repointed" does not contain that substring, so the guard
+        # passes honestly rather than by accident.
+        assert "unit repointed" not in note, (
+            "HOME leaked — this test just rewrote the REAL agent unit to a "
+            "pytest path: " + str(note))
 
     def test_the_hub_allows_the_bootstrap_op(self):
         """The hub signs the plan — it must know the op, or the plan is
