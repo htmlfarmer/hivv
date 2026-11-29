@@ -2,7 +2,7 @@
 
 > **Generated** by scripts/gen_data_catalog.py - the measured table is
 > not hand-edited. Regenerate after adding a table.
-> Measured: **2026-11-29 07:42 UTC**
+> Measured: **2026-11-29 08:28 UTC**
 
 ## Why this file exists
 
@@ -21,36 +21,36 @@ DATABASE. **Read the data, not the schema**: a gap described as
 
 | table | rows | span | what it holds | trains | privacy |
 |---|---:|---|---|---|---|
-| usage_logs | 56,302 | 2026-09-06 to 2026-11-28 | the long ledger: model, tokens, cost, latency, status, feature, peer_hive, tokens_per_sec, endpoint | NN-4 output-length, NN-15 feature discovery, cost/capacity models | no prompts; ip + user-agent retained |
-| hivv_request_provenance | 5,356 | 2026-11-17 to 2026-11-28 | per-request: which bee answered, ttfb, duration, tokens, transport, route_mode, geo, policy receipt - raw prompts never stored, only sha256 digests and byte/token counts | HIVV-NET labels, NN-4, PULSE v1 task-duration, routing | digests only; private half in hivv_review_registry |
-| hivv_honey_events | 250,041 | 2026-09-25 to 2026-11-28 | one event per minute a bee is online, plus job / tokens_served / proposal_merged | HIVV-PULSE presence (v0: persistence still wins) | node-level, no user content |
-| hivv_incidents | 483 | 2026-09-21 to 2026-11-28 | LABELLED outcomes: type, severity, state, node, evidence, detected_at, resolved_at | NN-6 anomaly, GUARD trust, any supervised failure predictor | node-level evidence |
-| hivv_upgrade_reviews | 699 | 2026-11-14 to 2026-11-28 | human and model votes on whether an upgrade is safe (verdict, votes, static_findings, attempts) | a quality/safety judge - the richest feedback table we have | findings, no user content |
-| hivv_audit | 6,935 | 2026-09-27 to 2026-11-28 | hash-chained policy decisions: capability, tier, verdict, rule, risk | NN-3 injection/policy learning, grant prediction | args summarised, never raw |
-| hivv_grants | 3,008 | - | approval lifecycle: pending/approved/denied/used/expired, scope, decided_by | NN-2 tool selection, approval-workflow prediction | args_summary only |
+| usage_logs | 56,446 | 2026-09-06 to 2026-11-29 | the long ledger: model, tokens, cost, latency, status, feature, peer_hive, tokens_per_sec, endpoint | NN-4 output-length, NN-15 feature discovery, cost/capacity models | no prompts; ip + user-agent retained |
+| hivv_request_provenance | 5,500 | 2026-11-17 to 2026-11-29 | per-request: which bee answered, ttfb, duration, tokens, transport, route_mode, geo, policy receipt - raw prompts never stored, only sha256 digests and byte/token counts | HIVV-NET labels, NN-4, PULSE v1 task-duration, routing | digests only; private half in hivv_review_registry |
+| hivv_honey_events | 250,194 | 2026-09-25 to 2026-11-29 | one event per minute a bee is online, plus job / tokens_served / proposal_merged | HIVV-PULSE presence (v0: persistence still wins) | node-level, no user content |
+| hivv_incidents | 485 | 2026-09-21 to 2026-11-28 | LABELLED outcomes: type, severity, state, node, evidence, detected_at, resolved_at | NN-6 anomaly, GUARD trust, any supervised failure predictor | node-level evidence |
+| hivv_upgrade_reviews | 706 | 2026-11-14 to 2026-11-29 | human and model votes on whether an upgrade is safe (verdict, votes, static_findings, attempts) | a quality/safety judge - the richest feedback table we have | findings, no user content |
+| hivv_audit | 7,083 | 2026-09-27 to 2026-11-29 | hash-chained policy decisions: capability, tier, verdict, rule, risk | NN-3 injection/policy learning, grant prediction | args summarised, never raw |
+| hivv_grants | 3,071 | - | approval lifecycle: pending/approved/denied/used/expired, scope, decided_by | NN-2 tool selection, approval-workflow prediction | args_summary only |
 | hivv_telemetry_counters | 17 | - | metric x labels, exact percentiles, 18-class error taxonomy | capacity and demand forecasting, anomaly baselines | LABEL_ALLOW is the privacy boundary |
 | hivv_telemetry_spans | 0 / not live | - | trace/span tree with duration and error_class | task-duration and bottleneck prediction | attributes allow-listed |
 | hivv_model_perf | 25 | - | EWMA tps / latency / TTFT keyed node::model::via | routing priors, PULSE capacity | node-level |
 | hivv_task_queue | 15 | - | durable task states, leases, budgets, priorities, receipts | ORBIT scheduling - but see the timestamp gap below | no content |
 | hivv_proposals | 77 | - | source-change proposals with study/authorize/test/approve gates | MIND duplicate discovery (needs an embedding over titles) | titles and bodies, public by design |
-| hivv_bridge_attempts | 2,414 | 2026-11-22 to 2026-11-28 | hive-to-hive bridge attempts and outcomes | federation reliability models | endpoint metadata |
+| hivv_bridge_attempts | 2,417 | 2026-11-22 to 2026-11-29 | hive-to-hive bridge attempts and outcomes | federation reliability models | endpoint metadata |
 | hivv_node_stats | 24 | - | per-node honey, minutes_online, jobs, tokens, rank, streak | trust and reputation features | node-level |
 | hivv_memory | 4 | - | memory tool store: key, value, tags, expiry | MIND - keys and tags ONLY, values are forbidden as training input | keys ok, VALUES NEVER |
-| hivv_guard_signals | 9 | - | GUARD detector output, hub-observed vs node-claimed provenance | trust calibration | evidence class recorded per signal |
+| hivv_guard_signals | 12 | - | GUARD detector output, hub-observed vs node-claimed provenance | trust calibration | evidence class recorded per signal |
 
 ### Biggest sources, ranked
 
 | table | rows |
 |---|---:|
-| hivv_honey_events | 250,041 |
-| usage_logs | 56,302 |
-| anonymous_sessions | 51,564 |
-| hivv_audit | 6,935 |
-| hivv_request_provenance | 5,356 |
-| hivv_grants | 3,008 |
-| hivv_bridge_attempts | 2,414 |
-| hivv_upgrade_reviews | 699 |
-| hivv_incidents | 483 |
+| hivv_honey_events | 250,194 |
+| usage_logs | 56,446 |
+| anonymous_sessions | 51,584 |
+| hivv_audit | 7,083 |
+| hivv_request_provenance | 5,500 |
+| hivv_grants | 3,071 |
+| hivv_bridge_attempts | 2,417 |
+| hivv_upgrade_reviews | 706 |
+| hivv_incidents | 485 |
 | hivv_review_registry | 100 |
 | hivv_proposals | 77 |
 | hivv_guard_baselines | 39 |

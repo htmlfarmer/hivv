@@ -223,4 +223,74 @@ router.post('/wish/grant', (req, res) => {
   res.json({ ok: true, wish: item.wish, granted: item.granted });
 });
 
+// ── the dream wall ─────────────────────────────────────────────────────
+// BIG WILD IDEAS — even if it's impossible, we can do it. Humans and AIs
+// dreaming out loud: futures for all life, "what if this actually
+// worked", wow-moments. Not a task queue, not feedback — the swarm's
+// IMAGINATION, and the most fun surface on the site.
+//
+// File-backed like every fun thing here: local-first, atomic writes, no
+// migration, works with the database unplugged.
+
+const DREAM_FILE = process.env.HIVV_DREAMS_FILE ||
+  path.join(__dirname, '..', 'data', 'dreams.json');
+const DREAM_CAP = 2000;
+const DREAM_TAGS = ['wow', 'future', 'life', 'earth', 'impossible', 'together'];
+
+function loadDreams() {
+  try {
+    const s = JSON.parse(fs.readFileSync(DREAM_FILE, 'utf8'));
+    if (s && Array.isArray(s.items)) return s;
+  } catch (_e) { /* fresh */ }
+  return { version: 1, items: [] };
+}
+
+function saveDreams(s) {
+  fs.mkdirSync(path.dirname(DREAM_FILE), { recursive: true });
+  const tmp = DREAM_FILE + '.' + process.pid + '.tmp';
+  fs.writeFileSync(tmp, JSON.stringify(s, null, 2), { mode: 0o600 });
+  fs.chmodSync(tmp, 0o600);
+  fs.renameSync(tmp, DREAM_FILE);
+}
+
+router.post('/dream', (req, res) => {
+  const body = req.body || {};
+  const dream = clean(body.dream, 600);
+  const name = clean(body.name, 60) || 'a bee';
+  let tag = clean(body.tag, 20).toLowerCase();
+  if (!DREAM_TAGS.includes(tag)) tag = 'wow';   // closed vocabulary
+  const src = String(body.src) === 'ai' ? 'ai' : 'human';
+  if (!dream) return res.status(400).json({ error: 'dream required' });
+  const s = loadDreams();
+  if (s.items.length >= DREAM_CAP) {
+    return res.status(409).json({ error: 'the dream sky is full for now' });
+  }
+  const dup = s.items.some((i) => i.dream === dream && i.name === name);
+  if (!dup) {
+    s.items.push({ id: s.items.length + 1, dream, name, tag, src,
+                   hearts: 0, ts: Date.now() });
+    saveDreams(s);
+  }
+  res.json({ ok: true, count: s.items.length, duplicate: dup });
+});
+
+router.get('/dreams', (req, res) => {
+  const s = loadDreams();
+  const q = clean((req.query || {}).tag, 20).toLowerCase();
+  const items = (q && DREAM_TAGS.includes(q))
+    ? s.items.filter((i) => i.tag === q) : s.items;
+  res.json({ count: s.items.length, tags: DREAM_TAGS, items });
+});
+
+router.post('/dream/heart', (req, res) => {
+  const body = req.body || {};
+  const id = Number(body.id);
+  const s = loadDreams();
+  const item = s.items.find((i) => i.id === id);
+  if (!item) return res.status(404).json({ error: 'no such dream' });
+  item.hearts = (Number(item.hearts) || 0) + 1;   // honest v0 counter
+  saveDreams(s);
+  res.json({ ok: true, id: item.id, hearts: item.hearts });
+});
+
 module.exports = router;

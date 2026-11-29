@@ -127,6 +127,8 @@ def main() -> int:
           '"capabilities"' in src and "cmd_capabilities" in src)
     check("the local tools-server command keeps the name `tools`",
           'add_parser("tools"' in src)
+    check("HIVV-MATCH is wired: parser + dispatch + handler",
+          'add_parser("match"' in src and '"match":' in src and "def cmd_match" in src)
 
     print(f"\n\033[1m{PASS} passed, {FAIL} failed\033[0m")
     return 1 if FAIL else 0

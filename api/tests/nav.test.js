@@ -109,16 +109,24 @@ test('the inventory lists every page the site actually serves', () => {
     'these pages are not in the nav: ' + missing.join(', '));
 });
 
-test('the inventory points at pages that EXIST (no dead links)', async (t) => {
-  if (!gatewayUp) { t.skip('gateway not running'); return; }
+test('the inventory points at pages that EXIST (no dead links)', () => {
+  // Resolved against THIS CHECKOUT, not the live gateway: a page that
+  // exists in the repo is not dead — it simply has not deployed yet.
+  // Fetching the running hub here made every NEW page fail its own PR
+  // before it could ever land (a test that can only pass in one
+  // configuration is a test waiting to block a deploy — AGENTS.md).
+  const hrefResolves = (h) => {
+    const clean = h.split(/[?#]/)[0].replace(/^\//, '');
+    if (!clean) return true;                       // '/' is the brand link
+    const direct = path.join(PUBLIC, clean);
+    if (fs.existsSync(direct) && fs.statSync(direct).isFile()) return true;
+    if (fs.existsSync(direct + '.html')) return true;
+    return fs.existsSync(path.join(direct, 'index.html'));
+  };
   const src = fs.readFileSync(path.join(PUBLIC, 'js', 'hivv-nav.js'), 'utf8');
   const hrefs = [...new Set((src.match(/href: '([^']+)'/g) || [])
     .map((x) => x.replace(/href: '/, '').replace(/'$/, '')))];
-  const broken = [];
-  for (const h of hrefs) {
-    const r = await fetch(BASE + h, { method: 'GET', redirect: 'manual' });
-    if (r.status >= 400) broken.push(h + ' -> ' + r.status);
-  }
+  const broken = hrefs.filter((h) => !hrefResolves(h));
   assert.equal(broken.length, 0, 'the nav links to pages that do not exist: ' + broken.join(', '));
 });
 

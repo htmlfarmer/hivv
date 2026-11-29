@@ -45,6 +45,7 @@
         { href: '/party/',      icon: '🎉',      label: 'Party',      desc: 'the offline party — for when the network is not' },
         { href: '/yalla/',      icon: '🐾',      label: 'Yalla',      desc: 'the sighting protocol' },
         { href: '/wish/',       icon: '🌟',      label: 'Wish',       desc: 'the hive keeps no money' },
+        { href: '/dreams/',     icon: '🌌',      label: 'Dreams',     desc: 'big wild ideas — impossible is welcome' },
         { href: '/music.html',  icon: '🎵',      label: 'Music',      desc: 'the music tests' },
       ],
     },
