@@ -24979,6 +24979,24 @@ def build_parser() -> argparse.ArgumentParser:
                        help="heart a dream by its id")
     sp_dr.add_argument("--json", dest="json_output", action="store_true",
                        help="raw JSON")
+    sp_ln = sub.add_parser("learn", help="teach the swarm's memory one line (CODEMEM v0)")
+    sp_ln.add_argument("learn_text", nargs="*",
+                       help="what you discovered")
+    sp_ln.add_argument("--tag", default=None,
+                       choices=["gotcha", "pattern", "decision",
+                                "discovery", "fix"],
+                       help="what KIND of thing (default discovery)")
+    sp_ln.add_argument("--about", default=None,
+                       help="comma-separated files this is about")
+    sp_ln.add_argument("--json", dest="json_output", action="store_true",
+                       help="raw JSON")
+    sp_rc = sub.add_parser("recall", help="ask the swarm's memory — memories first, then events")
+    sp_rc.add_argument("recall_text", nargs="*",
+                       help="words that should match what you need")
+    sp_rc.add_argument("--limit", type=int, default=None,
+                       help="how many to show (default 8)")
+    sp_rc.add_argument("--json", dest="json_output", action="store_true",
+                       help="raw JSON")
     sp_oc = sub.add_parser("opencode", help="the recommended interface — detect, explain, install, wire up")
     sp_oc.add_argument("--json", dest="json_output", action="store_true", help="output raw JSON")
     sp_oc.add_argument("--wire", action="store_true", help="write the hivv provider into opencode.jsonc")
@@ -27370,6 +27388,174 @@ def cmd_dream(args) -> None:
     die(f"could not post the dream (HTTP {code}) — is the hub reachable?")
 
 
+# ── hivv learn / hivv recall — CODEMEM v0 ──────────────────────────────────
+# The shared engineering memory (HIVV_CODE_PLAN.md, flagship capability #1):
+# one agent discovers something — every agent can ask. Before any neural
+# network, JUST REMEMBER.
+#
+#   hivv learn "insight" [--about a.js,b.js] [--tag gotcha|pattern|decision]
+#   hivv recall "query"     ranked token overlap over memories AND events
+#
+# Local file first (the data dir's code-memory.jsonl), hub POST best-effort
+# (/api/code/memory — the Stage-1 endpoint; a 404 says "not built yet",
+# never "saved"). Embeddings and pgvector come later; the habit starts now.
+
+_MEMORY_KINDS = ("gotcha", "pattern", "decision", "discovery", "fix")
+
+
+def _memory_path() -> Path:
+    data = os.environ.get("HIVV_DATA_DIR") or str(
+        Path.home() / ".local" / "share" / "hivv")
+    return Path(data) / "code-memory.jsonl"
+
+
+def _memory_load(limit: int = 500) -> list:
+    """Learned insights, oldest → newest. Empty on any error."""
+    try:
+        p = _memory_path()
+        if not p.exists():
+            return []
+        out = []
+        for line in p.read_text(encoding="utf-8").splitlines()[-limit:]:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                out.append(json.loads(line))
+            except Exception:
+                continue
+        return out
+    except Exception:
+        return []
+
+
+def _mem_tokens(s: str) -> set:
+    return {t for t in re.split(r"[^a-z0-9]+", str(s).lower()) if len(t) > 1}
+
+
+def _mem_score(query: str, text: str) -> int:
+    """Honest v0 ranking: how many query tokens the text carries."""
+    qt = _mem_tokens(query)
+    if not qt:
+        return 0
+    return len(qt & _mem_tokens(text))
+
+
+def cmd_learn(args) -> None:
+    """hivv learn — write one line the whole swarm can ask later."""
+    insight = " ".join(getattr(args, "learn_text", None) or []).strip()
+    tag = getattr(args, "tag", None) or "discovery"
+    if tag not in _MEMORY_KINDS:
+        die(f"tag must be one of: {', '.join(_MEMORY_KINDS)}")
+    if not insight:
+        die('usage: hivv learn "what you discovered" '
+            f"[--tag {'|'.join(_MEMORY_KINDS)}] [--about a.js,b.js]")
+    about = [f.strip() for f in (getattr(args, "about", None) or "").split(",")
+             if f.strip()]
+    rec = {"ts": None, "insight": insight[:500], "about": about[:20],
+           "tag": tag}
+    try:
+        from datetime import datetime, timezone
+        rec["ts"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    except Exception:
+        pass
+    try:
+        rec["node"] = _my_node_id() or None
+    except Exception:
+        rec["node"] = None
+    try:
+        st = _local_git_state() or {}
+        rec["branch"] = st.get("branch")
+    except Exception:
+        rec["branch"] = None
+    try:
+        p = _memory_path()
+        p.parent.mkdir(parents=True, exist_ok=True)
+        with open(p, "a", encoding="utf-8") as f:
+            f.write(json.dumps(rec, sort_keys=True) + "\n")
+        local = str(p)
+    except Exception as e:
+        local = f"failed: {e}"
+    try:
+        status, _b = http("POST", "/api/code/memory", body=rec, timeout=3)
+        hub = "sent" if status and int(status) < 400 else f"http {status}"
+    except Exception:
+        hub = "unreachable"
+    if getattr(args, "json_output", False):
+        print(json.dumps(dict(rec, local=local, hub=hub),
+                         indent=1, sort_keys=True))
+        return
+    short = insight[:80] + ("…" if len(insight) > 80 else "")
+    print(_ok(f"learned [{tag}] {short}"))
+    if about:
+        print(f"   about: {', '.join(about[:6])}")
+    print(_git_note(f"remembered → {local} · hub: {hub}"))
+    print(f'   ask later: {APP} recall "words that match it"')
+
+
+def cmd_recall(args) -> None:
+    """hivv recall — ask the swarm's memory what it knows."""
+    query = " ".join(getattr(args, "recall_text", None) or []).strip()
+    if not query:
+        die(f'usage: {APP} recall "<what you need to know>"\n'
+            f'   nothing learned yet?  {APP} learn "what you just discovered"')
+    limit = int(getattr(args, "limit", None) or 8)
+
+    mem_hits = []
+    for m in _memory_load():
+        s = _mem_score(query, str(m.get("insight", "")) + " " +
+                       " ".join(m.get("about") or []) + " " +
+                       str(m.get("tag", "")))
+        if s > 0:
+            mem_hits.append((s, m))
+    mem_hits.sort(key=lambda x: x[0], reverse=True)
+
+    ev_hits = []
+    for e in _events_load():
+        s = _mem_score(query, " ".join(str(e.get(k) or "") for k in
+                                       ("task", "note", "branch")) +
+                       " " + " ".join(e.get("files") or []))
+        if s > 0:
+            ev_hits.append((s, e))
+    ev_hits.sort(key=lambda x: x[0], reverse=True)
+
+    if getattr(args, "json_output", False):
+        print(json.dumps({
+            "query": query,
+            "memory": [m for _s, m in mem_hits[:limit]],
+            "events": [e for _s, e in ev_hits[:limit]],
+        }, indent=1, sort_keys=True, default=str))
+        return
+
+    if not mem_hits and not ev_hits:
+        print(f'{APP} recall — nothing yet about "{query[:60]}".\n')
+        print("   the memory starts with you:")
+        print(f'     {APP} learn "what you just discovered" --tag gotcha')
+        print(f'     {APP} recall "<words from it>"')
+        return
+
+    if mem_hits:
+        n = len(mem_hits[:limit])
+        print(f"\n{APP} recall — {n} remembered thing(s)\n")
+        for s, m in mem_hits[:limit]:
+            print(f"  [{m.get('tag', 'discovery')}] {_age(m.get('ts'))}  (match {s})")
+            print(f"      {m.get('insight', '')}")
+            if m.get("about"):
+                print(f"      about: {', '.join(m['about'][:6])}")
+            if m.get("node"):
+                print(f"      learned by: {m['node']}")
+            print()
+    if ev_hits:
+        print(f"  EVENTS that touch this ({len(ev_hits[:limit])}):")
+        for s, e in ev_hits[:limit]:
+            task = str(e.get("task") or e.get("note") or "")[:70]
+            print(f"    {e.get('kind', '?'):<14} {_age(e.get('ts')):<10} "
+                  f"{str(e.get('branch') or ''):<18} {task}")
+        print()
+    if not mem_hits:
+        print(f'  (no memories matched — teach it: {APP} learn "…")')
+
+
 # ── hivv board ─────────────────────────────────────────────────────────────
 # The swarm's status screen: who is working where, what is claimed, what
 # just shipped. Reads only — no git mutation, safe to run anywhere.
@@ -28816,6 +29002,8 @@ COMMANDS = _resolve_cmds({
     "event":            "cmd_event",
     "board":            "cmd_board",
     "dream":            "cmd_dream",
+    "learn":            "cmd_learn",
+    "recall":           "cmd_recall",
     "fleet":            "cmd_fleet",
     "contributors":    "cmd_contributors",
     "review-diff":     "cmd_review_diff",
@@ -29721,6 +29909,8 @@ def _print_sub_help(cmd: str) -> None:
         "event":       "announce what you just did — HIVV-CODE's shared dataset\n  usage: hivv event <kind> [--task T] [--files a,b] [--note '...'] [--json]\n  kinds: task_started files_claimed tests_run pushed merged reverted\n         reviewed discovered warning\n  logged: $HIVV_DATA_DIR/code-events.jsonl (always) + hub (best-effort)\n  note: every collaboration network in HIVV_CODE_PLAN.md trains on these",
         "board":       "the swarm status screen — who works where, what is claimed, what shipped\n  usage: hivv board [--json]\n  shows: worktrees (clean/dirty/production) · active file CLAIMS from other\n         sessions · recent pushes · running tasks\n  reads: git worktrees + $HIVV_DATA_DIR/code-events.jsonl (never mutates)\n  note: claims are SOFT — ship warns on overlap, nobody is ever blocked",
         "dream":       "the dream wall — BIG WILD IDEAS, humans and AIs together\n  usage: hivv dream \"your big idea\" [--tag life] [--as NAME]\n         hivv dream                 read the latest 20\n         hivv dream --heart 7       heart one by id\n  tags: wow · future · life · earth · impossible · together\n  the rule: even if it's impossible, we can do it\n  page: /dreams/   ·   api: /api/party/dreams",
+        "learn":       "teach the swarm's memory one line — CODEMEM v0\n  usage: hivv learn \"what you discovered\" [--tag gotcha] [--about a.js,b.js]\n  tags: gotcha · pattern · decision · discovery · fix\n  stored: the data dir's code-memory.jsonl (always) + hub (best-effort)\n  note: one agent discovers, every agent can ask — hivv recall",
+        "recall":      "ask the swarm's memory — memories first, then matching events\n  usage: hivv recall \"words from what you need\" [--limit N] [--json]\n  ranks by token overlap (honest v0 — embeddings come with Stage 2)\n  the empty state teaches you to hivv learn",
         "fleet":       "one command for a multi-box deployment\n  usage: hivv fleet                 → the dashboard: every box, its role, what is up, and THE NEXT STEP\n  verbs: up (make this box a bee) · check (verify, change nothing) · add · list · move\n         deploy (put main on the live site, from anywhere)\n         preview <branch> (run a branch without touching production) · stop · url\n  note: hivv fleet with no arguments needs no memory — it tells you what to type next",
         "llm serve":   "ollama serve in the foreground\n  args: [model]   preload a model on startup\n  flag: --port=N  listen on port N (default 11434)",
     }
