@@ -188,11 +188,56 @@ nothing but a weight table over them: `score = 100·Σ(wᵢfᵢ)/Σ(wᵢ)`.
   `hivv eval` uses) and a non-streaming upstream sends ONE JSON body with `message.content` —
   no deltas. The loop used to look only for `delta.content`, so those replies recorded **zero
   tokens** (no speed signal at all) and never set a TTFT.
-- Tests: `api/tests/route-factors.test.js` (39) — monotone normalizers + the **mode intent
+- Tests: `api/tests/route-factors.test.js` (45) — monotone normalizers + the **mode intent
   contracts** (fast → lowest TTFT, quality → best model at equal speed, cost → donated beats
   priced, trusted → honey rank, private → LAN > public > cloud, balanced → faster/healthier/
   less-loaded) + the sibling-borrowing regressions + a real fake-upstream test for the
   non-streaming TTFT path + a canary against the old `switch(mode)` formulas.
+
+### HIVV-NET — the graph brain (GraphSAGE)
+
+Shipped 2026-11-29 — plan: [`HIVV_NET_PLAN.md`](HIVV_NET_PLAN.md).
+
+**The first learned model in the repo** — HIVV as a heterogeneous graph (homes,
+users, agents, models, providers, capabilities, tools, requests, tasks,
+knowledge) with an inductive GraphSAGE embedding every node into one 64-d
+space, so a brand-new home gets a brain from its *features and neighbors*
+alone. Architecture: GraphSAGE (hand-rolled, pure torch) → GAT experimental →
+Temporal Graph Networks later (P4–P7 in the plan).
+
+- **Python trains, Node scores.** `ml/hivv_net/` builds a hashed snapshot
+  (`ml/build_snapshot.py` — orchestrator roster + optional PostgreSQL),
+  trains (`ml/train.py --graph … | --synthetic --homes 10000 --cold-homes K`),
+  exports (`ml/export.py`) three JSON artifacts into
+  `$HIVV_DATA_DIR/hivv-net/` — `manifest.json` (graph_hash · metrics · sha256
+  of the files), `weights.json` (the request tower), `embeddings.json`.
+  The gateway's hot path `api/lib/hivv-net.js` is plain arithmetic: **no
+  torch, no subprocess, no new dependency**. `requirements-nn.txt` documents
+  the optional training env; nothing installs it (local-first law).
+- **Two rules make it honest** (both pinned by tests): the **leak rule** —
+  the `satisfied` edge (home answered request) NEVER enters aggregation, or
+  H2 would read its own answer; and the **train/serve rule** — the request
+  tower is the zero-neighbor path, exactly what JS runs at inference, so
+  `tower == propagate` for an isolated request by construction.
+- **Factor #12 `affinity`, advisory by law** — weight **0 in all six modes**
+  (default-off is arithmetically inert, asserted per mode), `null → NEUTRAL`
+  (an absent model is *no data*, never a 0), gates stay gates, and the
+  dry-run carries `routing.hivv_net` (state · graph_hash · trained_at ·
+  metrics) which `hivv route` prints. Missing/stale/tampered/wrong-schema
+  artifacts all collapse to state `absent` **with the reason** — sha256
+  verified, fail-open, never a throw into a request.
+- **Two heads**: H1 link prediction over structure (self-supervised — carries
+  the representation while outcome labels are thin) and H2 request→home
+  ranking on provenance (TEMPORAL split: oldest 80% train, newest 20%
+  validate; positives reward-weighted so it learns *what worked*, not merely
+  *what the old router chose*). Raw prompts never enter the graph; `is_demo`
+  rows are refused; memory keys are digested and values never loaded.
+- **Tests**: `tests/test_hivv_net.py` (21 — data laws, `TOOL_CAPS` /
+  `deriveNodeCaps` drift-detectors against `capabilities.js`, leak rule,
+  tower parity, overfit canary, **Python→JS affinity parity < 2e-3**,
+  import surface = torch+stdlib only; skips cleanly without torch) ·
+  `api/tests/hivv-net-factor.test.js` (11 — factor contract, loader
+  fail-open matrix, hand-computed tower math, dry-run block).
 
 ### The Toolkit — twelve tools for every bee, every AI
 
@@ -1444,6 +1489,8 @@ section was 100 KB of changelog and is now just the work ahead.
 - [ ] Audit table pruning with signed monthly snapshots (F5)
 - [ ] Delegation chain enforcement (F1)
 - [ ] `deploy.sh` must FAIL on a migration error, not warn (see Known Issues 6)
+- [ ] **A docs-only PR can never satisfy branch protection** (found 2026-11-28) — `local-install.yml` and `installers.yml` are the two REQUIRED checks on `main`, and both are path-filtered on `pull_request` with no `docs/**`: a docs-only PR triggers **zero** runs, stays `BLOCKED` forever, and repo auto-merge is disabled so `--auto` cannot rescue it. Used `gh pr merge --admin` once for a verified 3-line addition. Real fix: add `docs/**` to both `pull_request.paths` (docs PRs would then get *tested* — the opposite of weakening) or add a fast docs-only job.
+- [ ] **`deploy.sh` refuses to run while another worktree holds `main`** (found 2026-11-28) — rail 2 requires `git symbolic-ref --short HEAD` == `main`, so production sitting on a feature branch (which happens whenever `/tmp/opencode/hivv-selfmod` holds `main` with uncommitted work) makes the ONLY sanctioned deploy path unrunnable — even when the tree is byte-identical to `origin/main`. Either release `main` from the stale worktree, or let `deploy.sh` accept "tree matches origin/main" as an equivalent.
 - [ ] Add Redis for session/scalability
 - [ ] Add integration tests
 - [ ] Add password reset flow

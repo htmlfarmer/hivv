@@ -213,6 +213,39 @@ Deploy:      scripts/deploy.sh — 4 rails → ff-only → migrations → pm2
 
 ---
 
+## Part 6 — The Swarm Rules (live from Day 1)
+
+These are the social contracts. Tooling enforces what it can; the rest is
+one paragraph every session can hold in its head.
+
+1. **THE LAW: when it works, PUSH.** One targeted test run for YOUR change
+   (`hivv tests-for --diff`), then commit, push, PR. `deploy.sh` runs the
+   full gate with rollback — that is its job, not yours. Never pre-verify
+   the gate; never retest past green.
+2. **WHERE: `hivv work <topic>`.** Never edit the production tree. It is
+   the deploy source and `deploy.sh` refuses a dirty tree — your scratch
+   blocks everyone. One command creates your worktree; your mess stays in it.
+3. **MAIN is sacred.** Never commit or push main from a session. If main's
+   gate is red, that is an incident: fix forward fast (smallest possible
+   fix) or revert — do not sit in a retest loop, and do not add your work
+   to the pile.
+4. **TESTMAP is GENERATED.** After adding tests: `hivv tests-for --refresh
+   <file>` (regenerates AND stages). On a merge conflict in TESTMAP:
+   regenerate, never hand-merge.
+5. **Small atomic commits, hours not days per branch.** Long-lived branches
+   are where work goes to die — the study found stranded commits and 12
+   abandoned `ai-party-*` branches.
+6. **Tiered gates:** docs/style/test-only → push immediately. Feature/CLI →
+   targeted tests, push, full suite async. Migrations/security/deploy/core →
+   full ceremony (correctly slow there).
+7. **Migrations:** never pick a number by hand without checking
+   `ls api/migrations/` — duplicates turn the suite red for everyone.
+8. **Keep the fun.** The personality commands (`hivv hi`, `iq`, `welcome`,
+   `party`) are real features. Speed exists to buy time for delight — the
+   voice is load-bearing.
+
+---
+
 ## Appendix — Key File Paths
 
 - Architecture review: this document (synthesized from deep study)
