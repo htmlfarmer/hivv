@@ -10,7 +10,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 
 | source | covers |
 |---|---|
-| `AGENTS.md` | `tests/test_direct_messaging.py`, `tests/test_repo_scripts.py` |
+| `AGENTS.md` | `tests/test_repo_scripts.py` |
 | `README.md` | `tests/test_repo_scripts.py` |
 | `api` | `tests/test_telemetry_tasks_a2a.py`, `tests/test_toolkit.py` |
 | `api/ecosystem.config.js` | `tests/test_location_independence.py` |
@@ -146,6 +146,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/tests/route-prefs.test.js` | `api/lib/router.js` |
 | `api/tests/salah.test.js` | `api/lib/attendance.js`, `api/lib/salah.js` |
 | `api/tests/suggestions.test.js` | `api/lib/suggestions.js` |
+| `api/tests/tailscale-transport.test.js` | *(no static source reference — part of the full suite)* |
 | `api/tests/task-queue.test.js` | `api/lib/task-queue.js` |
 | `api/tests/telemetry.test.js` | `api/lib/telemetry.js` |
 | `api/tests/tile.test.js` | `api/routes/tile-routes.js` |
@@ -168,7 +169,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `tests/test_dev_tools.py` | `public_html/hivv-cli.py`, `public_html/install-hivv.sh`, `scripts/lib/deps.sh`, `scripts/setup-local.sh` |
 | `tests/test_dial_setup.py` | `public_html/hivv-cli.py` |
 | `tests/test_dial_startup.py` | `public_html/hivv-cli.py` |
-| `tests/test_direct_messaging.py` | `AGENTS.md`, `public_html/hivv-cli.py` |
+| `tests/test_direct_messaging.py` | `public_html/hivv-cli.py` |
 | `tests/test_direct_tool_loop.py` | `public_html/hivv-cli.py` |
 | `tests/test_eval_harness.py` | `public_html/hivv-cli.py` |
 | `tests/test_failure_diagnostics.py` | `api/migrations/021_upgrade_diagnostics.sql`, `api/routes/honey-routes.js`, `public_html/hivv-cli.py` |

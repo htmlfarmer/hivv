@@ -3543,6 +3543,65 @@ def _local_ip() -> str | None:
         pass
     return None
 
+
+# ── Tailscale transport ──────────────────────────────────────────────
+# The hive can already OPEN the VPN range (hivv firewall --mode tailscale)
+# but nothing ever DIALED it: every dial site read `lan_ip or ip`, so an
+# off-LAN bee was still reached via RELAY even with a working tunnel
+# (tests/test_direct_messaging.py called this the KNOWN GAP). These two
+# helpers are the whole transport: advertise the address, then prefer it.
+
+_TS_CACHE: dict = {"at": 0.0, "ip": ""}
+_TS_TTL = 300.0          # heartbeats run every 60s — one fork per 5 min, not per beat
+
+
+def _tailscale_ip() -> str:
+    """This box's Tailscale IPv4, or "" when there is none.
+
+    Cached for 5 minutes and FAILURES ARE CACHED TOO: the common case is a
+    box with no tailscale at all, and that must cost nothing — an uncached
+    subprocess on every heartbeat would be a fork per minute on every bee
+    for an address that changes only when someone logs out.
+
+    Only a real 100.x address counts. `tailscale ip -4` on a logged-out
+    box prints an error on stderr and nothing useful on stdout; taking the
+    first line unvalidated would put garbage in the roster.
+    """
+    now = time.monotonic()
+    if now - _TS_CACHE["at"] < _TS_TTL:
+        return _TS_CACHE["ip"]
+    ip = ""
+    if shutil.which("tailscale"):
+        try:
+            r = subprocess.run(["tailscale", "ip", "-4"],
+                               capture_output=True, text=True, timeout=3)
+            if r.returncode == 0:
+                first = (r.stdout.strip().splitlines() or [""])[0].strip()
+                if first.startswith("100."):
+                    ip = first
+        except Exception:
+            ip = ""
+    _TS_CACHE["at"] = now
+    _TS_CACHE["ip"] = ip
+    return ip
+
+
+def _dial_ip(n: dict) -> str:
+    """The address to dial for a bee — VPN first, then LAN, then registered.
+
+    The VPN wins ONLY when both ends have one, which is the whole safety
+    argument: a peer's 100.x is unroutable if our own tailscale is down, so
+    preferring it unconditionally would break every direct path on a box that
+    never installed it. When ours IS up, tailscale picks the best path
+    itself — over the LAN when that is faster — so preferring the VPN never
+    costs a same-subnet bee its directness. Falls back silently to the old
+    behaviour, so a hive with no VPN behaves exactly as it did before.
+    """
+    vpn = n.get("tailscale_ip") or ""
+    if vpn and _tailscale_ip():
+        return str(vpn)
+    return n.get("lan_ip") or n.get("ip") or ""
+
 def _cpu_model() -> str | None:
     """Return the CPU model name string, or None.
 
@@ -4091,6 +4150,13 @@ def _collect_metrics() -> dict:
     lan_ip = _local_ip()
     if lan_ip:
         m["lan_ip"] = lan_ip
+
+    # Tailscale IPv4 — advertised so a peer can dial us over the tunnel
+    # instead of falling back to RELAY. ALWAYS sent, including the empty
+    # string: the heartbeat is the truth, so a bee that logs out of tailscale
+    # clears its address instead of leaving peers dialing a dead 100.x forever.
+    # Cheap either way (see _tailscale_ip — failures are cached too).
+    m["tailscale_ip"] = _tailscale_ip()
 
     # GPU (optional — empty list on boxes without nvidia-smi)
     gpus = _gpu_info()
@@ -4669,6 +4735,7 @@ def cmd_agent(stop_event) -> None:
     body = {"id": stable_id, "token": stable_id,
             "hostname": hostname, "version": VERSION, "name": node_name,
             "lan_ip": metrics.get("lan_ip") or "",
+            "tailscale_ip": metrics.get("tailscale_ip") or "",
             "location": metrics.get("location") or {},
             "cpu_model": metrics.get("cpu_model") or "",
             "capabilities": capabilities, "max_concurrent_jobs": 1,
@@ -11675,6 +11742,13 @@ def cmd_node(args) -> None:
         print(f"  ip:         {lan_ip} (lan)  /  {public_ip} (public)")
     else:
         print(f"  ip:         {lan_ip}")
+    # The tunnel address, and whether THIS box could actually use it — a
+    # VPN the viewer cannot reach is not a win, and saying "reachable"
+    # when we have no tunnel of our own would be a lie.
+    _vpn = n.get("tailscale_ip") or ""
+    if _vpn:
+        print(f"  vpn:        {_vpn} (tailscale)"
+              + ("" if _tailscale_ip() else "   — not used here: no local tunnel"))
     print(f"  status:     {n.get('status', '?')}")
     print(f"  version:    {n.get('version', '?')}")
     print(f"  heartbeat:  {hb_str}")
@@ -12087,17 +12161,22 @@ def cmd_node_chat(args) -> None:
         sys.exit(1)
 
     label = str(match.get("name") or match.get("id") or name)
-    ip = str(match.get("lan_ip") or match.get("ip") or "")
+    ip = _dial_ip(match)   # VPN first when both ends have one (see _dial_ip)
     if not ip:
         _fail(f"bee '{label}' has no IP address")
 
     # This box IS that bee → localhost (a model bound to 127.0.0.1 refuses its
     # own LAN IP; same rule `hivv chat`'s direct loop already uses).
+    # Compare against BOTH of our addresses: `ip` may now be our 100.x, and
+    # 100.x never equals the LAN address — checking only _local_ip() would
+    # silently drop this fallback for a self-ask on a tunnelled box, which is
+    # exactly the case the swap exists for (a localhost-bound model).
     try:
         me = socket.gethostname().split(".")[0].lower()
     except Exception:
         me = ""
-    if label.split(".")[0].lower() == me or ip == (_local_ip() or ""):
+    _mine = tuple(a for a in (_local_ip() or "", _tailscale_ip() or "") if a)
+    if label.split(".")[0].lower() == me or ip in _mine:
         ip = "127.0.0.1"
 
     models = match.get("local_models", [])
@@ -15062,7 +15141,9 @@ def _do_chat(msg: str, stream: bool = True, mode: str | None = None,
     code, nodes_resp = _hub_get("/api/control/nodes", timeout=5)
     if code == 200 and isinstance(nodes_resp, dict):
         nodes = nodes_resp.get("nodes", [])
-        online_nodes = [n for n in nodes if n.get("status") == "online" and (n.get("lan_ip") or n.get("ip"))]
+        # a peer with ONLY a VPN address is still dialable — do not filter it out
+        online_nodes = [n for n in nodes if n.get("status") == "online"
+                        and (n.get("lan_ip") or n.get("ip") or n.get("tailscale_ip"))]
         if online_nodes:
             # hivv OS §2: lead with hub-MEASURED speed (perf EWMA), not luck.
             import random
@@ -15151,7 +15232,7 @@ def _do_chat(msg: str, stream: bool = True, mode: str | None = None,
             _clock_line = _time_context_system(msg)
 
             for node in online_nodes:
-                ip = node.get("lan_ip") or node.get("ip", "")
+                ip = _dial_ip(node)
                 name = node.get("name", node.get("id", "?"))
                 models = node.get("local_models", [])
                 node_keys = (name.lower(), node.get("id", "").lower(), ip, node.get("ip", ""), node.get("public_ip", ""))
@@ -17770,13 +17851,23 @@ def _test_toolkit() -> int:
         _chk("web.fetch asks before it runs", False, "HTTP %s %s" % (code, resp.get("error", "")))
 
     code, resp = _hub("web_fetch", {"url": "http://127.0.0.1:3011/api/health"})
-    if code == 200 and not resp.get("ok"):
-        _chk("SSRF guard refuses an internal address", "private" in str(resp.get("error", "")),
-             str(resp.get("error", ""))[:70])
-    elif code == 202:
+    # Three ways to be SAFE, and only one of them used to be accepted:
+    #   202            the gate asked first, so the fetch never happened
+    #   400 + private  the SSRF guard refused it — THIS is the path taken
+    #                   once a standing allow (hivv_policies id=1, 2026-11-28)
+    #                   lets the request past the gate, and the old `else`
+    #                   marked it FAILED even though the guard did its job
+    #   200 + !ok      an older shape, kept for compatibility
+    # Only a 200 that actually FETCHED the internal address is a failure.
+    _err = str(resp.get("error", ""))
+    if code == 202:
         _chk("SSRF guard refuses an internal address", True, "gated first (MAYBE)")
+    elif code in (400, 403) and "private" in _err:
+        _chk("SSRF guard refuses an internal address", True, _err[:70])
+    elif code == 200 and not resp.get("ok"):
+        _chk("SSRF guard refuses an internal address", "private" in _err, _err[:70])
     else:
-        _chk("SSRF guard refuses an internal address", False, "HTTP %s" % code)
+        _chk("SSRF guard refuses an internal address", False, "HTTP %s %s" % (code, _err[:70]))
     print()
 
     # ── 6. the question a human would actually ask ────────────────────────
@@ -18444,7 +18535,8 @@ def cmd_hive_mind(args) -> None:
     if code != 200:
         die(f"can't reach the hub: {payload}")
     nodes = payload.get("nodes", []) if isinstance(payload, dict) else []
-    online = [n for n in nodes if n.get("status") == "online" and (n.get("lan_ip") or n.get("ip"))]
+    online = [n for n in nodes if n.get("status") == "online"
+             and (n.get("lan_ip") or n.get("ip") or n.get("tailscale_ip"))]
     picked, families = [], set()
     for n in online:
         for m in (n.get("local_models") or []):

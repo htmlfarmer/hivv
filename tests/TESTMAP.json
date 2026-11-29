@@ -1,7 +1,6 @@
 {
  "sources": {
   "AGENTS.md": [
-   "tests/test_direct_messaging.py",
    "tests/test_repo_scripts.py"
   ],
   "README.md": [
@@ -504,6 +503,7 @@
   "api/tests/suggestions.test.js": [
    "api/lib/suggestions.js"
   ],
+  "api/tests/tailscale-transport.test.js": [],
   "api/tests/task-queue.test.js": [
    "api/lib/task-queue.js"
   ],
@@ -586,7 +586,6 @@
    "public_html/hivv-cli.py"
   ],
   "tests/test_direct_messaging.py": [
-   "AGENTS.md",
    "public_html/hivv-cli.py"
   ],
   "tests/test_direct_tool_loop.py": [
