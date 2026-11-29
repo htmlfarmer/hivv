@@ -56,8 +56,8 @@ are **private by default** — knowledge that exists only as an advertisement.
 | 1 | **Related research** | semantic similarity between cards (MATCH engine, `kind: 'card'`) + declared `cites`/`related` links | **P1** |
 | 2 | **Similar projects** | same engine, `kind: 'project'` cards + card↔card cosine in one IDF space | **P1** |
 | 3 | **Duplicate documents** | opt-in **fingerprints**: sha256 of normalized content, query-only (never listed), both sides opt in | **P1** |
-| 4 | **Previously solved problems** | `problem`/`solution` card kinds + `solves` links; `hivv mind solved "<problem>"` | **P2** |
-| 5 | **Related technical expertise** | `expertise` cards + per-home concept profile (what this home's cards are *about*) | **P2** |
+| 4 | **Previously solved problems** | `problem`/`solution` card kinds + `solves` links; `hivv mind solved "<problem>"` | **P2 ✅** |
+| 5 | **Related technical expertise** | `expertise` cards + per-home concept profile (what this home's cards are *about*) | **P2 ✅** |
 | 6 | **Emerging ideas** | temporal concept rise across homes (deterministic) + novelty via a linear autoencoder over card vectors (guard.js pattern) | **P3** |
 
 **Architecture mapping** (the brief's four techniques → where they live):
@@ -394,8 +394,10 @@ gate + rollback are the rest).
 9. `scripts/refresh-generated.sh` (TESTMAP + FILE_INDEX)
 10. one green run → push `feat/hivv-mind`
 
-P2 (solved/expertise), P3 (emerging), P4 (HIVV-NET) are separate commits on
-the same branch after P1 lands.
+P2 (solved/expertise) shipped as `feat/hivv-mind-p2` — `GET /api/mind/
+solutions/:id` (declared `solves` links + nearest solutions), `GET /api/mind/
+expertise` (per-home rollup, law-5 filtered), `card_kinds` on search, CLI
+`hivv mind solved|solutions|expertise`. P3 (emerging), P4 (HIVV-NET) follow.
 
 ---
 
