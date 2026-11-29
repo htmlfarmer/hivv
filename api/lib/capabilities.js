@@ -16,7 +16,7 @@ const REGISTRY_TTL_MS = 60000;
 // "could this bee actually ANSWER?" — shared with the router, so the gate that
 // decides whether chat may be offered and the gate that decides what a bee may
 // CLAIM are the same decision.
-const { chatModels } = require('./model-kind');
+const { chatModels, isVisionModel } = require('./model-kind');
 
 const TOOL_CAPS = {
   time: 'local.computation',
@@ -76,8 +76,6 @@ const HUB_SERVICES = [
   { key: 'speech.text-to-voice', via: 'hub (kokoro-tts)' },
   { key: 'speech.voice-to-text', via: 'hub (whisper-stt)' },
 ];
-
-const VISION_RE = /(vision|-vl|vl-|llava|moondream|minicpm-v|qwen.*vl|pixtral|gemini)/i;
 
 // Built-in capability list — used when there is no database (local/offline
 // install). It MIRRORS the shipped registry exactly. It used to drift from
@@ -152,14 +150,15 @@ function deriveNodeCaps(node) {
   // a HARD routing gate, so chat would be routed straight into the HTTP 400
   // "does not support chat" that the router now refuses to send. One shared
   // predicate decides both (api/lib/model-kind.js).
-  // The vision check runs over the same set: VISION_RE contains 'gemini', so
-  // a gemini-embed-* model would otherwise claim vision from an embedder.
+  // The vision check runs over the same set and the same predicate the router
+  // routes with (model-kind.isVisionModel — embedder-guarded, so a
+  // gemini-embed-* can never claim sight from the word 'gemini').
   const answerers = chatModels(models);
   if (answerers.length) {
     caps.add('reasoning');
     caps.add('coding');
     caps.add('translation');
-    if (answerers.some(m => VISION_RE.test(`${m.model || m.name || ''} ${m.provider || ''}`))) caps.add('vision');
+    if (answerers.some(m => isVisionModel(`${m.model || m.name || ''} ${m.provider || ''}`))) caps.add('vision');
   }
   for (const t of (node.tools || [])) caps.add(toolToCap(t));
   if (node.volunteer === true || node.volunteer?.on === true) caps.add('compute.donated'); // relay-tier spare cycles

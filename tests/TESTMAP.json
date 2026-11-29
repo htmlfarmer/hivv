@@ -2,6 +2,7 @@
  "sources": {
   "AGENTS.md": [
    "tests/test_board.py",
+   "tests/test_bridge.py",
    "tests/test_file_index.py",
    "tests/test_mind.py",
    "tests/test_repo_scripts.py"
@@ -50,6 +51,7 @@
   "api/lib/capabilities.js": [
    "api/tests/embed-model.test.js",
    "api/tests/match.test.js",
+   "tests/test_chat_attachments.py",
    "tests/test_hivv_net.py"
   ],
   "api/lib/circuit-breaker.js": [
@@ -128,7 +130,8 @@
    "api/tests/mind.test.js"
   ],
   "api/lib/model-kind.js": [
-   "api/tests/embed-model.test.js"
+   "api/tests/embed-model.test.js",
+   "tests/test_chat_attachments.py"
   ],
   "api/lib/moon.js": [
    "api/tests/ritual.test.js"
@@ -143,7 +146,8 @@
   ],
   "api/lib/policy.js": [
    "api/tests/github-relay.test.js",
-   "api/tests/proposal-funnel.test.js"
+   "api/tests/proposal-funnel.test.js",
+   "tests/test_chat_attachments.py"
   ],
   "api/lib/polite.js": [
    "api/tests/polite.test.js"
@@ -154,6 +158,9 @@
   "api/lib/proposal.js": [
    "api/tests/proposal-funnel.test.js",
    "api/tests/proposal.test.js"
+  ],
+  "api/lib/providers.js": [
+   "tests/test_chat_attachments.py"
   ],
   "api/lib/request-provenance.js": [
    "api/tests/provenance-schema.test.js",
@@ -170,6 +177,7 @@
    "api/tests/route-factors.test.js",
    "api/tests/route-prefs.test.js",
    "api/tests/traffic-count.test.js",
+   "tests/test_chat_attachments.py",
    "tests/test_ship_event.py"
   ],
   "api/lib/salah.js": [
@@ -238,6 +246,7 @@
   "api/server.js": [
    "tests/test_api_contract.py",
    "tests/test_board.py",
+   "tests/test_chat_attachments.py",
    "tests/test_file_index.py",
    "tests/test_location_independence.py",
    "tests/test_nodes_offline.py",
@@ -271,12 +280,26 @@
   "public_html/.well-known/skills/hivv/SKILL.md": [
    "tests/test_submission.py"
   ],
+  "public_html/chat.html": [
+   "tests/test_chat_attachments.py"
+  ],
   "public_html/chat/app.js": [
+   "tests/test_chat_attachments.py",
    "tests/test_personas.py",
    "tests/test_testmap.py"
   ],
   "public_html/chat/index.html": [
+   "tests/test_chat_attachments.py",
    "tests/test_personas.py"
+  ],
+  "public_html/chat/styles.css": [
+   "tests/test_chat_attachments.py"
+  ],
+  "public_html/command-center.html": [
+   "tests/test_chat_attachments.py"
+  ],
+  "public_html/control.html": [
+   "tests/test_chat_attachments.py"
   ],
   "public_html/dreams/index.html": [
    "tests/test_dreams.py"
@@ -373,6 +396,7 @@
    "tests/test_tailscale_ladder.py"
   ],
   "public_html/js/hivv-nav.js": [
+   "tests/test_chat_attachments.py",
    "tests/test_dreams.py"
   ],
   "public_html/openapi.yaml": [
@@ -675,7 +699,23 @@
    "public_html/hivv-cli.py"
   ],
   "tests/test_bridge.py": [
+   "AGENTS.md",
    "public_html"
+  ],
+  "tests/test_chat_attachments.py": [
+   "api/lib/capabilities.js",
+   "api/lib/model-kind.js",
+   "api/lib/policy.js",
+   "api/lib/providers.js",
+   "api/lib/router.js",
+   "api/server.js",
+   "public_html/chat.html",
+   "public_html/chat/app.js",
+   "public_html/chat/index.html",
+   "public_html/chat/styles.css",
+   "public_html/command-center.html",
+   "public_html/control.html",
+   "public_html/js/hivv-nav.js"
   ],
   "tests/test_cli_chat_diagnostics.py": [
    "public_html/hivv-cli.py"

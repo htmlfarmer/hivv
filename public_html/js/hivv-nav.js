@@ -274,6 +274,24 @@
     }
     document.body.appendChild(panel);
 
+    // ── publish our height so full-height app pages can subtract it ──────
+    // The nav sits in normal flow: any page that says `height: 100vh` with
+    // `overflow: hidden` (chat, command-center, …) silently lost the bottom
+    // ~52px of its layout — the chat input row hung half off-screen.
+    // Pages opt in with `calc(100dvh - var(--hivv-nav-h, 0px))`; with no
+    // nav (or if this script never runs) the var stays 0px and nothing changes.
+    function publishNavHeight() {
+      try {
+        document.documentElement.style.setProperty(
+          '--hivv-nav-h', Math.round(bar.getBoundingClientRect().height) + 'px');
+      } catch (_e) { /* no layout yet — resize/observer will retry */ }
+    }
+    publishNavHeight();
+    window.addEventListener('resize', publishNavHeight);
+    if (window.ResizeObserver) {
+      try { new ResizeObserver(publishNavHeight).observe(bar); } catch (_e) {}
+    }
+
     // ── the toggle ────────────────────────────────────────────────────────
     var toggle = bar.querySelector('.hivv-nav-toggle');
     var close = panel.querySelector('.hivv-nav-close');
