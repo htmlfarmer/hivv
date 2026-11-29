@@ -1,0 +1,339 @@
+// api/tests/mind.test.js — HIVV-MIND unit suite (no gateway, no DB).
+// Pins the LAWS of api/lib/mind.js (HIVV_MIND_PLAN.md §0/§4/§5):
+//   law 1  a card is an advertisement — any other field is REFUSED at the
+//          door and never reaches the store (or anything else)
+//   law 2  opt-in; nothing seeded; retract always free
+//   law 5  visibility on EVERY read path — a hive card is 404 (not 403)
+//          to an anonymous reader, in list, get, search AND similar
+//   law 6  fingerprints are query-only, both sides opt in
+// plus the engine integration: one index, one IDF space, immediate
+// invalidation on publish/retract.
+
+const { test, beforeEach } = require('node:test');
+const assert = require('node:assert/strict');
+
+const mind = require('../lib/mind');
+const match = require('../lib/match');
+
+beforeEach(() => {
+  mind._reset();
+  match._reset();
+  mind.init(null);          // local-first: the whole suite runs with no DB
+  mind.setNodeSource(null);
+});
+
+const PUB = 'visitor:test-publisher';
+
+async function pub(over = {}, principal = PUB) {
+  const body = {
+    title: 'Distributed lease recovery for relays',
+    abstract: 'How a volunteer node reclaims an inference lease after NAT timeout.',
+    ...over,
+  };
+  const out = await mind.publish(body, { principal });
+  assert.ok(!out.error, `publish failed: ${JSON.stringify(out)}`);
+  return out.card;
+}
+
+// ── law 1: the sanitizer refuses, loudly ───────────────────────────────────
+test('law 1: every non-contract field is refused — 400 refused_field', () => {
+  const smugglers = ['documents', 'content', 'files', 'file', 'text', 'body',
+    'path', 'embedding', 'embeddings', 'vector', 'value', 'data', 'payload',
+    'principal', 'card_id', 'concepts', 'node_id', 'visibility_override'];
+  for (const field of smugglers) {
+    const out = mind.sanitize({ title: 't', abstract: 'a', [field]: ['x'] });
+    assert.equal(out.error, 'refused_field', `field ${field} must be refused`);
+    assert.equal(out.field, field);
+  }
+});
+
+test('law 1: a refused body never reaches the store', async () => {
+  const out = await mind.publish(
+    { title: 't', abstract: 'a', documents: ['secret.pdf'] }, { principal: PUB });
+  assert.equal(out.error, 'refused_field');
+  assert.equal(mind._mem().cards.length, 0);
+  assert.equal(mind._mem().fps.size, 0);
+  // and the match log never saw it either (nothing invalidated, nothing scored)
+  assert.equal(match._memLog().length, 0);
+});
+
+test('law 1: server-computed fields cannot be forged by the caller', () => {
+  for (const field of ['card_id', 'principal', 'concepts', 'created_at']) {
+    assert.equal(mind.sanitize({ title: 't', abstract: 'a', [field]: 'x' }).error,
+      'refused_field');
+  }
+});
+
+test('caps: title/abstract/tags/url/doc_count bounds are enforced at the door', () => {
+  assert.equal(mind.sanitize({ title: '', abstract: 'a' }).error, 'invalid');
+  assert.equal(mind.sanitize({ title: 'x'.repeat(201), abstract: 'a' }).field, 'title');
+  assert.equal(mind.sanitize({ title: 't', abstract: '' }).field, 'abstract');
+  assert.equal(mind.sanitize({ title: 't', abstract: 'x'.repeat(1001) }).field, 'abstract');
+  assert.equal(mind.sanitize({ title: 't', abstract: 'a', kind: 'diary' }).field, 'kind');
+  assert.equal(mind.sanitize({ title: 't', abstract: 'a', visibility: 'secret' }).field, 'visibility');
+  assert.equal(mind.sanitize({ title: 't', abstract: 'a', tags: Array(11).fill('ok') }).field, 'tags');
+  assert.equal(mind.sanitize({ title: 't', abstract: 'a', tags: ['x'.repeat(41)] }).field, 'tags');
+  assert.equal(mind.sanitize({ title: 't', abstract: 'a', url: 'ftp://x' }).field, 'url');
+  assert.equal(mind.sanitize({ title: 't', abstract: 'a', doc_count: -1 }).field, 'doc_count');
+  assert.equal(mind.sanitize({ title: 't', abstract: 'a', doc_count: 1.5 }).field, 'doc_count');
+});
+
+test('a valid card sanitizes: defaults are CONSERVATIVE (hive), tags dedupe', () => {
+  const s = mind.sanitize({ title: '  T  ', abstract: ' A ', tags: ['b', 'b', ' a '] });
+  assert.ok(!s.error);
+  assert.equal(s.card.visibility, 'hive');   // world-visibility is a choice
+  assert.equal(s.card.kind, 'research');
+  assert.equal(s.card.title, 'T');
+  assert.deepEqual(s.card.tags, ['b', 'a']);
+  assert.equal(s.fingerprint, null);
+});
+
+// ── fingerprints: opt-in, query-only (law 6) ───────────────────────────────
+test('law 6: a fingerprint demands dedupe:true — the oracle is explicit', async () => {
+  const fp = 'a'.repeat(64);
+  const out = await mind.publish(
+    { title: 't', abstract: 'a', fingerprint: fp }, { principal: PUB });
+  assert.equal(out.error, 'dedupe_opt_in_required');
+  assert.equal(mind._mem().cards.length, 0);
+
+  const noFp = mind.sanitize({ title: 't', abstract: 'a', dedupe: true });
+  assert.equal(noFp.error, 'invalid');
+  assert.equal(noFp.field, 'dedupe');
+
+  assert.equal(mind.sanitize({ title: 't', abstract: 'a', fingerprint: 'nothex' }).field,
+    'fingerprint');
+});
+
+test('law 6: fingerprints are query-only — never in a card, list or index dump', async () => {
+  const fp = 'b'.repeat(64);
+  const card = await pub({ title: 'Paper X', fingerprint: fp, dedupe: true });
+  assert.equal(JSON.stringify(card).includes(fp), false);
+
+  const listed = await mind.list({ scopes: [PUB] });
+  assert.equal(JSON.stringify(listed).includes(fp), false);
+
+  const got = await mind.get(card.card_id, { scopes: [PUB] });
+  assert.equal(JSON.stringify(got).includes(fp), false);
+});
+
+test('law 6: dedupe — anon gets the COUNT, a signed identity gets HOLDERS', async () => {
+  const fp = 'c'.repeat(64);
+  await pub({ title: 'Paper Y', fingerprint: fp, dedupe: true });
+
+  const anon = await mind.dedupe([fp], { scopes: [] });
+  assert.equal(anon.matches[0].count, 1);
+  assert.equal(anon.matches[0].holders, undefined, 'anon must not get the roster');
+  assert.equal(anon.identified, false);
+
+  const identified = await mind.dedupe([fp], { scopes: ['visitor:someone'] });
+  assert.equal(identified.matches[0].count, 1);
+  assert.equal(identified.matches[0].holders.length, 1);
+  assert.equal(identified.matches[0].holders[0].card_id, anon.matches[0].fp && identified.matches[0].holders[0].card_id);
+  assert.ok(identified.matches[0].holders[0].card_id);
+});
+
+test('law 6: dedupe input hygiene — junk dropped, batch capped, empty refused', async () => {
+  const out = await mind.dedupe(['zz', '', null], { scopes: [] });
+  assert.equal(out.error, 'invalid');
+  const many = await mind.dedupe(Array.from({ length: 80 }, (_, i) => i.toString(16).padStart(64, '0')),
+    { scopes: [] });
+  assert.equal(many.matches.length, 50, 'capped at 50 per call');
+});
+
+// ── law 5: visibility on EVERY read path ───────────────────────────────────
+test('law 5: a hive card is 404 to an anonymous reader — never 403', async () => {
+  const card = await pub({ title: 'Hive-only finding' });   // default visibility=hive
+  const anon = await mind.get(card.card_id, { scopes: [] });
+  assert.equal(anon.error, 'not_found');                    // existence itself is protected
+  const signed = await mind.get(card.card_id, { scopes: ['visitor:x'] });
+  assert.ok(signed.card);
+  const operator = await mind.get(card.card_id, { scopes: [], admin: true });
+  assert.ok(operator.card);
+});
+
+test('law 5: list filters by visibility for anonymous, not for signed', async () => {
+  await pub({ title: 'Public knowledge', visibility: 'public' });
+  await pub({ title: 'Hive knowledge' });
+
+  const anon = await mind.list({ scopes: [] });
+  assert.equal(anon.cards.length, 1);
+  assert.equal(anon.cards[0].visibility, 'public');
+  assert.equal(anon.identified, false);
+
+  const signed = await mind.list({ scopes: ['node:ashy'] });
+  assert.equal(signed.cards.length, 2);
+  assert.equal(signed.identified, true);
+});
+
+test('law 5: search never surfaces a hive card to an anonymous caller', async () => {
+  await pub({ title: 'Satellite crop classification via relay leases',
+    visibility: 'public' });
+  await pub({ title: 'Hive-only satellite annotation study' });
+
+  const anon = await mind.search('satellite imagery classification', { scopes: [] });
+  const anonLabels = anon.results.map((r) => r.label);
+  assert.equal(anonLabels.includes('Hive-only satellite annotation study'), false,
+    'hive card leaked into an anonymous search');
+  assert.ok(anonLabels.includes('Satellite crop classification via relay leases'));
+
+  const signed = await mind.search('satellite imagery classification',
+    { scopes: ['visitor:x'] });
+  assert.ok(signed.results.some((r) => r.label === 'Hive-only satellite annotation study'),
+    'a signed identity must see hive cards');
+});
+
+test('law 5: similar hides hive cards from anonymous callers too', async () => {
+  // the SOURCE must be public for an anonymous caller to reach it at all —
+  // a hive source is 404 to anon (pinned below), visibility all the way down
+  const a = await pub({ title: 'Relay lease recovery over NAT',
+    abstract: 'Reclaiming inference leases when a volunteer drops behind NAT.',
+    visibility: 'public' });
+  await pub({ title: 'Relay lease protocol extensions',
+    abstract: 'Extending relay lease recovery with grace periods.' });
+  const hidden = await pub({ title: 'Relay lease patterns in private',
+    abstract: 'Lease recovery patterns kept inside the hive.' });
+
+  const signed = await mind.similar(a.card_id, { scopes: ['visitor:x'] });
+  assert.ok(signed.results.some((r) => r.id === hidden.card_id));
+
+  const anon = await mind.similar(a.card_id, { scopes: [] });
+  assert.equal(anon.results.some((r) => r.id === hidden.card_id), false);
+
+  // and a hive SOURCE is simply not found for an anonymous caller
+  const hiveSource = await pub({ title: 'Relay hive source' });
+  const anonHive = await mind.similar(hiveSource.card_id, { scopes: [] });
+  assert.equal(anonHive.error, 'not_found');
+});
+
+// ── engine integration: one index, one IDF space ───────────────────────────
+test('publish invalidates the shared index immediately (no 60s TTL wait)', async () => {
+  const before = await match.ensureIndex([]);
+  assert.equal(before.docs.some((d) => d.kind === 'card'), false);
+
+  await pub({ title: 'Freshly advertised graph embedding note' });
+  const after = await match.ensureIndex([]);
+  assert.ok(after.docs.some((d) => d.kind === 'card'),
+    'the new card must be indexable at once');
+});
+
+test('search and similar share the SAME engine and IDF space', async () => {
+  const a = await pub({ title: 'Knowledge graph embeddings for homes',
+    abstract: 'Embedding card relations into one space.' });
+  await pub({ title: 'Knitting graphs for sweaters', abstract: 'Loops and purls.' });
+
+  const found = await mind.search('knowledge graph embeddings', { scopes: [PUB] });
+  const hit = found.results.find((r) => r.id === a.card_id);
+  assert.ok(hit, 'the card must be findable by search');
+  assert.ok(hit.components && typeof hit.components.semantic === 'number');
+
+  const sim = await mind.similar(a.card_id, { scopes: [PUB] });
+  assert.ok(Array.isArray(sim.results));
+  // ties break on label — stable output for tests and humans
+  const again = await mind.similar(a.card_id, { scopes: [PUB] });
+  assert.deepEqual(sim.results.map((r) => [r.id, r.score]),
+    again.results.map((r) => [r.id, r.score]));
+});
+
+test('card docs carry visibility + card_kind into match results', async () => {
+  await pub({ title: 'Solved: relay double-delivery', kind: 'solution', visibility: 'public' });
+  const out = await mind.search('relay double-delivery', { scopes: [] });
+  const r = out.results[0];
+  assert.ok(r);
+  assert.equal(r.kind, 'card');
+  assert.equal(r.card_kind, 'solution');
+  assert.equal(r.visibility, 'public');
+});
+
+// ── links ──────────────────────────────────────────────────────────────────
+test('links: exactly one target, no self-links, own cards only', async () => {
+  const a = await pub({ title: 'Card A' });
+  const b = await pub({ title: 'Card B' });
+
+  assert.equal((await mind.addLink({ src: a.card_id, dst: 'neither' }, PUB)).error, 'invalid');
+  assert.equal((await mind.addLink({ src: a.card_id, dst: a.card_id }, PUB)).error, 'invalid');
+  assert.equal((await mind.addLink(
+    { src: a.card_id, dst: b.card_id, kind: 'made-up' }, PUB)).error, 'invalid');
+
+  // not the owner → refused (you declare relations about YOUR advertisement)
+  const other = await mind.addLink({ src: a.card_id, dst: b.card_id }, 'visitor:intruder');
+  assert.equal(other.error, 'not_owner');
+
+  const ok = await mind.addLink({ src: a.card_id, dst: b.card_id, kind: 'cites' }, PUB);
+  assert.ok(ok.ok);
+  // idempotent — the same declared relation twice is one link
+  await mind.addLink({ src: a.card_id, dst: b.card_id, kind: 'cites' }, PUB);
+  const links = await mind.linksOf(a.card_id, { scopes: [PUB] });
+  assert.equal(links.outgoing.length, 1);
+
+  // an external research url is a legal target
+  const url = await mind.addLink(
+    { src: a.card_id, dst: 'https://arxiv.org/abs/1234.5678', kind: 'related' }, PUB);
+  assert.ok(url.ok);
+});
+
+test('links: a nonexistent target is 404, and retract cleans incoming links', async () => {
+  const a = await pub({ title: 'Card A' });
+  const b = await pub({ title: 'Card B' });
+  await mind.addLink({ src: a.card_id, dst: b.card_id, kind: 'related' }, PUB);
+
+  const ghost = await mind.addLink(
+    { src: a.card_id, dst: '11111111-2222-3333-4444-555555555555' }, PUB);
+  assert.equal(ghost.error, 'not_found');
+
+  await mind.retract(b.card_id, PUB);
+  const links = await mind.linksOf(a.card_id, { scopes: [PUB] });
+  assert.equal(links.outgoing.length, 0, 'incoming links die with the target');
+});
+
+// ── retract (law 2) ────────────────────────────────────────────────────────
+test('law 2: retract is the publisher\'s, an operator\'s, or nobody\'s', async () => {
+  const card = await pub({ title: 'Take me down' });
+  const stranger = await mind.retract(card.card_id, 'visitor:stranger');
+  assert.equal(stranger.error, 'not_found');          // no existence admission
+  const anon = await mind.retract(card.card_id, '');
+  assert.equal(anon.error, 'not_found');
+
+  const byOperator = await mind.retract(card.card_id, 'visitor:stranger', { admin: true });
+  assert.ok(byOperator.ok);
+  assert.equal(mind._mem().cards.length, 0);
+});
+
+test('law 2: retract drops the card from search IMMEDIATELY', async () => {
+  const card = await pub({ title: 'Vanishing qubit calibration study', visibility: 'public' });
+  const before = await mind.search('qubit calibration', { scopes: [] });
+  assert.ok(before.results.some((r) => r.id === card.card_id));
+
+  await mind.retract(card.card_id, PUB);
+  const after = await mind.search('qubit calibration', { scopes: [] });
+  assert.equal(after.results.some((r) => r.id === card.card_id), false);
+});
+
+// ── topics ─────────────────────────────────────────────────────────────────
+test('topics: counts concepts across VISIBLE cards, with distinct homes', async () => {
+  await pub({ title: 'Satellite imagery pipelines', visibility: 'public' });
+  await pub({ title: 'Satellite crop classification', visibility: 'public' });
+  await pub({ title: 'Hive-only satellite notes' });          // invisible to anon
+
+  const anon = await mind.topics({ scopes: [] });
+  const sat = anon.topics.find((t) => t.concept === 'geospatial');
+  assert.ok(sat, `geospatial missing from ${JSON.stringify(anon.topics)}`);
+  assert.equal(sat.cards, 2, 'anonymous topics must not count hive cards');
+  assert.equal(sat.homes, 1);
+
+  const signed = await mind.topics({ scopes: ['node:ashy'] });
+  const sat2 = signed.topics.find((t) => t.concept === 'geospatial');
+  assert.equal(sat2.cards, 3);
+});
+
+// ── local-first (law 4) ────────────────────────────────────────────────────
+test('law 4: the whole path works with pool === null (memory ring)', async () => {
+  assert.ok(mind._mem());
+  const card = await pub({ title: 'Offline knowledge', visibility: 'public' });
+  assert.ok(card.card_id);
+  const got = await mind.get(card.card_id, { scopes: [] });
+  assert.ok(got.card);
+  const found = await mind.search('offline knowledge', { scopes: [] });
+  assert.ok(found.results.length >= 1);
+  const t = await mind.topics({ scopes: [] });
+  assert.ok(Array.isArray(t.topics));
+});

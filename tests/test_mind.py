@@ -1,0 +1,318 @@
+#!/usr/bin/env python3
+"""tests/test_mind.py — HIVV-MIND (HIVV_MIND_PLAN.md): knowledge discovery
+across homes, privacy by construction.
+
+Covers:
+  · migration 039: idempotent shape, three tables, both capability rows
+  · the BUILTIN_CAPABILITIES mirror stays in lockstep with the SQL (law)
+  · the CLI: dispatch, help table, the forgiving search default (NEVER chat),
+    dedupe hashing LOCALLY — only the hex travels
+  · the JS laws via node (the deploy gate is PYTEST — these pins are what
+    actually gates a deploy): law 1 refused_field never reaches the store,
+    law 5 hive cards are 404 to anonymous readers (get AND search),
+    and the indexCache.idf query-vector fix in match.js
+
+No network, no $HOME writes, no database.
+"""
+import importlib.util
+import json
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+API = REPO / "api"
+CLI = REPO / "public_html" / "hivv-cli.py"
+
+sys.path.insert(0, str(API))
+
+
+def _node(script: str):
+    """Run a node script (cwd=api) and return its parsed JSON output."""
+    proc = subprocess.run(
+        ["node", "-e", script],
+        cwd=str(API), capture_output=True, text=True, timeout=60,
+    )
+    if proc.returncode != 0:
+        raise AssertionError(f"node failed ({proc.returncode}): {proc.stderr[-2000:]}")
+    out = proc.stdout.strip()
+    if not out:
+        raise AssertionError("node produced no output")
+    return json.loads(out)
+
+
+def _load_cli():
+    spec = importlib.util.spec_from_file_location("hivvcli_mind", CLI)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["hivvcli_mind"] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class MigrationShape(unittest.TestCase):
+    """039 must be idempotent and complete — deploy only WARNS on failure
+    (AGENTS.md Known Issue 6), so the file itself is the contract."""
+
+    def setUp(self):
+        self.sql = (API / "migrations" / "039_hivv_mind.sql").read_text()
+
+    def test_three_tables_idempotent(self):
+        for table in ("hivv_mind_cards", "hivv_mind_links", "hivv_mind_fingerprints"):
+            self.assertRegex(self.sql, rf"CREATE TABLE IF NOT EXISTS {table}")
+        # every index follows the same idempotent law
+        for line in self.sql.splitlines():
+            if "CREATE INDEX" in line:
+                self.assertIn("IF NOT EXISTS", line)
+
+    def test_visibility_and_kind_are_checked_in_sql(self):
+        # defense in depth: JS sanitizes, SQL refuses too
+        self.assertIn("CHECK (visibility IN ('public','hive'))", self.sql)
+        self.assertIn("'research','project','problem','solution','expertise','idea'", self.sql)
+        self.assertIn("char_length(title) BETWEEN 1 AND 200", self.sql)
+        self.assertIn("char_length(abstract) BETWEEN 1 AND 1000", self.sql)
+
+    def test_both_capabilities_with_full_shape(self):
+        self.assertIn("INSERT INTO hivv_capabilities", self.sql)
+        self.assertIn("ON CONFLICT (key) DO NOTHING", self.sql)
+        for key, tier, verdict in (("knowledge.advertise", "side-effect", "ask"),
+                                   ("knowledge.discover", "read", "allow")):
+            self.assertIn(f"'{key}'", self.sql)
+            block = re.search(rf"\(\s*'{key}'.*?\)", self.sql, re.S)
+            if block is None:
+                raise AssertionError(f"{key} missing from the capability INSERT")
+            self.assertIn(f"'{tier}'", block.group(0))
+            self.assertIn(f"'{verdict}'", block.group(0))
+
+    def test_links_dst_shape_survives_postgres_pk_laws(self):
+        # PK columns are implicitly NOT NULL — a nullable pair would reject
+        # the very rows the table exists to hold (the plan's §3 note)
+        self.assertIn("PRIMARY KEY (src, dst, kind)", self.sql)
+        self.assertIn("dst ~ '^https?://'", self.sql)
+
+
+class MirrorLockstep(unittest.TestCase):
+    """BUILTIN_CAPABILITIES mirrors the registry for local-first mode —
+    both keys must exist in BOTH places or offline publishes a different
+    capability surface than the hub."""
+
+    def test_both_keys_in_sql_and_builtin(self):
+        sql = (API / "migrations" / "039_hivv_mind.sql").read_text()
+        caps = (API / "lib" / "capabilities.js").read_text()
+        for key in ("knowledge.advertise", "knowledge.discover"):
+            self.assertIn(f"'{key}'", sql, f"{key} missing from migration 039")
+            self.assertIn(f"key: '{key}'", caps, f"{key} missing from BUILTIN_CAPABILITIES")
+
+    def test_mirror_carries_tier_and_verdict(self):
+        caps = (API / "lib" / "capabilities.js").read_text()
+        adv = re.search(r"\{ key: 'knowledge\.advertise'.*?\},", caps, re.S)
+        dis = re.search(r"\{ key: 'knowledge\.discover'.*?\},", caps, re.S)
+        self.assertIsNotNone(adv)
+        self.assertIsNotNone(dis)
+        self.assertIn("tier: 'side-effect'", adv.group(0))
+        self.assertIn("default_verdict: 'ask'", adv.group(0))
+        self.assertIn("tier: 'read'", dis.group(0))
+        self.assertIn("default_verdict: 'allow'", dis.group(0))
+
+
+class CliSurface(unittest.TestCase):
+    """The four places: parser · COMMANDS · cmd_mind · help table."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.cli = _load_cli()
+
+    def test_dispatch_resolves_to_cmd_mind(self):
+        self.assertIs(self.cli.COMMANDS.get("mind"), self.cli.cmd_mind)
+
+    def test_help_table_lists_mind(self):
+        src = CLI.read_text()
+        self.assertIn('"mind":', src)
+        self.assertIn("advertisements only", src)
+        self.assertIn("refused_field", src)   # the help tells the truth
+
+    def test_parser_takes_raw_words(self):
+        parser = self.cli.build_parser()
+        args = parser.parse_args(["mind", "distributed", "task", "leasing"])
+        self.assertEqual(args.words, ["distributed", "task", "leasing"])
+
+    def test_bare_mind_prints_help_and_never_chats(self):
+        import io
+        import contextlib
+        calls = []
+        self.cli.http = lambda *a, **k: calls.append(a) or (200, {})
+        parser = self.cli.build_parser()
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            self.cli.cmd_mind(parser.parse_args(["mind"]))
+        self.assertIn("HIVV-MIND", buf.getvalue())
+        self.assertEqual(calls, [], "a bare `hivv mind` must not call anything")
+
+    def test_unknown_words_become_a_search_never_chat(self):
+        calls = []
+        def fake_http(method, path, **kw):
+            calls.append((method, path, kw.get("body")))
+            return 200, {"engine": "deterministic", "ms": 1,
+                         "concepts": [], "results": [], "identified": False}
+        self.cli.http = fake_http
+        import io
+        import contextlib
+        parser = self.cli.build_parser()
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            self.cli.cmd_mind(parser.parse_args(
+                ["mind", "emerging", "graph", "embeddings"]))
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0][1], "/api/mind/search")
+        self.assertEqual(calls[0][2]["query"], "emerging graph embeddings")
+
+    def test_dedupe_hashes_locally_only_hex_travels(self):
+        calls = []
+        def fake_http(method, path, **kw):
+            calls.append((method, path, kw.get("body")))
+            return 200, {"matches": [], "identified": False}
+        self.cli.http = fake_http
+        import io
+        import contextlib
+        parser = self.cli.build_parser()
+        with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False) as f:
+            f.write("SECRET-DOCUMENT-BODY-that-must-never-travel\n")
+            path = f.name
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            self.cli.cmd_mind(parser.parse_args(["mind", "dedupe", path]))
+        self.assertEqual(len(calls), 1)
+        method, url, body = calls[0]
+        self.assertEqual(url, "/api/mind/dedupe")
+        # exactly one 64-hex digest, and the content is nowhere in the request
+        self.assertEqual(len(body["sha256s"]), 1)
+        self.assertRegex(body["sha256s"][0], r"^[0-9a-f]{64}$")
+        self.assertNotIn("SECRET-DOCUMENT-BODY", json.dumps(body))
+
+    def test_advertise_builds_the_declared_body(self):
+        calls = []
+        def fake_http(method, path, **kw):
+            calls.append((method, path, kw.get("body")))
+            return 201, {"ok": True, "card_id": "x", "kind": "research",
+                         "visibility": "hive", "concepts": []}
+        self.cli.http = fake_http
+        import io
+        import contextlib
+        parser = self.cli.build_parser()
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            self.cli.cmd_mind(parser.parse_args([
+                "mind", "advertise", "--title", "Lease recovery",
+                "--abstract", "A paper on relay leases",
+                "--kind", "research", "--tags", "networking,relay", "--public"]))
+        body = calls[0][2]
+        self.assertEqual(body["title"], "Lease recovery")
+        self.assertEqual(body["visibility"], "public")
+        self.assertEqual(body["tags"], ["networking", "relay"])
+        # no field outside the contract ever leaves the CLI
+        for forbidden in ("principal", "card_id", "concepts", "documents"):
+            self.assertNotIn(forbidden, body)
+
+
+class JsLaws(unittest.TestCase):
+    """The JS laws, pinned through node — pytest is the deploy gate, so
+    these are what actually protects a deploy (node --test never runs there)."""
+
+    def test_law1_refused_field_never_reaches_the_store(self):
+        out = _node("""
+        (async () => {
+          const mind = require('./lib/mind');
+          mind._reset(); mind.init(null);
+          const refused = mind.sanitize({title:'t', abstract:'a', documents:['x.pdf']});
+          const pub = await mind.publish(
+            {title:'t', abstract:'a', content:'smuggled'}, {principal:'visitor:x'});
+          const forged = mind.sanitize({title:'t', abstract:'a', principal:'node:ashy'});
+          console.log(JSON.stringify({
+            refused: refused.error, refusedField: refused.field,
+            pubErr: pub.error, store: mind._mem().cards.length,
+            forged: forged.error,
+          }));
+        })()""")
+        self.assertEqual(out["refused"], "refused_field")
+        self.assertEqual(out["refusedField"], "documents")
+        self.assertEqual(out["pubErr"], "refused_field")
+        self.assertEqual(out["store"], 0, "a refused body must not reach the store")
+        self.assertEqual(out["forged"], "refused_field")
+
+    def test_law5_hive_card_is_404_to_anonymous_in_get_and_search(self):
+        out = _node("""
+        (async () => {
+          const mind = require('./lib/mind');
+          mind._reset(); mind.init(null);
+          const hive = await mind.publish(
+            {title:'Hive-only satellite annotation study',
+             abstract:'Annotations kept inside the hive.'},
+            {principal:'visitor:x'});
+          const pub = await mind.publish(
+            {title:'Public satellite crop classification',
+             abstract:'Crop classification advertised to everyone.',
+             visibility:'public'},
+            {principal:'visitor:x'});
+          if (hive.error || pub.error) {
+            console.log(JSON.stringify({setup: hive.error || pub.error}));
+            process.exit(0);
+          }
+          const anonGet = await mind.get(hive.card.card_id, {scopes: []});
+          const signedGet = await mind.get(hive.card.card_id, {scopes: ['visitor:y']});
+          const anonSearch = await mind.search('satellite classification', {scopes: []});
+          const signedSearch = await mind.search('satellite classification',
+                                                 {scopes: ['visitor:y']});
+          console.log(JSON.stringify({
+            anonGet: anonGet.error,
+            signedOk: !!signedGet.card,
+            anonLabels: anonSearch.results.map(r => r.label),
+            signedHasHive: signedSearch.results.some(
+              r => r.label === 'Hive-only satellite annotation study'),
+            anonHasPublic: anonSearch.results.some(
+              r => r.label === 'Public satellite crop classification'),
+          }));
+        })()""")
+        self.assertEqual(out["anonGet"], "not_found", "existence itself is protected")
+        self.assertTrue(out["signedOk"])
+        self.assertNotIn("Hive-only satellite annotation study", out["anonLabels"])
+        self.assertTrue(out["signedHasHive"], "a signed identity sees hive cards")
+        self.assertTrue(out["anonHasPublic"], "public cards stay discoverable")
+
+    def test_the_query_vector_uses_the_corpus_idf(self):
+        out = _node("""
+        (async () => {
+          const match = require('./lib/match');
+          const mind = require('./lib/mind');
+          const ont = require('./lib/match-ontology');
+          match._reset(); mind._reset(); mind.init(null);
+          for (const t of ['alpha one', 'alpha two', 'alpha three']) {
+            await mind.publish({title: t, abstract: 'alpha content',
+                                visibility: 'public'}, {principal: 'v'});
+          }
+          const idx = await match.ensureIndex([]);
+          const q = 'rareword alpha';
+          const { concepts } = ont.resolve(q);
+          const toks = match.docTokens(q, concepts.map(c => c.id));
+          const round = a => a.map(v => Math.round(v * 1e9) / 1e9);
+          const exp = round(Array.from(match.vectorize(toks, idx.idf, idx.n)));
+          const { qVec } = await match.scoreDocs(q, idx.docs,
+            ont.bucketOf(concepts), {missNeuralDocs: false});
+          console.log(JSON.stringify({
+            idfIsFn: typeof idx.idf === 'function',
+            same: JSON.stringify(round(Array.from(qVec))) === JSON.stringify(exp),
+            discriminates: idx.idf('alpha', idx.n) < idx.idf('rareword', idx.n),
+          }));
+          match._reset(); mind._reset();
+        })()""")
+        self.assertTrue(out["idfIsFn"])
+        self.assertTrue(out["same"],
+                        "scoreDocs must weight the query with the corpus idf "
+                        "(the indexCache.idf fix) — a regression re-opens the "
+                        "two-different-spaces bug")
+        self.assertTrue(out["discriminates"])
+
+
+if __name__ == "__main__":
+    unittest.main()

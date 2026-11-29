@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**558 files** · **519 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**564 files** · **525 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -57,6 +57,7 @@ _repository root — guides, plans, entry scripts_
 - `HIVV_DIRECTION.md` — HIVV.org — Direction Notes
 - `HIVV_GUARD_PLAN.md` — HIVV-GUARD — Trust & Anomaly Intelligence
 - `HIVV_MATCH_PLAN.md` — HIVV-MATCH — Capability Discovery (Semantic Intelligence)
+- `HIVV_MIND_PLAN.md` — HIVV-MIND — Knowledge Intelligence (privacy-preserving discovery)
 - `HIVV_NET_PLAN.md` — HIVV.org — HIVV-NET: the hive's own graph brain
 - `HIVV_NN_PLAN.md` — HIVV_NN_PLAN.md — the model fleet
 - `HIVV_OPENCODE_PLAN.md` — HIVV.org × OpenCode — Integration Plan
@@ -163,6 +164,7 @@ _the engines — router, policy gate, toolkit, honey, telemetry, task queue, cli
 - `api/lib/math.js` — api/lib/math.js — a real expression evaluator.
 - `api/lib/mcp-client.js` — api/lib/mcp-client.js — the OUTBOUND half of MCP interoperability.
 - `api/lib/memory.js` — api/lib/memory.js — "remember useful information between interactions".
+- `api/lib/mind.js` — api/lib/mind.js — HIVV-MIND: the card layer (HIVV_MIND_PLAN.md).
 - `api/lib/model-kind.js` — api/lib/model-kind.js — ONE definition of "what kind of model is this".
 - `api/lib/moon.js` — api/lib/moon.js — moon phase for the hive's ritual layer. Pure synodic
 - `api/lib/node-auth.js` — api/lib/node-auth.js — per-node shared secret: bee ↔ hub.
@@ -253,6 +255,7 @@ _SQL schema — numbered and idempotent; 007 honey/perf/relay, 008 capabilities/
 - `api/migrations/036_ai_keys_principal.sql` — 036_ai_keys_principal.sql — K2: personal key binding (HIVV_PERSONAL_MODELS_PLAN.md §6)
 - `api/migrations/037_hivv_guard.sql` — Migration 037: HIVV-GUARD — trust & anomaly intelligence
 - `api/migrations/038_hivv_match.sql` — 038_hivv_match.sql — HIVV-MATCH: semantic capability discovery (HIVV_MATCH_PLAN.md)
+- `api/migrations/039_hivv_mind.sql` — 039_hivv_mind.sql — HIVV-MIND: knowledge cards across homes (HIVV_MIND_PLAN.md)
 
 ## `api/routes/`
 
@@ -277,6 +280,7 @@ _HTTP route modules — /api/{nodes,models,control,hive,capabilities,policy,rela
 - `api/routes/lyrz-routes.js` — api/routes/lyrz-routes.js — HIVV ↔ LYRz settlement endpoints.
 - `api/routes/match-routes.js` — api/routes/match-routes.js — HTTP surface for HIVV-MATCH (HIVV_MATCH_PLAN.md §5.1).
 - `api/routes/mcp-routes.js` — api/routes/mcp-routes.js — MCP (Model Context Protocol) server for AI agents.
+- `api/routes/mind-routes.js` — api/routes/mind-routes.js — HTTP surface for HIVV-MIND (HIVV_MIND_PLAN.md §5.1).
 - `api/routes/music-routes.js` — api/routes/music-routes.js — The Music Tests, the voting half.
 - `api/routes/partner-routes.js` — api/routes/partner-routes.js — the public, versioned integration surface.
 - `api/routes/party-routes.js` — api/routes/party-routes.js — the offline party RSVP.
@@ -328,6 +332,7 @@ _live-gateway test suite (node:test — needs a running gateway)_
 - `api/tests/local-mode.test.js` — api/tests/local-mode.test.js — local-first mode + partner surface contracts.
 - `api/tests/locked-llm.test.js` — node:test suite for the locked-LLM path
 - `api/tests/match.test.js` — api/tests/match.test.js — HIVV-MATCH: the ontology, the engine, the learner.
+- `api/tests/mind.test.js` — api/tests/mind.test.js — HIVV-MIND unit suite (no gateway, no DB).
 - `api/tests/nav.test.js` — api/tests/nav.test.js — ONE navigation, and it must list EVERY page.
 - `api/tests/node-auth.test.js` — api/tests/node-auth.test.js — pins the 2026-11-14 node-secret work:
 - `api/tests/node-name-xss.test.js` — api/tests/node-name-xss.test.js — a bee's name must never be markup.
@@ -817,6 +822,7 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_installer_ci.py` — CI must run the ONE-LINE installers on every OS we ship them for.
 - `tests/test_llm_build_tools.py` — Regression tests: installing the local LLM must NEVER dead-end.
 - `tests/test_location_independence.py` — Location independence — the repo must work from ANY clone path.
+- `tests/test_mind.py` — tests/test_mind.py — HIVV-MIND (HIVV_MIND_PLAN.md): knowledge discovery
 - `tests/test_muhasabah.py` — MUHASABAH — our guards, accounting for themselves.
 - `tests/test_nn_bench.py` — Regression tests for the NN benchmark harness (scripts/nn-bench/bench.py).
 - `tests/test_nodes_offline.py` — `hivv nodes` must survive a DEAD HUB, and the gateway must fail FAST.
