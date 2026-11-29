@@ -23,7 +23,7 @@ DATABASE. **Read the data, not the schema**: a gap described as
 |---|---:|---|---|---|---|
 | usage_logs | 56,984 | 2026-09-06 to 2026-11-29 | the long ledger: model, tokens, cost, latency, status, feature, peer_hive, tokens_per_sec, endpoint | NN-4 output-length, NN-15 feature discovery, cost/capacity models | no prompts; ip + user-agent retained |
 | hivv_request_provenance | 6,032 | 2026-11-17 to 2026-11-29 | per-request: which bee answered, ttfb, duration, tokens, transport, route_mode, geo, policy receipt - raw prompts never stored, only sha256 digests and byte/token counts | HIVV-NET labels, NN-4, PULSE v1 task-duration, routing | digests only; private half in hivv_review_registry |
-| hivv_honey_events | 253,020 | 2026-09-25 to 2026-11-29 | one event per minute a bee is online, plus job / tokens_served / proposal_merged | HIVV-PULSE presence (v0: persistence still wins) | node-level, no user content |
+| hivv_honey_events | 253,023 | 2026-09-25 to 2026-11-29 | one event per minute a bee is online, plus job / tokens_served / proposal_merged | HIVV-PULSE presence (v0: persistence still wins) | node-level, no user content |
 | hivv_incidents | 500 | 2026-09-21 to 2026-11-29 | LABELLED outcomes: type, severity, state, node, evidence, detected_at, resolved_at | NN-6 anomaly, GUARD trust, any supervised failure predictor | node-level evidence |
 | hivv_upgrade_reviews | 729 | 2026-11-14 to 2026-11-29 | human and model votes on whether an upgrade is safe (verdict, votes, static_findings, attempts) | a quality/safety judge - the richest feedback table we have | findings, no user content |
 | hivv_audit | 7,532 | 2026-09-27 to 2026-11-29 | hash-chained policy decisions: capability, tier, verdict, rule, risk | NN-3 injection/policy learning, grant prediction | args summarised, never raw |
@@ -49,7 +49,7 @@ DATABASE. **Read the data, not the schema**: a gap described as
 
 | table | rows |
 |---|---:|
-| hivv_honey_events | 253,020 |
+| hivv_honey_events | 253,023 |
 | usage_logs | 56,984 |
 | anonymous_sessions | 51,727 |
 | hivv_audit | 7,532 |
