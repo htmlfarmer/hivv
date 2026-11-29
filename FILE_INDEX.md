@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**541 files** · **502 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**543 files** · **504 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -70,6 +70,7 @@ _repository root — guides, plans, entry scripts_
 - `HIVV_TOOLKIT_PLAN.md` — HIVV Toolkit Plan — twelve tools for every bee, every AI
 - `LICENSE` — the project licence — GNU GPLv3
 - `MOVES.md` — MOVES.md — the ledger of structural changes
+- `OWNERS.md` — OWNERS — hot-file zones and append points
 - `README.md` — HIVV — A Distributed AI Network (both at home and global)
 - `coder-test` — nested git repo used by coder-job tests (excluded from the zip) *(not in hivv.zip: not a regular file (nested repo / symlink))*
 - `hivv_init_node.sh` — bootstrap script for a fresh node (installs + starts the agent)
@@ -767,6 +768,7 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_add_personal.py` — Tests for `hivv add --personal` + the honest donation messaging (K2).
 - `tests/test_ask_flags.py` — Tests for the `hivv ask` output modes: --json · --quiet · --details.
 - `tests/test_bee_chat.py` — `hivv ask` / `hivv talk` — chat with ONE bee (2026-11-19).
+- `tests/test_board.py` — hivv board + claims (MERGEWISE v0) + OWNERS — the swarm's visibility layer.
 - `tests/test_boot_command.py` — Tests for `hivv boot` — the auto-start-at-login toggle — and for the
 - `tests/test_bridge.py` — Bridge tests — the kwaai <-> hivv.org hive-to-hive link (open-hives/0.1).
 - `tests/test_cli_chat_diagnostics.py` — Regression tests for the CLI's chat-silence diagnostic + volunteer copy.

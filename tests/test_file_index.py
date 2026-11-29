@@ -101,8 +101,15 @@ class TestIndexContent:
         """The index travels inside the zip — it must not name this session's
         checkout. (/var/www/vhosts/hivv.org is allowed: the repo's own file
         headers mention it, and it is the production path, not a temp path.)"""
-        assert str(REPO) not in text
+        # The docstring's carve-out, made real: on this box REPO *is* the
+        # production tree (deploy.sh's own header names it, and the index
+        # quotes file headers), so asserting it away fails only here while CI
+        # — whose REPO is a temp checkout — passes. Guard the thing the
+        # docstring actually promises: no TEMP/session checkout path.
+        if str(REPO) != "/var/www/vhosts/hivv.org":
+            assert str(REPO) not in text
         assert "opencode/worktree" not in text
+        assert "/tmp/opencode" not in text
 
 
 class TestZipSelection:
