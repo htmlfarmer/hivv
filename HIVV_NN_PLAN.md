@@ -160,10 +160,27 @@ latency; 0.90 → 74.5% hit, −72% cost.** We already run `nomic-embed-text`
 locally. The risk is answering a *similar* question with the wrong answer —
 hence a conservative threshold and a never-cache list (private prompts).
 
-**NN-6 · Node anomaly detector** — autoencoder over heartbeat/telemetry
-vectors. Reconstructs *normal*; high residual = something changed. Unsupervised
-so it needs no labels — important, because failures are rare. Surfaces in the
-existing incident system rather than a new dashboard.
+**NN-6 · Node anomaly detector** — ⛔ **SHIPPED BY HIVV-GUARD, not by this
+plan.** `HIVV_GUARD_PLAN.md` is on main; recorded here so this catalog does
+not propose building what already exists.
+- **What GUARD built:** `behavior_drift` — an autoencoder reconstruction-z
+  detector in `api/lib/guard.js`, running in the 60 s hub sweep alongside
+  six other detectors, raised as `hivv_incidents` with `guard_*` types. State
+  persists in `hivv_guard_models` so a restart does not reset learning.
+- **It is honestly named**: the shipped model is *linear* (top-2 components
+  by power iteration) — PCA under another name, and the plan says so rather
+  than claiming deep learning. Below 50 observations it reports
+  `insufficient_data` and never blocks — the same "no data ≠ zero" law the
+  router keeps.
+- **Why that matches this plan's intent**: NN-6 was specified here as
+  *unsupervised, no labels needed, surfaces in the incident system*. GUARD
+  does exactly that, with the added law this plan did not have:
+  **reputation is never security authorization** — GUARD may raise incidents
+  but never mints grants, and `policy.gate()` reads nothing from it.
+- **Still open:** GUARD Phase 3 `ae-deep` — a *nonlinear* autoencoder
+  trained offline in Python and exported as JSON weights. That is the
+  upgrade path this plan would otherwise have proposed (and it is where a
+  diffusion score, NN-8, would slot in).
 
 **NN-7 · Hive visualisation encoder** *(your ask — "help us SEE what is going on")*
 Makes the hive **legible** instead of merely measurable. Three concrete models,
@@ -238,7 +255,18 @@ Cheapest real win in Tier III.
 changes while retaining useful history. Reads `hivv_telemetry_spans`,
 `hivv_provenance_daily`, `system_load_history`. Predicts load, detects regime
 change ("traffic just shifted"), and *explains* it with context rather than a
-point anomaly. Directly feeds NN-6 and NN-1.
+point anomaly.
+- ⚠️ **Partially claimed.** GUARD Phase 3 already plans `gnn-temporal` — a
+  temporal GNN over *relationship* edges (principal→node request flows, job
+  dispatch, tool calls) to catch a node whose answer distribution shifts
+  after it starts correlating with another. `hivv_guard_edges` is reserved
+  (not yet written) and the data edges are collected from day one.
+- **So the line to draw:** GUARD owns **relationship** drift over time; this
+  plan's remaining claim is the **metric** time-series side — load
+  forecasting and regime detection over telemetry/provenance rollups,
+  feeding routing and capacity rather than trust. Different signal, different
+  consumer, no collision — but check `HIVV_GUARD_PLAN.md` before building
+  either.
 
 **NN-14 · Tiny generative model** *(your ask — "NN that answers like an LLM")*
 Set expectations honestly: a 0.5B model answers *narrow* questions well and
@@ -268,12 +296,12 @@ Two honest readings, both useful:
 
 | signal | table | granularity | trains |
 |---|---|---|---|
-| TTFT · tps · latency · ok/err | `hivv_model_perf` (EWMA) | node×model×via | HIVV-NET, NN-6 |
+| TTFT · tps · latency · ok/err | `hivv_model_perf` (EWMA) | node×model×via | HIVV-NET, HIVV-GUARD |
 | per-request timing, tokens, cost, transport, verdict, geo (**4,798 rows**) | `hivv_request_provenance` | request | HIVV-NET, NN-4, NN-15 |
 | node / day rollups | `hivv_node_provenance_stats`, `hivv_provenance_daily` | node, day | NN-13 |
-| exact p50/p95/p99 + 18-class error taxonomy + traces | `hivv_telemetry_counters`, `hivv_telemetry_spans` | metric×labels, span | NN-6, NN-13 |
+| exact p50/p95/p99 + 18-class error taxonomy + traces | `hivv_telemetry_counters`, `hivv_telemetry_spans` | metric×labels, span | HIVV-GUARD, NN-13 |
 | policy decisions | `hivv_audit`, `hivv_grants` | decision | NN-3 |
-| behaviour / engagement | `hivv_node_stats`, `hivv_honey_events` | node, event | NN-6 |
+| behaviour / engagement | `hivv_node_stats`, `hivv_honey_events` | node, event | HIVV-GUARD |
 | job outcomes | `hivv_task_queue`, `hivv_relay_jobs` | job | NN-13 |
 | **routing features** | already computed per candidate | candidate×request | **HIVV-NET** (owns routing) |
 
@@ -397,7 +425,7 @@ Results land in §8 as they are measured.
 | **2** | Ship NN-3 (injection guard), calibrated, deferral-only | 90× faster screening |
 | **3** | ~~NN-1 route scorer~~ → **HIVV-NET** owns routing (factor #12, weight 0); we supply the latency budget | learned routing |
 | **4** | Model registry + signed distribution (§6) | the fleet reaches bees |
-| **5** | NN-4, NN-5, NN-6 | caching, prediction, self-diagnosis |
+| **5** | NN-4, NN-5 | caching, output-length prediction |
 
 **Shadow mode first, always.** Every model ships predicting alongside the
 existing decision, logging agreement and disagreement, and only takes the
