@@ -399,6 +399,9 @@ class Orchestrator {
       total_cost: 0,
       // Hardware & location
       lan_ip: nodeData.lan_ip || '',
+      // Tailscale IPv4 — advertised by the bee so peers can dial the tunnel
+      // instead of falling back to RELAY (empty string = no VPN).
+      tailscale_ip: nodeData.tailscale_ip || '',
       location: nodeData.location || {},
       cpu_model: nodeData.cpu_model || '',
       // Collaboration
@@ -560,6 +563,10 @@ class Orchestrator {
     }
     // Hardware/location — update if provided (some nodes get detected after registration)
     if (data.lan_ip) node.lan_ip = data.lan_ip;
+    // Heartbeat-truth, unlike lan_ip (register-only): always assign, so a bee
+    // that logs out of tailscale CLEARS its address rather than leaving a
+    // stale 100.x for peers to dial into a hole.
+    if (m.tailscale_ip !== undefined) node.tailscale_ip = m.tailscale_ip || '';
     if (data.location && Object.keys(data.location).length > 0) node.location = data.location;
     if (data.cpu_model) node.cpu_model = data.cpu_model;
     if (m.gpus) node.gpus = m.gpus;

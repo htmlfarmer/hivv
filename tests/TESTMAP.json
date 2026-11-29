@@ -1,7 +1,6 @@
 {
  "sources": {
   "AGENTS.md": [
-   "tests/test_direct_messaging.py",
    "tests/test_repo_scripts.py"
   ],
   "README.md": [
@@ -59,6 +58,9 @@
   "api/lib/github-relay.js": [
    "api/tests/github-relay.test.js",
    "api/tests/proposal-funnel.test.js"
+  ],
+  "api/lib/guard.js": [
+   "api/tests/guard.test.js"
   ],
   "api/lib/hive-clients.js": [
    "api/tests/interop.test.js"
@@ -411,6 +413,9 @@
    "api/lib/github-relay.js",
    "api/lib/policy.js"
   ],
+  "api/tests/guard.test.js": [
+   "api/lib/guard.js"
+  ],
   "api/tests/horizon.test.js": [
    "api/lib/horizon.js"
   ],
@@ -506,6 +511,7 @@
   "api/tests/suggestions.test.js": [
    "api/lib/suggestions.js"
   ],
+  "api/tests/tailscale-transport.test.js": [],
   "api/tests/task-queue.test.js": [
    "api/lib/task-queue.js"
   ],
@@ -588,7 +594,6 @@
    "public_html/hivv-cli.py"
   ],
   "tests/test_direct_messaging.py": [
-   "AGENTS.md",
    "public_html/hivv-cli.py"
   ],
   "tests/test_direct_tool_loop.py": [

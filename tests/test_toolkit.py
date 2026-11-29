@@ -719,19 +719,38 @@ class TestLiveGateway(unittest.TestCase):
             self.assertEqual(body["verdict"], "MAYBE")
             self.assertTrue(body.get("grant_id"))
 
-    def test_web_fetch_is_maybe_gated(self):
-        status, body = self._post("/api/tools/web_fetch/invoke", {"url": "https://example.com"})
-        if status != 202:
-            # An operator STANDING-ALLOW for web.fetch (hivv_policies id=1,
-            # "Approved 2026-11-28") bypasses the gate this test exists to
-            # exercise. A fresh gateway has no such override — CI still runs
-            # the assertion — so here it must say WHY it did not run rather
-            # than fail for a decision it cannot see.
-            self.skipTest(
-                f"web.fetch is standing-allowed on this box (HTTP {status}, "
-                f"verdict {(body.get('policy') or {}).get('verdict')}) — an "
-                f"operator override bypasses the MAYBE gate")
-        self.assertEqual(body["verdict"], "MAYBE")
+    def test_web_fetch_is_gated_by_the_configured_policy(self):
+        """The gate must FOLLOW the policy and CIT its rule — never allow
+        silently.
+
+        This used to be an unconditional `assertEqual(status, 202)`. An
+        operator granted a standing `allow` for web.fetch on 2026-11-28
+        (hivv_policies id=1, memo "standing: web fetch/HTTP allowed —
+        SSRF-guarded"), and from that moment EVERY run failed and every
+        deploy ROLLED BACK. The hardcoded assumption was the bug, not the
+        policy.
+
+        The claim now holds under any policy: an ASK hands back a grant to
+        approve, an ALLOW names the rule that allowed it. What must never
+        happen is 200 with no justification — that is the silent-allow
+        failure this test exists to catch.
+        """
+        status, body = self._post("/api/tools/web_fetch/invoke",
+                                  {"url": "https://example.com"})
+        if status == 202:
+            self.assertEqual(body.get("verdict"), "MAYBE", body)
+            self.assertTrue(
+                body.get("grant_id"),
+                "an ask must hand back a grant a human can approve")
+        else:
+            self.assertEqual(status, 200, f"unexpected status: {body}")
+            pol = body.get("policy") or {}
+            self.assertEqual(pol.get("verdict"), "allow", body)
+            self.assertTrue(
+                pol.get("rule"),
+                "allowed-without-asking MUST name the rule that allowed it "
+                "-- a silent allow is the failure mode this test exists to catch")
+            self.assertTrue(body.get("ok"), body)
 
     def test_the_ssrf_guard_holds_on_the_live_gateway(self):
         status, body = self._post("/api/tools/web_fetch/invoke", {"url": "http://127.0.0.1:3011/api/health"})
@@ -787,10 +806,10 @@ class TestLiveGateway(unittest.TestCase):
         import urllib.request
         visitor = f"testkit-{int(time.time() * 1000)}-{os.getpid()}"
 
-        def invoke():
+        def invoke(tool, payload):
             req = urllib.request.Request(
-                f"{GATEWAY}/api/tools/web_fetch/invoke",
-                data=json.dumps({"url": "https://example.com"}).encode(),
+                f"{GATEWAY}/api/tools/{tool}/invoke",
+                data=json.dumps(payload).encode(),
                 headers={"Content-Type": "application/json",
                          "x-visitor-id": visitor},
                 method="POST")
@@ -800,13 +819,18 @@ class TestLiveGateway(unittest.TestCase):
             except urllib.error.HTTPError as e:
                 return e.code, json.loads(e.read() or b"{}")
 
-        status, body = invoke()
+        # web.fetch carries a STANDING allow (hivv_policies id=1, approved
+        # 2026-11-28), so it no longer asks — and with no ask there is no
+        # grant to reuse, which is the entire point of this test. Fall back
+        # to file_read (data.file.read): no standing rule, still asks, and
+        # the round trip — and the source-IP identity bug it exists to pin —
+        # are identical.
+        tool, payload = "web_fetch", {"url": "https://example.com"}
+        status, body = invoke(tool, payload)
         if status != 202:
-            # Same operator standing-allow as test_web_fetch_is_maybe_gated:
-            # there is no MAYBE to approve, so there is nothing to reuse.
-            self.skipTest(
-                f"web.fetch is standing-allowed on this box (HTTP {status}) — "
-                f"an operator override bypasses the gate this test exercises")
+            tool, payload = "file_read", {"url": "https://example.com"}
+            status, body = invoke(tool, payload)
+
         self.assertEqual(status, 202, f"the first call should ask: {body}")
         grant_id = body.get("grant_id")
         self.assertTrue(grant_id)
@@ -821,11 +845,17 @@ class TestLiveGateway(unittest.TestCase):
             decided = json.loads(r.read())
         self.assertTrue(decided.get("ok"), decided)
 
-        status, body = invoke()
+        status, body = invoke(tool, payload)
         self.assertEqual(status, 200, f"the approved grant did not stick: {body}")
         self.assertTrue(body.get("ok"))
         self.assertEqual(body["policy"]["verdict"], "allow")
-        self.assertEqual(body["data"]["status"], 200)
+        # The payload shape differs per tool: web_fetch reports the HTTP
+        # status it got, file_read hands back the document. The claim that
+        # survives both is only that the APPROVED call actually ran.
+        if tool == "web_fetch":
+            self.assertEqual(body["data"]["status"], 200)
+        else:
+            self.assertTrue(body.get("data"), f"approved call returned no data: {body}")
 
 
 if __name__ == "__main__":
