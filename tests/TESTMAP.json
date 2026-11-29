@@ -969,6 +969,7 @@
   "tests/test_work_cmd.py": [
    "public_html/hivv-cli.py",
    "scripts/deploy.sh"
-  ]
+  ],
+  "tests/test_workflow_runner_labels.py": []
  }
 }

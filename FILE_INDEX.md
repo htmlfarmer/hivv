@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**592 files** · **553 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**593 files** · **554 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -893,6 +893,7 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_watchdog.py` — The watchdog: restart a stuck local service, and never loop.
 - `tests/test_windows_install.py` — Windows install on the main site — every OS gets a command that WORKS there.
 - `tests/test_work_cmd.py` — hivv work — WHERE to work, and the guardian that keeps the production tree clean.
+- `tests/test_workflow_runner_labels.py` — tests/test_workflow_runner_labels.py — retired runner labels must never
 
 ## `tests/local_install/`
 

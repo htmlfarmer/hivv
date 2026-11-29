@@ -259,6 +259,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `tests/test_watchdog.py` | `public_html/hivv-cli.py`, `scripts/health-watchdog.sh` |
 | `tests/test_windows_install.py` | `public_html`, `public_html/install-hivv.ps1` |
 | `tests/test_work_cmd.py` | `public_html/hivv-cli.py`, `scripts/deploy.sh` |
+| `tests/test_workflow_runner_labels.py` | *(no static source reference — part of the full suite)* |
 
 ## code files no test references
 

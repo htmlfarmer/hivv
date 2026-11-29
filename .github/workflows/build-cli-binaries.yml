@@ -25,9 +25,15 @@ jobs:
             target: linux-x86_64
           - os: ubuntu-22.04-arm
             target: linux-arm64
-          - os: macos-13
+          # Labels verified against GitHub's retirement schedule (the first
+          # v0.3.0 run queued FOREVER on macos-13 — retired 2025-12-04 — and
+          # had macos-14 force-cancelled — retired 2026-11-02). This workflow
+          # had never executed before the first tag, so nothing had ever
+          # tested its labels; tests/test_workflow_runner_labels.py now does.
+          # intel successor = macos-15-intel (available until Aug 2027).
+          - os: macos-15-intel
             target: macos-x86_64
-          - os: macos-14
+          - os: macos-15
             target: macos-arm64
           - os: windows-latest
             target: windows-x86_64
