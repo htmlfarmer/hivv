@@ -63,6 +63,10 @@ if [ -n "$dirty" ]; then
   exit 1
 fi
 
+# mark THIS tree as the production tree (box-local, gitignored) —
+# hivv's guardian refuses commits here so nobody's scratch blocks a deploy
+touch .hivv-production
+
 echo "==> fetching hivv..."
 git fetch origin --prune
 
