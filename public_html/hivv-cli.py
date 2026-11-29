@@ -12851,6 +12851,158 @@ def _sev_color(sev: str) -> str:
     }.get(sev.lower(), '')
 
 
+def _trust_color(trust) -> str:
+    if trust is None:
+        return '\033[2m'
+    t = float(trust)
+    if t >= 90:
+        return '\033[32m'
+    if t >= 70:
+        return '\033[36m'
+    if t >= 40:
+        return '\033[33m'
+    return '\033[31m'
+
+
+def cmd_guard(args) -> None:
+    """HIVV-GUARD — trust & anomaly intelligence.
+
+    Trust is INTELLIGENCE, never authorization: a high score never grants a
+    permission, and the policy gate never reads guard. Honey = contribution,
+    guard = belief, policy = the only door.
+    """
+    sub = getattr(args, 'guard_sub', None) or 'status'
+
+    def _op_hint(code: int) -> None:
+        if code == 401:
+            die("operator access required — run on the hub host, or export HIVV_CONTROL_TOKEN")
+
+    if sub == 'node':
+        ref = getattr(args, 'node', None)
+        if not ref:
+            die("guard node requires a bee. Usage: hivv guard node <name>")
+        code, p = http("GET", f"/api/guard/node/{ref}")
+        _op_hint(code)
+        if code != 200 or not isinstance(p, dict):
+            die(f"failed to fetch guard report: {p}")
+        if getattr(args, 'json_output', False):
+            print(json.dumps(p, indent=2))
+            return
+
+        trust = p.get('trust')
+        print(f"\n\033[1m🛡 GUARD report — {p.get('node_id', ref)}\033[0m")
+        if trust is None:
+            print(f"  trust: \033[2munproven\033[0m (no evidence yet — no data is not zero)")
+        else:
+            print(f"  trust: \033[1m{_trust_color(trust)}{trust}\033[0m/100"
+                  f"  active signals: {p.get('active_signals', 0)}"
+                  + (f"  worst: {p.get('worst_kind')}" if p.get('worst_kind') else ""))
+        m = p.get('model') or {}
+        if m:
+            feats = ', '.join(m.get('active_features') or []) or '—'
+            print(f"  model: {m.get('observations', 0)} observations"
+                  + (f" · AE trained on {m.get('ae_trained_on', 0)} vectors · [{feats}]"
+                     if m.get('ae_trained') else " · AE untrained (insufficient data — fail-open)"))
+        prov = p.get('provenance')
+        if prov:
+            print(f"  requests: {prov.get('requests', 0)} · failures {prov.get('failures', 0)}"
+                  f" · avg ttfb {prov.get('avg_ttfb_ms', 0)}ms")
+        sigs = p.get('signals') or []
+        if sigs:
+            print(f"\n  {'SEVERITY':<10} {'KIND':<22} {'PROVENANCE':<14} {'SUMMARY'}")
+            print(f"  {'─'*10} {'─'*22} {'─'*14} {'─'*44}")
+            for s in sigs[:20]:
+                sev = str(s.get('severity', '?'))
+                print(f"  {_sev_color(sev)}{sev:<10}\033[0m {s.get('kind', '?'):<22}"
+                      f" {s.get('provenance', '?'):<14} {str(s.get('summary', ''))[:60]}")
+        else:
+            print("\n  no signals — this bee is behaving like itself")
+        print(f"\n  \033[2mtrust is intelligence, never authorization\033[0m")
+        print(f"  signals: \033[36mhivv guard signals --node {ref}\033[0m\n")
+        return
+
+    if sub == 'signals':
+        params = []
+        if getattr(args, 'node', None):
+            params.append(f"node_id={args.node}")
+        if getattr(args, 'kind', None):
+            params.append(f"kind={args.kind}")
+        if getattr(args, 'state', None):
+            params.append(f"state={args.state}")
+        qs = ('?' + '&'.join(params)) if params else ''
+        code, p = http("GET", f"/api/guard/signals{qs}")
+        _op_hint(code)
+        if code != 200 or not isinstance(p, dict):
+            die(f"failed to fetch signals: {p}")
+        if getattr(args, 'json_output', False):
+            print(json.dumps(p, indent=2))
+            return
+        sigs = p.get('signals') or []
+        print(f"\n\033[1m🛡 GUARD signals\033[0m ({len(sigs)} shown)\n")
+        if not sigs:
+            print("  no signals — the hive is behaving like itself\n")
+            return
+        print(f"  {'ID':<7} {'SEVERITY':<10} {'KIND':<22} {'BEE':<16} {'PROVENANCE':<14} {'SUMMARY'}")
+        print(f"  {'─'*7} {'─'*10} {'─'*22} {'─'*16} {'─'*14} {'─'*40}")
+        for s in sigs:
+            sev = str(s.get('severity', '?'))
+            print(f"  {s.get('id', '?'):<7} {_sev_color(sev)}{sev:<10}\033[0m"
+                  f" {s.get('kind', '?'):<22} {str(s.get('node_id', '?'))[:15]:<16}"
+                  f" {s.get('provenance', '?'):<14} {str(s.get('summary', ''))[:56]}")
+        print(f"\n  dismiss a false positive: \033[36mhivv guard dismiss <id>\033[0m")
+        print(f"  \033[2mtrust is intelligence, never authorization\033[0m\n")
+        return
+
+    if sub == 'dismiss':
+        sig_id = getattr(args, 'id', None)
+        if not sig_id:
+            die("guard dismiss requires a signal id. Usage: hivv guard dismiss <id>")
+        code, p = http("POST", f"/api/guard/signals/{sig_id}/dismiss", body={})
+        _op_hint(code)
+        if code != 200 or not isinstance(p, dict) or not p.get('ok'):
+            die(f"failed to dismiss signal {sig_id}: {p}")
+        if getattr(args, 'json_output', False):
+            print(json.dumps(p, indent=2))
+            return
+        sig = p.get('signal') or {}
+        print(f"\033[32msignal {sig_id} dismissed\033[0m ({sig.get('kind', '?')} on {sig.get('node_id', '?')}) — trust recovers on the next sweep\n")
+        return
+
+    # default: hive status
+    code, p = http("GET", "/api/guard/overview")
+    _op_hint(code)
+    if code != 200 or not isinstance(p, dict):
+        die(f"failed to fetch guard overview: {p}")
+    if getattr(args, 'json_output', False):
+        print(json.dumps(p, indent=2))
+        return
+
+    bands = p.get('bands') or {}
+    sigs = p.get('active_signals') or []
+    total = sum(int(s.get('n', 0)) for s in sigs)
+    print(f"\n\033[1m🛡 HIVV-GUARD — trust & anomaly intelligence\033[0m")
+    print(f"  trust bands: "
+          f"\033[32mexcellent {bands.get('excellent', 0)}\033[0m · "
+          f"\033[36mgood {bands.get('good', 0)}\033[0m · "
+          f"\033[33mshaky {bands.get('shaky', 0)}\033[0m · "
+          f"\033[31msuspect {bands.get('suspect', 0)}\033[0m · "
+          f"\033[2munproven {bands.get('unproven', 0)}\033[0m")
+    print(f"  active signals: {total}")
+    if sigs:
+        print(f"    " + " · ".join(f"{s.get('kind')}×{s.get('n')}" for s in sigs))
+    worst = p.get('worst') or []
+    if worst:
+        print(f"\n  {'TRUST':<7} {'BEE':<18} {'ACTIVE':<8} {'WORST KIND'}")
+        print(f"  {'─'*7} {'─'*18} {'─'*8} {'─'*24}")
+        for w in worst:
+            t = w.get('trust')
+            t_str = 'unproven' if t is None else str(t)
+            print(f"  {_trust_color(t)}{t_str:<7}\033[0m {str(w.get('node_id', '?'))[:17]:<18}"
+                  f" {w.get('active_signals', 0):<8} {w.get('worst_kind') or '—'}")
+    print(f"\n  \033[2m{p.get('law', 'trust is intelligence, never authorization')}\033[0m")
+    print(f"  one bee: \033[36mhivv guard node <name>\033[0m · log: \033[36mhivv guard signals\033[0m\n")
+
+
 # ── the debugging / support family ────────────────────────────────────────
 # Shared shape: gather context, either query the hub or submit to it, and
 # render human-first with a --json twin for AI callers.
@@ -24508,6 +24660,20 @@ def build_parser() -> argparse.ArgumentParser:
     sp_inc_res.add_argument("--notes", help="resolution notes (default: 'Resolved via CLI')")
     sp_inc_create = sp_inc_sub.add_parser("create", help="create a new incident (for testing)")
     sp_inc_create.add_argument("--node-id",   required=True, help="node ID")
+    sp_guard = sub.add_parser("guard", help="HIVV-GUARD — trust & anomaly intelligence (trust ≠ authorization)")
+    sp_guard_sub = sp_guard.add_subparsers(dest="guard_sub")
+    sp_guard_sub.add_parser("status",  help="hive trust bands + active signals (default)")
+    sp_guard_n = sp_guard_sub.add_parser("node", help="one bee: trust, baselines, recent signals")
+    sp_guard_n.add_argument("node", help="bee name or id")
+    sp_guard_n.add_argument("--json", dest="json_output", action="store_true")
+    sp_guard_s = sp_guard_sub.add_parser("signals", help="the signal log")
+    sp_guard_s.add_argument("--node",  help="filter by bee")
+    sp_guard_s.add_argument("--kind",  help="counter_regression | resource_spike | task_failure_streak | capability_mismatch | behavior_drift | traffic_surge | registration_churn")
+    sp_guard_s.add_argument("--state", default="active", help="active (default) | dismissed | expired")
+    sp_guard_s.add_argument("--json", dest="json_output", action="store_true")
+    sp_guard_d = sp_guard_sub.add_parser("dismiss", help="dismiss a signal (trust recovers)")
+    sp_guard_d.add_argument("id", help="signal id")
+    sp_guard_d.add_argument("--json", dest="json_output", action="store_true")
     sp_inc_create.add_argument("--title",      required=True, help="incident title")
     sp_inc_create.add_argument("--type",       dest="incident_type", default="node_stale",
                                help="incident type (default: node_stale)")
@@ -27590,6 +27756,7 @@ COMMANDS = _resolve_cmds({
     "add-ai":          "cmd_add",
     "stats":           "cmd_stats",
     "incidents":       "cmd_incidents",
+    "guard":           "cmd_guard",
     "chat":            "cmd_chat",
     "completions":     "cmd_completions",
     "whoami":          "cmd_whoami",
@@ -28404,6 +28571,7 @@ def _print_sub_help(cmd: str) -> None:
         "setup":     "configure OpenCode + VS Code + local LLM with hivv\n  flags: --write [PATH]  write/merge ./opencode.jsonc (default)\n         --global        with --write: use ~/.config/opencode/opencode.jsonc\n         --json          detection dict + config as JSON\n         --profile P    local | hybrid | hive | cloud (default hybrid)\n         --backend M    pin one specific local model\n         --tools IDS    only these tool ids, comma-separated\n         --gui          also write the GUI tool configs\n         --dry-run      show what would be written, write nothing",
         "capabilities": "what can this HIVV instance do? (capability discovery)\n  shows the OpenAI surface, route modes, deterministic tools, hive tools, MCP\n  flag: --json   machine-readable",
         "problems":  "what is breaking globally? (live error log + open incidents)\n  flag: --window N   look-back seconds (default 3600)\n  flag: --json\n  alias: errors",
+        "guard":     "HIVV-GUARD — trust & anomaly intelligence (trust ≠ authorization)\n  usage: hivv guard [status | node <bee> | signals [--kind K] [--node N] [--state S] | dismiss <id>]\n  honey = contribution · guard = belief · policy = the only door\n  a high trust score never grants a permission — reputation ≠ security",
         "errors":    "alias for problems",
         "bug":       "research a specific problem (searches the live error log)\n  usage: hivv bug [query] [--client opencode] [--limit N] [--json]\n  --client filters to one client (opencode, continue, cline, vscode, …)\n  shows the class, endpoint, client, message and a diagnosis for each hit",
         "submit":    "file a bug report to the hub\n  usage: hivv submit \"<what you saw>\" [--subject S] [--json]",
