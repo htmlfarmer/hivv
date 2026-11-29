@@ -8881,6 +8881,13 @@ def cmd_route(args) -> None:
                 else:
                     state_s = "\033[32mloaded\033[0m \033[2m(weight 0 — advisory, scores unchanged)\033[0m"
                 print(f"  hivv-net: {state_s} · {bit}")
+                # P7: a FAILED refresh must shout (decay becomes visible long
+                # before the 14-day horizon silently neutralizes the factor)
+                rf = hn.get("refresh") or {}
+                if rf.get("ok") is False:
+                    print(f"  \033[33m\u26a0 hivv-net refresh FAILED "
+                          f"{rf.get('finished_at') or '?'}: "
+                          f"{str(rf.get('error') or '')[:90]}\033[0m")
             else:
                 print(f"  hivv-net: \033[2mabsent — {hn.get('error') or 'no model'}"
                       f" (affinity neutral for every candidate)\033[0m")

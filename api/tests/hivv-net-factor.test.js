@@ -304,6 +304,54 @@ test('combo: no artifacts at all -> null (absent, never a fake team)', () => {
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
+// ── P7: the refresh receipt (decay must be VISIBLE, not silent) ─────────────
+
+test('P7: state carries refresh info — failures surface, absence tolerates', () => {
+  const dir = tmp();
+  writeArtifacts(dir);
+  // no receipt at all (pre-P7 artifacts) -> refresh null, not an error
+  hivvNet.reset();
+  hivvNet.load({ dir, force: true, maxAgeDays: 365 });
+  assert.strictEqual(hivvNet.state({ maxAgeDays: 365 }).refresh, null);
+
+  // a FAILED refresh must be visible WITHOUT killing the loaded factor
+  fs.writeFileSync(path.join(dir, 'refresh.json'), JSON.stringify({
+    ok: false, stage: 'train', error: 'train: CUDA OOM at epoch 3',
+    finished_at: '2026-11-29T00:00:00+00:00',
+  }));
+  hivvNet.reset();
+  hivvNet.load({ dir, force: true, maxAgeDays: 365 });
+  const st = hivvNet.state({ maxAgeDays: 365 });
+  assert.strictEqual(st.state, 'loaded');
+  assert.strictEqual(st.refresh.ok, false);
+  assert.match(st.refresh.error, /CUDA OOM/);
+
+  // a successful receipt reads through
+  fs.writeFileSync(path.join(dir, 'refresh.json'), JSON.stringify({
+    ok: true, finished_at: '2026-11-29T01:00:00+00:00', seconds: 42.0,
+  }));
+  hivvNet.reset();
+  hivvNet.load({ dir, force: true, maxAgeDays: 365 });
+  assert.strictEqual(hivvNet.state({ maxAgeDays: 365 }).refresh.ok, true);
+
+  // corrupt receipt -> neutral info, never a throw
+  fs.writeFileSync(path.join(dir, 'refresh.json'), '{oops');
+  hivvNet.reset();
+  hivvNet.load({ dir, force: true, maxAgeDays: 365 });
+  const st2 = hivvNet.state({ maxAgeDays: 365 });
+  assert.strictEqual(st2.refresh.ok, null);
+  assert.match(st2.refresh.error, /unreadable/);
+
+  // absent model -> refresh null too (uniform shape)
+  const empty = tmp();
+  hivvNet.reset();
+  assert.strictEqual(hivvNet.load({ dir: empty, force: true, maxAgeDays: 365 }), null);
+  assert.strictEqual(hivvNet.state({ dir: empty, maxAgeDays: 365 }).refresh, null);
+  fs.rmSync(dir, { recursive: true, force: true });
+  fs.rmSync(empty, { recursive: true, force: true });
+  hivvNet.reset();
+});
+
 // ── the dry-run explains HIVV-NET, in the shape users already read ──────────
 
 test('routePreview carries a hivv_net block and per-candidate affinity', async () => {

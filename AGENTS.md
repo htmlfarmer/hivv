@@ -251,12 +251,28 @@ Temporal Graph Networks later (P4–P7 in the plan).
   validate; positives reward-weighted so it learns *what worked*, not merely
   *what the old router chose*). Raw prompts never enter the graph; `is_demo`
   rows are refused; memory keys are digested and values never loaded.
-- **Tests**: `tests/test_hivv_net.py` (21 — data laws, `TOOL_CAPS` /
+- **P7 the loop** (`ml/refresh.py`): snapshot → train → export as **three
+  isolated subprocesses**, transactionality by construction — graph swaps
+  BEFORE training (dead train → old checkpoint names an old graph_hash →
+  export refuses it) and export renames files with **manifest LAST** (crash
+  mid-swap → sha mismatch → NEUTRAL, never a mismatched pair scored as
+  valid). Every attempt, success or failure, lands in `refresh.json` which
+  `state()` surfaces into the dry-run and `hivv route` — a FAILED refresh
+  shouts amber *before* the 14-day horizon silently neutralizes the factor.
+  `python3 ml/refresh.py --check` = the exit-code watchdog (0 fresh ·
+  1 stale/absent/failed; an UNREADABLE receipt counts as failed — garbage
+  never reads as fine). Cron shape: `17 */6 * * * cd <repo> && python3
+  ml/refresh.py >> logs/hivv-net-refresh.log 2>&1`. A graph with no request
+  nodes exports `request_encoder: null` instead of crashing (affinity
+  neutral by absence; P6 combos still work).
+- **Tests**: `tests/test_hivv_net.py` (25 — data laws, `TOOL_CAPS` /
   `deriveNodeCaps` drift-detectors against `capabilities.js`, leak rule,
   tower parity, overfit canary, **Python→JS affinity parity < 2e-3**,
-  import surface = torch+stdlib only; skips cleanly without torch) ·
-  `api/tests/hivv-net-factor.test.js` (11 — factor contract, loader
-  fail-open matrix, hand-computed tower math, dry-run block).
+  refresh receipts/atomicity/watchdog, import surface = torch+stdlib only;
+  skips cleanly without torch) ·
+  `api/tests/hivv-net-factor.test.js` (17 — factor contract, loader
+  fail-open matrix, hand-computed tower math, P6 combos, P7 refresh
+  receipt, dry-run block).
 
 ### The Toolkit — twelve tools for every bee, every AI
 
