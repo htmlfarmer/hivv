@@ -822,15 +822,20 @@ async function recordSignals(nodeId, signals, now = new Date()) {
        FROM hivv_guard_signals
       WHERE node_id = $1 AND state = 'active'`, [nodeId]);
   const { inserts, updates, stale } = planSignalWrites(activeR.rows, signals);
+  // Explicit expires param: `$8 + interval` made Postgres deduce `timestamp`
+  // for the arithmetic and `timestamptz` for the column — "inconsistent types
+  // deduced for parameter $8" killed the INSERT and a real signal was lost
+  // (found live on the first production sweep). One type, one param.
+  const expires = new Date(now.getTime() + SIGNAL_TTL_S * 1000);
   const inserted = [];
   for (const sig of inserts) {
     const r = await pool.query(
       `INSERT INTO hivv_guard_signals
          (node_id, kind, severity, score, summary, evidence, provenance, state, detected_at, expires_at)
-       VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, 'active', $8, $8 + interval '${SIGNAL_TTL_S} seconds')
+       VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, 'active', $8::timestamptz, $9::timestamptz)
        RETURNING id, kind, severity`,
       [nodeId, sig.kind, sig.severity, sig.score, sig.summary,
-       JSON.stringify(sig.evidence || {}), sig.provenance || 'hub-observed', now]);
+       JSON.stringify(sig.evidence || {}), sig.provenance || 'hub-observed', now, expires]);
     inserted.push({ ...sig, id: r.rows[0].id });
   }
   for (const u of updates) {
@@ -841,10 +846,10 @@ async function recordSignals(nodeId, signals, now = new Date()) {
     await pool.query(
       `UPDATE hivv_guard_signals
           SET severity = $2, score = $3, summary = $4, evidence = $5::jsonb,
-              provenance = $6, detected_at = $7, expires_at = $7 + interval '${SIGNAL_TTL_S} seconds'
+              provenance = $6, detected_at = $7::timestamptz, expires_at = $8::timestamptz
         WHERE id = $1`,
       [u.id, severity, u.sig.score, u.sig.summary,
-       JSON.stringify(ev), u.sig.provenance || 'hub-observed', now]);
+       JSON.stringify(ev), u.sig.provenance || 'hub-observed', now, expires]);
   }
   // Signals that stopped re-firing: ongoing-state kinds get a short grace,
   // then trust recovers via bulk expiry. One-time events live their full TTL.
