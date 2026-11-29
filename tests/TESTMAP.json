@@ -357,6 +357,9 @@
    "tests/test_setup_scripts.py",
    "tests/test_testmap.py"
   ],
+  "scripts/nn-bench/bench.py": [
+   "tests/test_nn_bench.py"
+  ],
   "scripts/portability/centre-parity.sh": [
    "tests/test_portability.py"
   ],
@@ -683,6 +686,9 @@
   "tests/test_muhasabah.py": [
    "api/lib/ssrf.js",
    "public_html/hivv-tools.py"
+  ],
+  "tests/test_nn_bench.py": [
+   "scripts/nn-bench/bench.py"
   ],
   "tests/test_nodes_offline.py": [
    "api/server.js",
