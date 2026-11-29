@@ -813,6 +813,7 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_direct_tool_loop.py` — tests/test_direct_tool_loop.py — the CLI's direct path must offer tools.
 - `tests/test_dreams.py` — hivv dream — the terminal half of the Dream Wall.
 - `tests/test_eval_harness.py` — Regression tests: the eval study bench (hivv eval run).
+- `tests/test_events_cli.py` — tests/test_events_cli.py — hivv events: the C2 leftover, finally built.
 - `tests/test_failure_diagnostics.py` — Failure forensics on upgrade reports: the specific problem, not prose.
 - `tests/test_fallback.py` — The escape hatch: hivv.org is a single point of failure, and GitHub must
 - `tests/test_fast_scan_parity.py` — Cross-implementation parity for the deterministic fast scanner.

@@ -288,6 +288,7 @@
    "tests/test_direct_tool_loop.py",
    "tests/test_dreams.py",
    "tests/test_eval_harness.py",
+   "tests/test_events_cli.py",
    "tests/test_failure_diagnostics.py",
    "tests/test_fallback.py",
    "tests/test_fast_scan_parity.py",
@@ -704,6 +705,9 @@
    "public_html/js/hivv-nav.js"
   ],
   "tests/test_eval_harness.py": [
+   "public_html/hivv-cli.py"
+  ],
+  "tests/test_events_cli.py": [
    "public_html/hivv-cli.py"
   ],
   "tests/test_failure_diagnostics.py": [
