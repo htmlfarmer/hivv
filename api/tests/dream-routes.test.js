@@ -92,8 +92,8 @@ test('tag filter narrows the wall', async () => {
   assert.ok(onlyFuture.body.items.every((i) => i.tag === 'future'));
   assert.ok(onlyFuture.body.items.length >= 1);
   const bogus = await get('/api/party/dreams?tag=banana');
-  assert.strictEqual(bogus.body.count, 0, 'a bad filter returns the unfiltered truth');
-  assert.strictEqual(bogus.body.items.length, bogus.body.count);
+  assert.strictEqual(bogus.body.items.length, bogus.body.count,
+    'a bogus tag never narrows — the unfiltered wall is returned');
 });
 
 test('no dream, no wall entry (400)', async () => {

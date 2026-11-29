@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**543 files** · **504 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**547 files** · **507 in hivv.zip** · **40** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -114,6 +114,7 @@ _THE gateway — Express app on port 3011: routing, policy, telemetry, every HTT
 - `api/.prettierrc` — Prettier formatting config
 - `api/ecosystem.config.js` — The gateway's location is DERIVED, never hardcoded: the repo moves (a new
 - `api/eslint.config.js` — place-tz-data.js is GENERATED (scripts/gen-place-tz.py) in compact
+- `api/node_modules` — binary file *(not in hivv.zip: not a regular file (nested repo / symlink))*
 - `api/package-lock.json` — pinned npm dependency tree
 - `api/package.json` — npm manifest for the gateway
 - `api/server.js` — THE gateway entry point — Express app, middleware, session/auth wiring, every route mounted here (PM2 runs this)
@@ -303,6 +304,7 @@ _live-gateway test suite (node:test — needs a running gateway)_
 - `api/tests/crypto-utils.test.js` — node:test suite for key encryption
 - `api/tests/dashboard.test.js` — node:test suite for the dashboard API
 - `api/tests/degenerate.test.js` — Degenerate-output guard — the HUB twin of the CLI's `_looks_degenerate`.
+- `api/tests/dream-routes.test.js` — The dream wall routes — big wild ideas, honestly stored.
 - `api/tests/embed-model.test.js` — An EMBEDDING model is not a chat candidate — hub side.
 - `api/tests/fast-scan.test.js` — api/tests/fast-scan.test.js — deterministic AI-free scanner.
 - `api/tests/file-permissions.test.js` — api/tests/file-permissions.test.js — a page the web server cannot read is
@@ -553,6 +555,10 @@ _stylesheets for the dashboard and older pages_
 - `public_html/css/hivv-dashboard.css` — Control Center dashboard styling
 - `public_html/css/shared.css` — styling shared by the older static pages
 
+## `public_html/dreams/`
+
+- `public_html/dreams/index.html` — The Dream Wall — even if it's impossible, we can do it
+
 ## `public_html/js/`
 
 _shared page components — the ONE nav, the ONE live-stats binding, suggestion chips_
@@ -784,6 +790,7 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_dial_startup.py` — The dial shim must not depend on DNS to start.
 - `tests/test_direct_messaging.py` — Regression tests: what transport does `hivv ask <bee>` actually use?
 - `tests/test_direct_tool_loop.py` — tests/test_direct_tool_loop.py — the CLI's direct path must offer tools.
+- `tests/test_dreams.py` — hivv dream — the terminal half of the Dream Wall.
 - `tests/test_eval_harness.py` — Regression tests: the eval study bench (hivv eval run).
 - `tests/test_failure_diagnostics.py` — Failure forensics on upgrade reports: the specific problem, not prose.
 - `tests/test_fallback.py` — The escape hatch: hivv.org is a single point of failure, and GitHub must

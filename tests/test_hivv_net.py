@@ -357,6 +357,15 @@ def test_train_serve_rule_tower_equals_isolated_propagation():
 
 @needs_torch
 def test_tiny_overfit_loss_actually_falls():
+    import torch
+    # Load-invariant canary: under parallel suites OMP dynamically shrinks
+    # the thread count, floating-point reductions reorder, and this run's
+    # auc drifted (0.5428 vs a steady 0.5676) — flipping the 0.55 gate
+    # ONLY when the box was busy, which would roll back deploys for a
+    # failure that does not exist (the configuration-dependence law:
+    # a test that can only pass in one configuration is a test waiting
+    # to block a deploy). One thread = the same arithmetic every time.
+    torch.set_num_threads(1)
     from hivv_net.synth import generate
     from hivv_net.train import train
     g = generate(n_homes=60, seed=3, requests_per_home=4)
