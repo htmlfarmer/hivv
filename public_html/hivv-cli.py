@@ -24922,6 +24922,9 @@ def build_parser() -> argparse.ArgumentParser:
     sp_ev.add_argument("--note", default=None, help="what happened / what you learned")
     sp_ev.add_argument("--json", dest="json_output", action="store_true",
                        help="print the record as JSON")
+    sp_bd = sub.add_parser("board", help="the swarm status: worktrees, claims, recent pushes")
+    sp_bd.add_argument("--json", dest="json_output", action="store_true",
+                       help="raw JSON for scripts and agents")
     sp_oc = sub.add_parser("opencode", help="the recommended interface — detect, explain, install, wire up")
     sp_oc.add_argument("--json", dest="json_output", action="store_true", help="output raw JSON")
     sp_oc.add_argument("--wire", action="store_true", help="write the hivv provider into opencode.jsonc")
@@ -27090,6 +27093,35 @@ def cmd_ship(args) -> None:
     if not staged:
         die("nothing staged — nothing to ship (pass --file F, or stage your work)")
 
+    # MERGEWISE v0 — conflict prediction from CLAIMS, before anything moves.
+    # Another session announced these files (hivv event files_claimed) and
+    # no claim expires for hours: overlapping edits are where merges hurt.
+    # WARN, never block — soft reservations, the task-queue law.
+    try:
+        # a claim is released the moment its branch pushes after claiming
+        last_push = {}
+        for ev in _events_load():
+            if ev.get("kind") == "pushed" and ev.get("branch"):
+                last_push[ev["branch"]] = str(ev.get("ts") or "")
+        for cl in _active_claims():
+            if cl.get("branch") == branch:
+                continue          # your own claim is not a conflict
+            pushed = last_push.get(cl.get("branch"))
+            if pushed and pushed > str(cl.get("ts") or ""):
+                continue          # released: they pushed after claiming
+            overlap = sorted(set(cl.get("files") or []) & set(staged))
+            if overlap:
+                shown = ", ".join(overlap[:4])
+                extra = len(overlap) - 4
+                if extra > 0:
+                    shown += f" +{extra}"
+                print(_warn(f"claimed by ANOTHER session: {shown}"))
+                print(_git_note(
+                    f"  branch {cl.get('branch')} · {_age(cl.get('ts'))} · "
+                    f"consider rebasing first (hivv board shows the swarm)"))
+    except Exception:
+        pass
+
     tier = _ship_tier(staged)
     tier_txt = {1: "docs only — push now",
                 2: "ordinary — the tests this change needs, then push",
@@ -27203,6 +27235,149 @@ def cmd_event(args) -> None:
                         announce=not bool(getattr(args, "json_output", False)))
     if getattr(args, "json_output", False):
         print(json.dumps(rec, indent=1, sort_keys=True))
+
+
+# ── hivv board ─────────────────────────────────────────────────────────────
+# The swarm's status screen: who is working where, what is claimed, what
+# just shipped. Reads only — no git mutation, safe to run anywhere.
+#
+# Data comes from two sources, both cheap:
+#   * git worktrees (WHERE work happens — hivv work creates them)
+#   * code-events.jsonl (WHAT happened — hivv event appends; ship fires
+#     'pushed' automatically). On a box with 12 agents this file IS the
+#     swarm's short-term memory; HIVV-CODE's CODEMEM grows out of it.
+
+def _events_load(limit: int = 500) -> list:
+    """Recent collaboration events, oldest → newest. Empty on any error."""
+    try:
+        data = os.environ.get("HIVV_DATA_DIR") or str(
+            Path.home() / ".local" / "share" / "hivv")
+        p = Path(data) / "code-events.jsonl"
+        if not p.exists():
+            return []
+        out = []
+        for line in p.read_text(encoding="utf-8").splitlines()[-limit:]:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                out.append(json.loads(line))
+            except Exception:
+                continue
+        return out
+    except Exception:
+        return []
+
+
+def _age(ts) -> str:
+    """'4m ago' — friendly, never raises."""
+    try:
+        from datetime import datetime, timezone
+        t = datetime.fromisoformat(str(ts))
+        if t.tzinfo is None:
+            t = t.replace(tzinfo=timezone.utc)
+        s = (datetime.now(timezone.utc) - t).total_seconds()
+        if s < 0:
+            s = 0
+        if s < 60:
+            return f"{int(s)}s ago"
+        if s < 3600:
+            return f"{int(s // 60)}m ago"
+        if s < 86400:
+            return f"{int(s // 3600)}h ago"
+        return f"{int(s // 86400)}d ago"
+    except Exception:
+        return "?"
+
+
+def _active_claims(hours: float = 4.0) -> list:
+    """files_claimed events inside the window — SOFT reservations.
+
+    Soft on purpose (the task-queue law): a claim never blocks anyone —
+    it only makes ship WARN, so a crashed agent cannot stall the swarm.
+    """
+    try:
+        from datetime import datetime, timezone
+    except Exception:
+        return []
+    out = []
+    for ev in _events_load():
+        if ev.get("kind") != "files_claimed":
+            continue
+        try:
+            t = datetime.fromisoformat(str(ev.get("ts") or ""))
+            if t.tzinfo is None:
+                t = t.replace(tzinfo=timezone.utc)
+            age_h = (datetime.now(timezone.utc) - t).total_seconds() / 3600.0
+            if age_h <= hours:
+                ev["_age_h"] = age_h
+                out.append(ev)
+        except Exception:
+            continue
+    return out
+
+
+def cmd_board(args) -> None:
+    """hivv board — the swarm status screen: worktrees, claims, pushes."""
+    events = _events_load()
+    claims = _active_claims()
+    pushes = [e for e in events
+              if e.get("kind") == "pushed"][-10:]
+    started = [e for e in events
+               if e.get("kind") in ("task_started", "merged")] [-10:]
+
+    if getattr(args, "json_output", False):
+        print(json.dumps({
+            "worktrees": _work_list(),
+            "claims": claims,
+            "pushes": pushes,
+            "tasks": started,
+            "events_total": len(events),
+        }, indent=1, sort_keys=True, default=str))
+        return
+
+    trees = _work_list()
+    print(f"\n{APP} board — the swarm\n")
+
+    print(f"  WORKTREES ({len(trees)})")
+    for t in trees:
+        p = t["path"]
+        br = t.get("branch") or f"detached@{(t.get('head') or '')[:7]}"
+        mark = "dirty" if _work_dirty(p) else "clean"
+        tag = "  (PRODUCTION)" if _is_production_tree(p) else ""
+        here = "  <- here" if Path(p).resolve() == Path.cwd().resolve() else ""
+        print(f"    {br:<30} {mark}  {p}{tag}{here}")
+
+    if claims:
+        print(f"\n  CLAIMS — files another session announced it will touch")
+        print(f"    (soft: ship warns on overlap, nobody is blocked)")
+        for cl in claims:
+            br = cl.get("branch") or "?"
+            files = ", ".join((cl.get("files") or [])[:4])
+            more = len(cl.get("files") or []) - 4
+            if more > 0:
+                files += f" +{more}"
+            print(f"    {br:<24} {_age(cl.get('ts')):<10} {files}")
+            if cl.get("note"):
+                print(f"      {str(cl['note'])[:80]}")
+
+    if pushes:
+        print(f"\n  RECENTLY PUSHED")
+        for e in pushes:
+            task = str(e.get("task") or "")[:60]
+            print(f"    {_age(e.get('ts')):<10} {e.get('branch') or '?':<24} {task}")
+
+    if started:
+        print(f"\n  TASKS")
+        for e in started:
+            task = str(e.get("task") or e.get("note") or "")[:60]
+            print(f"    {_age(e.get('ts')):<10} {e.get('kind'):<14} {task}")
+
+    if not events:
+        print(f"\n  no events yet — announce yourself:")
+        print(f"    {APP} event task_started --task 'what you are about to do'")
+        print(f"    {APP} event files_claimed --files 'a.js,b.js'")
+    print()
 
 
 # ── hivv fleet ─────────────────────────────────────────────────────────────
@@ -28506,6 +28681,7 @@ COMMANDS = _resolve_cmds({
     "work":             "cmd_work",
     "ship":             "cmd_ship",
     "event":            "cmd_event",
+    "board":            "cmd_board",
     "fleet":            "cmd_fleet",
     "contributors":    "cmd_contributors",
     "review-diff":     "cmd_review_diff",
@@ -29409,6 +29585,7 @@ def _print_sub_help(cmd: str) -> None:
         "work":        "a clean worktree for your task — the production tree stays clean\n  usage: hivv work <topic>      create/attach the worktree for <topic>\n         hivv work             list every worktree (branch, clean/dirty)\n         hivv work --remove T  remove T's worktree (refuses if uncommitted)\n  layout: $HIVV_DATA_DIR/worktrees/<topic>   (default ~/.local/share/hivv)\n  note: never edit the production tree — deploy.sh refuses a dirty tree",
         "ship":        "stage → test → commit → push, ONE verb — the fast lane\n  usage: hivv ship -m 'fix(scope): what changed' [--file F]...\n  tiers: 1 docs → push now · 2 code → the tests THIS change needs ·\n         3 migrations/deploy/CI → full suite (or --no-tests, loudly)\n  flags: --dry-run show tier+files, change nothing · --force guardian override\n  rails: refuses main · refuses the production tree · tests fail = nothing pushed\n  note: deploy.sh remains THE gate — ship never pre-verifies it twice",
         "event":       "announce what you just did — HIVV-CODE's shared dataset\n  usage: hivv event <kind> [--task T] [--files a,b] [--note '...'] [--json]\n  kinds: task_started files_claimed tests_run pushed merged reverted\n         reviewed discovered warning\n  logged: $HIVV_DATA_DIR/code-events.jsonl (always) + hub (best-effort)\n  note: every collaboration network in HIVV_CODE_PLAN.md trains on these",
+        "board":       "the swarm status screen — who works where, what is claimed, what shipped\n  usage: hivv board [--json]\n  shows: worktrees (clean/dirty/production) · active file CLAIMS from other\n         sessions · recent pushes · running tasks\n  reads: git worktrees + $HIVV_DATA_DIR/code-events.jsonl (never mutates)\n  note: claims are SOFT — ship warns on overlap, nobody is ever blocked",
         "fleet":       "one command for a multi-box deployment\n  usage: hivv fleet                 → the dashboard: every box, its role, what is up, and THE NEXT STEP\n  verbs: up (make this box a bee) · check (verify, change nothing) · add · list · move\n         deploy (put main on the live site, from anywhere)\n         preview <branch> (run a branch without touching production) · stop · url\n  note: hivv fleet with no arguments needs no memory — it tells you what to type next",
         "llm serve":   "ollama serve in the foreground\n  args: [model]   preload a model on startup\n  flag: --port=N  listen on port N (default 11434)",
     }

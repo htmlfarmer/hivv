@@ -1,11 +1,15 @@
 {
  "sources": {
   "AGENTS.md": [
+   "tests/test_board.py",
    "tests/test_file_index.py",
    "tests/test_repo_scripts.py"
   ],
   "FILE_INDEX.md": [
    "tests/test_file_index.py"
+  ],
+  "OWNERS.md": [
+   "tests/test_board.py"
   ],
   "README.md": [
    "tests/test_repo_scripts.py",
@@ -213,6 +217,7 @@
    "api/tests/tile.test.js"
   ],
   "api/server.js": [
+   "tests/test_board.py",
    "tests/test_file_index.py",
    "tests/test_location_independence.py",
    "tests/test_nodes_offline.py",
@@ -258,6 +263,7 @@
    "tests/test_add_personal.py",
    "tests/test_ask_flags.py",
    "tests/test_bee_chat.py",
+   "tests/test_board.py",
    "tests/test_boot_command.py",
    "tests/test_cli_chat_diagnostics.py",
    "tests/test_cli_discovery.py",
@@ -591,6 +597,12 @@
    "public_html/hivv-cli.py"
   ],
   "tests/test_bee_chat.py": [
+   "public_html/hivv-cli.py"
+  ],
+  "tests/test_board.py": [
+   "AGENTS.md",
+   "OWNERS.md",
+   "api/server.js",
    "public_html/hivv-cli.py"
   ],
   "tests/test_boot_command.py": [
