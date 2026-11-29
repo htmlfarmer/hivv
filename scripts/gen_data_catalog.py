@@ -354,7 +354,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--check", action="store_true")
     args = ap.parse_args()
-    text = render(measured())
+    data = measured()
     if args.check:
         try:
             with open(OUT) as f:
@@ -362,6 +362,15 @@ def main():
         except FileNotFoundError:
             print("HIVV_DATA_CATALOG.md missing")
             return 1
+        if data is None:
+            # Cannot verify without a database, and CANNOT improve the
+            # file either - refreshing from here would replace measured
+            # counts with the "unavailable" stub. Say so, exit 0, keep
+            # the numbers. This is what makes it safe to call from
+            # scripts/refresh-generated.sh on any box.
+            print("no database - leaving the committed catalog untouched")
+            return 0
+        text = render(data)
         strip = lambda s: [l for l in s.splitlines()
                            if not l.startswith("> Measured:")]
         if strip(cur) != strip(text):
@@ -370,6 +379,10 @@ def main():
             return 1
         print("HIVV_DATA_CATALOG.md is fresh")
         return 0
+    if data is None and os.path.exists(OUT):
+        print("no database - leaving the committed catalog untouched")
+        return 0
+    text = render(data)
     with open(OUT, "w") as f:
         f.write(text)
     print("wrote " + OUT + " (" + str(len(text.splitlines())) + " lines)")

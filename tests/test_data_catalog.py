@@ -196,15 +196,62 @@ def test_measured_path_still_renders():
 
 # ── the staleness gate actually gates ──────────────────────────────────────
 
+FAKE_DATA = {"counts": {"usage_logs": 10, "hivv_honey_events": 5},
+             "spans": {}}
+
+
 def test_check_detects_a_stale_file(tmp_path, monkeypatch, capsys):
+    """Staleness is checked against a REAL measurement — a file that does
+    not match what we would generate now must exit 1."""
     stale = tmp_path / "HIVV_DATA_CATALOG.md"
     stale.write_text("# different content\n", encoding="utf-8")
     monkeypatch.setattr(gen, "OUT", str(stale))
-    monkeypatch.setattr(gen, "measured", lambda: None)
+    monkeypatch.setattr(gen, "measured", lambda: FAKE_DATA)
     monkeypatch.setattr(sys, "argv", ["gen_data_catalog.py", "--check"])
     rc = gen.main()
     assert rc == 1, "a stale file must exit 1"
     assert "STALE" in capsys.readouterr().out
+
+
+def test_check_without_a_database_says_so_and_exits_zero(tmp_path,
+                                                          monkeypatch,
+                                                          capsys):
+    """You cannot verify a DATABASE-derived file without a database.
+
+    The naive implementation compares render(None) against the committed
+    file — which holds measured counts — and would report STALE on every
+    box without psql, forever. So it exits 0 and says why. Found by this
+    very test failing after the guard was added: the test had been
+    asserting stale-detection under conditions where it cannot exist.
+    """
+    untouched = tmp_path / "HIVV_DATA_CATALOG.md"
+    untouched.write_text("anything with measured numbers\n",
+                         encoding="utf-8")
+    monkeypatch.setattr(gen, "OUT", str(untouched))
+    monkeypatch.setattr(gen, "measured", lambda: None)
+    monkeypatch.setattr(sys, "argv", ["gen_data_catalog.py", "--check"])
+    assert gen.main() == 0
+    assert "no database" in capsys.readouterr().out
+    # and the file is byte-identical afterwards
+    assert untouched.read_text(encoding="utf-8").startswith("anything")
+
+
+def test_refresh_without_a_database_never_wipes_the_numbers(tmp_path,
+                                                            monkeypatch):
+    """THE trap this guard exists for: refresh-generated.sh runs every
+    generator on whatever box it is invoked on. Without a guard, a
+    contributor with no psql would replace 249,987 measured rows with an
+    "unavailable" stub — silently destroying the data the catalog is for.
+    """
+    keep = tmp_path / "HIVV_DATA_CATALOG.md"
+    keep.write_text("measured: 249,987 presence events\n",
+                    encoding="utf-8")
+    monkeypatch.setattr(gen, "OUT", str(keep))
+    monkeypatch.setattr(gen, "measured", lambda: None)
+    monkeypatch.setattr(sys, "argv", ["gen_data_catalog.py"])
+    assert gen.main() == 0
+    assert "249,987" in keep.read_text(encoding="utf-8"), (
+        "measured numbers were wiped by a box that had no database")
 
 
 def test_check_passes_on_a_fresh_file(tmp_path, monkeypatch):
