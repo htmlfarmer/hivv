@@ -1430,6 +1430,22 @@ function catalog() {
  * @returns {Promise<{tool:string, ok:boolean, data?:object, error?:string,
  *                    via:string, policy?:object}>}
  */
+// tool_calls_total existed ONLY inside SLO_DEFS in telemetry.js — the
+// metric was declared for the tool.availability SLO and then never
+// incremented by anything, so that SLO measured nothing at all. Count it
+// HERE, where a tool has genuinely run: policy denials are not tool
+// failures, so they stay out (an availability SLO that counts every
+// approval prompt as downtime would read 99% as an outage).
+function _countToolCall(toolName, status) {
+    try {
+        const telemetry = require('./telemetry');
+        telemetry.counter('tool_calls_total', {
+            tool: String(toolName || 'unknown'), status });
+    } catch (_e) {
+        // telemetry is optional — local-first must survive its absence
+    }
+}
+
 async function execute(name, args = {}, ctx = {}) {
     const tool = resolveTool(name);
     if (!tool) {
@@ -1489,10 +1505,13 @@ async function execute(name, args = {}, ctx = {}) {
             for (const k of ['refused', 'verdict', 'grant_id']) {
                 if (r && r[k] !== undefined) extra[k] = r[k];
             }
+            _countToolCall(tool.name, 'error');
             return { ...envelope, ...extra, ok: false, error: (r && r.error) || 'the tool failed', data: r && r.data };
         }
+        _countToolCall(tool.name, 'ok');
         return { ...envelope, ok: true, data: r.data };
     } catch (e) {
+        _countToolCall(tool.name, 'error');
         console.warn(`[TOOLKIT] ${tool.name} threw:`, e.message);
         return { ...envelope, ok: false, error: `the tool failed: ${e.message}` };
     }

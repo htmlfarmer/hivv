@@ -8,6 +8,11 @@
 #     tests/TESTMAP.json   tests/gen_testmap.py   (which tests cover a file)
 #     tests/TESTMAP.md       —"—                  (the same, for humans)
 #     FILE_INDEX.md        scripts/gen_file_index.py
+#     HIVV_DATA_CATALOG.md scripts/gen_data_catalog.py  (needs psql; on a
+#                                                       box with no
+#                                                       database it leaves
+#                                                       the measured
+#                                                       numbers alone)
 #
 #   `hivv tests-for --refresh` knows only the first pair, so it lulls you
 #   into thinking you are done — then the REQUIRED CI check fails on
@@ -44,13 +49,16 @@ run_generator() {
 
 # Which files each generator owns — used only for the summary, so the
 # output says what to COMMIT rather than making you read git status.
-OWNED="tests/TESTMAP.json tests/TESTMAP.md FILE_INDEX.md"
+OWNED="tests/TESTMAP.json tests/TESTMAP.md FILE_INDEX.md HIVV_DATA_CATALOG.md"
 
 run_generator "TESTMAP  (tests/TESTMAP.json + .md)" \
     python3 tests/gen_testmap.py
 
 run_generator "FILE_INDEX.md" \
     python3 scripts/gen_file_index.py
+
+run_generator "HIVV_DATA_CATALOG.md" \
+    python3 scripts/gen_data_catalog.py
 
 if [ "$FAILED" -ne 0 ]; then
     printf '\nrefresh-generated: a generator failed — fix it before committing.\n' >&2
