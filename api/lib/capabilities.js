@@ -100,6 +100,8 @@ const BUILTIN_CAPABILITIES = [
   { key: 'data.file.read', label: 'Read & search files', tier: 'data', default_verdict: 'ask', requires_consent: true, description: 'Read and search documents — human-approved per grant' },
   { key: 'data.memory', label: 'Remember between chats', tier: 'data', default_verdict: 'allow', requires_consent: false, description: 'Store and recall notes scoped to the requester' },
   { key: 'database.query', label: 'Database query', tier: 'data', default_verdict: 'ask', requires_consent: true, description: 'Read-only queries against stored state' },
+  { key: 'knowledge.advertise', label: 'HIVV-MIND — advertise knowledge', tier: 'side-effect', default_verdict: 'ask', requires_consent: true, description: 'Publish or retract a knowledge card or fingerprint — an abstraction of private knowledge leaves the home' },
+  { key: 'knowledge.discover', label: 'HIVV-MIND — discover knowledge', tier: 'read', default_verdict: 'allow', requires_consent: false, description: 'Search, list and relate knowledge cards that were PUBLISHED — reads only what already left the home' },
   { key: 'human.approval', label: 'Ask a human', tier: 'control', default_verdict: 'allow', requires_consent: false, description: 'The MAYBE path itself' },
   { key: 'financial.transaction', label: 'Spend money', tier: 'money', default_verdict: 'deny', requires_consent: true, description: 'Reserved — no backend yet' },
   { key: 'physical.world', label: 'Act on the physical world', tier: 'physical', default_verdict: 'deny', requires_consent: true, description: 'Reserved — printers / IoT / robots' },

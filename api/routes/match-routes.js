@@ -28,9 +28,12 @@ const ont = require('../lib/match-ontology');
 
 let orchestrator = null;
 let pool = null;
-router.inject = (orch, p) => {
+let keyScopes = null;   // server.js keyScopesOf — a signed identity is what
+                        // makes 'hive' cards visible (mind.js law 5)
+router.inject = (orch, p, ks) => {
   orchestrator = orchestrator || orch;
   if (p !== undefined) { pool = p; matchLib.init(p); }
+  if (ks) keyScopes = ks;
 };
 
 // ── per-requester limiter (public endpoint — relay.js pattern) ────────────
@@ -135,6 +138,12 @@ router.post('/match', express.json({ limit: '64kb' }), async (req, res) => {
     res.set('X-Hivv-Policy', 'ALLOW local:offline-fallback');
   }
 
+  // a signed identity is what may see 'hive' cards; the header claiming to
+  // be one is never enough (prefs law — x-visitor-id is spoofable)
+  let identified = false;
+  if (keyScopes) {
+    try { identified = (await keyScopes(req)).length > 0; } catch (_e) { identified = false; }
+  }
   try {
     const out = await matchLib.match({
       query,
@@ -143,6 +152,7 @@ router.post('/match', express.json({ limit: '64kb' }), async (req, res) => {
       nodes: _liveNodes(),
       principal: _requester(req),
       log: true,
+      identified,
     });
     res.set('X-Hivv-Match-Id', out.match_id || '');
     res.json({
