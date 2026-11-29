@@ -53,8 +53,9 @@ def _load_cli():
 
 
 class MigrationShape(unittest.TestCase):
-    """039 must be idempotent and complete — deploy only WARNS on failure
-    (AGENTS.md Known Issue 6), so the file itself is the contract."""
+    """039 must be idempotent and complete — deploy ABORTS on failure
+    (AGENTS.md Known Issue 6, fixed 2026-11-29), so the file itself is the
+    contract."""
 
     def setUp(self):
         self.sql = (API / "migrations" / "039_hivv_mind.sql").read_text()
