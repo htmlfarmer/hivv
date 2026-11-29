@@ -431,3 +431,71 @@ test('the same query against the same hive ranks identically every time', async 
   );
   assert.strictEqual(a.query_digest, b.query_digest);
 });
+
+// ── HIVV-MIND integration: cards are index source #4 (MIND plan §2) ────────
+test('cards index as kind:"card" docs with visibility — and an empty mind changes nothing', async () => {
+  const mind = require('../lib/mind');
+  match._reset();
+  mind._reset();
+  mind.init(null);
+
+  // empty mind store → buildIndex succeeds with zero card docs (the
+  // local-install case: no cards is a valid configuration, like no toolkit)
+  const bare = await match.ensureIndex([]);
+  assert.strictEqual(bare.docs.some((d) => d.kind === 'card'), false);
+
+  await mind.publish(
+    { title: 'Satellite crop rotation notes', abstract: 'Advertised abstraction.',
+      visibility: 'public' },
+    { principal: 'visitor:t' });
+  const idx = await match.ensureIndex([]);
+  const card = idx.docs.find((d) => d.kind === 'card');
+  assert.ok(card, 'a published card must reach the shared index');
+  assert.strictEqual(card.visibility, 'public');
+  assert.ok(card.key.startsWith('card:'));
+
+  // visibility rides the doc so match() can cut hive cards for anon callers
+  await mind.publish(
+    { title: 'Hive-only annotation study', abstract: 'Not for strangers.' },
+    { principal: 'visitor:t' });
+  const idx2 = await match.ensureIndex([]);
+  const hiveCard = idx2.docs.find((d) => d.label === 'Hive-only annotation study');
+  assert.strictEqual(hiveCard.visibility, 'hive');
+
+  match._reset();
+  mind._reset();
+});
+
+test('the query vector uses the CORPUS idf (the indexCache.idf fix)', async () => {
+  const mind = require('../lib/mind');
+  const ont = require('../lib/match-ontology');
+  match._reset();
+  mind._reset();
+  mind.init(null);
+
+  // 'alpha' is in every card, 'rareword' in none of the others → different df
+  for (const title of ['alpha ubiquitous alpha', 'alpha again', 'alpha once more']) {
+    await mind.publish({ title, abstract: 'alpha content here', visibility: 'public' },
+      { principal: 'visitor:t' });
+  }
+  const idx = await match.ensureIndex([]);
+  const q = 'rareword alpha';
+  const { concepts } = ont.resolve(q);
+  const tokens = match.docTokens(q, concepts.map((c) => c.id));
+  const expected = Array.from(match.vectorize(tokens, idx.idf, idx.n));
+  const bucket = ont.bucketOf(concepts);
+  const { qVec } = await match.scoreDocs(q, idx.docs, bucket, { missNeuralDocs: false });
+  const got = Array.from(qVec);
+  const round = (a) => a.map((v) => Math.round(v * 1e9) / 1e9);
+  // exact agreement with the corpus-weighted vector: under the old bug
+  // scoreDocs read indexCache.idfOf (always undefined) and fell back to the
+  // CONSTANT log(2) — every token mis-weighted against doc vectors that
+  // carried the real corpus idf.
+  assert.deepStrictEqual(round(got), round(expected));
+  // and the idf itself must actually discriminate: a token in every doc is
+  // worth less than one in none of them
+  assert.ok(idx.idf('alpha', idx.n) < idx.idf('rareword', idx.n));
+
+  match._reset();
+  mind._reset();
+});

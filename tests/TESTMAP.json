@@ -3,6 +3,7 @@
   "AGENTS.md": [
    "tests/test_board.py",
    "tests/test_file_index.py",
+   "tests/test_mind.py",
    "tests/test_repo_scripts.py"
   ],
   "FILE_INDEX.md": [
@@ -16,6 +17,7 @@
    "tests/test_ship_event.py"
   ],
   "api": [
+   "tests/test_mind.py",
    "tests/test_telemetry_tasks_a2a.py",
    "tests/test_toolkit.py"
   ],
@@ -110,10 +112,15 @@
    "api/tests/match.test.js"
   ],
   "api/lib/match.js": [
-   "api/tests/match.test.js"
+   "api/tests/match.test.js",
+   "api/tests/mind.test.js"
   ],
   "api/lib/mcp-client.js": [
    "api/tests/interop.test.js"
+  ],
+  "api/lib/mind.js": [
+   "api/tests/match.test.js",
+   "api/tests/mind.test.js"
   ],
   "api/lib/model-kind.js": [
    "api/tests/embed-model.test.js"
@@ -305,6 +312,7 @@
    "tests/test_installer_ci.py",
    "tests/test_llm_build_tools.py",
    "tests/test_location_independence.py",
+   "tests/test_mind.py",
    "tests/test_nodes_offline.py",
    "tests/test_nodes_table.py",
    "tests/test_prefs_cli.py",
@@ -531,7 +539,12 @@
    "api/lib/capabilities.js",
    "api/lib/embed.js",
    "api/lib/match-ontology.js",
-   "api/lib/match.js"
+   "api/lib/match.js",
+   "api/lib/mind.js"
+  ],
+  "api/tests/mind.test.js": [
+   "api/lib/match.js",
+   "api/lib/mind.js"
   ],
   "api/tests/nav.test.js": [],
   "api/tests/node-auth.test.js": [],
@@ -787,6 +800,11 @@
    "scripts/health-watchdog.sh",
    "scripts/scan_secrets.py",
    "scripts/secretz-hivv.sh"
+  ],
+  "tests/test_mind.py": [
+   "AGENTS.md",
+   "api",
+   "public_html/hivv-cli.py"
   ],
   "tests/test_muhasabah.py": [
    "api/lib/ssrf.js",
