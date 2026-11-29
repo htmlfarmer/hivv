@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**525 files** · **486 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**548 files** · **509 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -56,6 +56,8 @@ _repository root — guides, plans, entry scripts_
 - `HIVV_DASHBOARD_SPEC.md` — HIVV Dashboard — Complete Specification
 - `HIVV_DIRECTION.md` — HIVV.org — Direction Notes
 - `HIVV_GUARD_PLAN.md` — HIVV-GUARD — Trust & Anomaly Intelligence
+- `HIVV_MATCH_PLAN.md` — HIVV-MATCH — Capability Discovery (Semantic Intelligence)
+- `HIVV_NET_PLAN.md` — HIVV.org — HIVV-NET: the hive's own graph brain
 - `HIVV_NN_PLAN.md` — HIVV_NN_PLAN.md — the model fleet
 - `HIVV_OPENCODE_PLAN.md` — HIVV.org × OpenCode — Integration Plan
 - `HIVV_PERSONAL_MODELS_PLAN.md` — HIVV — Personal Models & Scoped Access: YOUR gemma, YOUR muse, free, and only when YOU talk
@@ -75,6 +77,7 @@ _repository root — guides, plans, entry scripts_
 - `hivv_node.js` — standalone node-agent prototype (the modern agent lives in public_html/hivv-cli.py)
 - `nohup.out` — stray process log accidentally committed (excluded from the zip) *(not in hivv.zip: old process log)*
 - `opencode.jsonc` — OpenCode config: connects this repo to the hivv MCP server (oauth: false)
+- `requirements-nn.txt` — HIVV-NET — the ONLY requirements file in this repo (HIVV_NET_PLAN.md §3/§7).
 - `restart.sh` — HIVV.org - Quick Restart
 - `setup.sh` — HIVV.org AI Gateway v2.0 — Setup Script
 - `status.sh` — prints the dashboard URL + quick status banner
@@ -136,6 +139,7 @@ _the engines — router, policy gate, toolkit, honey, telemetry, task queue, cli
 - `api/lib/crypto-utils.js` — AES-256-GCM helpers — how stored API keys are encrypted at rest
 - `api/lib/degenerate.js` — api/lib/degenerate.js — deterministic garbage detector for model output.
 - `api/lib/dream.js` — api/lib/dream.js — the African login notice.
+- `api/lib/embed.js` — api/lib/embed.js — THE OPTIONAL NEURAL LAYER (HIVV_MATCH_PLAN.md §4).
 - `api/lib/error-log.js` — api/lib/error-log.js — structured, queryable error log.
 - `api/lib/fast-scan.js` — api/lib/fast-scan.js — deterministic, AI-free source screening.
 - `api/lib/file-extract.js` — api/lib/file-extract.js — one place that knows how to turn bytes into text.
@@ -143,6 +147,7 @@ _the engines — router, policy gate, toolkit, honey, telemetry, task queue, cli
 - `api/lib/github-relay.js` — api/lib/github-relay.js — THE ONLY SECRET-HOLDER.
 - `api/lib/guard.js` — api/lib/guard.js — HIVV-GUARD: trust & anomaly intelligence.
 - `api/lib/hive-clients.js` — api/lib/hive-clients.js — ONE interface for reaching work that lives
+- `api/lib/hivv-net.js` — api/lib/hivv-net.js — HIVV-NET's hot path: pure JS scoring, no torch.
 - `api/lib/honey.js` — api/lib/honey.js — bee identity: honey accrual, ranks, streaks, hive goals.
 - `api/lib/horizon.js` — api/lib/horizon.js — the physical horizon warning.
 - `api/lib/identity.js` — api/lib/identity.js — persistent Ed25519 identities for bees.
@@ -152,6 +157,8 @@ _the engines — router, policy gate, toolkit, honey, telemetry, task queue, cli
 - `api/lib/local-mode.js` — api/lib/local-mode.js — "local-first" operation for self-hosted HIVV.
 - `api/lib/locked-llm.js` — ── keyed ("locked") LLM detection → incident plan ─────────────────────────
 - `api/lib/lyrz.js` — api/lib/lyrz.js — HIVV → LYRz settlement bridge.
+- `api/lib/match-ontology.js` — api/lib/match-ontology.js — THE CAPABILITY ONTOLOGY (HIVV_MATCH_PLAN.md §2).
+- `api/lib/match.js` — api/lib/match.js — THE HIVV-MATCH ENGINE (HIVV_MATCH_PLAN.md §3).
 - `api/lib/math.js` — api/lib/math.js — a real expression evaluator.
 - `api/lib/mcp-client.js` — api/lib/mcp-client.js — the OUTBOUND half of MCP interoperability.
 - `api/lib/memory.js` — api/lib/memory.js — "remember useful information between interactions".
@@ -244,6 +251,7 @@ _SQL schema — numbered and idempotent; 007 honey/perf/relay, 008 capabilities/
 - `api/migrations/035_proposal_funnel.sql` — 035_proposal_funnel.sql — THE INTAKE FUNNEL's columns.
 - `api/migrations/036_ai_keys_principal.sql` — 036_ai_keys_principal.sql — K2: personal key binding (HIVV_PERSONAL_MODELS_PLAN.md §6)
 - `api/migrations/037_hivv_guard.sql` — Migration 037: HIVV-GUARD — trust & anomaly intelligence
+- `api/migrations/038_hivv_match.sql` — 038_hivv_match.sql — HIVV-MATCH: semantic capability discovery (HIVV_MATCH_PLAN.md)
 
 ## `api/routes/`
 
@@ -266,6 +274,7 @@ _HTTP route modules — /api/{nodes,models,control,hive,capabilities,policy,rela
 - `api/routes/identity-routes.js` — api/routes/identity-routes.js — public read + verify surface for the
 - `api/routes/inbox-routes.js` — api/routes/inbox-routes.js — long-poll inbox for hivv agents.
 - `api/routes/lyrz-routes.js` — api/routes/lyrz-routes.js — HIVV ↔ LYRz settlement endpoints.
+- `api/routes/match-routes.js` — api/routes/match-routes.js — HTTP surface for HIVV-MATCH (HIVV_MATCH_PLAN.md §5.1).
 - `api/routes/mcp-routes.js` — api/routes/mcp-routes.js — MCP (Model Context Protocol) server for AI agents.
 - `api/routes/music-routes.js` — api/routes/music-routes.js — The Music Tests, the voting half.
 - `api/routes/partner-routes.js` — api/routes/partner-routes.js — the public, versioned integration surface.
@@ -304,6 +313,7 @@ _live-gateway test suite (node:test — needs a running gateway)_
 - `api/tests/file-permissions.test.js` — api/tests/file-permissions.test.js — a page the web server cannot read is
 - `api/tests/github-relay.test.js` — api/tests/github-relay.test.js — the relay's OWN surface.
 - `api/tests/guard.test.js` — api/tests/guard.test.js — HIVV-GUARD: detection, scoring, and THE LAW.
+- `api/tests/hivv-net-factor.test.js` — api/tests/hivv-net-factor.test.js — HIVV-NET's factor + loader contracts.
 - `api/tests/horizon.test.js` — api/tests/horizon.test.js — pins the physical-horizon layer:
 - `api/tests/identity.test.js` — api/tests/identity.test.js — pins the Ed25519 bee identity layer (Phase 1).
 - `api/tests/install-tabs.test.js` — api/tests/install-tabs.test.js — the homepage install command, per OS.
@@ -315,6 +325,7 @@ _live-gateway test suite (node:test — needs a running gateway)_
 - `api/tests/live-numbers.test.js` — api/tests/live-numbers.test.js — the site must never lie about the hive.
 - `api/tests/local-mode.test.js` — api/tests/local-mode.test.js — local-first mode + partner surface contracts.
 - `api/tests/locked-llm.test.js` — node:test suite for the locked-LLM path
+- `api/tests/match.test.js` — api/tests/match.test.js — HIVV-MATCH: the ontology, the engine, the learner.
 - `api/tests/nav.test.js` — api/tests/nav.test.js — ONE navigation, and it must list EVERY page.
 - `api/tests/node-auth.test.js` — api/tests/node-auth.test.js — pins the 2026-11-14 node-secret work:
 - `api/tests/node-name-xss.test.js` — api/tests/node-name-xss.test.js — a bee's name must never be markup.
@@ -400,6 +411,22 @@ _brand logo source files_
 - `logo/hivv-logo.svg` — SVG vector art — HIVV — a distributed AI network
 - `logo/hivv-social-preview.png` — image asset — hivv-social-preview.png *(not in hivv.zip: image asset — not code)*
 - `logo/hivv-social-preview.svg` — SVG vector art — HIVV — a distributed AI network, at home and around the world
+
+## `ml/`
+
+- `ml/build_snapshot.py` — ml/build_snapshot.py — build the HIVV-NET graph from live hub state.
+- `ml/export.py` — ml/export.py — CLI: export a trained HIVV-NET model for the gateway.
+- `ml/train.py` — ml/train.py — CLI entry for HIVV-NET training (logic: hivv_net/train.py).
+
+## `ml/hivv_net/`
+
+- `ml/hivv_net/__init__.py` — HIVV-NET — the hive's graph brain (HIVV_NET_PLAN.md).
+- `ml/hivv_net/export.py` — ml/hivv_net/export.py — trained model -> the gateway's JSON contract.
+- `ml/hivv_net/graph.py` — ml/hivv_net/graph.py — the HIVV-NET graph: schema, validation, hashing.
+- `ml/hivv_net/model.py` — ml/hivv_net/model.py — GraphSAGE, hand-rolled in pure torch.
+- `ml/hivv_net/snapshot.py` — ml/hivv_net/snapshot.py — hub state -> HIVV-NET graph.
+- `ml/hivv_net/synth.py` — ml/hivv_net/synth.py — a synthetic hive where the ground truth is PLANTED.
+- `ml/hivv_net/train.py` — ml/hivv_net/train.py — the training loop: losses, masking, eval.
 
 ## `packaging/`
 
@@ -772,6 +799,7 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_git_verbs.py` — The `hivv git` verbs, and the rails they carry.
 - `tests/test_gui_e2e.py` — End-to-end test: a GUI tool pointed at HIVV actually gets answers.
 - `tests/test_gui_setup.py` — Tests for the HIVV GUI-tool setup matrix.
+- `tests/test_hivv_net.py` — tests/test_hivv_net.py — HIVV-NET's python gate.
 - `tests/test_identity_cli.py` — Regression tests: the bee's Ed25519 identity (Phase 1) in hivv-cli.py.
 - `tests/test_installer_ci.py` — CI must run the ONE-LINE installers on every OS we ship them for.
 - `tests/test_llm_build_tools.py` — Regression tests: installing the local LLM must NEVER dead-end.
