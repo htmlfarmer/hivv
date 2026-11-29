@@ -1495,9 +1495,13 @@ class TestMacosPrebuilt:
         ('darwin', 'arm64e', 'macos-arm64'),   # Apple Silicon
         ('darwin', 'x86_64', 'macos-x64'),     # Intel
         ('darwin', 'i386', ''),                # no prebuilt published
-        ('linux', 'x86_64', ''),               # macOS-only feature
+        # Windows ships the CPU build: 25 MB, no driver, no Vulkan stack —
+        # versus a source build that needs Visual Studio Build Tools (~20 GB).
+        ('win32', 'AMD64', 'win-cpu-x64'),
+        ('win32', 'ARM64', 'win-cpu-arm64'),   # Windows reports ARM64
+        ('win32', 'i386', ''),
+        ('linux', 'x86_64', ''),               # we ship prebuilt for mac + win
         ('linux', 'aarch64', ''),
-        ('win32', 'AMD64', ''),
     ]
 
     def test_prebuilt_arch_matrix(self, monkeypatch):
@@ -1709,6 +1713,170 @@ class TestMacosPrebuilt:
                 name + ' still has no Homebrew instructions for a Mac')
             assert 'install-llama --auto' in text, (
                 name + ' does not offer the prebuilt path')
+
+
+
+class TestWindowsPrebuilt:
+    """Windows is the SAME bug as macOS, only worse to live with.
+
+    A source build there needs Visual Studio Build Tools (~20 GB); llama.cpp
+    ships a 25 MB CPU zip. Two things made it non-trivial, both verified
+    against the real b12843 asset before writing any of this:
+
+      * the Windows zip is FLAT at the archive root — no llama-bNNNNN/
+        directory the way the macOS tarball has one;
+      * the binary is llama-server.exe, and nothing in the CLI knew that.
+
+    The second one was a bug on its own: _llama_tree_state only looked for
+    the Unix name, so a Windows install never read as "built" — the next
+    run asked for a compiler over a binary already sitting there, and every
+    serve path reported "llama-server missing" about it.
+    """
+
+    @staticmethod
+    def _fake_releases(payload):
+        class _Resp:
+            def read(self):
+                import json as _j
+                return _j.dumps(payload).encode()
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+        return lambda *a, **k: _Resp()
+
+    def test_asset_extension_follows_the_platform(self, monkeypatch):
+        mod = _load_cli()
+        monkeypatch.setattr(mod.sys, 'platform', 'win32')
+        assert mod._llama_prebuilt_ext() == '.zip'
+        monkeypatch.setattr(mod.sys, 'platform', 'darwin')
+        assert mod._llama_prebuilt_ext() == '.tar.gz'
+
+    def test_asset_match_uses_that_extension(self, monkeypatch):
+        """win32 must claim the .zip and never the .tar.gz."""
+        mod = _load_cli()
+        monkeypatch.setattr(mod.sys, 'platform', 'win32')
+        monkeypatch.setattr(mod.platform, 'machine', lambda: 'AMD64')
+        payload = [{'tag_name': 'b1', 'assets': [
+            {'name': 'llama-b1-bin-win-cpu-x64.zip',
+             'browser_download_url': 'https://x/win.zip'},
+            {'name': 'llama-b1-bin-win-cpu-x64.tar.gz',
+             'browser_download_url': 'https://x/wrong-format'},
+        ]}]
+        monkeypatch.setattr(mod.urllib.request, 'urlopen',
+                            self._fake_releases(payload))
+        tag, url = mod._llama_prebuilt_asset()
+        assert (tag, url) == ('b1', 'https://x/win.zip')
+
+    def test_server_bin_finds_the_exe(self, tmp_path):
+        mod = _load_cli()
+        exe = tmp_path / 'llama-server.exe'
+        exe.write_text('MZ')
+        exe.chmod(0o755)   # on Unix the X bit is real; write_text gives 0644
+        # whatever platform the TEST runs on, a Windows tree must resolve
+        assert mod._llama_server_bin(str(tmp_path)).endswith('llama-server.exe')
+        assert mod._llama_server_ready(str(tmp_path)) is True
+
+    def test_server_bin_prefers_the_platform_spelling(self, tmp_path):
+        mod = _load_cli()
+        (tmp_path / 'llama-server').write_text('#!/bin/sh\n')
+        (tmp_path / 'llama-server.exe').write_text('MZ')
+        # both present → the platform's own name wins, so a Unix tree stays
+        # byte-identical to what it was before this helper existed
+        want = ('llama-server.exe' if mod.sys.platform == 'win32'
+                else 'llama-server')
+        assert mod._llama_server_bin(str(tmp_path)).endswith(want)
+
+    def test_tree_state_reads_a_windows_tree_as_built(self, tmp_path, monkeypatch):
+        mod = _load_cli()
+        # it IS a Windows tree, so judge it by Windows rules: a present .exe
+        # is executable there, and the Unix X bit does not exist to consult
+        monkeypatch.setattr(mod.sys, 'platform', 'win32')
+        bindir = tmp_path / 'build' / 'bin'
+        bindir.mkdir(parents=True)
+        (bindir / 'llama-server.exe').write_text('MZ')
+        (bindir / 'ggml-base.dll').write_text('dll')
+        assert mod._llama_tree_state(str(tmp_path)) == 'built', (
+            'a Windows tree must not look unfinished — the next run would'
+            'ask for Visual Studio over a server already installed')
+
+    def test_no_server_at_all_is_not_built(self, tmp_path):
+        mod = _load_cli()
+        (tmp_path / 'build' / 'bin').mkdir(parents=True)
+        assert mod._llama_tree_state(str(tmp_path)) != 'built'
+
+    def test_zip_flat_layout_end_to_end(self, monkeypatch, tmp_path):
+        """The whole Windows path: FLAT zip + .exe, no network."""
+        import zipfile
+        mod = _load_cli()
+
+        # a faithful stand-in for llama-b12843-bin-win-cpu-x64.zip:
+        # everything at the archive ROOT, server named .exe, a dll beside it
+        archive = tmp_path / 'llama-win.zip'
+        with zipfile.ZipFile(archive, 'w') as zf:
+            zf.writestr('llama-server.exe', 'MZ fake')
+            zf.writestr('ggml-base.dll', 'dll')
+            zf.writestr('llama.dll', 'dll')
+            zf.writestr('LICENSE-LLVM-OpenMP', 'mit')
+
+        tree = tmp_path / 'llama.cpp'
+        monkeypatch.setattr(mod, '_LLAMA_CPP_DIR', str(tree))
+        monkeypatch.setattr(mod, '_LLAMA_CPP_BIN', str(tree / 'build' / 'bin'))
+        monkeypatch.setattr(mod.sys, 'platform', 'win32')
+        monkeypatch.setattr(mod.platform, 'machine', lambda: 'AMD64')
+        # shutil.which READS sys.platform: faked to win32 on this POSIX host it
+        # hunts for curl.exe via PATHEXT and finds nothing, so the download
+        # would never reach our interception. This test is about the install
+        # flow, not about which() — give it a plain POSIX lookup.
+        def _posix_which(cmd, *a, **k):
+            # Also try .exe: on a REAL Windows runner this stub still has to
+            # find curl.exe, or the download falls through to the network.
+            for d in os.environ.get('PATH', '').split(os.pathsep):
+                for name in (cmd, cmd + '.exe', cmd + '.com'):
+                    p = os.path.join(d, name)
+                    if os.path.isfile(p) and os.access(p, os.X_OK):
+                        return p
+            return None
+        monkeypatch.setattr(mod.shutil, 'which', _posix_which)
+        monkeypatch.setattr(mod, '_llama_prebuilt_asset',
+                            lambda: ('b1', 'https://example.invalid/win.zip'))
+
+        import subprocess as real_subprocess
+        real_call = mod.subprocess.call
+
+        def fake_call(cmd, *a, **kw):
+            base = os.path.basename(str(cmd[0])) if cmd else ''
+            if base in ('curl', 'wget'):
+                if '-o' in cmd:
+                    dest = cmd[cmd.index('-o') + 1]
+                else:
+                    dest = cmd[cmd.index('-O') + 1]
+                import shutil as _sh
+                _sh.copyfile(archive, dest)
+                return 0
+            if base.startswith('llama-server'):
+                # the "prove it runs" probe — a fake .exe cannot actually
+                # execute on this host, and executing it is not what this test
+                # is about (the download/extract/place flow is)
+                return 0
+            return real_call(cmd, *a, **kw)
+
+        monkeypatch.setattr(mod.subprocess, 'call', fake_call)
+
+        assert mod._llama_prebuilt_install() is True, (
+            'the Windows prebuilt install should have succeeded')
+        srv = tree / 'build' / 'bin' / 'llama-server.exe'
+        assert srv.is_file(), 'llama-server.exe did not land where we look'
+        assert (tree / 'build' / 'bin' / 'ggml-base.dll').is_file(), (
+            'the dlls must sit BESIDE the exe — Windows resolves them there')
+        assert not (tree / 'build' / 'bin' / 'llama-win.zip').exists(), (
+            'our own download must not be copied in as a payload')
+        assert mod._llama_tree_state(str(tree)) == 'built', (
+            'a completed install must read as built, or the next run'
+            'demands a compiler again')
 
 if __name__ == "__main__":
     import pytest

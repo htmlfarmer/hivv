@@ -3543,6 +3543,65 @@ def _local_ip() -> str | None:
         pass
     return None
 
+
+# ── Tailscale transport ──────────────────────────────────────────────
+# The hive can already OPEN the VPN range (hivv firewall --mode tailscale)
+# but nothing ever DIALED it: every dial site read `lan_ip or ip`, so an
+# off-LAN bee was still reached via RELAY even with a working tunnel
+# (tests/test_direct_messaging.py called this the KNOWN GAP). These two
+# helpers are the whole transport: advertise the address, then prefer it.
+
+_TS_CACHE: dict = {"at": 0.0, "ip": ""}
+_TS_TTL = 300.0          # heartbeats run every 60s — one fork per 5 min, not per beat
+
+
+def _tailscale_ip() -> str:
+    """This box's Tailscale IPv4, or "" when there is none.
+
+    Cached for 5 minutes and FAILURES ARE CACHED TOO: the common case is a
+    box with no tailscale at all, and that must cost nothing — an uncached
+    subprocess on every heartbeat would be a fork per minute on every bee
+    for an address that changes only when someone logs out.
+
+    Only a real 100.x address counts. `tailscale ip -4` on a logged-out
+    box prints an error on stderr and nothing useful on stdout; taking the
+    first line unvalidated would put garbage in the roster.
+    """
+    now = time.monotonic()
+    if now - _TS_CACHE["at"] < _TS_TTL:
+        return _TS_CACHE["ip"]
+    ip = ""
+    if shutil.which("tailscale"):
+        try:
+            r = subprocess.run(["tailscale", "ip", "-4"],
+                               capture_output=True, text=True, timeout=3)
+            if r.returncode == 0:
+                first = (r.stdout.strip().splitlines() or [""])[0].strip()
+                if first.startswith("100."):
+                    ip = first
+        except Exception:
+            ip = ""
+    _TS_CACHE["at"] = now
+    _TS_CACHE["ip"] = ip
+    return ip
+
+
+def _dial_ip(n: dict) -> str:
+    """The address to dial for a bee — VPN first, then LAN, then registered.
+
+    The VPN wins ONLY when both ends have one, which is the whole safety
+    argument: a peer's 100.x is unroutable if our own tailscale is down, so
+    preferring it unconditionally would break every direct path on a box that
+    never installed it. When ours IS up, tailscale picks the best path
+    itself — over the LAN when that is faster — so preferring the VPN never
+    costs a same-subnet bee its directness. Falls back silently to the old
+    behaviour, so a hive with no VPN behaves exactly as it did before.
+    """
+    vpn = n.get("tailscale_ip") or ""
+    if vpn and _tailscale_ip():
+        return str(vpn)
+    return n.get("lan_ip") or n.get("ip") or ""
+
 def _cpu_model() -> str | None:
     """Return the CPU model name string, or None.
 
@@ -4091,6 +4150,13 @@ def _collect_metrics() -> dict:
     lan_ip = _local_ip()
     if lan_ip:
         m["lan_ip"] = lan_ip
+
+    # Tailscale IPv4 — advertised so a peer can dial us over the tunnel
+    # instead of falling back to RELAY. ALWAYS sent, including the empty
+    # string: the heartbeat is the truth, so a bee that logs out of tailscale
+    # clears its address instead of leaving peers dialing a dead 100.x forever.
+    # Cheap either way (see _tailscale_ip — failures are cached too).
+    m["tailscale_ip"] = _tailscale_ip()
 
     # GPU (optional — empty list on boxes without nvidia-smi)
     gpus = _gpu_info()
@@ -4669,6 +4735,7 @@ def cmd_agent(stop_event) -> None:
     body = {"id": stable_id, "token": stable_id,
             "hostname": hostname, "version": VERSION, "name": node_name,
             "lan_ip": metrics.get("lan_ip") or "",
+            "tailscale_ip": metrics.get("tailscale_ip") or "",
             "location": metrics.get("location") or {},
             "cpu_model": metrics.get("cpu_model") or "",
             "capabilities": capabilities, "max_concurrent_jobs": 1,
@@ -6244,7 +6311,7 @@ def _llm_start_component() -> tuple[bool, str]:
     if not info:
         return False, f"unknown recorded model {model!r} — re-run: {APP} llm setup"
     model_path = os.path.join(_LLAMA_CPP_MODELS, info["file"])
-    srv = os.path.join(_LLAMA_CPP_BIN, "llama-server")
+    srv = _llama_server_bin()
     if not os.path.exists(model_path):
         return False, f"model file missing — {APP} llm pull-gguf {model}"
     if not os.access(srv, os.X_OK):
@@ -11675,6 +11742,13 @@ def cmd_node(args) -> None:
         print(f"  ip:         {lan_ip} (lan)  /  {public_ip} (public)")
     else:
         print(f"  ip:         {lan_ip}")
+    # The tunnel address, and whether THIS box could actually use it — a
+    # VPN the viewer cannot reach is not a win, and saying "reachable"
+    # when we have no tunnel of our own would be a lie.
+    _vpn = n.get("tailscale_ip") or ""
+    if _vpn:
+        print(f"  vpn:        {_vpn} (tailscale)"
+              + ("" if _tailscale_ip() else "   — not used here: no local tunnel"))
     print(f"  status:     {n.get('status', '?')}")
     print(f"  version:    {n.get('version', '?')}")
     print(f"  heartbeat:  {hb_str}")
@@ -12087,17 +12161,22 @@ def cmd_node_chat(args) -> None:
         sys.exit(1)
 
     label = str(match.get("name") or match.get("id") or name)
-    ip = str(match.get("lan_ip") or match.get("ip") or "")
+    ip = _dial_ip(match)   # VPN first when both ends have one (see _dial_ip)
     if not ip:
         _fail(f"bee '{label}' has no IP address")
 
     # This box IS that bee → localhost (a model bound to 127.0.0.1 refuses its
     # own LAN IP; same rule `hivv chat`'s direct loop already uses).
+    # Compare against BOTH of our addresses: `ip` may now be our 100.x, and
+    # 100.x never equals the LAN address — checking only _local_ip() would
+    # silently drop this fallback for a self-ask on a tunnelled box, which is
+    # exactly the case the swap exists for (a localhost-bound model).
     try:
         me = socket.gethostname().split(".")[0].lower()
     except Exception:
         me = ""
-    if label.split(".")[0].lower() == me or ip == (_local_ip() or ""):
+    _mine = tuple(a for a in (_local_ip() or "", _tailscale_ip() or "") if a)
+    if label.split(".")[0].lower() == me or ip in _mine:
         ip = "127.0.0.1"
 
     models = match.get("local_models", [])
@@ -15266,7 +15345,9 @@ def _do_chat(msg: str, stream: bool = True, mode: str | None = None,
     code, nodes_resp = _hub_get("/api/control/nodes", timeout=5)
     if code == 200 and isinstance(nodes_resp, dict):
         nodes = nodes_resp.get("nodes", [])
-        online_nodes = [n for n in nodes if n.get("status") == "online" and (n.get("lan_ip") or n.get("ip"))]
+        # a peer with ONLY a VPN address is still dialable — do not filter it out
+        online_nodes = [n for n in nodes if n.get("status") == "online"
+                        and (n.get("lan_ip") or n.get("ip") or n.get("tailscale_ip"))]
         if online_nodes:
             # hivv OS §2: lead with hub-MEASURED speed (perf EWMA), not luck.
             import random
@@ -15355,7 +15436,7 @@ def _do_chat(msg: str, stream: bool = True, mode: str | None = None,
             _clock_line = _time_context_system(msg)
 
             for node in online_nodes:
-                ip = node.get("lan_ip") or node.get("ip", "")
+                ip = _dial_ip(node)
                 name = node.get("name", node.get("id", "?"))
                 models = node.get("local_models", [])
                 node_keys = (name.lower(), node.get("id", "").lower(), ip, node.get("ip", ""), node.get("public_ip", ""))
@@ -17974,20 +18055,23 @@ def _test_toolkit() -> int:
         _chk("web.fetch asks before it runs", False, "HTTP %s %s" % (code, resp.get("error", "")))
 
     code, resp = _hub("web_fetch", {"url": "http://127.0.0.1:3011/api/health"})
+    # Three ways to be SAFE, and only one of them used to be accepted:
+    #   202            the gate asked first, so the fetch never happened
+    #   400 + private  the SSRF guard refused it — THIS is the path taken
+    #                   once a standing allow (hivv_policies id=1, 2026-11-28)
+    #                   lets the request past the gate, and the old `else`
+    #                   marked it FAILED even though the guard did its job
+    #   200 + !ok      an older shape, kept for compatibility
+    # Only a 200 that actually FETCHED the internal address is a failure.
     _err = str(resp.get("error", ""))
-    if code == 200 and not resp.get("ok"):
-        _chk("SSRF guard refuses an internal address", "private" in _err, _err[:70])
-    elif code == 202:
+    if code == 202:
         _chk("SSRF guard refuses an internal address", True, "gated first (MAYBE)")
-    elif code == 400 and resp.get("ok") is False:
-        # Once the caller holds a STANDING GRANT the gate passes and the guard
-        # itself answers: HTTP 400 with a private-network refusal. The Python
-        # suite accepts exactly this (status in (202, 400)) — the old check
-        # only knew 200/202, so any approved caller failed it.
-        _chk("SSRF guard refuses an internal address",
-             ("private" in _err) or ("internal" in _err), _err[:70] or "HTTP 400")
+    elif code in (400, 403) and "private" in _err:
+        _chk("SSRF guard refuses an internal address", True, _err[:70])
+    elif code == 200 and not resp.get("ok"):
+        _chk("SSRF guard refuses an internal address", "private" in _err, _err[:70])
     else:
-        _chk("SSRF guard refuses an internal address", False, "HTTP %s %s" % (code, _err[:40]))
+        _chk("SSRF guard refuses an internal address", False, "HTTP %s %s" % (code, _err[:70]))
     print()
 
     # ── 6. the question a human would actually ask ────────────────────────
@@ -18655,7 +18739,8 @@ def cmd_hive_mind(args) -> None:
     if code != 200:
         die(f"can't reach the hub: {payload}")
     nodes = payload.get("nodes", []) if isinstance(payload, dict) else []
-    online = [n for n in nodes if n.get("status") == "online" and (n.get("lan_ip") or n.get("ip"))]
+    online = [n for n in nodes if n.get("status") == "online"
+             and (n.get("lan_ip") or n.get("ip") or n.get("tailscale_ip"))]
     picked, families = [], set()
     for n in online:
         for m in (n.get("local_models") or []):
@@ -19585,7 +19670,7 @@ def cmd_llm_doctor(args) -> None:
     notes: list = []
 
     # 1. binary
-    srv = os.path.join(_LLAMA_CPP_BIN, "llama-server")
+    srv = _llama_server_bin()
     if os.access(srv, os.X_OK):
         print(f"  ✓ llama-server: {srv}")
     else:
@@ -19867,7 +19952,7 @@ def cmd_llm_config(args) -> None:
         print(f"  ollama:     {ov}")
 
     # What llama.cpp actually SEES — answers "is my odd GPU visible at all?"
-    srv = os.path.join(_LLAMA_CPP_BIN, "llama-server")
+    srv = _llama_server_bin()
     if os.access(srv, os.X_OK):
         try:
             r = subprocess.run([srv, "--list-devices"], capture_output=True, text=True, timeout=8)
@@ -20617,16 +20702,66 @@ def _ensure_build_tools(tools: list) -> bool:
 _LLAMA_RELEASES_API = "https://api.github.com/repos/ggerganov/llama.cpp/releases?per_page=10"
 
 
+def _llama_server_bin(bin_dir: str | None = None) -> str:
+    """Where llama-server lives in `bin_dir` (default: this install's).
+
+    Windows builds — the MSVC source build AND the prebuilt zip — produce
+    `llama-server.exe`; every other platform produces `llama-server`. Naming
+    the wrong one is invisible in the other direction: `_llama_tree_state`
+    never reads "built" (so the next run asks for a compiler again) and every
+    serve path reports "llama-server missing" on a box where it is sitting
+    right there. Both spellings are probed, and the platform's own name is
+    returned when neither exists so "missing" stays accurate.
+    """
+    d = _LLAMA_CPP_BIN if bin_dir is None else bin_dir
+    names = (("llama-server.exe", "llama-server") if sys.platform == "win32"
+             else ("llama-server", "llama-server.exe"))
+    for n in names:
+        p = os.path.join(d, n)
+        if os.path.isfile(p):
+            return p
+    return os.path.join(d, "llama-server.exe" if sys.platform == "win32"
+                        else "llama-server")
+
+
+def _llama_server_ready(bin_dir: str | None = None) -> bool:
+    """True when there is a runnable llama-server in `bin_dir`."""
+    p = _llama_server_bin(bin_dir)
+    if not os.path.isfile(p):
+        return False
+    if sys.platform == "win32":
+        return True        # a present .exe is executable — Windows has no X bit
+    return os.access(p, os.X_OK)
+
+
 def _llama_prebuilt_arch() -> str:
-    """'macos-arm64' / 'macos-x64', or '' when we ship no prebuilt for this box."""
-    if sys.platform != "darwin":
-        return ""                       # macOS is the platform we ship these for
+    """The llama.cpp release-asset arch tag for this box, or '' when we ship none.
+
+    macOS   → macos-arm64 / macos-x64        (.tar.gz)
+    Windows → win-cpu-arm64 / win-cpu-x64    (.zip)
+
+    Windows ships the CPU build ON PURPOSE: the CUDA zip is ~370 MB and wants
+    a driver, the Vulkan one wants a working Vulkan stack, and the 25 MB CPU
+    build runs on every machine. That is the entire point of being here — a
+    source build on Windows needs Visual Studio Build Tools (~20 GB), and
+    25 MB beats 20 GB.
+    """
     m = (platform.machine() or "").lower()
-    if m in ("arm64", "arm64e"):
-        return "macos-arm64"
-    if m in ("x86_64", "amd64"):
-        return "macos-x64"
-    return ""                           # an arch llama.cpp does not publish
+    arm = m in ("arm64", "arm64e")
+    x64 = m in ("x86_64", "amd64")
+    if not (arm or x64):
+        return ""                       # an arch llama.cpp does not publish
+    if sys.platform == "darwin":
+        return "macos-arm64" if arm else "macos-x64"
+    if sys.platform == "win32":
+        # Windows reports AMD64 / ARM64 — lower-cased above.
+        return "win-cpu-arm64" if arm else "win-cpu-x64"
+    return ""                           # we ship prebuilt for macOS + Windows only
+
+
+def _llama_prebuilt_ext() -> str:
+    """The release-asset extension for this platform."""
+    return ".zip" if sys.platform == "win32" else ".tar.gz"
 
 
 def _llama_prebuilt_asset():
@@ -20654,7 +20789,7 @@ def _llama_prebuilt_asset():
         tag = str(rel.get("tag_name") or "")
         if not tag:
             continue
-        want = f"llama-{tag}-bin-{arch}.tar.gz"
+        want = f"llama-{tag}-bin-{arch}{_llama_prebuilt_ext()}"
         for a in (rel.get("assets") or []):
             if isinstance(a, dict) and str(a.get("name") or "") == want \
                     and a.get("browser_download_url"):
@@ -20672,7 +20807,7 @@ def _llama_prebuilt_install() -> bool:
     state = _llama_tree_state(_LLAMA_CPP_DIR)
     if state == "built":
         print(f"  \033[32m✓\033[0m llama.cpp already installed: "
-              f"{os.path.join(_LLAMA_CPP_BIN, 'llama-server')}")
+              f"{_llama_server_bin()}")
         return True
     if state == "occupied":
         return False                    # never touch it — the caller names it
@@ -20681,41 +20816,74 @@ def _llama_prebuilt_install() -> bool:
     if not url:
         return False
     arch = _llama_prebuilt_arch()
+    mb = 25 if sys.platform == "win32" else 17   # win-cpu-x64 zip vs macos tarball
     print(f"  \033[1m→\033[0m prebuilt llama.cpp {tag} ({arch}) — "
-          f"no compiler needed (~17 MB)")
+          f"no compiler needed (~{mb} MB)")
 
     import subprocess as _sp
+    ext = _llama_prebuilt_ext()
     tmp = tempfile.mkdtemp(prefix="hivv-llama-bin-")
     try:
-        tgz = os.path.join(tmp, "llama.tar.gz")
+        archive = os.path.join(tmp, "llama-prebuilt" + ext)
+        fetched = False
         if shutil.which("curl"):
             get = ["curl", "-fL", "--retry", "3", "--connect-timeout", "20",
-                   "-o", tgz, url]
+                   "-o", archive, url]
+            try:
+                fetched = _sp.call(get) == 0
+            except OSError:
+                fetched = False
         elif shutil.which("wget"):
-            get = ["wget", "-q", "--tries=3", "-O", tgz, url]
-        else:
-            return False
+            try:
+                fetched = _sp.call(["wget", "-q", "--tries=3", "-O", archive,
+                                    url]) == 0
+            except OSError:
+                fetched = False
+        if not fetched:
+            # No downloader on PATH — Windows 10+ ships curl.exe, but a
+            # stripped install may not, and the whole point of a prebuilt is
+            # that it needs NOTHING the source build does not already need.
+            # The stdlib is always here.
+            try:
+                with urllib.request.urlopen(url, timeout=120) as resp, \
+                        open(archive, "wb") as fh:
+                    shutil.copyfileobj(resp, fh)
+                fetched = os.path.getsize(archive) > 0
+            except Exception:
+                return False
         try:
-            if _sp.call(get) != 0:
+            if not fetched:
                 return False
-            if _sp.call(["tar", "-xzf", tgz, "-C", tmp]) != 0:
+            if ext == ".zip":
+                # Windows ships a .zip, and unzip(1) is not guaranteed there —
+                # the stdlib is, which is part of why the format was worth
+                # choosing rather than shelling out.
+                import zipfile
+                with zipfile.ZipFile(archive) as zf:
+                    zf.extractall(tmp)
+            elif _sp.call(["tar", "-xzf", archive, "-C", tmp]) != 0:
                 return False
-        except OSError:
+        except Exception:
+            # corrupt download / unreadable archive → source build, never a crash
             return False
 
-        # The archive is llama-bNNNNN/<binaries> — find that one directory.
-        inner = [d for d in os.listdir(tmp)
-                 if os.path.isdir(os.path.join(tmp, d))]
-        if not inner:
-            return False
-        src = os.path.join(tmp, inner[0])
-        if not os.path.isfile(os.path.join(src, "llama-server")):
+        # The macOS tarball nests everything in llama-bNNNNN/; the Windows zip
+        # is FLAT at the archive root (verified on b12843). Find whichever
+        # directory actually holds the server.
+        archive_name = os.path.basename(archive)
+        cands = [tmp] + [os.path.join(tmp, d) for d in os.listdir(tmp)
+                         if os.path.isdir(os.path.join(tmp, d))]
+        src = next((c for c in cands
+                    if os.path.isfile(_llama_server_bin(c))), None)
+        if src is None:
             return False                # not a llama.cpp release layout
 
         # Into ~/llama.cpp/build/bin — precisely where _llama_tree_state and
         # every serve path already look, so nothing else has to learn this.
         os.makedirs(_LLAMA_CPP_BIN, exist_ok=True)
         for fn in os.listdir(src):
+            if src == tmp and fn == archive_name:
+                continue                # our own download, not a payload
             s, d = os.path.join(src, fn), os.path.join(_LLAMA_CPP_BIN, fn)
             if os.path.isdir(s):
                 continue
@@ -20723,8 +20891,12 @@ def _llama_prebuilt_install() -> bool:
                 os.remove(d)            # a stale build must not shadow this
             shutil.copy2(s, d)
 
-        bin_path = os.path.join(_LLAMA_CPP_BIN, "llama-server")
-        os.chmod(bin_path, os.stat(bin_path).st_mode | 0o755)
+        bin_path = _llama_server_bin()
+        try:
+            os.chmod(bin_path, os.stat(bin_path).st_mode | 0o755)
+        except OSError:
+            pass                        # Windows has no X bit to set — a present
+            # .exe is executable, and _llama_server_ready knows that.
 
         # PROVE IT RUNS, not merely that it is executable: a wrong-arch
         # download is executable and still fails at exec time. An OSError here
@@ -20763,7 +20935,10 @@ def _llama_tree_state(path: str) -> str:
     """
     if not os.path.isdir(path):
         return "missing"
-    if os.access(os.path.join(path, "build", "bin", "llama-server"), os.X_OK):
+    # Both spellings: a Windows tree holds llama-server.exe, and reading only
+    # the Unix name made every Windows install look unfinished — the next run
+    # asked for a compiler over a binary that was already sitting there.
+    if _llama_server_ready(os.path.join(path, "build", "bin")):
         return "built"
     if os.path.isfile(os.path.join(path, "CMakeLists.txt")):
         return "source"
@@ -21017,7 +21192,7 @@ def cmd_llm_install_llama(args):
     if rc != 0:
         die(f"cmake build failed (rc={rc})")
 
-    bin_path = os.path.join(_LLAMA_CPP_BIN, "llama-server")
+    bin_path = _llama_server_bin()
     if os.access(bin_path, os.X_OK):
         _llm_hand_back(_LLAMA_CPP_DIR)
         print(f"  \033[32m✓\033[0m built successfully: {bin_path}")
@@ -21528,7 +21703,7 @@ def _llm_boot_enable(model: str, port: int, host: str, ctx: int) -> tuple[bool, 
                        f"box — managed outside hivv (sudo systemctl enable {existing})")
     info = _GGUF_MODELS.get(model)
     model_path = os.path.join(_LLAMA_CPP_MODELS, info["file"]) if info else ""
-    srv_bin = os.path.join(_LLAMA_CPP_BIN, "llama-server")
+    srv_bin = _llama_server_bin()
     if not info or not os.path.exists(model_path):
         return False, f"model file for {model} is missing — {APP} llm pull-gguf {model}"
     if not os.access(srv_bin, os.X_OK):
@@ -21605,7 +21780,7 @@ def cmd_llm_serve_llama(args):
     info     = _GGUF_MODELS[model_key]
     fname    = info["file"]
     model_path = os.path.join(_LLAMA_CPP_MODELS, fname)
-    srv_bin  = os.path.join(_LLAMA_CPP_BIN, "llama-server")
+    srv_bin  = _llama_server_bin()
 
     if not os.path.exists(model_path):
         die(f"model not found: {model_path}\n  run \033[1m{APP} llm pull-gguf {model_key}\033[0m first")
@@ -21786,7 +21961,7 @@ def cmd_llm_setup(args) -> None:
               f"  (seen: Radeon Vega on Intel Macs)\033[0m")
     print()
 
-    srv_bin = os.path.join(_LLAMA_CPP_BIN, "llama-server")
+    srv_bin = _llama_server_bin()
     if os.access(srv_bin, os.X_OK):
         print(f"  \033[32m[1/3]\033[0m ✓ llama.cpp built ({srv_bin})")
     else:

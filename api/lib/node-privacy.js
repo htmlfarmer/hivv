@@ -185,6 +185,9 @@ function projectForPeer(node) {
         name: node.name,
         ip: node.ip || node.lan_ip || null,
         lan_ip: node.lan_ip || null,
+        // the peer-to-peer projection carries the tunnel address too — this
+        // is exactly the surface a bee reads to dial another bee
+        tailscale_ip: node.tailscale_ip || null,
         port: node.tools_port || 0,
         models: (node.local_models || []).map((m) => m.model || m.name).filter(Boolean),
     };

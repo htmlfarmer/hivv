@@ -407,6 +407,18 @@ Shipped 2026-09-27 — plan: [`HIVV_CAPABILITY_POLICY_PLAN.md`](HIVV_CAPABILITY_
   the agent stashes it (`~/.local/share/hivv/approvals.json`) and `hivv up` nudges. High-risk
   caps (`coding.execute`/`financial.transaction`/`physical.world`) require an ADMIN to approve —
   the requesting principal cannot self-approve (403).
+- **NEVER hardcode what the gate does — read the policy** (2026-11-28). An
+  operator granted standing `allow` for `web.fetch`/`web.search`
+  (`hivv_policies` id=1), and every check that asserted *"the first call
+  asks"* broke at once: two live tests, `hivv tools test`, and therefore
+  **`deploy.sh`’s gate — every deploy rolled back.** The policy was right;
+  the hardcoded assumption was the bug. Write the claim so it holds under
+  ANY policy: an ASK hands back a grant to approve, an ALLOW **names the
+  rule that allowed it** (`policy.rule`), and a 200 with no justification
+  is the failure. Same shape for the SSRF check: *gated first (202)* and
+  *refused by the guard (400 + "private")* are BOTH safe — only a 200
+  that actually fetched the internal address is a failure. A test that
+  can only pass in one configuration is a test waiting to block a deploy.
 - **§1 Isolated sandbox** (`lib/sandbox.js`, 2026-09-28): `coding.execute` runs ONLY in an
   ephemeral jail — docker preferred (`--network=none` · `--memory`/`--memory-swap` 256m ·
   `--cpus` 0.5 · `--pids-limit` 64 · `--read-only`+tmpfs · `--cap-drop=ALL` ·
@@ -556,6 +568,51 @@ side had to redo anything.
 **Tests:** `api/tests/proposal-funnel.test.js` (31) +
 `api/tests/key-isolation.test.js` (10).
 
+### Tailscale is a transport, not just a firewall rule (2026-11-28)
+
+Two halves — and the second is the easy one to get wrong.
+
+1. **ADVERTISE.** `_tailscale_ip()` (cached 5 min, **failures cached too**
+   — a box with no tailscale pays nothing, and an uncached subprocess would
+   be a fork per minute on every bee for a heartbeat that runs every 60s)
+   puts the address in the heartbeat `m["tailscale_ip"]` and at register.
+   `orchestrator` stores it; `/api/control/nodes` and `projectForPeer`
+   publish it — the two surfaces a peer actually reads to dial.
+2. **CLEAR.** Sent *always*, empty string included, so the heartbeat is the
+   TRUTH: a bee that logs out of tailscale clears its address instead of
+   leaving every peer dialing a dead 100.x forever. (`lan_ip` is
+   register-only and stays that way — a LAN address cannot go stale the way
+   a routed VPN one can.)
+
+**`_dial_ip(node)`** picks the address: VPN → LAN → registered ip. The VPN
+wins **only when both ends have one**, which is the whole safety argument:
+a peer 100.x is unroutable if *our* tunnel is down, so unconditional
+preference would break every direct path on a box that never installed
+tailscale. When ours *is* up, tailscale picks the best path itself (over the
+LAN when that is faster), so preferring it never costs a same-subnet bee its
+directness. Nine call sites each read `lan_ip or ip`; the dial sites now go
+through this one helper, and a peer with only a VPN address is no longer
+filtered out of the online set.
+
+**Before this:** the firewall mode opened `100.64.0.0/10` and nothing
+advertised or dialed a 100.x address, so an off-LAN bee still went via
+RELAY. `tests/test_direct_messaging.py` pinned that as a KNOWN GAP and
+asked to be told when it changed.
+
+**The test lesson (the part worth keeping):** the old gap test matched a
+LITERAL — `match.get("tailscale_ip") not in body` — and **still passed
+after the implementation**, because the real code routes through
+`_dial_ip()`. A helper indirection made a *designed-to-fail* test blind.
+Assert the behaviour, not the spelling: the new tests call the real
+function with the tunnel forced up and forced down.
+
+Tests: `tests/test_direct_messaging.py` (18 — preference, the
+fallback-when-no-local-tunnel safety property, a peer with no VPN, the
+heartbeat advertises *and clears*, the roster publishes) ·
+`api/tests/tailscale-transport.test.js` (5 — register stores, empty-not-
+undefined, heartbeat refreshes, **logout clears**, peer projection; hermetic
+via `HIVV_NODES_FILE`, the way `quarantine-recovery` and `traffic-count`
+already do it).
 ### Bee Identity (`honey.js`)
 - Hub-side sweep every 60s mints honey from heartbeat-truth only (never node self-reported):
   1/minute online · 10/job · 1 per 100 tokens served
@@ -1283,7 +1340,7 @@ pm2 logs hivv-ai-gateway --lines 20 | grep -i "discover\|register"
 ### Security
 - `hivv firewall` — check firewall + binding + tailscale status
 - `hivv firewall --apply --mode lan` — allow LAN only
-- `hivv firewall --apply --mode tailscale` — allow VPN only
+- `hivv firewall --apply --mode tailscale` — ADD a VPN-range (`100.64.0.0/10`) allow for ports that have no rule yet. **Additive only**: it never deletes a rule and never sets a default-deny (verified — no `ufw enable`/`ufw default deny` anywhere), so it will not lock out your LAN, but it also does not create the "VPN-only isolation" the old wording implied
 - `hivv doctor --fix` — auto-fix LLM bindings + create system services
 
 ### Incidents & Monitoring
