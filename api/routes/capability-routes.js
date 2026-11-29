@@ -52,10 +52,14 @@ router.get('/node/:id', async (req, res) => {
 // GET /api/capabilities/route/dry-run?capability=reasoning&mode=private&privacy=
 router.get('/route/dry-run', async (req, res) => {
   try {
-    const { capability = 'reasoning', mode = 'balanced', privacy = '' } = req.query;
+    const { capability = 'reasoning', mode = 'balanced', privacy = '', intent } = req.query;
     if (!aiRouter) return res.status(503).json({ error: 'router not injected' });
     const preview = await aiRouter.routePreview({
       capability, mode, privacy: privacy || undefined,
+      // HIVV-MATCH: a free-text task (`intent=` or `q=`) makes the dry-run
+      // explain WHO fits it semantically — factors.semantic + match block.
+      intent: typeof intent === 'string' ? intent
+        : (typeof req.query.q === 'string' ? req.query.q : null),
       principal: req.headers['x-visitor-id'] || null,
       // K4: verified scopes (signed cookie / proven node secret / session) —
       // a privacy=self dry-run then lists exactly the bees THAT caller may

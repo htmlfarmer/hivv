@@ -8611,7 +8611,14 @@ def cmd_route(args) -> None:
     mode = getattr(args, "mode", None) or os.environ.get("HIVV_ROUTE_MODE") or "balanced"
     mode = _ROUTE_ALIASES.get(mode, mode)
     cap = getattr(args, "capability", None) or "reasoning"
-    code, resp = http("GET", f"/api/capabilities/route/dry-run?capability={cap}&mode={mode}", timeout=10, sign=False)
+    # HIVV-MATCH: a question travels as `intent` — the dry-run then ranks by
+    # semantic fit (factors.semantic) and explains what the task resolved to.
+    q = " ".join(getattr(args, "question", []) or []).strip()
+    url = (f"/api/capabilities/route/dry-run?capability={urllib.parse.quote(cap)}"
+           f"&mode={urllib.parse.quote(mode)}")
+    if q:
+        url += "&intent=" + urllib.parse.quote(q)
+    code, resp = http("GET", url, timeout=15, sign=False)
     if code != 200 or not isinstance(resp, dict):
         die(f"planner failed ({code}): {str(resp)[:120]}")
     if getattr(args, "json_output", False):
@@ -8620,6 +8627,13 @@ def cmd_route(args) -> None:
     c = _verdict_color(pol.get("verdict", ""))
     print(f"\n\033[1mhivv route — mode={resp.get('mode')} capability={resp.get('capability')}\033[0m")
     print(f"  policy: {c}{str(pol.get('verdict','?')).upper()}\033[0m (rule {pol.get('rule','?')} · risk {pol.get('risk',0)})")
+    # HIVV-MATCH: what the intent resolved to (only present when a question
+    # was given — never pretends it understood a bare `hivv route`).
+    mt = resp.get("match") or {}
+    if mt:
+        concs = ", ".join(f"{x.get('id')}:{x.get('weight')}"
+                          for x in (mt.get("concepts") or [])) or "-"
+        print(f"  intent: {concs}   (per-bee fit in factors.semantic)")
     print(f"  transports allowed: {' → '.join(resp.get('order', []))}")
     # ── the scoring vector (HIVV_ROUTING_PLAN §7) ──────────────────────────
     # A score nobody can argue with is a number, not an explanation: print the
@@ -8649,7 +8663,7 @@ def cmd_route(args) -> None:
         # COMPARED row by row, so it must not truncate mid-word.
         short = {"latency": "lat", "speed": "tps", "capacity": "cap", "queue": "que",
                  "reliability": "rel", "quality": "qual", "cost": "cost", "privacy": "priv",
-                 "geography": "geo", "capability": "need", "trust": "trust"}
+                 "geography": "geo", "capability": "need", "semantic": "sem", "trust": "trust"}
         print(f"  \033[2m{'NODE':<14} {'MODEL':<22} {'T/S':<5} {'LAT':<7} {'TTFT':<7} {'SCORE':<7} {'TOP FACTORS':<28}\033[0m")
         for d in direct[:6]:
             tt = d.get("ttfb_ms")
@@ -8674,6 +8688,80 @@ def cmd_route(args) -> None:
     q = " ".join(getattr(args, "question", []) or [])
     if q:
         print(f"\n  to actually send it: hivv chat --mode={getattr(args,'mode',None) or mode} '{q}'")
+    print()
+
+def cmd_match(args) -> None:
+    """hivv match "task" — HIVV-MATCH: who/what in the hive fits this task?
+
+    Semantic capability discovery: free text → ranked bees, capabilities and
+    tools, with the concepts that matched and the numbers that scored them.
+    It LEARNS: settle a match with `--feedback <id> good|bad` (or let a chat
+    request carrying X-Hivv-Match-Id settle it from the real outcome)."""
+    q_words = getattr(args, "query", None) or []
+    q = " ".join(q_words).strip() if isinstance(q_words, (list, tuple)) else str(q_words or "").strip()
+
+    # ── close the loop: hivv match --feedback <match_id> good|bad ──────────
+    fb = getattr(args, "feedback", None)
+    if fb:
+        word = q.split()[0].lower() if q else ""
+        if word in ("good", "success", "yes", "up"):
+            outcome = "success"
+        elif word in ("bad", "failure", "no", "down"):
+            outcome = "failure"
+        else:
+            die('usage: hivv match --feedback <match_id> good|bad')
+        code, resp = http("POST", f"/api/match/{urllib.parse.quote(str(fb))}/feedback",
+                          body={"outcome": outcome}, timeout=15, sign=False)
+        if code != 200 or not isinstance(resp, dict):
+            die(f"feedback failed ({code}): {str(resp)[:160]}")
+        if getattr(args, "json_output", False):
+            print(json.dumps(resp, indent=2)); return
+        print(f"\n\033[1mrecorded {outcome}\033[0m → {resp.get('weight_key')}")
+        print(f"  success {resp.get('success')} · fail {resp.get('fail')}"
+              f" · posterior {resp.get('posterior')} · multiplier {resp.get('multiplier')}")
+        print(f"  {resp.get('note', '')}")
+        return
+
+    if not q:
+        die('usage: hivv match "analyze satellite imagery..." [--top N] [--kinds node,capability,tool] [--json]')
+
+    body = {"query": q, "top_k": int(getattr(args, "top", 10) or 10)}
+    kinds = getattr(args, "kinds", None)
+    if kinds:
+        body["kinds"] = [k.strip() for k in str(kinds).split(",") if k.strip()]
+    code, resp = http("POST", "/api/match", body=body, timeout=30, sign=False)
+    if code != 200 or not isinstance(resp, dict):
+        die(f"match failed ({code}): {str(resp)[:200]}")
+    if getattr(args, "json_output", False):
+        print(json.dumps(resp, indent=2)); return
+
+    mid = str(resp.get("match_id") or "")
+    head = (f"\n\033[1mHIVV-MATCH\033[0m · engine={resp.get('engine')}"
+            f" · {resp.get('ms')}ms")
+    if mid:
+        head += f" · match_id={mid[:8]}…"
+    print(head)
+    concepts = resp.get("concepts") or []
+    if concepts:
+        print("  concepts: " + " · ".join(
+            f"{c.get('id')}:{c.get('weight')}" for c in concepts))
+    results = resp.get("results") or []
+    if not results:
+        print("  \033[2mnothing in this hive matches that — yet\033[0m")
+    else:
+        print(f"  {'#':<3} {'WHO':<26} {'KIND':<12} {'SCORE':<6} WHY")
+        for i, r in enumerate(results, 1):
+            why = " · ".join(r.get("why") or []) or "-"
+            learned = r.get("learned")
+            if learned:
+                total = learned.get("success", 0) + learned.get("fail", 0)
+                why += f"  \033[2m(learned {learned.get('success')}/{total})\033[0m"
+            label = str(r.get("label") or r.get("key"))[:25]
+            print(f"  {i:<3} {label:<26} {str(r.get('kind')):<12} "
+                  f"{r.get('score', 0):<6} {why}")
+    if mid:
+        print(f"\n  it worked?  hivv match --feedback {mid} good")
+        print(f"  it didn't?  hivv match --feedback {mid} bad")
     print()
 
 def cmd_exec(args) -> None:
@@ -24529,6 +24617,14 @@ def build_parser() -> argparse.ArgumentParser:
     sp_rt.add_argument("--capability", default="reasoning", help="capability to plan for (default reasoning)")
     sp_rt.add_argument("--json", dest="json_output", action="store_true", help="output raw JSON")
 
+    sp_mt = sub.add_parser("match", help="HIVV-MATCH — find who/what in the hive can do a task (semantic; learns from outcomes)")
+    sp_mt.add_argument("query", nargs="*", help="the task in your own words — or: hivv match --feedback <id> good|bad")
+    sp_mt.add_argument("--top", type=int, default=10, help="how many results (default 10)")
+    sp_mt.add_argument("--kinds", default=None, help="comma list: node,capability,tool")
+    sp_mt.add_argument("--feedback", default=None, metavar="MATCH_ID",
+                       help="settle a previous match — then say good or bad")
+    sp_mt.add_argument("--json", dest="json_output", action="store_true", help="output raw JSON")
+
     sp_ex = sub.add_parser("exec", help="run code in an isolated hub sandbox (no net, quotas, ephemeral) — gated by coding.execute")
     sp_ex.add_argument("code", nargs="*", help="code to run (or use --file / pipe via stdin)")
     sp_ex.add_argument("--lang", default="python", choices=["python", "python3", "bash", "sh", "node", "javascript"],
@@ -27445,6 +27541,7 @@ COMMANDS = _resolve_cmds({
     "approve":         "cmd_approve",
     "deny":            "cmd_deny",
     "route":           "cmd_route",
+    "match":           "cmd_match",
     "exec":            "cmd_exec",
     "setup":           "cmd_setup",
     "code":            "cmd_code",
@@ -28234,6 +28331,10 @@ def _print_sub_help(cmd: str) -> None:
         "hi":        "friendly greeter — quick chat round-trip + examples",
         "thanks":    "say thanks — one-line chat reply",
         "support":   "ask the AI for help — auto-attaches doctor + last 10 log lines\n  usage: hivv support [question...]   (no args = AI greets + asks)",
+        "match":     "HIVV-MATCH — find who/what in the hive can do a task (semantic, learns from outcomes)\n"
+                     "  usage: hivv match \"analyze satellite imagery and identify agricultural changes\" [--top N] [--kinds node,capability,tool] [--json]\n"
+                     "  closes the loop: hivv match --feedback <match_id> good|bad\n"
+                     "  the planner shows the same fit: hivv route \"your task\" --mode=quality",
         "llm":       "local AI runtime helper (ollama, llama.cpp, ...)\n  subcommands: detect, suggest, bench, status, install, pull, serve\n  usage: hivv llm <sub> [--flag]",
         "llm detect":  "scan this box for ollama / llama.cpp / lm-studio / vllm",
         "llm suggest": "recommend a model for this hardware (CPU/RAM/GPU)\n  flag: --json   emit machine-readable JSON",

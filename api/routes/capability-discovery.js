@@ -97,6 +97,21 @@ const HIVV_TOOLS = [
         input: { capability: 'string', mode: 'string' },
         stable: true,
     },
+    {
+        name: 'match',
+        description: 'HIVV-MATCH — semantic capability discovery: free text → '
+            + 'the bees, capabilities and tools that fit the task, ranked with '
+            + 'named score components and the concepts that matched. Learns '
+            + 'from outcomes (POST /api/match/:id/feedback, or a chat request '
+            + 'carrying X-Hivv-Match-Id). Returns a match_id; the stored row '
+            + 'keeps a sha256 digest and a lossy vector, never the text.',
+        endpoint: '/api/match',
+        method: 'POST',
+        cost: 'free',
+        tier: 'compute',
+        input: { query: 'string', top_k: 'number?', kinds: 'string[]?' },
+        stable: true,
+    },
 ];
 
 // The route-mode aliases that double as model names.

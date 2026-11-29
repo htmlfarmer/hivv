@@ -38,7 +38,8 @@
    "api/tests/cache.test.js"
   ],
   "api/lib/capabilities.js": [
-   "api/tests/embed-model.test.js"
+   "api/tests/embed-model.test.js",
+   "api/tests/match.test.js"
   ],
   "api/lib/circuit-breaker.js": [
    "api/tests/circuit-breaker.test.js"
@@ -51,6 +52,9 @@
   ],
   "api/lib/degenerate.js": [
    "api/tests/degenerate.test.js"
+  ],
+  "api/lib/embed.js": [
+   "api/tests/match.test.js"
   ],
   "api/lib/fast-scan.js": [
    "api/tests/fast-scan.test.js",
@@ -86,6 +90,12 @@
   ],
   "api/lib/locked-llm.js": [
    "api/tests/locked-llm.test.js"
+  ],
+  "api/lib/match-ontology.js": [
+   "api/tests/match.test.js"
+  ],
+  "api/lib/match.js": [
+   "api/tests/match.test.js"
   ],
   "api/lib/mcp-client.js": [
    "api/tests/interop.test.js"
@@ -442,6 +452,12 @@
   ],
   "api/tests/locked-llm.test.js": [
    "api/lib/locked-llm.js"
+  ],
+  "api/tests/match.test.js": [
+   "api/lib/capabilities.js",
+   "api/lib/embed.js",
+   "api/lib/match-ontology.js",
+   "api/lib/match.js"
   ],
   "api/tests/nav.test.js": [],
   "api/tests/node-auth.test.js": [],

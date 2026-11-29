@@ -17,6 +17,7 @@ const AIRouter = require('./lib/router');
 const { RateLimiter, IPBasedLimiter } = require('./lib/rate-limiter');
 const UsageTracker = require('./lib/usage-tracker');
 const requestProvenance = require('./lib/request-provenance');
+const matchLib = require('./lib/match');
 const localMode = require('./lib/local-mode');
 const errorLog = require('./lib/error-log');
 const { encryptKey, decryptKey, hashToken } = require('./lib/crypto-utils');
@@ -2336,9 +2337,28 @@ app.get('/api/usage/summary', async (req, res) => {
     });
 });
 
+// HIVV-MATCH: the match_id a chat request may carry (header or body) — the
+// link that lets a real outcome settle the match that produced it.
+function hivvMatchIdOf(req) {
+    const raw = String(req.headers['x-hivv-match-id'] || req.body?.match_id || '');
+    return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(raw)
+        ? raw : null;
+}
+
 app.post('/v1/chat/completions', async (req, res) => {
     const startTime = Date.now();
     let { model, messages, stream, temperature, top_p, max_tokens, provider, api_url, apiUrl, capability, route, tools, tool_choice, frequency_penalty, presence_penalty, stop, thinking } = req.body || {};
+    // HIVV-MATCH learning link: this request may carry the match_id it came
+    // from. Provenance's real success bit then settles the match — the
+    // automatic half of "learn from whether previous matches succeeded".
+    // A malformed id is dropped, never trusted (it only writes its own row).
+    const hivvMatchId = hivvMatchIdOf(req);
+    const _settleMatch = (ok) => {
+        if (hivvMatchId) matchLib.settle(hivvMatchId, !!ok, 'provenance').catch(() => {});
+    };
+    // HIVV-MATCH: a free-text task in the body ranks candidates by semantic
+    // fit (factors.semantic). Absent → NEUTRAL → unchanged routing.
+    const hivvIntent = typeof req.body?.intent === 'string' ? req.body.intent.slice(0, 2000) : undefined;
     const targetApiUrl = api_url || apiUrl || (req.query?.api_url ? String(req.query.api_url) : null);
 
     // A5: model aliases double as route modes for ANY OpenAI client — picking
@@ -2502,6 +2522,7 @@ app.post('/v1/chat/completions', async (req, res) => {
                     apiUrl: targetApiUrl,
                     tools: effectiveTools,
                     toolChoice: tool_choice ?? null,
+                    intent: hivvIntent,   // HIVV-MATCH: semantic ranking
                     ...osOpts,
                     // DEEPER TELEMETRY: the caller's trace travels with the
                     // request, so a trace that started at a peer hive stays
@@ -2568,6 +2589,7 @@ app.post('/v1/chat/completions', async (req, res) => {
                 method: req.method,
                 feature: 'chat',
                 status: 'success',
+                match_id: hivvMatchId,
                 user_id: userId || null,
                 anonymous_visitor_id: userId ? null : visitorId,
                 principal: osOpts.principal,
@@ -2601,6 +2623,7 @@ app.post('/v1/chat/completions', async (req, res) => {
                 success: true,
                 privacy: { privacy_class: 'private' },
             });
+            _settleMatch(true);   // answered for real → the match succeeded
             await usageTracker.logRequest({
                 peerHive: req._peerHive || null,
                 userId: userId || null,
@@ -2667,6 +2690,7 @@ app.post('/v1/chat/completions', async (req, res) => {
                 stream: useStream,
                 tools: effectiveTools,
                 toolChoice: tool_choice ?? null,
+                intent: hivvIntent,   // HIVV-MATCH: semantic ranking
                 plainStream: req.headers['x-hivv-plain'] === '1',
                 ...osOpts,
                 response: interceptor,
@@ -2802,6 +2826,7 @@ app.post('/v1/chat/completions', async (req, res) => {
             feature: 'chat',
             status: 'success',
             success: true,
+            match_id: hivvMatchId,
             user_id: userId || null,
             anonymous_visitor_id: userId ? null : visitorId,
             principal: osOpts.principal,
@@ -2831,9 +2856,11 @@ app.post('/v1/chat/completions', async (req, res) => {
             tokens_per_sec: result.tokensPerSec || null,
             privacy: { privacy_class: 'private' },
         });
+        _settleMatch(true);   // streamed a real answer → the match succeeded
 
     } catch (err) {
         console.error('Chat completion error:', err);
+        _settleMatch(false);  // the request carrying this match_id blew up
         errorLog.recordAsync({
             error: err,
             endpoint: '/v1/chat/completions',
@@ -2937,6 +2964,11 @@ app.post(['/api/chat', '/v1/chat/stream'], async (req, res) => {
     const userId = session?.userId;
     const useStream = stream !== false;
     const chatStartTime = Date.now();
+    // HIVV-MATCH learning link: this request may carry the match_id it came
+    // from; _provRecord settles it from the real success bit below.
+    const hivvMatchId = hivvMatchIdOf(req);
+    // HIVV-MATCH: free-text task → semantic ranking (factors.semantic)
+    const hivvIntent = typeof req.body?.intent === 'string' ? req.body.intent.slice(0, 2000) : undefined;
     const chatVisitorId = userId ? null : getVisitorId(req, res);
     const chatIp = req.headers['x-forwarded-for']?.split(',')[0]?.trim() || req.ip;
     // First-TOKEN latency for SSE (the default): stamp the first frame that
@@ -3017,6 +3049,7 @@ app.post(['/api/chat', '/v1/chat/stream'], async (req, res) => {
             feature: 'chat',
             status: isErr ? 'error' : 'success',
             success: !isErr,
+            match_id: hivvMatchId,
             user_id: userId || null,
             anonymous_visitor_id: chatVisitorId,
             principal: osOpts.principal,
@@ -3049,6 +3082,9 @@ app.post(['/api/chat', '/v1/chat/stream'], async (req, res) => {
             error_message: isErr ? String(extra.error || '').slice(0, 500) || null : null,
             privacy: { privacy_class: 'private' },
         });
+        // HIVV-MATCH: the outcome of THIS request settles the match that
+        // produced it (explicit feedback may still override later).
+        if (hivvMatchId) matchLib.settle(hivvMatchId, !isErr, 'provenance').catch(() => {});
     };
 
     try {
@@ -3061,6 +3097,7 @@ app.post(['/api/chat', '/v1/chat/stream'], async (req, res) => {
             for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
                 const data = await router.chatCompletion(msgList, {
                     model, provider, userId, apiUrl: targetApiUrl, stream: false, tools: effectiveTools, ...osOpts,
+                    intent: hivvIntent,   // HIVV-MATCH: semantic ranking
                     traceparent: req.headers.traceparent || null
                 });
                 if (!data.ok) {
@@ -3157,6 +3194,7 @@ app.post(['/api/chat', '/v1/chat/stream'], async (req, res) => {
                 apiUrl: targetApiUrl,
                 stream: true,
                 tools: effectiveTools,
+                intent: hivvIntent,   // HIVV-MATCH: semantic ranking
                 ...osOpts,
                 response: interceptor
             });
@@ -3981,6 +4019,7 @@ const toolkitLib = require('./lib/toolkit');
 const toolStreamLib = require('./lib/tool-stream');
 const memoryLib = require('./lib/memory');
 const CapabilityRoutes = require('./routes/capability-routes');
+const MatchRoutes = require('./routes/match-routes');   // HIVV-MATCH: semantic discovery
 const PrefsRoutes = require('./routes/prefs-routes');   // K3/K4: per-principal route defaults
 const PolicyRoutes = require('./routes/policy-routes');
 const DatabaseRoutes = require('./routes/database-routes');
@@ -3992,6 +4031,7 @@ toolkitLib.inject(router);
 router.setCapabilities(capsLib);
 router.setPolicy(policyLib);
 CapabilityRoutes.inject(orch, router, keyScopesOf);
+MatchRoutes.inject(orch, pool);
 // K3/K4: prefs read/write the caller's VERIFIED scopes (same identity the
 // chat path uses) and refresh the router's in-memory config after a write.
 PrefsRoutes.inject({ pool, router, keyScopes: keyScopesOf, orchestrator: orch });
@@ -3999,6 +4039,7 @@ PolicyRoutes.inject(orch);
 DatabaseRoutes.inject(pool);
 ToolRoutes.inject(orch, router);
 app.use('/api/capabilities', CapabilityRoutes);
+app.use('/api', MatchRoutes);   // /api/match, /api/match/:id/feedback, /api/match/ontology, /api/match/log
 app.use('/api/prefs', PrefsRoutes);
 app.use('/api/policy', PolicyRoutes);
 app.use('/api/database', DatabaseRoutes);

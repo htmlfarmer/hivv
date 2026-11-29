@@ -7,6 +7,7 @@ const { looksDegenerate } = require('./degenerate');
 // The scoring vector: every candidate gets the same factors, a mode is a
 // weight table over them. See HIVV_ROUTING_PLAN.md §7.
 const routeFactors = require('./route-factors');
+const matchLib = require('./match');       // HIVV-MATCH: intent → semantic factor
 // ONE definition of "what kind of model is this" — shared with capabilities,
 // so a bee the router refuses to offer is also one that cannot CLAIM the cap.
 const modelKind = require('./model-kind');
@@ -776,6 +777,29 @@ class AIRouter {
         const weights = routeFactors.weightsFor(mode, cfg.weights);
         const stick = this._stickyGet(options);
         const bigPrompt = (options.promptEst || 0) > 1200; // ≈OpenCode's 5k-token system prompt
+        // HIVV-MATCH: a free-text intent turns the `semantic` factor from
+        // NEUTRAL into this request's per-bee fit. No intent → no map →
+        // every candidate reads 0.5 → ordering is unchanged (the weight
+        // table shifts all scores by the same affine amount — mode-intent
+        // contracts hold; api/tests/route-factors.test.js pins it).
+        // The hard gates (privacy / tool-capability) are untouched: semantic
+        // only ranks what already passed them.
+        let semanticByNode = options.semanticByNode || null;
+        if (!semanticByNode && typeof options.intent === 'string' && options.intent.trim()) {
+            try {
+                const live = [];
+                if (this.orchestrator && this.orchestrator.nodes) {
+                    for (const n of this.orchestrator.nodes.values()) {
+                        const ok = typeof this.orchestrator.isLive === 'function'
+                            ? this.orchestrator.isLive(n) : n.status !== 'offline';
+                        if (ok) live.push(n);
+                    }
+                }
+                semanticByNode = await matchLib.scoreNodes(options.intent, live);
+            } catch (e) {
+                console.warn('[MATCH] intent scoring skipped:', e.message);
+            }
+        }
         const hubLoc = this._hubLocation();
         horizonLib.setHubLoc(hubLoc);   // the horizon's fixed reference point
         // Prefer the EXACT (node, model) pair: a bee serving two models must not
@@ -828,6 +852,9 @@ class AIRouter {
             // legacy honey-only score when there is no data to measure.
             const trust = trustLib.routerTrustScore(node, honeyRankScore);
             const reqs = this._taskRequirements(t, options);
+            const semHit = semanticByNode && node
+                ? (semanticByNode.get(node.node_id) || semanticByNode.get(node.name) || null)
+                : null;
             const price = this._priceMap.get(t.provider) || this._priceMap.get(t.name);
             const priceUsd = price ? (price.in * 256 + price.out * 512) / 1e6 : null;
             const built = routeFactors.computeFactors({
@@ -845,6 +872,7 @@ class AIRouter {
                 isPublicPeer: isPeer && !this._isPrivateAddress(this._addressOf(t, node)),
                 hubLoc, nodeLoc: node?.location || null,
                 contextOk: reqs.contextOk, toolsOk: reqs.toolsOk,
+                semantic: semHit ? semHit.score : null,   // HIVV-MATCH (NEUTRAL without intent)
                 trustScore: trust,
             });
             const f = built.factors;
@@ -939,7 +967,7 @@ class AIRouter {
 
     // Dry-run: what WOULD happen — candidates, scores, transports, policy verdict.
     // Executes nothing (the anti-single-protocol test harness).
-    async routePreview({ capability = 'reasoning', mode = 'balanced', privacy = 'any', principal = null, keyScopes = [] } = {}) {
+    async routePreview({ capability = 'reasoning', mode = 'balanced', privacy = 'any', principal = null, keyScopes = [], intent = null } = {}) {
         if (mode === 'private' && (!privacy || privacy === 'any')) privacy = 'hive'; // same mapping as routeWithFailover
         let gate = null;
         try {
@@ -951,7 +979,8 @@ class AIRouter {
         const filtered = privacy === 'localhost' ? targets.filter(t => this._isLocalUrl(t.url))
             : privacy === 'self' ? this.filterSelfTargets(targets, keyScopes)
                 : targets;
-        const scored = await this._scoreTargets(filtered, mode);
+        const intentText = typeof intent === 'string' && intent.trim() ? intent.slice(0, 2000) : null;
+        const scored = await this._scoreTargets(filtered, mode, intentText ? { intent: intentText } : {});
         const relay = [];
         if (this.orchestrator && privacy !== 'localhost') {
             for (const n of this.orchestrator.nodes.values()) {
@@ -989,6 +1018,13 @@ class AIRouter {
         return {
             capability, mode, privacy,
             policy: gate,
+            // HIVV-MATCH: what the intent resolved to, and where its evidence
+            // sits (per-candidate `factors.semantic` above). Absent intent →
+            // null: the dry-run never pretends it understood anything.
+            match: intentText ? {
+                ...matchLib.intentOf(intentText),
+                note: 'factors.semantic carries this intent\'s per-candidate fit (NEUTRAL 0.5 where absent)',
+            } : null,
             routing: {
                 score: '100 · Σ(weight × factor) / Σ(weight)',
                 weights,
@@ -2441,6 +2477,7 @@ class AIRouter {
             toolChoice,
             capability: options.capability,
             route: options.route,
+            intent: options.intent,   // HIVV-MATCH: free-text task → semantic factor
             principal: options.principal,
             keyScopes: options.keyScopes,   // K2: verified scopes → selectKey
             data_class: options.data_class,
