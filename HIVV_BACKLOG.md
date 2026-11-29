@@ -388,3 +388,24 @@ class of bug; (b) a `schema_migrations` ledger so renumbering becomes safe;
 3. **K3 — the no-bypass invariant test** (the one thing the security docs
    assert in prose rather than in code).
 
+---
+
+## T. HIVV-ORBIT / the orchestration brain (2026-11-29 — plan in `HIVV_ORBIT_PLAN.md`)
+
+**Purpose:** determine how to accomplish a task with the resources at hand — which bees/models/tools,
+which tasks can run simultaneously, which depend on which, where each executes, what happens when a
+computer disconnects, and how results are validated. **Caller-declared DAG in v1** (no model invents
+dependencies), conventional scheduling first, **RL/GNN only after the ledger has volume**.
+
+| # | Task | Where | Pri | Notes |
+|---|------|-------|-----|-------|
+| T1 | **P1 — graph core + plan API**: DAG validation (cycles/unknown deps/caps), waves + critical-path priority, run store (in-memory + JSON under `$HIVV_DATA_DIR/orbit/`), `POST /api/orbit/runs` in plan mode | `api/lib/orbit.js` | 🔴 | no execution yet — the plan itself is reviewable · ~1.5 d |
+| T2 | **P2 — execution**: runner tick, readiness gating, `chat`+`tool` executors, `{{...}}` input resolution, policy ask→interrupt→resume→deny, per-attempt re-placement, run-level budget, one trace per run, ledger append | `api/lib/orbit-exec.js` + `orbit-routes.js` | 🔴 | ~2.5 d |
+| T3 | **P3 — validators + CLI**: six validators + sink rule, `hivv orbit …`, dashboard §9 graph feed | `hivv-cli.py` | 🟠 | closes v1 (~5.5 d total) |
+| T4 | **P4 — cross-hive + facade**: `hive` executor (hive-clients' **first consumer**), `/v1/jobs` + webhooks, restart drill | `hive-clients.js` | 🟡 | also fixes the documented-5-shipped-4 adapter drift |
+| T5 | **Companion fixes found during recon**: task-queue PG mirror is write-only (0 SELECTs, no rehydration) · supersede the vestigial `:8899` queue (do NOT delete — `hivv_node.js` still uses it) · `HIVV_ROUTING_PLAN.md` says "eleven factors", `FACTORS` has thirteen | separate PRs | 🟡 | each small |
+| T6 | **P6/P7 — learned placement + RL scheduling** | gated | ⚪ | blocked on the plan's §7 ledger gate (≥100 runs · ≥1000 attempts · ≥3 failure classes); enters weight-0 advisory, shadow mode before actuation |
+
+**Start here:** `HIVV_ORBIT_PLAN.md` — laws O1–O11, the run-document contract (§2.1), and the
+three tests that matter most (the disconnect drill · the no-half-run · the ask stall).
+
