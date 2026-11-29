@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**595 files** · **556 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**599 files** · **560 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -262,6 +262,7 @@ _SQL schema — numbered and idempotent; 007 honey/perf/relay, 008 capabilities/
 - `api/migrations/038_hivv_match.sql` — 038_hivv_match.sql — HIVV-MATCH: semantic capability discovery (HIVV_MATCH_PLAN.md)
 - `api/migrations/039_hivv_mind.sql` — 039_hivv_mind.sql — HIVV-MIND: knowledge cards across homes (HIVV_MIND_PLAN.md)
 - `api/migrations/040_hivv_pulse.sql` — Migration 040: HIVV-PULSE — the capacity/storage history PULSE trains on
+- `api/migrations/041_hivv_guard_edges.sql` — Migration 039: HIVV-GUARD Phase 3B — relationship edges + the 8th kind.
 
 ## `api/routes/`
 
@@ -601,6 +602,7 @@ _stylesheets for the dashboard and older pages_
 _shared page components — the ONE nav, the ONE live-stats binding, suggestion chips_
 
 - `public_html/js/hivv-dashboard.js` — HIVV Dashboard - Core JavaScript Library
+- `public_html/js/hivv-guard-panel.js` — js/hivv-guard-panel.js — the Command Center's 🛡️ HIVV-GUARD view.
 - `public_html/js/hivv-live.js` — THE one live-stats binding — fills every [data-hivv-stat] element from /api/hivv/stats, never a typed number
 - `public_html/js/hivv-nav.js` — THE one navigation — lists every page the site serves, marks the current one, live bee pill
 - `public_html/js/hivv-sign.js` — public_html/js/hivv-sign.js — browser-side Ed25519 for the proposal funnel.
@@ -744,6 +746,7 @@ _ops — deploy, sync-mirrors, secret scan, setup, generators, canaries_
 - `scripts/gen-place-tz.py` — Generate api/lib/place-tz-data.js from the system's IANA tzdata.
 - `scripts/gen_data_catalog.py` — gen_data_catalog.py -> HIVV_DATA_CATALOG.md
 - `scripts/gen_file_index.py` — gen_file_index.py — the map of every file, and the shareable hivv.zip.
+- `scripts/guard-train.py` — guard-train.py — train HIVV-GUARD's ae-deep autoencoder (Phase 3A).
 - `scripts/health-watchdog.sh` — hivv gateway health watchdog — restart a DEAD or WEDGED gateway automatically.
 - `scripts/kokoro-tts-server.py` — Kokoro TTS microservice — runs on port 3012
 - `scripts/loadtest.py` — Load test for the HIVV gateway.
@@ -848,6 +851,7 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_fleet.py` — The `hivv fleet` dashboard, and the guidance it gives.
 - `tests/test_fleet_preview.py` — The preview must not touch production.
 - `tests/test_git_verbs.py` — The `hivv git` verbs, and the rails they carry.
+- `tests/test_guard_deep.py` — HIVV-GUARD Phase 3A — the ae-deep trainer: end-to-end + Python→JS parity.
 - `tests/test_gui_e2e.py` — End-to-end test: a GUI tool pointed at HIVV actually gets answers.
 - `tests/test_gui_setup.py` — Tests for the HIVV GUI-tool setup matrix.
 - `tests/test_hivv_net.py` — tests/test_hivv_net.py — HIVV-NET's python gate.

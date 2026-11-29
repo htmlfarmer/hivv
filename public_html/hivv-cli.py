@@ -9160,6 +9160,13 @@ def cmd_route(args) -> None:
             # rewrite modes if we guessed at it — say so instead.
             print(f"  \033[33m\u26a0 unapplied: {json.dumps(rt['unapplied_weights'])}"
                   f" — {rt.get('unapplied_note') or 'rekey as routing.weights.<mode>.<factor>'}\033[0m")
+        # ── HIVV-GUARD: what isolation this dry-run would apply (Phase 2).
+        # Absent/empty is silence — guard never fabricates a quarantine.
+        gb = resp.get("guard") or {}
+        if gb.get("quarantined"):
+            print(f"  [33mGUARD quarantined: {', '.join(str(x) for x in gb['quarantined'])}[0m"
+                  f" — active critical signal")
+            print(f"    {gb.get('note') or 'routing only; the policy gate is untouched'}")
         # ── HIVV-NET: say the graph brain's state OUT LOUD (HIVV_NET_PLAN §6).
         # "absent" is a state with a reason, never a silent zero.
         hn = rt.get("hivv_net") or {}
@@ -25789,7 +25796,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp_guard_n.add_argument("--json", dest="json_output", action="store_true")
     sp_guard_s = sp_guard_sub.add_parser("signals", help="the signal log")
     sp_guard_s.add_argument("--node",  help="filter by bee")
-    sp_guard_s.add_argument("--kind",  help="counter_regression | resource_spike | task_failure_streak | capability_mismatch | behavior_drift | traffic_surge | registration_churn")
+    sp_guard_s.add_argument("--kind",  help="counter_regression | resource_spike | task_failure_streak | capability_mismatch | behavior_drift | traffic_surge | registration_churn | relationship_drift")
     sp_guard_s.add_argument("--state", default="active", help="active (default) | dismissed | expired")
     sp_guard_s.add_argument("--json", dest="json_output", action="store_true")
     sp_guard_d = sp_guard_sub.add_parser("dismiss", help="dismiss a signal (trust recovers)")
