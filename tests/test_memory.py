@@ -487,12 +487,32 @@ class ToolkitSurface(unittest.TestCase):
         self.assertEqual(out[1], "undefined")   # no capabilityOf — static
         self.assertEqual(out[2], ["remember", "recall", "forget", "list"])
 
-    def test_briefing_mentions_knowledge_when_attached(self):
+    def test_knowledge_is_advertised_but_adds_no_briefing_rule(self):
+        """knowledge rides in the tool LIST, but adds NO briefing rule.
+
+        The full-set briefing must stay byte-identical to the pre-profile
+        text (tool-profiles.test.js pins that law — a changed prompt shape
+        is a regression even when every other test passes). The tool's own
+        description carries its before/after usage instructions instead —
+        so pin BOTH halves: in the list, absent from the rules, and the
+        instructions present in the description.
+        """
         out = _node(
             "const t=require('./lib/toolkit');"
-            "const b=t.toolBriefing([{function:{name:'knowledge'}}]);"
-            "console.log(JSON.stringify(b.includes('HIVV-MEMORY')));")
-        self.assertTrue(out)
+            "const brief=t.toolBriefing(null);"
+            "const full=t.catalog().find(x=>x.name==='knowledge');"
+            "console.log(JSON.stringify({"
+            " in_list: brief.includes('knowledge'),"
+            " has_rule: brief.includes('knowledge(action'),"
+            " desc_has_usage: full.description.includes('BEFORE')"
+            "   && full.description.includes('AFTER')"
+            "   && full.description.includes('unverified'),"
+            "}));")
+        self.assertTrue(out["in_list"], "knowledge must be in the tool list")
+        self.assertFalse(out["has_rule"],
+                         "no briefing rule — the prompt shape must not change")
+        self.assertTrue(out["desc_has_usage"],
+                        "the description carries the before/after usage")
 
 
 class DataCatalog(unittest.TestCase):

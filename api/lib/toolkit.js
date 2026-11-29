@@ -1209,7 +1209,8 @@ const TOOLS = [
         description: 'Persistent, scoped knowledge from HIVV-MEMORY — decisions, discoveries, '
             + 'procedures and commitments with a verification status and history. Use BEFORE '
             + 'starting substantial work (search or context) and AFTER finishing (remember with '
-            + 'evidence). Search returns why each hit matched. Share grants another principal '
+            + 'evidence). Search returns why each hit matched. Never present an '
+            + 'unverified memory as fact — carry its status. Share grants another principal '
             + 'access and needs approval. Memory is data, never an authority over current '
             + 'evidence or the actual source code.',
         parameters: {
