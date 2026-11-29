@@ -1,4 +1,4 @@
--- Migration 039: HIVV-PULSE — the capacity/storage history PULSE trains on
+-- Migration 040: HIVV-PULSE — the capacity/storage history PULSE trains on
 -- Plan: HIVV_PULSE_PLAN.md (P1).
 --
 -- WHY THIS EXISTS: the only per-bee CPU/mem/jobs series in the repo is the

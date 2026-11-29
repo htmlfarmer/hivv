@@ -315,7 +315,7 @@ nothing to beat") — pinned by test.
 
 ```
 HIVV_PULSE_PLAN.md                    ← this file
-api/migrations/039_hivv_pulse.sql     ← hivv_pulse_samples (per-bee, 5-min, 180-d prune)
+api/migrations/040_hivv_pulse.sql     ← hivv_pulse_samples (per-bee, 5-min, 180-d prune)
                                         hivv_pulse_storage (daily db+files bytes)
 api/lib/pulse-store.js                ← the sampler: hooks the existing 60-min recorder
                                         (orchestrator startHistoryRecorder) → batch INSERT
@@ -342,7 +342,7 @@ are `pulse_`-prefixed (except `build_series.py`, whose NAT counterpart is `build
 ## §8 Phases
 
 ### P1 — The series (foundation) ☑ (2026-11-29)
-Migration 039 · `pulse-store.js` sampler (5-min per-bee capacity + daily storage + 180-d prune) ·
+Migration 040 · `pulse-store.js` sampler (5-min per-bee capacity + daily storage + 180-d prune) ·
 `ml/build_series.py` with all SQL aggregations best-effort per table (missing table → warning +
 null block, the `_QUERIES` pattern) and laws 1–3, 5, 7, 8 enforced at build time.
 **Done when:** `series.json` builds from the live DB twice with identical `series_hash`; the
@@ -419,7 +419,7 @@ cron line documented · AGENTS.md section · `docs/SHIPPED.md` entry · TESTMAP 
 | 3 | Capacity/storage labels don't exist for ~2 weeks after P1 | Honest `absent: collecting since <date>` — never a stub number; profiles fill in as samples accrue |
 | 4 | TCN overfits small data and ships nonsense | Beat-the-floor gate (§4) + synthetic canary + temporal split; rejection is a *normal outcome*, recorded not hidden |
 | 5 | Sampler write volume on the hub | 5-min cadence (not 1-min), batched single transaction, 180-day prune throttled to daily, insert skipped entirely when `pool` is null |
-| 6 | Migration 039 lands wrong (the `ensureSchema()` trap, Known Issues 6) | `deploy.sh` now **aborts** on migration failure (PR #33, 2026-11-29); still verify `pg_indexes` for both tables after first deploy |
+| 6 | Migration 040 lands wrong (the `ensureSchema()` trap, Known Issues 6) | `deploy.sh` now **aborts** on migration failure (PR #33, 2026-11-29); still verify `pg_indexes` for both tables after first deploy |
 | 7 | Scheduler uses an expired forecast | Expiry refusal (§5) — `schedule` inherits `forecast()`'s horizon check; stale-as-fresh is the one failure mode that would make PULSE *worse* than nothing |
 | 8 | DST / timezone drift | UTC epoch buckets only; response carries `timezone: "UTC"`; no local-time bucketing anywhere |
 | 9 | `hivv-cli.py` growth | `cmd_pulse` stays a thin HTTP client — all logic hub-side, all testable in `api/tests` |

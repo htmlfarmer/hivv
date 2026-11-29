@@ -702,7 +702,10 @@ def test_export_falls_back_with_reason_when_checkpoint_is_gone():
     profiles, _, _ = export(s, r, now_ms=1)
     blk = profiles["forecast"]["demand_requests"]
     assert blk["method"] != "tcn"                # fail-open: floor ships
-    assert "tcn_fallback" in blk and "checkpoint" in blk["tcn_fallback"]
+    # the reason differs by matrix (torch present → checkpoint gone; CI has
+    # no torch → the torch-absent refusal) — BOTH end in "(floor ships)"
+    assert "tcn_fallback" in blk
+    assert "floor ships" in blk["tcn_fallback"], blk["tcn_fallback"]
 
 
 @needs_torch

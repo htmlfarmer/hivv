@@ -261,7 +261,7 @@ _SQL schema — numbered and idempotent; 007 honey/perf/relay, 008 capabilities/
 - `api/migrations/037_hivv_guard.sql` — Migration 037: HIVV-GUARD — trust & anomaly intelligence
 - `api/migrations/038_hivv_match.sql` — 038_hivv_match.sql — HIVV-MATCH: semantic capability discovery (HIVV_MATCH_PLAN.md)
 - `api/migrations/039_hivv_mind.sql` — 039_hivv_mind.sql — HIVV-MIND: knowledge cards across homes (HIVV_MIND_PLAN.md)
-- `api/migrations/039_hivv_pulse.sql` — Migration 039: HIVV-PULSE — the capacity/storage history PULSE trains on
+- `api/migrations/040_hivv_pulse.sql` — Migration 040: HIVV-PULSE — the capacity/storage history PULSE trains on
 
 ## `api/routes/`
 
