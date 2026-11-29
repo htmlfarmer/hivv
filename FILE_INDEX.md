@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**574 files** · **535 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**592 files** · **553 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -65,6 +65,7 @@ _repository root — guides, plans, entry scripts_
 - `HIVV_ORBIT_PLAN.md` — HIVV-ORBIT — THE ORCHESTRATION BRAIN: a declared DAG of tasks, scheduled across the hive
 - `HIVV_PERSONAL_MODELS_PLAN.md` — HIVV — Personal Models & Scoped Access: YOUR gemma, YOUR muse, free, and only when YOU talk
 - `HIVV_PLAN.md` — HIVV.org — Plan: Fun · Easy · Helpful
+- `HIVV_PULSE_PLAN.md` — HIVV-PULSE — Predictive Intelligence
 - `HIVV_RITUAL_PLAN.md` — HIVV_RITUAL_PLAN.md — the soul document: what we built, what we planned, what stays private
 - `HIVV_ROADMAP.md` — HIVV.org — Roadmap v0.3 (verified against the tree)
 - `HIVV_ROUTING_PLAN.md` — HIVV.org — The Route Brain: evaluate-then-answer routing + HRP (Hive Route Protocol)
@@ -152,6 +153,7 @@ _the engines — router, policy gate, toolkit, honey, telemetry, task queue, cli
 - `api/lib/guard.js` — api/lib/guard.js — HIVV-GUARD: trust & anomaly intelligence.
 - `api/lib/hive-clients.js` — api/lib/hive-clients.js — ONE interface for reaching work that lives
 - `api/lib/hivv-net.js` — api/lib/hivv-net.js — HIVV-NET's hot path: pure JS scoring, no torch.
+- `api/lib/hivv-pulse.js` — api/lib/hivv-pulse.js — HIVV-PULSE's hot-path loader (plan §5, §6).
 - `api/lib/honey.js` — api/lib/honey.js — bee identity: honey accrual, ranks, streaks, hive goals.
 - `api/lib/horizon.js` — api/lib/horizon.js — the physical horizon warning.
 - `api/lib/identity.js` — api/lib/identity.js — persistent Ed25519 identities for bees.
@@ -182,6 +184,7 @@ _the engines — router, policy gate, toolkit, honey, telemetry, task queue, cli
 - `api/lib/proposal-study.js` — api/lib/proposal-study.js — ONE proposal, and everything it touches.
 - `api/lib/proposal.js` — api/lib/proposal.js — THE PROPOSAL STATE MACHINE.
 - `api/lib/providers.js` — cloud provider clients (OpenAI, Anthropic, …) — request build, streaming, tool-call merge
+- `api/lib/pulse-store.js` — api/lib/pulse-store.js — HIVV-PULSE sampler: the durable capacity history.
 - `api/lib/rate-limiter.js` — per-IP request windows (60/min default), in-memory with a DB-backed shared layer
 - `api/lib/redis-test.js` — api/lib/redis-test.js — D2: Redis connectivity test (sessions not migrated yet).
 - `api/lib/relay.js` — api/lib/relay.js — hub-mediated inference jobs for NAT'd volunteer nodes.
@@ -258,6 +261,7 @@ _SQL schema — numbered and idempotent; 007 honey/perf/relay, 008 capabilities/
 - `api/migrations/037_hivv_guard.sql` — Migration 037: HIVV-GUARD — trust & anomaly intelligence
 - `api/migrations/038_hivv_match.sql` — 038_hivv_match.sql — HIVV-MATCH: semantic capability discovery (HIVV_MATCH_PLAN.md)
 - `api/migrations/039_hivv_mind.sql` — 039_hivv_mind.sql — HIVV-MIND: knowledge cards across homes (HIVV_MIND_PLAN.md)
+- `api/migrations/040_hivv_pulse.sql` — Migration 040: HIVV-PULSE — the capacity/storage history PULSE trains on
 
 ## `api/routes/`
 
@@ -290,6 +294,7 @@ _HTTP route modules — /api/{nodes,models,control,hive,capabilities,policy,rela
 - `api/routes/prefs-routes.js` — api/routes/prefs-routes.js — K3/K4: per-principal routing preferences.
 - `api/routes/proposal-routes.js` — api/routes/proposal-routes.js — THE HTTP SURFACE for the proposal pipeline.
 - `api/routes/provenance-routes.js` — api/routes/provenance-routes.js — operator-facing request provenance API.
+- `api/routes/pulse-routes.js` — api/routes/pulse-routes.js — HIVV-PULSE's read surface (plan §6).
 - `api/routes/purpose-routes.js` — api/routes/purpose-routes.js — the purpose benchmark, machine-readable.
 - `api/routes/relay-routes.js` — api/routes/relay-routes.js — HTTP surface for NAT relay (#5).
 - `api/routes/scan-routes.js` — api/routes/scan-routes.js — purpose-built code safety scanner.
@@ -347,6 +352,7 @@ _live-gateway test suite (node:test — needs a running gateway)_
 - `api/tests/proposal-sign.test.js` — api/tests/proposal-sign.test.js — the BROWSER must sign like the CLI.
 - `api/tests/proposal.test.js` — api/tests/proposal.test.js — THE PROPOSAL STATE MACHINE.
 - `api/tests/provenance-schema.test.js` — api/tests/provenance-schema.test.js — SQL/schema contract checks.
+- `api/tests/pulse.test.js` — api/tests/pulse.test.js — HIVV-PULSE loader + routes (plan §6, §11).
 - `api/tests/quarantine-recovery.test.js` — THE FAILURE THIS GUARDS AGAINST
 - `api/tests/request-provenance.test.js` — api/tests/request-provenance.test.js — privacy + SQL-shape contract tests.
 - `api/tests/ritual.test.js` — api/tests/ritual.test.js — pins the ritual layer's foundations:
@@ -424,8 +430,12 @@ _brand logo source files_
 ## `ml/`
 
 - `ml/ablate.py` — ml/ablate.py — CLI for the GNN vs feature-only ablation (logic: hivv_net/ablate.py).
+- `ml/build_series.py` — ml/build_series.py — build the HIVV-PULSE time series from live hub history.
 - `ml/build_snapshot.py` — ml/build_snapshot.py — build the HIVV-NET graph from live hub state.
 - `ml/export.py` — ml/export.py — CLI: export a trained HIVV-NET model for the gateway.
+- `ml/pulse_export.py` — ml/pulse_export.py — export the HIVV-PULSE artifacts the gateway serves.
+- `ml/pulse_refresh.py` — ml/pulse_refresh.py — the HIVV-PULSE refresh loop.
+- `ml/pulse_train.py` — ml/pulse_train.py — fit the HIVV-PULSE statistical floor.
 - `ml/refresh.py` — ml/refresh.py — CLI for the P7 retrain loop (logic: hivv_net/refresh.py).
 - `ml/train.py` — ml/train.py — CLI entry for HIVV-NET training (logic: hivv_net/train.py).
 
@@ -440,6 +450,16 @@ _brand logo source files_
 - `ml/hivv_net/snapshot.py` — ml/hivv_net/snapshot.py — hub state -> HIVV-NET graph.
 - `ml/hivv_net/synth.py` — ml/hivv_net/synth.py — a synthetic hive where the ground truth is PLANTED.
 - `ml/hivv_net/train.py` — ml/hivv_net/train.py — the training loop: losses, masking, eval.
+
+## `ml/hivv_pulse/`
+
+- `ml/hivv_pulse/__init__.py` — ml/pulse — HIVV-PULSE: predictive intelligence (plan: HIVV_PULSE_PLAN.md).
+- `ml/hivv_pulse/baselines.py` — ml/pulse/baselines.py — HIVV-PULSE's statistical floor. Stdlib only.
+- `ml/hivv_pulse/export.py` — ml/pulse/export.py — assemble the HIVV-PULSE artifacts the gateway serves.
+- `ml/hivv_pulse/refresh.py` — ml/pulse/refresh.py — the HIVV-PULSE refresh loop (plan §5, the P7 law).
+- `ml/hivv_pulse/series.py` — ml/pulse/series.py — build the HIVV-PULSE time series.
+- `ml/hivv_pulse/tcn.py` — ml/pulse/tcn.py — the ceiling: a temporal convolutional network (torch).
+- `ml/hivv_pulse/train.py` — ml/pulse/train.py — fit the HIVV-PULSE statistical floor.
 
 ## `packaging/`
 
@@ -830,6 +850,7 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_gui_e2e.py` — End-to-end test: a GUI tool pointed at HIVV actually gets answers.
 - `tests/test_gui_setup.py` — Tests for the HIVV GUI-tool setup matrix.
 - `tests/test_hivv_net.py` — tests/test_hivv_net.py — HIVV-NET's python gate.
+- `tests/test_hivv_pulse.py` — tests/test_hivv_pulse.py — HIVV-PULSE data laws (plan: HIVV_PULSE_PLAN.md §2, §11).
 - `tests/test_identity_cli.py` — Regression tests: the bee's Ed25519 identity (Phase 1) in hivv-cli.py.
 - `tests/test_installer_ci.py` — CI must run the ONE-LINE installers on every OS we ship them for.
 - `tests/test_llm_build_tools.py` — Regression tests: installing the local LLM must NEVER dead-end.
