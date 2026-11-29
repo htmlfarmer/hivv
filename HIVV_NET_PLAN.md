@@ -186,6 +186,21 @@ Read them honestly, all three:
   reason the factor ships weight 0** (§6), and the named work of P4–P7
   (richer aggregation · temporal signal · reward diversity · combination
   scoring over specialty-clusters instead of point ranking).
+- **Ablation — the baseline P2 promised, finally measured**
+  (`ml/ablate.py»): same checkpoint, same splits, propagated vs
+  **feature-only** (SAME weights, neighbor term zeroed — what no graph at
+  all would give):
+
+  | model | split | propagated | feature-only | verdict |
+  |---|---|---|---|---|
+  | 10k synth | warm val (n=2000) | mrr 0.0052 · hit@10 0.70% | 0.0032 · 0.35% | **WINS** (2× hit@10) |
+  | 10k synth | cold (n=211) | mrr 0.0026 | 0.0015 | **WINS ~1.75×** — yet both ≈ random |
+  | real hive | warm val (n=485) | mrr 0.679 | 0.664 | **WINS** |
+
+  Honest reading: **aggregation beats feature-only in every measured cell**
+  — the G in GNN earns its keep — while the cold-start ABSOLUTE number
+  remains where it was: the relative claim is won, the usable-top-k claim
+  is the P4–P7 objective still standing.
 
 ## §5 Runtime — Python trains, Node scores
 

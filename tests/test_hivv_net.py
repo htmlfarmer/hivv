@@ -595,6 +595,26 @@ def test_refresh_end_to_end_tiny_then_check_fresh(tmp_path):
 
 
 @needs_torch
+def test_ablation_helpers_mirror_the_training_contract():
+    from hivv_net.ablate import cold_set, verdict
+    # cold_set must mirror train.main EXACTLY: sorted homes, seeded seed+99
+    g = {"nodes": [{"id": f"home:h{i}", "type": "home"} for i in range(50)]}
+    got = cold_set(g, 7, seed=7)
+    import random as _r
+    expect = set(_r.Random(7 + 99).sample(sorted(n["id"] for n in g["nodes"]), 7))
+    assert got == expect and len(got) == 7
+    assert cold_set(g, 0, seed=7) == set()
+    # verdict: honest words from numbers, both directions + missing split
+    rep = {"variants": {
+        "propagated": {"val": {"mrr": 0.5, "hit@10": 0.2}, "val_cold": None},
+        "feature_only": {"val": {"mrr": 0.3, "hit@10": 0.1}, "val_cold": None}}}
+    v = verdict(rep)
+    assert "WINS" in v[0] and "cold-start: no pairs" in v[1]
+    rep["variants"]["propagated"]["val"]["mrr"] = 0.1
+    assert "LOSES" in verdict(rep)[0]
+
+
+@needs_torch
 def test_export_refuses_before_touching_existing_artifacts(tmp_path):
     from hivv_net.export import export
     g = _labeled_graph()

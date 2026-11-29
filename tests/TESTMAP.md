@@ -316,9 +316,11 @@ Editing one of these has no dedicated test — the full suite is your gate.
 - `ml/hivv_net/export.py`
 - `ml/hivv_net/graph.py`
 - `ml/hivv_net/model.py`
+- `ml/hivv_net/refresh.py`
 - `ml/hivv_net/snapshot.py`
 - `ml/hivv_net/synth.py`
 - `ml/hivv_net/train.py`
+- `ml/refresh.py`
 - `ml/train.py`
 - `packaging/check_deps.py`
 - `public_html/app.js`
