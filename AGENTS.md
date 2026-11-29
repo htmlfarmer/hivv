@@ -1653,7 +1653,7 @@ section was 100 KB of changelog and is now just the work ahead.
 - [ ] Add integration tests
 - [ ] Add password reset flow
 - [ ] Add WebSocket for real-time dashboard updates
-- [ ] Ship `hivv` binaries via `.github/workflows/build-cli-binaries.yml` (needs first tag + code signing)
+- [x] Ship `hivv` binaries — **v0.3.0 tagged, 5/5 built, release published, frozen binary healthchecked** (2026-11-29; signing still open: A3 Azure Trusted Signing · A4 macOS notarization) · A5 winget / A6 homebrew-tap now unblocked (fill SHAs from the release assets)
 - [ ] Merge winget + homebrew manifests in `packaging/` (fill sha256s after first release)
 
 ## Hive-to-Hive Bridge (open-hives/0.1)
