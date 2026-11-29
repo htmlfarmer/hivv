@@ -70,6 +70,12 @@ def _strip_js_comments(src: str) -> str:
 
 
 def _gateway_up() -> bool:
+    # OPT-IN LAW (HIVV_TEN_RECOMMENDATIONS.md · P0-2): this probe gates tests
+    # that drive the RUNNING gateway — on the deploy box that IS production
+    # (prod rows, raw psql, real model calls, https writes). The deploy gate
+    # is hermetic unless HIVV_LIVE_TESTS=1.
+    if os.environ.get("HIVV_LIVE_TESTS") != "1":
+        return False
     try:
         import urllib.request
         with urllib.request.urlopen(f"{GATEWAY}/api/health", timeout=3) as r:
@@ -664,7 +670,8 @@ class TestLiveGateway(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         if not _gateway_up():
-            raise unittest.SkipTest("the gateway is not running on 127.0.0.1:3011")
+            raise unittest.SkipTest(
+                "live gate closed — set HIVV_LIVE_TESTS=1 to drive the gateway")
 
     def _get(self, path):
         import urllib.request

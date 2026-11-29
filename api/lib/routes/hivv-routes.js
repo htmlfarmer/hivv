@@ -213,6 +213,17 @@ async function optionalAuth(req, res, next) {
 // All state-changing routes require auth; read routes use optionalAuth
 router.use(optionalAuth);
 
+// OWNERSHIP of an authorization request. It is stamped with its creator
+// (user_id) at POST /authorize — without this check ANY logged-in member
+// could approve or deny ANYONE else's pending request (cross-user write
+// on the authorization store). Admins may decide for anyone, the way every
+// other operator surface in this codebase works.
+function ownsAuthorization(authz, user) {
+    if (!user) return false;
+    if (authz.user_id === user.id) return true;
+    return ['admin', 'owner'].includes(user.role);
+}
+
 router.get('/', async (req, res) => {
     const real = await realHiveCounts();
     res.json({
@@ -823,7 +834,14 @@ router.delete('/trust/:trustId', authRequired, (req, res) => {
 router.get('/authorize', authRequired, (req, res) => {
     const { status, agent_id, limit = 50 } = req.query;
     let authorizations = Array.from(store.authorizations.values());
-    
+    // SCOPE: you see YOUR requests (an admin sees every member's). Before
+    // this filter the list returned every user's pending action/target/
+    // purpose to any logged-in caller.
+    if (!['admin', 'owner'].includes(req.user.role)) {
+        authorizations = authorizations.filter(
+            a => ownsAuthorization(a, req.user));
+    }
+
     if (status) {
         authorizations = authorizations.filter(a => a.status === status);
     }
@@ -939,7 +957,14 @@ router.post('/authorize/:requestId/decide', authRequired, (req, res) => {
     if (!authorization) {
         return res.status(404).json({ error: 'Authorization request not found', code: 'NOT_FOUND' });
     }
-    
+    // OWNER-OR-ADMIN: before this, any logged-in member could decide any
+    // member's pending request (the decide route never looked at user_id).
+    if (!ownsAuthorization(authorization, req.user)) {
+        return res.status(403).json({
+            error: 'not your authorization request', code: 'NOT_OWNER',
+        });
+    }
+
     if (!['APPROVED', 'DENIED'].includes(decision)) {
         return res.status(400).json({ error: 'decision must be APPROVED or DENIED', code: 'INVALID_DECISION' });
     }
@@ -1022,7 +1047,13 @@ router.post('/action/deny', authRequired, (req, res) => {
         if (!authorization) {
             return res.status(404).json({ error: 'Authorization request not found', code: 'NOT_FOUND' });
         }
-        
+        // same owner-or-admin law as the decide route (cross-user write)
+        if (!ownsAuthorization(authorization, req.user)) {
+            return res.status(403).json({
+                error: 'not your authorization request', code: 'NOT_OWNER',
+            });
+        }
+
         authorization.status = 'DENIED';
         authorization.gate = 'NO';
         authorization.decided_at = new Date().toISOString();
@@ -1172,11 +1203,19 @@ router.delete('/rules/:ruleId', authRequired, (req, res) => {
     res.json({ success: true, message: 'Rule deleted' });
 });
 
-router.get('/events', (req, res) => {
+router.get('/events', authRequired, (req, res) => {
     const { agent_id, from, to, action_type, limit = 100 } = req.query;
-    
+
     let events = Array.from(store.events.values());
-    
+    // OWNERSHIP (the /past route's rule): an event belongs to the agent it
+    // happened to, and that agent belongs to a member. This used to be
+    // world-readable with NO auth at all — action/target/agent_name for
+    // every member, reproduced live over https://hivv.org.
+    const mine = new Set(Array.from(store.agents.values())
+        .filter(a => a.user_id === req.user.id || a.user_id === 'user_demo')
+        .map(a => a.id));
+    events = events.filter(e => mine.has(e.agent_id));
+
     if (agent_id) {
         events = events.filter(e => e.agent_id === agent_id);
     }
@@ -1212,7 +1251,11 @@ router.get('/events', (req, res) => {
     });
 });
 
-// Real-time SSE (Server-Sent Events) endpoint
+// Real-time SSE (Server-Sent Events) endpoint.
+// Deliberately NOT authRequired: it carries no member data (a `connected`
+// ping and 10s heartbeats — no event payload has ever been written to it),
+// and the dashboard's spectator view relies on the dot. /events is the
+// door that carried action/target/agent_name, and that one is gated.
 router.get('/sse', (req, res) => {
     req.socket.setTimeout(0);
     req.socket.setNoDelay(true);

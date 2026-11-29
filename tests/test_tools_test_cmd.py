@@ -50,6 +50,12 @@ def _src() -> str:
 
 
 def _gateway_up() -> bool:
+    # OPT-IN LAW (HIVV_TEN_RECOMMENDATIONS.md · P0-2): this probe gates tests
+    # that drive the RUNNING gateway — on the deploy box that IS production
+    # (prod rows, raw psql, real model calls, https writes). The deploy gate
+    # is hermetic unless HIVV_LIVE_TESTS=1.
+    if os.environ.get("HIVV_LIVE_TESTS") != "1":
+        return False
     try:
         import urllib.request
         with urllib.request.urlopen(f"{GATEWAY}/api/health", timeout=3) as r:
@@ -146,7 +152,8 @@ class TestTheSuiteIncludesIt:
         assert 'fails.append("toolkit' in cmd, "a broken toolkit must fail hivv test, not pass silently"
 
 
-@unittest.skipUnless(_gateway_up(), "the gateway is not running on 127.0.0.1:3011")
+@unittest.skipUnless(_gateway_up(),
+                     "live gate closed — set HIVV_LIVE_TESTS=1 to drive the gateway")
 class TestItActuallyRuns(unittest.TestCase):
     """Live: runs the real diagnostic against the real gateway.
 

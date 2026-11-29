@@ -227,6 +227,12 @@ class TestMcpSurface:
 
 
 def _gateway_up() -> bool:
+    # OPT-IN LAW (HIVV_TEN_RECOMMENDATIONS.md · P0-2): this probe gates tests
+    # that drive the RUNNING gateway — on the deploy box that IS production
+    # (prod rows, raw psql, real model calls, https writes). The deploy gate
+    # is hermetic unless HIVV_LIVE_TESTS=1.
+    if os.environ.get("HIVV_LIVE_TESTS") != "1":
+        return False
     try:
         import urllib.request
         with urllib.request.urlopen("http://127.0.0.1:3011/api/health",
@@ -236,7 +242,8 @@ def _gateway_up() -> bool:
         return False
 
 
-@pytest.mark.skipif(not _gateway_up(), reason="no local gateway running")
+@pytest.mark.skipif(not _gateway_up(),
+                   reason="live gate closed — set HIVV_LIVE_TESTS=1")
 def test_the_live_mcp_endpoint_advertises_feedback():
     """An AI in OpenCode picks tools from tools/list. If `feedback` is not
     in that list, the whole feature is invisible to it — however good the
@@ -370,7 +377,8 @@ class TestReplyPath:
         for state in ("open", "reviewed", "in_progress", "resolved", "dismissed"):
             assert state in joined
 
-    @pytest.mark.skipif(not _gateway_up(), reason="no local gateway running")
+    @pytest.mark.skipif(not _gateway_up(),
+                   reason="live gate closed — set HIVV_LIVE_TESTS=1")
     def test_the_reply_round_trip(self):
         """R1-R4, end to end: file, read, answer, read, clean up.
 
@@ -437,7 +445,8 @@ class TestReplyPath:
         code, _ = call("GET", f"/{fid}")
         assert code == 404, "the cleanup did not remove the row"
 
-    @pytest.mark.skipif(not _gateway_up(), reason="no local gateway running")
+    @pytest.mark.skipif(not _gateway_up(),
+                   reason="live gate closed — set HIVV_LIVE_TESTS=1")
     def test_a_stranger_cannot_read_or_answer_your_report(self):
         """R3: the owner sees their report; nobody else does - and a stranger
         can neither answer it nor delete it.
@@ -446,7 +455,8 @@ class TestReplyPath:
         is an operator (isAdminRequest trusts 127.0.0.1), so a local
         request physically cannot exercise the visibility rule - which is
         also why an X-Forwarded-For spoof is worth probing here: the app
-        sets trust proxy, so a client-controlled header influences req.ip.
+        sets trust proxy to 'loopback', so a LOOPBACK peer's header still
+        influences req.ip (a LAN peer's does not - test_trust_proxy.py).
         """
         import urllib.error
         base = "https://hivv.org/api/feedback"

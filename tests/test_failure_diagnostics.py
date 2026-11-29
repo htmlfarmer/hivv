@@ -401,6 +401,12 @@ GATEWAY = "http://localhost:3011"
 
 
 def _gateway_up() -> bool:
+    # OPT-IN LAW (HIVV_TEN_RECOMMENDATIONS.md · P0-2): this probe gates tests
+    # that drive the RUNNING gateway — on the deploy box that IS production
+    # (prod rows, raw psql, real model calls, https writes). The deploy gate
+    # is hermetic unless HIVV_LIVE_TESTS=1.
+    if os.environ.get("HIVV_LIVE_TESTS") != "1":
+        return False
     try:
         import urllib.request
         with urllib.request.urlopen(GATEWAY + "/api/health", timeout=3) as r:
@@ -410,7 +416,8 @@ def _gateway_up() -> bool:
 
 
 needs_gateway = pytest.mark.skipif(
-    not _gateway_up(), reason="gateway not running on localhost:3011")
+    not _gateway_up(),
+    reason="live gate closed — set HIVV_LIVE_TESTS=1 to drive the running gateway")
 
 NODE = "__diag_e2e__"
 
