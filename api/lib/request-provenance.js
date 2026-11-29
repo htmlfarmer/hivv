@@ -289,7 +289,11 @@ function buildRow(input = {}) {
     output_tokens: nonNegInt(input.output_tokens) || 0,
     total_tokens: nonNegInt(input.input_tokens) || 0,
     tool_call_count: nonNegInt(input.tool_call_count) || 0,
-    tool_names: JSON.stringify(Array.isArray(input.tool_names) ? input.tool_names.slice(0, 32).map(clampText) : []),
+    // NOT `.map(clampText)` — Array.map passes (value, INDEX, array), and
+    // clampText's second parameter is `max`, so element 0 got max=0 and
+    // slice(0,0) turned every first tool name into "". Latent until anything
+    // actually populated this column; tool usage was never recorded before.
+    tool_names: JSON.stringify(Array.isArray(input.tool_names) ? input.tool_names.slice(0, 32).map((n) => clampText(n)) : []),
     provider: clampText(input.provider, 64) || null,
     provider_id: nonNegInt(input.provider_id),
     model: clampText(input.model, 160) || null,
