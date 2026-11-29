@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**554 files** · **515 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**558 files** · **519 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -416,16 +416,20 @@ _brand logo source files_
 
 ## `ml/`
 
+- `ml/ablate.py` — ml/ablate.py — CLI for the GNN vs feature-only ablation (logic: hivv_net/ablate.py).
 - `ml/build_snapshot.py` — ml/build_snapshot.py — build the HIVV-NET graph from live hub state.
 - `ml/export.py` — ml/export.py — CLI: export a trained HIVV-NET model for the gateway.
+- `ml/refresh.py` — ml/refresh.py — CLI for the P7 retrain loop (logic: hivv_net/refresh.py).
 - `ml/train.py` — ml/train.py — CLI entry for HIVV-NET training (logic: hivv_net/train.py).
 
 ## `ml/hivv_net/`
 
 - `ml/hivv_net/__init__.py` — HIVV-NET — the hive's graph brain (HIVV_NET_PLAN.md).
+- `ml/hivv_net/ablate.py` — ml/ablate.py — the missing baseline: does the G in GNN earn its keep?
 - `ml/hivv_net/export.py` — ml/hivv_net/export.py — trained model -> the gateway's JSON contract.
 - `ml/hivv_net/graph.py` — ml/hivv_net/graph.py — the HIVV-NET graph: schema, validation, hashing.
 - `ml/hivv_net/model.py` — ml/hivv_net/model.py — GraphSAGE, hand-rolled in pure torch.
+- `ml/hivv_net/refresh.py` — ml/hivv_net/refresh.py — P7: the retrain loop that keeps the live brain fresh.
 - `ml/hivv_net/snapshot.py` — ml/hivv_net/snapshot.py — hub state -> HIVV-NET graph.
 - `ml/hivv_net/synth.py` — ml/hivv_net/synth.py — a synthetic hive where the ground truth is PLANTED.
 - `ml/hivv_net/train.py` — ml/hivv_net/train.py — the training loop: losses, masking, eval.
