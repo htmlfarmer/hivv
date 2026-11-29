@@ -22,8 +22,10 @@ const read = p => fs.readFileSync(path.join(API_DIR, p), 'utf8');
 beforeEach(() => guard._resetForTests());
 
 function freshCtx(overrides = {}) {
-  const st = guard.getModelState(overrides.nodeId || 'bee-1');
+  const nodeId = overrides.nodeId || 'bee-1';
+  const st = guard.getModelState(nodeId);
   return {
+    nodeId,
     st,
     obs: { cpu_pct: null, mem_pct: null, tps: null, tokens_per_job: null,
            latency_p50: null, fail_rate: null, req_per_min: null, ...(overrides.obs || {}) },
@@ -416,12 +418,15 @@ test('LAW: GUARD never mints grants and exports no authorization-shaped API', ()
   assert.deepEqual(shaped, [], `guard exports must be intelligence-shaped only, found: ${shaped}`);
 });
 
-test('LAW: every detector kind maps to an incident type, and migration 037 carries the FULL vocabulary', () => {
+test('LAW: every detector kind maps to an incident type, and migration 041 carries the FULL vocabulary', () => {
   const expected = ['behavior_drift', 'capability_mismatch', 'counter_regression',
-                    'registration_churn', 'resource_spike', 'task_failure_streak', 'traffic_surge'];
+                    'registration_churn', 'relationship_drift', 'resource_spike',
+                    'task_failure_streak', 'traffic_surge'];
   assert.deepEqual(Object.keys(guard.KIND_TO_INCIDENT).sort(), expected);
 
-  const mig = read('migrations/037_hivv_guard.sql');
+  // Migration 041 is the CURRENT vocabulary source (it re-adds the CHECK with
+  // all 21 types); 037/039/040 carried the list forward in between.
+  const mig = read('migrations/041_hivv_guard_edges.sql');
   // Every pre-existing type must survive the CHECK extension (017/031 lesson).
   for (const t of ['node_offline', 'node_stale', 'node_restart_loop', 'node_crash',
                    'port_unreachable', 'model_unavailable', 'network_partition',
@@ -503,4 +508,250 @@ test('extractRow: hub extraction pulls heartbeat truth and computes rates', () =
   assert.ok(Math.abs(row.obs.req_per_min - 30) < 0.1, '30 requests/min, got ' + row.obs.req_per_min);
   assert.equal(row.meta.localModels[0], 'm1');
   assert.equal(row.cum.tokens, 1600);
+});
+
+
+// ── Phase 2: the router-facing surface ─────────────────────────────────────
+
+test('Phase 2: trustOf/quarantineSet — memory-only, fail-open defaults, copy-on-read', () => {
+  guard._resetForTests();
+  // No sweep has run (no DB) → everything unproven, nothing quarantined:
+  // this is the fail-open state the router sees in local mode.
+  assert.deepEqual(guard.trustOf('anyone'), { trust: null, unproven: true });
+  assert.equal(guard.quarantineSet().size, 0);
+
+  guard._setCachesForTests(
+    { a: { trust: 90, unproven: false }, b: { trust: null, unproven: true } },
+    ['a']);
+  assert.equal(guard.trustOf('a').trust, 90);
+  assert.equal(guard.trustOf('b').trust, null, 'null trust, not 0');
+  assert.deepEqual(guard.trustOf('never-seen'), { trust: null, unproven: true });
+  assert.ok(guard.quarantineSet().has('a'));
+
+  // copy-on-read: a caller cannot poison the cache through the returned Set
+  const s = guard.quarantineSet();
+  s.add('injected');
+  assert.ok(!guard.quarantineSet().has('injected'), 'quarantineSet must be a copy');
+  guard._resetForTests();
+});
+
+test('Phase 2: filterCandidates — isolation with the fail-open law', () => {
+  const targets = [
+    { nodeId: 'good' },
+    { nodeId: 'bad' },
+    { url: 'http://localhost:8080' },   // hub-local entry: never a bee, never filtered
+  ];
+  // no data → unchanged (fail-open #1)
+  assert.equal(guard.filterCandidates(targets, null), targets);
+  assert.equal(guard.filterCandidates(targets, new Set()), targets);
+  const empty = [];
+  assert.equal(guard.filterCandidates(empty, new Set(['x'])), empty, 'empty list passes through untouched');
+
+  // the critical bee is isolated; hub-local entries survive
+  const out = guard.filterCandidates(targets, new Set(['bad']));
+  assert.deepEqual(out.map(t => t.nodeId || 'local'), ['good', 'local']);
+
+  // would-empty → original kept (fail-open #2: routing to the worst bee
+  // beats routing to nobody)
+  assert.equal(guard.filterCandidates([{ nodeId: 'bad' }], new Set(['bad'])).length, 1);
+  assert.equal(guard.filterCandidates([{ nodeId: 'bad' }, { nodeId: 'worse' }],
+    new Set(['bad', 'worse'])).length, 2);
+});
+
+
+// ── Phase 3A: ae-deep — the nonlinear scorer (Python trains, Node scores) ──
+
+test('Phase 3A: deep loader fail-open chain + hand-computed forward pass', () => {
+  const os = require('node:os');
+  const crypto = require('node:crypto');
+  guard._resetForTests();
+  const origDir = process.env.HIVV_DATA_DIR;
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'guard-deep-'));
+  process.env.HIVV_DATA_DIR = home;
+  try {
+    const dir = path.join(home, 'hivv-guard');
+    fs.mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, 'ae-deep.json');
+    const side = path.join(dir, 'ae-deep.sha256');
+    const digest = b => crypto.createHash('sha256').update(b).digest('hex');
+
+    // absent (no sidecar either) → honest absence, never a score
+    let m = guard.loadDeepModel({ force: true });
+    assert.equal(m.ok, false);
+    assert.equal(m.reason, 'absent');
+    assert.equal(guard.deepScore('bee-x', { cpu_pct: 2 }), null);
+
+    // a crafted artifact whose math is hand-checkable:
+    // W1 picks dims 0,1 through a relu gate; W2 copies them back.
+    const model = {
+      format: 'hivv-guard-ae-deep.v1',
+      features: guard.FEATURES,
+      arch: [6, 3, 6],
+      weights: {
+        W1: [[1, 0, 0, 0, 0, 0], [0, 1, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0]],
+        b1: [0, 0, 0],
+        W2: [[1, 0, 0], [0, 1, 0], [0, 0, 0], [0, 0, 0], [0, 0, 0], [0, 0, 0]],
+        b2: [0, 0, 0, 0, 0, 0],
+      },
+      error: { mean: 0.1, sd: 0.1 },
+      normalization: { 'bee-x': { mean: [0, 0, 0, 0, 0, 0], sd: [1, 1, 1, 1, 1, 1] } },
+      trained: { vectors: 100 },
+    };
+    const blob = JSON.stringify(model, null, 1);
+    fs.writeFileSync(file, blob);
+    // json present, sidecar not yet → a crash mid-write reads as ABSENT (law)
+    m = guard.loadDeepModel({ force: true });
+    assert.equal(m.reason, 'absent');
+
+    fs.writeFileSync(side, digest(blob) + '  ae-deep.json\n');
+    m = guard.loadDeepModel({ force: true });
+    assert.equal(m.ok, true, `expected ready, got ${m.reason}`);
+
+    // HAND-COMPUTED: z=[2,-3,0,0,0,0] → h=relu([2,-3,0])=[2,0,0]
+    // → xhat=[2,0,0,0,0,0] → err=||(0,3,0,0,0,0)||=3 → z=(3-0.1)/0.1=29 → score 1
+    let s = guard.deepScore('bee-x', { cpu_pct: 2, mem_pct: -3 });
+    assert.ok(Math.abs(s.error - 3) < 1e-12, `error ${s.error}`);
+    assert.ok(Math.abs(s.z - 29) < 1e-9, `z ${s.z}`);
+    assert.equal(s.score, 1);
+    assert.equal(s.via, 'ae-deep');
+
+    // coherent: z=[2,1,0,…] → xhat=[2,1,0,…] → err 0 → z=-1 → score 0
+    s = guard.deepScore('bee-x', { cpu_pct: 2, mem_pct: 1 });
+    assert.ok(Math.abs(s.error) < 1e-12, `error ${s.error}`);
+    assert.ok(s.z < 0 && s.score === 0);
+
+    // every feature missing → standardized zeros → err 0
+    s = guard.deepScore('bee-x', {});
+    assert.ok(Math.abs(s.error) < 1e-12);
+
+    // tampered bytes → sha256 → null scores (fail-open)
+    fs.writeFileSync(file, blob + ' ');
+    m = guard.loadDeepModel({ force: true });
+    assert.equal(m.reason, 'sha256');
+    assert.equal(guard.deepScore('bee-x', { cpu_pct: 2 }), null);
+
+    // a bee outside the training set → null (production falls back to ae-linear)
+    fs.writeFileSync(file, blob);
+    fs.writeFileSync(side, digest(blob) + '\n');
+    assert.equal(guard.deepScore('bee-stranger', { cpu_pct: 2 }), null);
+
+    // THE DETECTOR PREFERES DEEP: fresh state (ae-linear untrained) but the
+    // nodeId is covered by the artifact → evidence.via says ae-deep.
+    guard._resetForTests();
+    const ctx = freshCtx({ nodeId: 'bee-x', obs: { cpu_pct: 2, mem_pct: -3 } });
+    const sigs = guard.detectAll(ctx);
+    const drift = sigs.find(x => x.kind === 'behavior_drift');
+    assert.ok(drift, 'deep reconstruction error must raise drift');
+    assert.equal(drift.evidence.via, 'ae-deep');
+    assert.equal(drift.severity, 'high', 'z=29 is far past the high threshold');
+    // and with NO artifact the same context falls back to linear (untrained
+    // here) → no drift: absence never fabricates a signal
+    fs.rmSync(dir, { recursive: true, force: true });
+    guard._resetForTests();
+    const ctx2 = freshCtx({ nodeId: 'bee-x', obs: { cpu_pct: 2, mem_pct: -3 } });
+    assert.equal(guard.detectAll(ctx2).find(x => x.kind === 'behavior_drift'), undefined);
+  } finally {
+    if (origDir === undefined) delete process.env.HIVV_DATA_DIR;
+    else process.env.HIVV_DATA_DIR = origDir;
+    fs.rmSync(home, { recursive: true, force: true });
+    guard._resetForTests();
+  }
+});
+
+
+// ── Phase 3B: relationship edges + drift ────────────────────────────────────
+
+test('Phase 3B: jensenShannon — identical 0, disjoint 1, empty is null (never drift)', () => {
+  const same = [{ d: 'a', requests: 10 }, { d: 'b', requests: 10 }];
+  assert.ok(Math.abs(guard.jensenShannon(same, same)) < 1e-12, 'identical mix → 0');
+  const swap = [{ d: 'a', requests: 18 }, { d: 'b', requests: 2 }];
+  const other = [{ d: 'a', requests: 2 }, { d: 'b', requests: 18 }];
+  const jsd = guard.jensenShannon(swap, other);
+  assert.ok(jsd > 0.4 && jsd < 0.7, `swapped mix lands mid-range, got ${jsd}`);
+  assert.ok(Math.abs(jsd - guard.jensenShannon(other, swap)) < 1e-12, 'symmetric');
+  assert.equal(guard.jensenShannon(same, [{ d: 'c', requests: 20 }]), 1, 'no overlap → 1');
+  assert.equal(guard.jensenShannon([], same), null, 'no traffic → null, never a verdict');
+  assert.equal(guard.jensenShannon(same, []), null);
+});
+
+test('Phase 3B: shapeRelations — newest hour is recent, older is baseline, digests only', () => {
+  const h = ms => new Date(ms).toISOString();
+  const hour = 3600000;
+  const now = Date.now();
+  const rows = [
+    { node_id: 'n1', who: 'alice', bucket: h(now - 3 * hour), requests: 12, ok: 12 },
+    { node_id: 'n1', who: 'bob', bucket: h(now - 2 * hour), requests: 8, ok: 8 },
+    { node_id: 'n1', who: 'alice', bucket: h(now - hour), requests: 15, ok: 15 },
+    { node_id: 'n1', who: 'carol', bucket: h(now - hour), requests: 5, ok: 3 },
+    // a bee with ONE bucket only: baseline stays empty — unknown ≠ drift
+    { node_id: 'new-bee', who: 'alice', bucket: h(now - hour), requests: 30, ok: 30 },
+  ];
+  const byNode = guard.shapeRelations(rows);
+  const n1 = byNode.get('n1');
+  assert.equal(n1.recent.length, 2, 'both rows of the newest bucket are recent');
+  assert.equal(n1.baseline.length, 2, 'earlier buckets are baseline');
+  assert.deepEqual(n1.recent.map(x => x.d).sort(),
+    [guard.principalDigest('alice'), guard.principalDigest('carol')].sort());
+  // failures derived from requests − ok; carol: 5−3=2
+  const carol = n1.recent.find(x => x.d === guard.principalDigest('carol'));
+  assert.equal(carol.failures, 2);
+  // THE PRIVACY LAW: nothing in the shaped output carries a raw principal
+  for (const e of [n1.recent, n1.baseline, byNode.get('new-bee').recent]) {
+    for (const item of e) {
+      assert.equal(item.who, undefined, 'raw principals never leave the harvest');
+      assert.match(item.d, /^[0-9a-f]{16}$/, 'digest form');
+    }
+  }
+  assert.equal(byNode.get('new-bee').baseline.length, 0, 'one bucket → no baseline');
+});
+
+test('Phase 3B: relationship_drift detector — volume rules, JSD thresholds, fail-jump escalation', () => {
+  const R = (d, requests, failures = 0) => ({ d, requests, failures });
+
+  // healthy: identical mix → no signal
+  let ctx = freshCtx({ dbRow: { relations: {
+    recent: [R('a', 15), R('b', 15)],
+    baseline: [R('a', 20), R('b', 20)],
+  } } });
+  assert.equal(guard.detectAll(ctx).filter(s => s.kind === 'relationship_drift').length, 0);
+
+  // thin recent traffic → silent (a quiet hour is not a new crowd)
+  ctx = freshCtx({ dbRow: { relations: {
+    recent: [R('c', 5)], baseline: [R('a', 30), R('b', 30)],
+  } } });
+  assert.equal(guard.detectAll(ctx).filter(s => s.kind === 'relationship_drift').length, 0);
+
+  // no baseline (brand-new bee) → silent: unknown is not drift
+  ctx = freshCtx({ dbRow: { relations: { recent: [R('c', 30)], baseline: [] } } });
+  assert.equal(guard.detectAll(ctx).filter(s => s.kind === 'relationship_drift').length, 0);
+
+  // complete crowd swap → JSD 1 → high, newcomers named, digests only
+  ctx = freshCtx({ dbRow: { relations: {
+    recent: [R('c', 20), R('d', 10)], baseline: [R('a', 30), R('b', 30)],
+  } } });
+  let s = guard.detectAll(ctx).find(x => x.kind === 'relationship_drift');
+  assert.ok(s, 'crowd swap must fire');
+  assert.equal(s.severity, 'high');
+  assert.equal(s.evidence.jsd, 1);
+  assert.deepEqual(s.evidence.newcomers.sort(), ['c', 'd']);
+  assert.equal(s.provenance, 'hub-observed', 'the hub counted who asked');
+
+  // flipped mix (JSD ≈ 0.53) → medium …
+  ctx = freshCtx({ dbRow: { relations: {
+    recent: [R('a', 18), R('b', 2)], baseline: [R('a', 2), R('b', 18)],
+  } } });
+  s = guard.detectAll(ctx).find(x => x.kind === 'relationship_drift');
+  assert.ok(s && s.severity === 'medium', `got ${s && s.severity} (jsd ${s && s.evidence.jsd})`);
+
+  // … the same shift PLUS a failure jump (≥40pp) escalates to high
+  ctx = freshCtx({ dbRow: { relations: {
+    recent: [R('a', 18, 4), R('b', 2, 4)], baseline: [R('a', 2), R('b', 18)],
+  } } });
+  s = guard.detectAll(ctx).find(x => x.kind === 'relationship_drift');
+  assert.ok(s && s.severity === 'high', `fail jump must escalate, got ${s && s.severity}`);
+  assert.ok(s.evidence.recent_fail_rate - s.evidence.baseline_fail_rate >= 0.4);
+
+  // absent relations (harvest failed) → detector silent: fail-open
+  ctx = freshCtx({ dbRow: {} });
+  assert.equal(guard.detectAll(ctx).filter(x => x.kind === 'relationship_drift').length, 0);
 });

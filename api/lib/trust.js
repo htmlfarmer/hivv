@@ -151,8 +151,22 @@ function computeTrust(node, opts = {}) {
  * The value the router should pass as trustScore: measured trust when we
  * have any, else the legacy honey-rank score (or 0) — so behaviour is
  * strictly additive for bees with no identity data yet.
+ *
+ * HIVV-GUARD (Phase 2): the result is then MODULATED by guard trust —
+ * DEMOTE ONLY, never promote. factor = trust/100 when GUARD has measured
+ * this bee, 1 when unproven (no data never punishes, never rewards). A
+ * compromised queen-bee (honey 6, guard 30) scores 1.8 — her honey still
+ * says "contributed", GUARD says "not believed right now". THE LAW: this
+ * only ranks candidates that already passed the hard gates — it is not,
+ * and never becomes, authorization (policy.gate reads nothing from here).
  */
 function routerTrustScore(node, honeyRankScore) {
+  const nodeId = node && (node.node_id || node.id);
+  const base = _baseRouterTrustScore(node, honeyRankScore);
+  return _guardModulate(nodeId, base);
+}
+
+function _baseRouterTrustScore(node, honeyRankScore) {
   const t = computeTrust(node, { honeyRank: undefined });
   if (t.score != null) {
     // blend in the honey rank when present (history dimension needs the
@@ -166,6 +180,18 @@ function routerTrustScore(node, honeyRankScore) {
     return t.score;
   }
   return Number.isFinite(honeyRankScore) ? honeyRankScore : 0;
+}
+
+// Guard modulation: base × trust/100, clamped so it can never exceed base.
+// Lazy require (same idiom as policy.js → capabilities) + try/catch: guard
+// being absent or broken must never break routing (fail-open to base).
+function _guardModulate(nodeId, base) {
+  if (!nodeId || !Number.isFinite(base)) return base;
+  let g = null;
+  try { g = require('./guard').trustOf(nodeId); } catch (_e) { return base; }
+  if (!g || g.trust == null) return base;            // unproven → neutral
+  const factor = clamp01(Number(g.trust) / 100);
+  return Math.round(base * factor * 100) / 100;
 }
 
 // ── persistence (DB optional) ───────────────────────────────────────────────

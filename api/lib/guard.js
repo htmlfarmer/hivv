@@ -45,7 +45,8 @@ const SEVERITY_RANK = { low: 1, medium: 2, high: 3, critical: 4 };
 // The behavioral feature vector — fixed order, everything else keys off this.
 const FEATURES = ['cpu_pct', 'mem_pct', 'tps', 'tokens_per_job', 'latency_p50', 'fail_rate'];
 
-// Detector kind → incident_type (must match migration 037's vocabulary).
+// Detector kind → incident_type (must match migration 039's vocabulary —
+// the CURRENT source of truth after 037 added the first seven).
 const KIND_TO_INCIDENT = {
   counter_regression: 'guard_counter_regression',
   resource_spike: 'guard_resource_spike',
@@ -54,6 +55,7 @@ const KIND_TO_INCIDENT = {
   behavior_drift: 'guard_behavior_drift',
   traffic_surge: 'guard_traffic_surge',
   registration_churn: 'guard_registration_churn',
+  relationship_drift: 'guard_relationship_drift',
 };
 
 // Kinds that describe an ONGOING state: when they stop re-firing they get a
@@ -63,6 +65,7 @@ const KIND_TO_INCIDENT = {
 const GRACE_KINDS = new Set([
   'resource_spike', 'task_failure_streak', 'behavior_drift',
   'traffic_surge', 'capability_mismatch', 'registration_churn',
+  'relationship_drift',
 ]);
 
 const KIND_LABEL = {
@@ -73,6 +76,7 @@ const KIND_LABEL = {
   behavior_drift: 'behavior drift',
   traffic_surge: 'traffic surge',
   registration_churn: 'registration churn',
+  relationship_drift: 'relationship drift',
 };
 
 // Orchestrator's own stress thresholds (cpuCritical 95, memCritical 90).
@@ -85,6 +89,11 @@ const FAIL_STREAK_HIGH = 3;     // 3 consecutive sweeps failing-only → high
 const FAIL_BURST_MEDIUM = 5;    // ≥5 new failures in one sweep → medium
 const FLAP_EARLY_WARNING = 3;   // re-registers in a sweep — before auto-quarantine (5/10min)
 const TRAFFIC_CONFIRM = 2;      // medium surge needs 2 consecutive sweeps
+// relationship_drift (Phase 3B): WHO talks to this bee changed shape.
+const REL_MIN_REQUESTS = 10;    // both sides need this much traffic to judge
+const REL_JSD_MEDIUM = 0.30;    // Jensen–Shannon divergence (0..1) → medium
+const REL_JSD_HIGH = 0.55;      // → high
+const REL_FAIL_DELTA = 0.40;    // recent fail-rate minus baseline → high
 
 // ---- module state ----------------------------------------------------------
 let pool = null;
@@ -92,6 +101,48 @@ let orch = null;
 let timer = null;
 let schemaReady = false;
 const models = new Map();       // nodeId → model state (see _freshState)
+
+// ── Phase 2: the router-facing view (rebuilt wholesale every sweep) ────────
+// trustCache: nodeId → trust (0..100) | null (unproven). quarantine: nodeIds
+// with an ACTIVE critical signal — isolation, not authorization. Both are
+// IN-MEMORY and fail-open by construction: no DB → no sweep → empty caches →
+// the router sees nothing and filters nothing.
+const trustCache = new Map();   // nodeId → { trust, unproven }
+let quarantine = new Set();
+
+/**
+ * The current trust for a node — sync, memory-only (the sweep refreshes it).
+ * Returns { trust: null, unproven: true } for anything unmeasured: no data is
+ * not zero and not a hundred (the house law).
+ */
+function trustOf(nodeId) {
+  const t = trustCache.get(nodeId);
+  return t ? { trust: t.trust, unproven: t.unproven } : { trust: null, unproven: true };
+}
+
+/** NodeIds with active CRITICAL signals — a Set (copied; callers may not mutate ours). */
+function quarantineSet() {
+  return new Set(quarantine);
+}
+
+/**
+ * The quarantine HARD FILTER for routing candidates (Phase 2 — HIVV_GUARD_PLAN
+ * §3). A bee with an active critical signal stops receiving work; this is
+ * isolation in the same family as the privacy gate, and it has exactly the
+ * fail-open law the tool-capable filter has:
+ *   · no quarantine data (empty set / null) → candidates unchanged;
+ *   · filtering would EMPTY the list → candidates unchanged (the worst bee
+ *     still answers rather than routing to nobody);
+ *   · hub-local entries (no nodeId) are never filtered — they are not bees.
+ * THE LAW: this only ranks/gates WHERE WORK GOES — it never opens or closes
+ * the policy door. A quarantined node's tools still need grants like anyone's.
+ */
+function filterCandidates(targets, q) {
+  if (!Array.isArray(targets) || !targets.length) return targets;
+  if (!q || !q.size) return targets;
+  const free = targets.filter(t => !t || !t.nodeId || !q.has(t.nodeId));
+  return free.length ? free : targets;
+}
 
 // ---- small math ------------------------------------------------------------
 function num(x) {
@@ -248,6 +299,158 @@ function aeScore(obs, model) {
   return { error, z: rz, score: clamp01((rz - AE_Z_MEDIUM) / (AE_Z_HIGH - AE_Z_MEDIUM)) };
 }
 
+// ── Phase 3A: ae-deep — the NONLINEAR autoencoder (Python trains, Node scores)
+//
+// scripts/guard-train.py trains a 6→16→6 MLP autoencoder on the pooled,
+// per-node-standardized observation windows and writes
+// $HIVV_DATA_DIR/hivv-guard/ae-deep.json (state-dir law: derived files never
+// live in git). This side is pure arithmetic — no torch, no numpy, no
+// subprocess (local-first law).
+//
+// THE FAIL-OPEN CHAIN (the hivv-net laws, restated for GUARD): absent file ·
+// unreadable · sha256 mismatch · wrong schema · this node not in the training
+// set · zero error dispersion — every one collapses to null and the detector
+// falls back to ae-linear. A deep model can only IMPROVE detection; it can
+// never break it, and an artifact nobody refreshed still reads as honest
+// absence rather than a stale verdict.
+const os = require('os');
+const path = require('path');
+const fs = require('fs');
+const crypto = require('crypto');
+
+const DEEP_FORMAT = 'hivv-guard-ae-deep.v1';
+const DEEP_TTL_MS = 60000;
+let deepCache = { at: 0, ok: false, reason: 'never-loaded', model: null, path: null, mtime: 0 };
+
+function _dataDir() {
+  if (process.env.HIVV_DATA_DIR) return process.env.HIVV_DATA_DIR;
+  const home = os.homedir();
+  if (process.platform === 'darwin') return path.join(home, 'Library', 'Application Support', 'hivv');
+  if (process.platform === 'win32') return path.join(process.env.LOCALAPPDATA || path.join(home, 'AppData', 'Local'), 'hivv');
+  return path.join(home, '.local', 'share', 'hivv');
+}
+function deepModelPath() { return path.join(_dataDir(), 'hivv-guard', 'ae-deep.json'); }
+function deepSidecarPath() { return path.join(_dataDir(), 'hivv-guard', 'ae-deep.sha256'); }
+
+// Integrity is a SIDECAR digest of the raw file bytes — trainer writes the
+// .json first and the .sha256 LAST (a crash mid-write leaves no sidecar →
+// absent, never a mismatched pair scored as valid). Byte hashing sidesteps
+// cross-language canonical-JSON float formatting entirely.
+function _sidecarDigestMatches(bytes, sidecarPath) {
+  try {
+    const want = fs.readFileSync(sidecarPath, 'utf8').trim().split(/\s+/)[0].toLowerCase();
+    if (!/^[0-9a-f]{64}$/.test(want)) return false;
+    return crypto.createHash('sha256').update(bytes).digest('hex') === want;
+  } catch (_e) {
+    return false;
+  }
+}
+
+function loadDeepModel({ force = false } = {}) {
+  const now = Date.now();
+  if (!force && now - deepCache.at < DEEP_TTL_MS) return deepCache;
+  const out = { at: now, ok: false, reason: null, model: null, path: deepModelPath(), mtime: 0 };
+  try {
+    const p = out.path;
+    const sidecar = deepSidecarPath();
+    if (!fs.existsSync(p) || !fs.existsSync(sidecar)) { out.reason = 'absent'; deepCache = out; return out; }
+    const stat = fs.statSync(p);
+    const sideStat = fs.statSync(sidecar);
+    // cache key = mtimes AND sizes: a tamper within the same millisecond
+    // (same mtime) still changes the size and must invalidate the fast-path.
+    const mtime = `${Math.max(stat.mtimeMs, sideStat.mtimeMs)}:${stat.size}:${sideStat.size}`;
+    if (deepCache.ok && deepCache.mtime === mtime) {
+      deepCache = { ...deepCache, at: now };
+      return deepCache;
+    }
+    const bytes = fs.readFileSync(p);
+    if (!_sidecarDigestMatches(bytes, sidecar)) { out.reason = 'sha256'; deepCache = out; return out; }
+    const raw = JSON.parse(bytes.toString('utf8'));
+    const W1 = raw && raw.weights && raw.weights.W1;
+    const W2 = raw && raw.weights && raw.weights.W2;
+    const b1 = raw && raw.weights && raw.weights.b1;
+    const b2 = raw && raw.weights && raw.weights.b2;
+    const h = raw && Array.isArray(raw.arch) ? raw.arch[1] : 0;
+    const shapeOk = Array.isArray(W1) && W1.length === h && W1.every(r => Array.isArray(r) && r.length === 6)
+      && Array.isArray(W2) && W2.length === 6 && W2.every(r => Array.isArray(r) && r.length === h)
+      && Array.isArray(b1) && b1.length === h && Array.isArray(b2) && b2.length === 6;
+    if (!raw || raw.format !== DEEP_FORMAT) out.reason = 'schema';
+    else if (!Array.isArray(raw.features) || raw.features.join(',') !== FEATURES.join(',')) out.reason = 'schema';
+    else if (!(raw.arch[0] === 6 && raw.arch[2] === 6 && raw.arch[1] >= 2) || !shapeOk) out.reason = 'schema';
+    else if (!raw.error || !Number.isFinite(Number(raw.error.mean)) || !(Number(raw.error.sd) > 0)) out.reason = 'schema';
+    else if (!raw.normalization || typeof raw.normalization !== 'object') out.reason = 'schema';
+    else { out.ok = true; out.model = raw; out.mtime = mtime; out.reason = 'ready'; }
+  } catch (_e) {
+    out.reason = 'unreadable';
+  }
+  deepCache = out;
+  return out;
+}
+
+/**
+ * Score ONE observation with the deep model — null for every failure mode
+ * (see the fail-open chain above), including "this bee wasn't in training":
+ * a new bee falls back to ae-linear and is never left blind.
+ */
+function deepScore(nodeId, obs) {
+  const m = loadDeepModel();
+  if (!m.ok || !nodeId) return null;
+  const norm = m.model.normalization[nodeId];
+  if (!norm || !Array.isArray(norm.mean) || !Array.isArray(norm.sd)) return null;
+  const z = new Array(6);
+  for (let j = 0; j < 6; j++) {
+    const mu = Number(norm.mean[j]);
+    const sd = Number(norm.sd[j]);
+    if (!Number.isFinite(mu) || !(sd > 0)) return null;
+    const v = obs[FEATURES[j]];
+    z[j] = v != null && Number.isFinite(Number(v)) ? (Number(v) - mu) / sd : 0; // missing → mean
+  }
+  const { W1, b1, W2, b2 } = m.model.weights;
+  const h = new Array(W1.length);
+  for (let i = 0; i < h.length; i++) {
+    let s = Number(b1[i]);
+    for (let j = 0; j < 6; j++) s += Number(W1[i][j]) * z[j];
+    h[i] = s > 0 ? s : 0;                       // relu
+  }
+  let err2 = 0;
+  for (let j = 0; j < 6; j++) {
+    let s = Number(b2[j]);
+    for (let i = 0; i < h.length; i++) s += Number(W2[j][i]) * h[i];
+    const d = s - z[j];
+    err2 += d * d;
+  }
+  const error = Math.sqrt(err2);
+  const meanE = Number(m.model.error.mean);
+  const sdE = Number(m.model.error.sd);
+  const rz = (error - meanE) / sdE;
+  return { error, z: rz, score: clamp01((rz - AE_Z_MEDIUM) / (AE_Z_HIGH - AE_Z_MEDIUM)),
+           via: 'ae-deep', trained: m.model.trained || null };
+}
+
+/**
+ * The training export (Phase 3A): raw observation windows per bee, for
+ * scripts/guard-train.py. Operator-gated at the route — this is per-bee
+ * behavioural telemetry, not public data.
+ */
+function exportWindows({ minVectors = MIN_TRAIN_OBS } = {}) {
+  const nodes = {};
+  let total = 0;
+  for (const [id, st] of models) {
+    if (!Array.isArray(st.rawWindow) || st.rawWindow.length < minVectors) continue;
+    nodes[id] = { window: st.rawWindow, observations: st.obsCount };
+    total += st.rawWindow.length;
+  }
+  return {
+    ok: true,
+    format: 'hivv-guard-export.v1',
+    features: FEATURES,
+    min_vectors: minVectors,
+    generated_at: new Date().toISOString(),
+    nodes,
+    total_vectors: total,
+  };
+}
+
 // ---- per-node model state --------------------------------------------------
 function _freshState() {
   return {
@@ -329,7 +532,7 @@ function extractRow(node, st, now, dbRow) {
 // detectAll also advances the per-node bookkeeping counters (failStreak,
 // critStreak, surgeStreak) — called once per sweep per node, after extraction
 // and BEFORE the cursors move, so deltas are computed against last sweep.
-function detectAll({ st, obs, cum, meta, dbRow, now }) {
+function detectAll({ nodeId, st, obs, cum, meta, dbRow, now }) {
   const out = [];
   const db = dbRow || {};
   cum = cum || {};
@@ -443,9 +646,11 @@ function detectAll({ st, obs, cum, meta, dbRow, now }) {
   }
 
   // 5) behavior_drift — the joint feature vector leaves the learned subspace
-  //    (autoencoder), or a single non-resource metric is far off baseline.
+  //    (ae-deep when a verified artifact covers THIS bee, else ae-linear),
+  //    or a single non-resource metric is far off baseline.
   {
-    const ae = aeScore(obs, st);
+    const deep = nodeId ? deepScore(nodeId, obs) : null;   // fail-open → null
+    const ae = deep || aeScore(obs, st);
     if (ae && ae.z >= AE_Z_MEDIUM) {
       out.push({
         kind: 'behavior_drift',
@@ -453,7 +658,9 @@ function detectAll({ st, obs, cum, meta, dbRow, now }) {
         score: ae.score,
         summary: `behavior left the learned pattern (reconstruction z=${ae.z.toFixed(1)})`,
         evidence: { ae_z: Number(ae.z.toFixed(2)), reconstruction_error: Number(ae.error.toFixed(3)),
-                    trained_on: st.err?.n ?? 0, active_features: (st.activeDims || []).map(i => FEATURES[i]) },
+                    via: ae.via || 'ae-linear',
+                    trained_on: deep ? (deep.trained?.vectors ?? null) : (st.err?.n ?? 0),
+                    active_features: deep ? FEATURES.slice() : (st.activeDims || []).map(i => FEATURES[i]) },
         provenance: 'node-claimed',
       });
     } else if (!ae) {
@@ -549,7 +756,76 @@ function detectAll({ st, obs, cum, meta, dbRow, now }) {
     }
   }
 
+  // 8) relationship_drift — WHO talks to this bee changed shape. The temporal
+  //    layer's statistical v1 over hub-observed provenance: last hour vs the
+  //    prior 24h as principal distributions (DIGESTS only — raw principals
+  //    never leave the harvest). The GNN itself rides HIVV-NET's pipeline
+  //    later; this is the honest statistical detector we can stand behind now.
+  {
+    const rel = db.relations;
+    if (rel && Array.isArray(rel.recent) && Array.isArray(rel.baseline)) {
+      const tot = list => list.reduce((s, x) => s + (Number(x.requests) || 0), 0);
+      const fails = list => list.reduce((s, x) => s + (Number(x.failures) || 0), 0);
+      const rTot = tot(rel.recent);
+      const bTot = tot(rel.baseline);
+      if (rTot >= REL_MIN_REQUESTS && bTot >= REL_MIN_REQUESTS) {
+        const jsd = jensenShannon(rel.recent, rel.baseline);
+        if (jsd != null && jsd >= REL_JSD_MEDIUM) {
+          const rFail = fails(rel.recent) / rTot;
+          const bFail = fails(rel.baseline) / bTot;
+          const failJump = rFail - bFail;
+          const high = jsd >= REL_JSD_HIGH || failJump >= REL_FAIL_DELTA;
+          const baseSet = new Set(rel.baseline.map(x => x.d));
+          const top = [...rel.recent].sort((a, b) => (Number(b.requests) || 0) - (Number(a.requests) || 0))
+            .slice(0, 3)
+            .map(x => ({ digest: x.d, share: Math.round((100 * (Number(x.requests) || 0)) / rTot) }));
+          const newcomers = rel.recent.filter(x => !baseSet.has(x.d)).slice(0, 3).map(x => x.d);
+          out.push({
+            kind: 'relationship_drift',
+            severity: high ? 'high' : 'medium',
+            score: clamp01(jsd),
+            summary: high
+              ? `who talks to this bee changed sharply (JSD=${jsd.toFixed(2)}${failJump >= REL_FAIL_DELTA ? `, failures +${Math.round(failJump * 100)}pp` : ''})`
+              : `principal mix shifted (JSD=${jsd.toFixed(2)})`,
+            evidence: { jsd: Number(jsd.toFixed(3)), requests_recent: rTot, requests_baseline: bTot,
+                        recent_fail_rate: Number(rFail.toFixed(3)), baseline_fail_rate: Number(bFail.toFixed(3)),
+                        top_recent: top, newcomers, window: 'last hour vs prior 24h' },
+            provenance: 'hub-observed',
+          });
+        }
+      }
+    }
+  }
+
   return out;
+}
+
+// Jensen–Shannon divergence between two principal distributions
+// ([{d, requests}]) — 0 = identical mix, 1 = no overlap. null when either
+// side has no traffic (unknown is not drift — the house law).
+function jensenShannon(a, b) {
+  const dist = list => {
+    const m = new Map();
+    let tot = 0;
+    for (const x of list || []) {
+      const v = Number(x.requests) || 0;
+      if (v > 0) { m.set(x.d, (m.get(x.d) || 0) + v); tot += v; }
+    }
+    return tot > 0 ? { m, tot } : null;
+  };
+  const pa = dist(a);
+  const pb = dist(b);
+  if (!pa || !pb) return null;
+  const keys = new Set([...pa.m.keys(), ...pb.m.keys()]);
+  let jsd = 0;
+  for (const k of keys) {
+    const p = (pa.m.get(k) || 0) / pa.tot;
+    const q = (pb.m.get(k) || 0) / pb.tot;
+    const mid = 0.5 * (p + q);
+    if (p > 0 && mid > 0) jsd += 0.5 * p * Math.log2(p / mid);
+    if (q > 0 && mid > 0) jsd += 0.5 * q * Math.log2(q / mid);
+  }
+  return jsd;
 }
 
 // 1.2.3 → true when a < b (numeric tuple compare; non-numeric → false).
@@ -708,6 +984,16 @@ async function ensureSchema() {
         unproven BOOLEAN NOT NULL DEFAULT TRUE, worst_kind VARCHAR(64),
         active_signals INT NOT NULL DEFAULT 0,
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW())`);
+    // Phase 3B: relationship edges — digests only (the table IS the privacy
+    // boundary: raw principals never reach it).
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS hivv_guard_edges (
+        id BIGSERIAL PRIMARY KEY, node_id VARCHAR(255) NOT NULL,
+        principal_digest CHAR(16) NOT NULL, bucket TIMESTAMPTZ NOT NULL,
+        requests INT NOT NULL DEFAULT 0, failures INT NOT NULL DEFAULT 0,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        CONSTRAINT uq_guard_edge UNIQUE (node_id, principal_digest, bucket))`);
+    await pool.query(`CREATE INDEX IF NOT EXISTS idx_guard_edges_node ON hivv_guard_edges (node_id, bucket DESC)`);
     // Incident vocabulary (same DROP+ADD idiom as 017/031 — full list forward).
     // Non-fatal on purpose: hivv_incidents belongs to migration 006, and a box
     // that somehow lacks it must not lose the whole engine — signals still
@@ -720,7 +1006,7 @@ async function ensureSchema() {
         'upgrade_suspicious','upgrade_failed','identity_revoked',
         'guard_counter_regression','guard_resource_spike','guard_task_failures',
         'guard_capability_mismatch','guard_behavior_drift','guard_traffic_surge',
-        'guard_registration_churn'))`);
+        'guard_registration_churn','guard_relationship_drift'))`);
     } catch (e) {
       console.warn('[GUARD] incident vocabulary extension skipped:', e.message);
     }
@@ -782,6 +1068,81 @@ async function saveState(nodeId, st) {
       }), st.obsCount]);
   } catch (e) {
     console.warn(`[GUARD] state save ${nodeId} failed:`, e.message);
+  }
+}
+
+// ── Phase 3B: relationship edges (who talks to which bee) ───────────────────
+// ONE provenance round per sweep, digested immediately: raw principals live
+// only inside this hub-side query — what persists (hivv_guard_edges) and what
+// any API shows are DIGESTS (sha256[:16]) by law.
+function principalDigest(who) {
+  return crypto.createHash('sha256').update(String(who ?? 'anon')).digest('hex').slice(0, 16);
+}
+
+async function fetchEdgeRows() {
+  try {
+    const r = await pool.query(`
+      SELECT worker_node_id AS node_id,
+             COALESCE(principal, anonymous_visitor_id,
+                      CASE WHEN user_id IS NOT NULL THEN 'user:' || user_id::text END,
+                      'anon') AS who,
+             date_trunc('hour', created_at) AS bucket,
+             COUNT(*)::int AS requests,
+             COUNT(*) FILTER (WHERE status = 'success')::int AS ok
+        FROM hivv_request_provenance
+       WHERE created_at > NOW() - interval '25 hours'
+         AND worker_node_id IS NOT NULL
+       GROUP BY 1, 2, 3`);
+    return r.rows.map(row => ({ ...row, d: principalDigest(row.who) }));
+  } catch (e) {
+    console.warn('[GUARD] edge harvest failed:', e.message);
+    return null;   // fail-open: relationship_drift just doesn't fire
+  }
+}
+
+// recent = the NEWEST hourly bucket seen for this bee (the hour that just
+// happened); baseline = every earlier hour. One bucket only (a brand-new bee)
+// → empty baseline → the detector refuses to call that drift.
+function shapeRelations(enrichedRows) {
+  const byNode = new Map();
+  if (!enrichedRows) return byNode;
+  const maxBucket = new Map();
+  for (const r of enrichedRows) {
+    const t = new Date(r.bucket).getTime();
+    if (!maxBucket.has(r.node_id) || t > maxBucket.get(r.node_id)) maxBucket.set(r.node_id, t);
+  }
+  for (const r of enrichedRows) {
+    let e = byNode.get(r.node_id);
+    if (!e) { e = { recent: [], baseline: [] }; byNode.set(r.node_id, e); }
+    const item = { d: r.d || principalDigest(r.who), requests: Number(r.requests) || 0,
+                   failures: Math.max(0, (Number(r.requests) || 0) - (Number(r.ok) || 0)) };
+    if (new Date(r.bucket).getTime() === maxBucket.get(r.node_id)) e.recent.push(item);
+    else e.baseline.push(item);
+  }
+  return byNode;
+}
+
+async function saveEdges(enrichedRows) {
+  if (!enrichedRows || !enrichedRows.length) return;
+  const nodes = [], digs = [], buckets = [], reqs = [], fails = [], nows = [];
+  const ts = new Date();
+  for (const r of enrichedRows) {
+    nodes.push(r.node_id);
+    digs.push(r.d);
+    buckets.push(new Date(r.bucket));
+    reqs.push(Number(r.requests) || 0);
+    fails.push(Math.max(0, (Number(r.requests) || 0) - (Number(r.ok) || 0)));
+    nows.push(ts);
+  }
+  try {
+    await pool.query(
+      `INSERT INTO hivv_guard_edges (node_id, principal_digest, bucket, requests, failures, updated_at)
+       SELECT * FROM unnest($1::text[], $2::char(16)[], $3::timestamptz[], $4::int[], $5::int[], $6::timestamptz[])
+       ON CONFLICT (node_id, principal_digest, bucket) DO UPDATE
+         SET requests = EXCLUDED.requests, failures = EXCLUDED.failures, updated_at = NOW()`,
+      [nodes, digs, buckets, reqs, fails, nows]);
+  } catch (e) {
+    console.warn('[GUARD] edge save failed:', e.message);
   }
 }
 
@@ -907,6 +1268,9 @@ async function expireStale() {
     const r = await pool.query(
       `UPDATE hivv_guard_signals SET state = 'expired'
         WHERE state = 'active' AND expires_at IS NOT NULL AND expires_at < NOW()`);
+    // edges are history, not signals — keep 30 days of digests for the TGN
+    await pool.query(
+      `DELETE FROM hivv_guard_edges WHERE bucket < NOW() - interval '30 days'`);
     return r.rowCount;
   } catch (e) {
     console.warn('[GUARD] expire failed:', e.message);
@@ -914,7 +1278,8 @@ async function expireStale() {
   }
 }
 
-// One trust refresh for every node that is alive OR has active signals.
+// One trust refresh for every node that is alive OR has active signals —
+// and the Phase 2 rebuild of the router-facing caches (trust + quarantine).
 async function refreshTrustAll() {
   const sigR = await pool.query(
     `SELECT node_id, kind, severity FROM hivv_guard_signals
@@ -927,10 +1292,14 @@ async function refreshTrustAll() {
   }
   const ids = new Set([...byNode.keys()]);
   if (orch) for (const node of orch.nodes.values()) if (node?.node_id) ids.add(node.node_id);
+  const nextTrust = new Map();
+  const nextQuarantine = new Set();
   for (const id of ids) {
     const active = byNode.get(id) || [];
     const st = models.get(id);
     const t = computeTrust(active, st?.obsCount || 0);
+    nextTrust.set(id, { trust: t.trust, unproven: t.unproven });
+    if (active.some(s => s.severity === 'critical')) nextQuarantine.add(id);
     try {
       await pool.query(
         `INSERT INTO hivv_guard_trust (node_id, trust, unproven, worst_kind, active_signals, updated_at)
@@ -943,6 +1312,10 @@ async function refreshTrustAll() {
       console.warn(`[GUARD] trust upsert ${id} failed:`, e.message);
     }
   }
+  // Wholesale swap — one writer (the sweep), many sync readers (the router).
+  trustCache.clear();
+  for (const [k, v] of nextTrust) trustCache.set(k, v);
+  quarantine = nextQuarantine;
 }
 
 // ---- the sweep -------------------------------------------------------------
@@ -951,6 +1324,8 @@ async function sweepOnce() {
   if (!(await ensureSchema())) return { skipped: true, reason: 'schema' };
   await expireStale();
   const db = await fetchAggregates();
+  const edgeRows = await fetchEdgeRows();
+  const relations = shapeRelations(edgeRows);
   const now = Date.now();
   let signalCount = 0;
   let incidentCount = 0;
@@ -960,9 +1335,10 @@ async function sweepOnce() {
     try {
       const st = getModelState(id);
       const dbRow = db.get(id) || {};
+      dbRow.relations = relations.get(id) || null;
       const row = extractRow(node, st, now, dbRow);
       row.__prov = dbRow.prov;
-      const signals = detectAll({ st, obs: row.obs, cum: row.cum, meta: row.meta, dbRow, now });
+      const signals = detectAll({ nodeId: id, st, obs: row.obs, cum: row.cum, meta: row.meta, dbRow, now });
       advanceState(st, row, now);
       await saveState(id, st);
       if (signals.length) {
@@ -978,6 +1354,7 @@ async function sweepOnce() {
       console.warn(`[GUARD] sweep ${id} failed:`, e.message);
     }
   }
+  if (edgeRows) await saveEdges(edgeRows);
   await refreshTrustAll();
   await saveBaselines();
   return { nodes: orch.nodes.size, signals: signalCount, incidents: incidentCount };
@@ -1150,6 +1527,9 @@ function _resetForTests() {
   schemaReady = false;
   pool = null;
   orch = null;
+  trustCache.clear();
+  quarantine = new Set();
+  deepCache = { at: 0, ok: false, reason: 'never-loaded', model: null, path: null, mtime: 0 };
   if (timer) clearInterval(timer);
   timer = null;
 }
@@ -1158,6 +1538,17 @@ module.exports = {
   start, stop, sweepOnce, overview, nodeReport, listSignals, dismissSignal,
   ensureSchema, computeTrust, detectAll, trainAE, aeScore, extractRow,
   advanceState, planSignalWrites, planIncidentWrites, getModelState,
+  // Phase 2 — the router-facing surface (sync, memory-only, fail-open)
+  trustOf, quarantineSet, filterCandidates,
+  // Phase 3A — the deep autoencoder surface (Python trains, Node scores)
+  deepScore, loadDeepModel, deepModelPath, exportWindows, DEEP_FORMAT,
+  // Phase 3B — relationship edges + drift
+  jensenShannon, shapeRelations, principalDigest,
+  _setCachesForTests: (trustObj, qSet) => {
+    trustCache.clear();
+    if (trustObj) for (const [k, v] of Object.entries(trustObj)) trustCache.set(k, v);
+    quarantine = new Set(qSet || []);
+  },
   _resetForTests,
   // constants the tests (and Phase 2 routing) pin
   FEATURES, KIND_TO_INCIDENT, SEVERITY_WEIGHT, SEVERITY_RANK,

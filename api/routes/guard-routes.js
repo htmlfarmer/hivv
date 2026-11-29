@@ -83,6 +83,18 @@ router.get('/overview', async (req, res) => {
   }
 });
 
+// ---- GET /api/guard/export -----------------------------------------------
+// The ae-deep TRAINING DATA: per-bee observation windows (Phase 3A). This is
+// per-bee behavioural telemetry — operator-only, never public.
+router.get('/export', requireOperator, async (req, res) => {
+  try {
+    const min = parseInt(req.query.min, 10);
+    res.json(guard.exportWindows({ minVectors: Number.isFinite(min) && min >= 10 ? min : undefined }));
+  } catch (e) {
+    res.status(500).json({ ok: false, error: e.message });
+  }
+});
+
 // ---- GET /api/guard/node/:id ----------------------------------------------
 router.get('/node/:id', requireOperator, async (req, res) => {
   try {

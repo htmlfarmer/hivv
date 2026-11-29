@@ -30,7 +30,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/lib/embed.js` | `api/tests/match.test.js` |
 | `api/lib/fast-scan.js` | `api/tests/fast-scan.test.js`, `tests/test_fast_scan_parity.py` |
 | `api/lib/github-relay.js` | `api/tests/github-relay.test.js`, `api/tests/proposal-funnel.test.js` |
-| `api/lib/guard.js` | `api/tests/guard.test.js` |
+| `api/lib/guard.js` | `api/tests/guard.test.js`, `api/tests/trust.test.js`, `tests/test_guard_deep.py` |
 | `api/lib/hive-clients.js` | `api/tests/interop.test.js` |
 | `api/lib/hivv-net.js` | `api/tests/hivv-net-factor.test.js` |
 | `api/lib/hivv-pulse.js` | `api/tests/pulse.test.js` |
@@ -106,6 +106,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `scripts/fleet-probe.py` | `tests/test_fleet.py` |
 | `scripts/gen_data_catalog.py` | `tests/test_data_catalog.py` |
 | `scripts/gen_file_index.py` | `tests/test_file_index.py` |
+| `scripts/guard-train.py` | `tests/test_guard_deep.py` |
 | `scripts/health-watchdog.sh` | `tests/test_location_independence.py`, `tests/test_nodes_offline.py`, `tests/test_watchdog.py` |
 | `scripts/lib/deps.sh` | `tests/test_cli_install.py`, `tests/test_cli_link.py`, `tests/test_dev_tools.py`, `tests/test_llm_build_tools.py`, `tests/test_setup_prompts.py`, `tests/test_setup_scripts.py`, `tests/test_testmap.py` |
 | `scripts/nn-bench/bench.py` | `tests/test_nn_bench.py` |
@@ -178,7 +179,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/tests/tile.test.js` | `api/routes/tile-routes.js` |
 | `api/tests/tool-profiles.test.js` | `api/lib/toolkit.js` |
 | `api/tests/traffic-count.test.js` | `api/lib/orchestrator.js`, `api/lib/router.js` |
-| `api/tests/trust.test.js` | `api/lib/attest.js`, `api/lib/identity.js`, `api/lib/trust.js` |
+| `api/tests/trust.test.js` | `api/lib/attest.js`, `api/lib/guard.js`, `api/lib/identity.js`, `api/lib/trust.js` |
 | `api/tests/version-date.test.js` | `api/lib/version-date.js` |
 | `tests/test_add_personal.py` | `public_html/hivv-cli.py` |
 | `tests/test_api_contract.py` | `api/server.js`, `public_html/openapi.yaml` |
@@ -213,6 +214,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `tests/test_fleet.py` | `public_html/hivv-cli.py`, `scripts/fleet-probe.py` |
 | `tests/test_fleet_preview.py` | `public_html/hivv-cli.py` |
 | `tests/test_git_verbs.py` | `public_html/hivv-cli.py` |
+| `tests/test_guard_deep.py` | `api/lib/guard.js`, `scripts/guard-train.py` |
 | `tests/test_gui_e2e.py` | `public_html/hivv-cli.py`, `public_html/hivv-gui-setup.py` |
 | `tests/test_gui_setup.py` | `public_html/hivv-cli.py`, `public_html/hivv-gui-setup.py` |
 | `tests/test_hivv_net.py` | `api/lib/capabilities.js` |
@@ -368,6 +370,7 @@ Editing one of these has no dedicated test — the full suite is your gate.
 - `public_html/app.js`
 - `public_html/hivv_worker.py`
 - `public_html/js/hivv-dashboard.js`
+- `public_html/js/hivv-guard-panel.js`
 - `public_html/js/hivv-live.js`
 - `public_html/js/hivv-sign.js`
 - `public_html/js/hivv-suggest.js`

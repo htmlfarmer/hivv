@@ -241,3 +241,42 @@ test('live: the router carries measured trust in its factor rows', async () => {
     assert.ok(row.factors.trust >= 0 && row.factors.trust <= 1);
   }
 });
+
+
+// ── HIVV-GUARD (Phase 2): guard trust MODULATES — demote only ───────────────
+// HIVV_GUARD_PLAN §3: route-factors.trust gains guard trust as its input,
+// falling back to honey rank when unproven. THE LAW: this only ranks
+// candidates that already passed the hard gates — policy.gate never reads it.
+
+const guard = require('../lib/guard');
+
+test('unit: GUARD modulation — demote only, unproven neutral, cloud targets untouched', () => {
+  guard._resetForTests();
+  const node = { node_id: 'guard-mod' };
+
+  // unproven (no guard data) → the base stands unchanged (fail-open)
+  const base = trust.routerTrustScore(node, 4);
+  assert.equal(base, 4, 'unproven must not punish or reward');
+
+  // measured trust demotes the SAME base: factor = trust/100
+  guard._setCachesForTests({ 'guard-mod': { trust: 50, unproven: false } });
+  assert.equal(trust.routerTrustScore(node, 4), 2, 'trust 50 → half');
+
+  guard._setCachesForTests({ 'guard-mod': { trust: 0, unproven: false } });
+  assert.equal(trust.routerTrustScore(node, 4), 0, 'trust 0 → measured zero');
+
+  // DEMOTE-ONLY: trust 100 restores base exactly — modulation can never
+  // push a bee ABOVE what she would have scored without GUARD.
+  guard._setCachesForTests({ 'guard-mod': { trust: 100, unproven: false } });
+  assert.equal(trust.routerTrustScore(node, 4), 4, 'trust 100 → base, never above');
+
+  // trust: null with unproven:false must read as no data too (null ≠ 0)
+  guard._setCachesForTests({ 'guard-mod': { trust: null, unproven: true } });
+  assert.equal(trust.routerTrustScore(node, 4), 4, 'null trust is no data, never zero');
+
+  // a target without a nodeId (cloud / hub-local) is never modulated
+  guard._setCachesForTests({ 'guard-mod': { trust: 10, unproven: false } });
+  assert.equal(trust.routerTrustScore(null, 4), 4, 'no nodeId → no modulation');
+
+  guard._resetForTests();
+});

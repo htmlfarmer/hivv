@@ -875,15 +875,36 @@ export-shape assertions in `api/tests/guard.test.js`, not by convention.
 - **Files**: `api/lib/guard.js` (engine) · `api/routes/guard-routes.js` ·
   `api/migrations/037_hivv_guard.sql` (+ `ensureSchema()` self-heal, so a box
   that misses the migration still works) · plan `HIVV_GUARD_PLAN.md`.
-- **Tests**: `api/tests/guard.test.js` (21 — baseline math incl. MAD=0 fail-open ·
+- **Tests**: `api/tests/guard.test.js` (27 — baseline math incl. MAD=0 fail-open ·
   the AE catching jointly-weird in-range vectors while coherent ones score low ·
   every detector firing on synthetic evidence and staying silent on healthy data ·
   trust weights/clamp/unproven · the signal & incident planners · **the LAW** ·
-  provenance on every signal · the extractRow rates).
-- **Phase 2**: routing integration (`route-factors.trust` gains guard trust via
-  `trust.js routerTrustScore`, plus a fail-open hard *quarantine* filter for active
-  critical signals) + Command Center 🛡️. **Phase 3**: nonlinear AE (offline Python
-  trainer → JSON weights) and a temporal GNN over relationship edges.
+  provenance on every signal · the extractRow rates · Phase 2 modulation +
+  quarantine laws · Phase 3 deep forward math + relationship drift) ·
+  `api/tests/trust.test.js` +1 (the demote-only modulation) ·
+  `tests/test_guard_deep.py` (5 — trainer, `--check` watchdog, thin-pool refusal,
+  **Python→JS parity < 1e-6**, the full fail-open artifact matrix).
+- **Phase 2 ✅ (shipped)** — ROUTING: `trust.js routerTrustScore` multiplies the
+  router's trust by `guardTrust/100` — **demote-only** (factor ∈ [0,1], unproven
+  = 1, cloud targets untouched), and `_orderByMode` applies a **quarantine hard
+  filter** for active critical signals with double fail-open (no data → no
+  filtering; would-empty → keep the original). `routePreview` runs the same
+  filter and reports `guard.quarantined`, so `hivv route` prints it. Command
+  Center 🛡️ panel (bands · signals · dismiss). Both seams route ONLY — the
+  policy gate still reads nothing from GUARD.
+- **Phase 3 ✅ (shipped, mostly)** — `ae-deep`: `GET /api/guard/export` →
+  `python3 scripts/guard-train.py` (numpy MLP 6→16→6, per-node
+  standardization) → `$HIVV_DATA_DIR/hivv-guard/ae-deep.json` + **byte-digest
+  sidecar written LAST**; the loader verifies size+mtime+sha256 and collapses
+  every failure to null (falls back to `ae-linear`; a bee not in training is
+  never blind). `--check` = exit-code watchdog (0 fresh · 1 stale/absent).
+  **Relationship edges**: `hivv_guard_edges` (migration 041) hourly
+  `node × principal_digest × requests/failures` — **digests only, raw
+  principals never leave the provenance query**; detector #8
+  `relationship_drift` = Jensen–Shannon (newest hour vs prior 24h) ≥0.30
+  medium · ≥0.55 or +40pp failures → high, volume-gated at 10 requests both
+  sides. Still open: the `gnn-temporal` MODEL (rides HIVV-NET's pipeline over
+  the edges this phase collects).
 
 ### Local LLM Discovery
 The gateway probes these ports on startup:

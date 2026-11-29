@@ -931,6 +931,29 @@ class AIRouter {
             if (capable.length) targets = capable;
             else console.log('[ROUTE] no tool-capable candidate known — routing unfiltered');
         }
+        // HIVV-GUARD quarantine (HIVV_GUARD_PLAN §3): a bee with an ACTIVE
+        // CRITICAL signal stops receiving work — isolation, in the same
+        // family as the privacy gate (a weight can never buy back a gate).
+        // FAIL-OPEN, twice: no guard data (local mode / no DB / fresh boot)
+        // filters nothing, and a filter that would empty the list keeps the
+        // original — routing to the worst bee beats routing to nobody. THE
+        // LAW: this decides WHERE work goes, never WHAT may happen — the
+        // policy gate is untouched by GUARD.
+        if (targets.length >= 2) {
+            let q = null;
+            try { q = require('./guard').quarantineSet(); } catch (_e) { q = null; }
+            if (q && q.size) {
+                const filtered = require('./guard').filterCandidates(targets, q);
+                if (filtered.length < targets.length) {
+                    if (filtered.length) {
+                        console.log(`[GUARD] quarantined ${targets.length - filtered.length} candidate(s) with active critical signals`);
+                        targets = filtered;
+                    } else {
+                        console.log('[GUARD] quarantine would empty candidates — routing unfiltered (fail-open)');
+                    }
+                }
+            }
+        }
         if (targets.length < 2) return targets;
         const scored = await this._scoreTargets(targets, mode, options);
         return scored.map(s => s.t);
@@ -996,9 +1019,25 @@ class AIRouter {
         const targets = this.getAllEndpoints();
         // K4: 'self' shows exactly what a self request would be allowed to touch.
         const selfAllowed = privacy === 'self' ? this.selfAllowedNodes(keyScopes) : null;
-        const filtered = privacy === 'localhost' ? targets.filter(t => this._isLocalUrl(t.url))
+        let filtered = privacy === 'localhost' ? targets.filter(t => this._isLocalUrl(t.url))
             : privacy === 'self' ? this.filterSelfTargets(targets, keyScopes)
                 : targets;
+        // HIVV-GUARD (Phase 2): the dry-run shows what the REAL route would
+        // remove — same filter, same fail-open, so preview == reality.
+        const guardBlock = { quarantined: [], note: null };
+        try {
+            const g = require('./guard');
+            const q = g.quarantineSet();
+            if (q && q.size) {
+                const before = filtered;
+                filtered = g.filterCandidates(filtered, q);
+                const removed = before.filter(t => filtered.indexOf(t) === -1);
+                if (removed.length) {
+                    guardBlock.quarantined = removed.map(t => t.nodeId || t.name || 'local');
+                    guardBlock.note = 'active critical signal — isolated from receiving work (routing only; the policy gate is untouched)';
+                }
+            }
+        } catch (_e) { /* fail-open: preview without guard */ }
         const intentText = typeof intent === 'string' && intent.trim() ? intent.slice(0, 2000) : null;
         // capability rides along so the affinity tower scores the preview
         // exactly as the real request would (same features, same embedding);
@@ -1061,6 +1100,7 @@ class AIRouter {
                 ...matchLib.intentOf(intentText),
                 note: 'factors.semantic carries this intent\'s per-candidate fit (NEUTRAL 0.5 where absent)',
             } : null,
+            guard: guardBlock,
             routing: {
                 score: '100 · Σ(weight × factor) / Σ(weight)',
                 weights,

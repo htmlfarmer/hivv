@@ -188,6 +188,17 @@
     .chain-live { animation: chainpulse 1.6s ease-out; border-radius: 4px; }
 
     .spark { display: inline-block; vertical-align: middle; }
+
+    /* ── HIVV-GUARD (trust & anomaly intelligence) ── */
+    .gd-bar { display: flex; height: 26px; border-radius: 6px; overflow: hidden; background: rgba(255,255,255,.04); border: 1px solid var(--border); }
+    .gd-seg { display: flex; align-items: center; justify-content: center; font-size: .66rem; font-weight: 700; font-family: var(--mono); transition: width .6s cubic-bezier(.2,.8,.2,1); overflow: hidden; white-space: nowrap; }
+    .gd-legend { display: flex; flex-wrap: wrap; gap: 6px 16px; margin-top: 10px; font-size: .74rem; color: var(--text-dim); }
+    .gd-legend b { font-family: var(--mono); }
+    .gd-dot { display: inline-block; width: 9px; height: 9px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; }
+    .gd-chips { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    .gd-law { font-size: .72rem; font-style: italic; color: var(--text-dim); border-top: 1px solid var(--border); margin-top: 16px; padding-top: 10px; }
+    .gd-unproven { color: var(--text-dim); font-style: italic; font-weight: 600; }
+    .gd-note { font-size: .72rem; color: var(--text-dim); font-style: italic; min-height: 1em; margin-top: 8px; }
   </style>
 </head>
 <body>
@@ -217,6 +228,7 @@
     <div class="nav-item" data-view="health">💓 Health</div>
     <div class="nav-item" data-view="costs">💰 Costs</div>
     <div class="nav-item" data-view="network">🌐 Network</div>
+    <div class="nav-item" data-view="guard">🛡️ GUARD</div>
     <div class="nav-section">Tools</div>
     <div class="nav-item" data-view="chat">💬 Chat</div>
     <div class="nav-item" data-view="addai">➕ Add AI</div>
@@ -531,6 +543,60 @@
       </div>
     </div>
 
+    <!-- ═══ GUARD VIEW (HIVV-GUARD — trust & anomaly intelligence) ═══
+         THE LAW, shown from the API's own law string in the footer: trust is
+         intelligence, never authorization — the policy gate is the only door.
+         Nothing here grants, approves or consumes a permission. -->
+    <div id="view-guard" style="display:none">
+      <div class="metric-row">
+        <div class="metric-card orange"><div class="label">Active Signals</div><div class="value" id="gd-sig-count">--</div><div class="sub">open anomalies · live for 7 days</div></div>
+        <div class="metric-card green"><div class="label">Bees Watched</div><div class="value" id="gd-bees-count">--</div><div class="sub">trust rows from the hub sweep</div></div>
+        <div class="metric-card purple"><div class="label">Lowest Trust</div><div class="value" id="gd-worst-trust">--</div><div class="sub" id="gd-worst-sub">weakest believed bee</div></div>
+        <div class="metric-card blue"><div class="label">Hub-observed</div><div class="value" id="gd-hub-obs">--</div><div class="sub">the rest are node-claimed</div></div>
+      </div>
+
+      <!-- TRUST BANDS — belief distribution across the hive (no node ids) -->
+      <div class="panel">
+        <div class="panel-header">
+          <h3>🛡️ Trust Bands <span style="color:var(--text-dim);font-weight:400;font-size:.72rem">how much the hub believes each bee — intelligence, never permission</span></h3>
+          <span class="tag tag-blue" id="gd-band-total">-- bees</span>
+        </div>
+        <div class="panel-body">
+          <div class="gd-bar" id="gd-bar"><span style="padding:0 10px;font-size:.72rem;color:var(--text-dim);line-height:26px">loading…</span></div>
+          <div class="gd-legend" id="gd-legend"></div>
+        </div>
+      </div>
+
+      <!-- ACTIVE SIGNALS — kind × count chips + the per-signal log -->
+      <div class="panel">
+        <div class="panel-header">
+          <h3>📡 Active Signals <span style="color:var(--text-dim);font-weight:400;font-size:.72rem">severity coloured like the CLI — critical · high · medium · low</span></h3>
+          <button class="btn btn-outline" onclick="refreshGuard()">↻ refresh</button>
+        </div>
+        <div class="panel-body no-pad">
+          <div style="padding:14px 18px;border-bottom:1px solid var(--border)">
+            <div class="gd-chips" id="gd-chips"><span class="gd-note">loading signals…</span></div>
+          </div>
+          <div id="gd-signals" style="max-height:340px;overflow-y:auto">
+            <div style="padding:20px;text-align:center;color:var(--text-dim)">loading signals...</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- WORST BEES — weakest trust first (operator view only) -->
+      <div class="panel" id="gd-worst-panel">
+        <div class="panel-header">
+          <h3>⚖️ Weakest Trust <span style="color:var(--text-dim);font-weight:400;font-size:.72rem">worst first — belief about behaviour, never a permission</span></h3>
+        </div>
+        <div class="panel-body no-pad" id="gd-worst">
+          <div style="padding:20px;text-align:center;color:var(--text-dim)">loading...</div>
+        </div>
+      </div>
+
+      <div class="gd-note" id="gd-note"></div>
+      <div class="gd-law" id="gd-law">⚖️ trust is intelligence, never authorization — the policy gate is the only door</div>
+    </div>
+
     <!-- ═══ CHAT VIEW ═══ -->
     <div id="view-chat" style="display:none">
       <div class="panel" style="height:calc(100vh - 120px);display:flex;flex-direction:column">
@@ -620,6 +686,9 @@ document.querySelectorAll('.nav-item').forEach(el => {
     if (view === 'health') refreshHealth();
     if (view === 'costs') refreshCosts();
     if (view === 'network') refreshTopology();
+    // refreshGuard lives in /js/hivv-guard-panel.js (loaded at the end of the
+    // body); the typeof check keeps a missing file from throwing on click.
+    if (view === 'guard' && typeof refreshGuard === 'function') refreshGuard();
   });
 });
 
@@ -1568,5 +1637,6 @@ init();
 </script>
   <script src="/js/hivv-nav.js"></script>
   <script src="/js/hivv-suggest.js"></script>
+  <script src="/js/hivv-guard-panel.js"></script>
 </body>
 </html>

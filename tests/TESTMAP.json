@@ -76,7 +76,9 @@
    "api/tests/proposal-funnel.test.js"
   ],
   "api/lib/guard.js": [
-   "api/tests/guard.test.js"
+   "api/tests/guard.test.js",
+   "api/tests/trust.test.js",
+   "tests/test_guard_deep.py"
   ],
   "api/lib/hive-clients.js": [
    "api/tests/interop.test.js"
@@ -412,6 +414,9 @@
   "scripts/gen_file_index.py": [
    "tests/test_file_index.py"
   ],
+  "scripts/guard-train.py": [
+   "tests/test_guard_deep.py"
+  ],
   "scripts/health-watchdog.sh": [
    "tests/test_location_independence.py",
    "tests/test_nodes_offline.py",
@@ -637,6 +642,7 @@
   ],
   "api/tests/trust.test.js": [
    "api/lib/attest.js",
+   "api/lib/guard.js",
    "api/lib/identity.js",
    "api/lib/trust.js"
   ],
@@ -772,6 +778,10 @@
   ],
   "tests/test_git_verbs.py": [
    "public_html/hivv-cli.py"
+  ],
+  "tests/test_guard_deep.py": [
+   "api/lib/guard.js",
+   "scripts/guard-train.py"
   ],
   "tests/test_gui_e2e.py": [
    "public_html/hivv-cli.py",
