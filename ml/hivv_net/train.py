@@ -193,8 +193,14 @@ def recall_at(r: torch.Tensor, k: int) -> float:
 
 def train(graph: dict, epochs: int = 300, seed: int = 7, k_neg: int = 4,
           holdout: float = 0.1, cold_homes: set[str] | None = None,
-          device: str = "cpu", log=print) -> dict:
-    """Train HIVVNet. Returns {model, fitted, vec, metrics} — never writes."""
+          device: str = "cpu", agg: str = "mean", log=print) -> dict:
+    """Train HIVVNet. Returns {model, fitted, vec, metrics} — never writes.
+
+    agg ("mean" | "gat") picks the aggregator behind the same class
+    boundary (model.py). Splits are IDENTICAL across aggregators: all
+    pair generation runs on seeded python random.Random streams that
+    model construction (torch RNG) never touches — the A/B law.
+    """
     t0 = time.time()
     random.seed(seed)
     torch.manual_seed(seed)
@@ -212,7 +218,7 @@ def train(graph: dict, epochs: int = 300, seed: int = 7, k_neg: int = 4,
     split = split_structure(graph, vec, holdout, rng)
     h2 = h2_pairs(graph, vec, cold_homes)
 
-    model = HIVVNet(fitted, dim=EMBED_DIM).to(device)
+    model = HIVVNet(fitted, dim=EMBED_DIM, agg=agg).to(device)
     a_src, a_dst = split["agg_src"].to(device), split["agg_dst"].to(device)
 
     h1_pa, h1_pb, h1_na, h1_nb = h1_pairs(graph, vec, split["train"], k_neg, rng)
@@ -354,6 +360,7 @@ def train(graph: dict, epochs: int = 300, seed: int = 7, k_neg: int = 4,
         "seed": seed,
         "epochs_run": epochs_run,
         "device": device,
+        "agg": agg,
         "wall_time_s": round(time.time() - t0, 2),
         "loss_first": loss_first,
         "loss_best": best_metrics.get("loss", loss_last),
@@ -403,6 +410,8 @@ def main(argv=None) -> int:
                     help="synthetic hive size (default 10000)")
     ap.add_argument("--epochs", type=int, default=300)
     ap.add_argument("--seed", type=int, default=7)
+    ap.add_argument("--agg", choices=("mean", "gat"), default="mean",
+                    help="aggregator: mean-GraphSAGE (default) or GAT v1 (P4)")
     ap.add_argument("--cuda", action="store_true",
                     help="use the GPU (default CPU — the 3050 also serves the LLM)")
     ap.add_argument("--cold-homes", type=int, default=0, metavar="K",
@@ -433,13 +442,14 @@ def main(argv=None) -> int:
 
     device = "cuda" if args.cuda and torch.cuda.is_available() else "cpu"
     result = train(graph, epochs=args.epochs, seed=args.seed,
-                   cold_homes=cold or None, device=device)
+                   cold_homes=cold or None, device=device, agg=args.agg)
 
     torch.save({
         "state_dict": result["model"].state_dict(),
         "fitted": result["fitted"],
         "metrics": result["metrics"],
         "dim": EMBED_DIM,
+        "agg": args.agg,   # export reads this into manifest "aggregator"
         "torch_version": str(torch.__version__),  # plain str: weights_only-safe
     }, os.path.join(out_dir, "model.pt"))
     with open(os.path.join(out_dir, "train_report.json"), "w") as f:
@@ -447,7 +457,7 @@ def main(argv=None) -> int:
 
     m = result["metrics"]
     print(f"[train] done in {m['wall_time_s']}s on {m['device']} "
-          f"(loss {m['loss_best']:.4f})")
+          f"(agg {m['agg']}, loss {m['loss_best']:.4f})")
     print(f"  h1_val_auc : {m['h1_val_auc']}")
     print(f"  h2_val     : {m['h2_val']}")
     if m["h2_cold"]:

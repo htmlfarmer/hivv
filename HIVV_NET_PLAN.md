@@ -187,6 +187,25 @@ Read them honestly, all three:
   (richer aggregation · temporal signal · reward diversity · combination
   scoring over specialty-clusters instead of point ranking).
 
+### §4.2 P4 A/B — mean-GraphSAGE vs GAT (2026-11-29) ☑
+
+Identical graph (synth 500 homes), identical seed (7), identical splits,
+identical hyperparameters (400 epochs · lr 1e-3 · CPU) — **only the
+aggregator differs** (`--agg mean` vs `--agg gat`):
+
+| agg | h1_val_auc | h2 val MRR | hit@1 | hit@5 | hit@10 | loss (best = last) | wall |
+|---|---|---|---|---|---|---|---|
+| **mean** (GraphSAGE) | **0.985** | **0.0754** | **1.4%** | **8.2%** | **16.6%** | **0.336** | 71.0 s |
+| gat (GAT v1) | 0.888 | 0.0378 | 0.6% | 2.6% | 6.0% | 0.624 | 69.4 s |
+
+**Verdict: GAT is WORSE at this budget** — mean wins every metric while
+costing the same wall time. GAT's loss was still descending at epoch 400
+(0.624 vs mean converged ~0.34), so it converges *slower* at lr 1e-3; it
+ships as the opt-in `--agg gat` behind the same class boundary, default
+unchanged. Honest reading: attention over neighbors is not free performance
+on this graph — the mean aggregator stays the shipped brain until a
+different budget/hyperparameter sweep says otherwise.
+
 ## §5 Runtime — Python trains, Node scores
 
 ```
@@ -276,8 +295,11 @@ carried as the named objective of P4–P7 (§4.1). **Effort:** M–L (one day).
 reads `hivv-net: absent`; with artifacts, candidates carry a real `affinity`
 and `hivv route` prints graph_hash + metrics. **Effort:** M (half day).
 
-### P4 · GAT alternative ☐ — attention aggregator behind the same class
-boundary; A/B against mean-GraphSAGE on identical splits. *Effort: M.*
+### P4 · GAT alternative ☑ (2026-11-29) — GATLayer (GAT v1, single head,
+explicit self-loop) behind the same class boundary; A/B against
+mean-GraphSAGE on identical splits: **GAT is worse at 400 epochs on every
+metric** (§4.2), so mean stays the default and gat ships opt-in via
+`--agg gat`. *Effort: M.*
 ### P5 · TGN — time ☐ — temporal snapshots from provenance `created_at`;
 learn drift ("fast yesterday ≠ fast today"). *Effort: L.*
 ### P6 · combinations — the 10k example end-to-end ☑ (2026-11-29) — score
