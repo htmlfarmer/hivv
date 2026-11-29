@@ -251,12 +251,28 @@ Temporal Graph Networks later (P4–P7 in the plan).
   validate; positives reward-weighted so it learns *what worked*, not merely
   *what the old router chose*). Raw prompts never enter the graph; `is_demo`
   rows are refused; memory keys are digested and values never loaded.
-- **Tests**: `tests/test_hivv_net.py` (21 — data laws, `TOOL_CAPS` /
+- **P7 the loop** (`ml/refresh.py`): snapshot → train → export as **three
+  isolated subprocesses**, transactionality by construction — graph swaps
+  BEFORE training (dead train → old checkpoint names an old graph_hash →
+  export refuses it) and export renames files with **manifest LAST** (crash
+  mid-swap → sha mismatch → NEUTRAL, never a mismatched pair scored as
+  valid). Every attempt, success or failure, lands in `refresh.json` which
+  `state()` surfaces into the dry-run and `hivv route` — a FAILED refresh
+  shouts amber *before* the 14-day horizon silently neutralizes the factor.
+  `python3 ml/refresh.py --check` = the exit-code watchdog (0 fresh ·
+  1 stale/absent/failed; an UNREADABLE receipt counts as failed — garbage
+  never reads as fine). Cron shape: `17 */6 * * * cd <repo> && python3
+  ml/refresh.py >> logs/hivv-net-refresh.log 2>&1`. A graph with no request
+  nodes exports `request_encoder: null` instead of crashing (affinity
+  neutral by absence; P6 combos still work).
+- **Tests**: `tests/test_hivv_net.py` (25 — data laws, `TOOL_CAPS` /
   `deriveNodeCaps` drift-detectors against `capabilities.js`, leak rule,
   tower parity, overfit canary, **Python→JS affinity parity < 2e-3**,
-  import surface = torch+stdlib only; skips cleanly without torch) ·
-  `api/tests/hivv-net-factor.test.js` (11 — factor contract, loader
-  fail-open matrix, hand-computed tower math, dry-run block).
+  refresh receipts/atomicity/watchdog, import surface = torch+stdlib only;
+  skips cleanly without torch) ·
+  `api/tests/hivv-net-factor.test.js` (17 — factor contract, loader
+  fail-open matrix, hand-computed tower math, P6 combos, P7 refresh
+  receipt, dry-run block).
 
 ### The Toolkit — twelve tools for every bee, every AI
 
@@ -1497,7 +1513,7 @@ hivv explain kubernetes           # also sends to the LLM
 3. **In-memory sessions** — lost on restart (D2)
 4. **<5% test coverage** — no integration tests for API endpoints
 5. ~~**Caddy streaming** — compression middleware may interfere with SSE through Caddy~~ ✅ Verified 2026-09-25: 54 SSE frames live; `flush_interval -1` on all proxy routes; compression skips SSE
-6. **`deploy.sh` WARNS on a migration failure instead of failing** — and a lib's `ensureSchema()` can create the table itself, so the migration's `CREATE TABLE IF NOT EXISTS` becomes a no-op while its `CREATE INDEX` and `INSERT` never run. Found live 2026-11-27: `034_hivv_proposals` had never been applied — `hivv_proposals` existed with 60 rows (self-created by `proposalLib.ensureSchema()`) but was missing 034's three indexes and the `source.modify` capability, while 035's indexes WERE present. The gate degraded *safely* (`caps.resolve()` returns null → tier `side-effect` → verdict `ask`, so it still asked), but the capability was invisible in `hivv cap list` and the rule read `default:unknown`. Applied by hand, idempotently: `source.modify` is now `ask (side-effect)`, all seven indexes present. **The fix belongs in `scripts/deploy.sh` — a PROTECTED path, so it is flagged here rather than changed unilaterally**: a migration that exits non-zero must abort the deploy, not warn. Until then, after any deploy that adds a migration, check `pg_indexes` and `hivv_capabilities`.
+6. ~~**`deploy.sh` WARNS on a migration failure instead of failing** — and a lib's `ensureSchema()` can create the table itself, so the migration's `CREATE TABLE IF NOT EXISTS` becomes a no-op while its `CREATE INDEX` and `INSERT` never run. Found live 2026-11-27: `034_hivv_proposals` had never been applied — `hivv_proposals` existed with 60 rows (self-created by `proposalLib.ensureSchema()`) but was missing 034's three indexes and the `source.modify` capability, while 035's indexes WERE present. The gate degraded *safely* (`caps.resolve()` returns null → tier `side-effect` → verdict `ask`, so it still asked), but the capability was invisible in `hivv cap list` and the rule read `default:unknown`. Applied by hand, idempotently: `source.modify` is now `ask (side-effect)`, all seven indexes present. **The fix belongs in `scripts/deploy.sh` — a PROTECTED path, so it is flagged here rather than changed unilaterally**: a migration that exits non-zero must abort the deploy, not warn. Until then, after any deploy that adds a migration, check `pg_indexes` and `hivv_capabilities`.~~ ✅ Fixed 2026-11-29 (PR #33): a migration that exits non-zero now **ABORTS** the deploy with its log instead of warning, and `rollback()` runs *before* the migrations — the fast-forward has already moved HEAD, so the code has to come back too. Pinned by `test_deploy_aborts_when_a_migration_fails` (a `psql`/`pm2`/`curl` faked on PATH, so the fixture cannot restart a real gateway). Aborting is safe because every migration here is idempotent (`IF NOT EXISTS`, or `DROP CONSTRAINT IF EXISTS` then re-`ADD`) — non-zero means it genuinely did not land. The `ensureSchema()` trap that found this is still worth remembering (self-healing a TABLE is what let `CREATE INDEX`/`INSERT` silently not run), so `pg_indexes` and `hivv_capabilities` are still worth a look after a migration.
 
 ## What's Next
 
@@ -1507,7 +1523,6 @@ section was 100 KB of changelog and is now just the work ahead.
 
 - [ ] Audit table pruning with signed monthly snapshots (F5)
 - [ ] Delegation chain enforcement (F1)
-- [ ] `deploy.sh` must FAIL on a migration error, not warn (see Known Issues 6)
 - [ ] Add Redis for session/scalability
 - [ ] Add integration tests
 - [ ] Add password reset flow

@@ -186,6 +186,40 @@ Read them honestly, all three:
   reason the factor ships weight 0** (§6), and the named work of P4–P7
   (richer aggregation · temporal signal · reward diversity · combination
   scoring over specialty-clusters instead of point ranking).
+- **Ablation — the baseline P2 promised, finally measured**
+  (`ml/ablate.py»): same checkpoint, same splits, propagated vs
+  **feature-only** (SAME weights, neighbor term zeroed — what no graph at
+  all would give):
+
+  | model | split | propagated | feature-only | verdict |
+  |---|---|---|---|---|
+  | 10k synth | warm val (n=2000) | mrr 0.0052 · hit@10 0.70% | 0.0032 · 0.35% | **WINS** (2× hit@10) |
+  | 10k synth | cold (n=211) | mrr 0.0026 | 0.0015 | **WINS ~1.75×** — yet both ≈ random |
+  | real hive | warm val (n=485) | mrr 0.679 | 0.664 | **WINS** |
+
+  Honest reading: **aggregation beats feature-only in every measured cell**
+  — the G in GNN earns its keep — while the cold-start ABSOLUTE number
+  remains where it was: the relative claim is won, the usable-top-k claim
+  is the P4–P7 objective still standing.
+
+### §4.2 P4 A/B — mean-GraphSAGE vs GAT (2026-11-29) ☑
+
+Identical graph (synth 500 homes), identical seed (7), identical splits,
+identical hyperparameters (400 epochs · lr 1e-3 · CPU) — **only the
+aggregator differs** (`--agg mean` vs `--agg gat`):
+
+| agg | h1_val_auc | h2 val MRR | hit@1 | hit@5 | hit@10 | loss (best = last) | wall |
+|---|---|---|---|---|---|---|---|
+| **mean** (GraphSAGE) | **0.985** | **0.0754** | **1.4%** | **8.2%** | **16.6%** | **0.336** | 71.0 s |
+| gat (GAT v1) | 0.888 | 0.0378 | 0.6% | 2.6% | 6.0% | 0.624 | 69.4 s |
+
+**Verdict: GAT is WORSE at this budget** — mean wins every metric while
+costing the same wall time. GAT's loss was still descending at epoch 400
+(0.624 vs mean converged ~0.34), so it converges *slower* at lr 1e-3; it
+ships as the opt-in `--agg gat` behind the same class boundary, default
+unchanged. Honest reading: attention over neighbors is not free performance
+on this graph — the mean aggregator stays the shipped brain until a
+different budget/hyperparameter sweep says otherwise.
 
 ## §5 Runtime — Python trains, Node scores
 
@@ -276,8 +310,11 @@ carried as the named objective of P4–P7 (§4.1). **Effort:** M–L (one day).
 reads `hivv-net: absent`; with artifacts, candidates carry a real `affinity`
 and `hivv route` prints graph_hash + metrics. **Effort:** M (half day).
 
-### P4 · GAT alternative ☐ — attention aggregator behind the same class
-boundary; A/B against mean-GraphSAGE on identical splits. *Effort: M.*
+### P4 · GAT alternative ☑ (2026-11-29) — GATLayer (GAT v1, single head,
+explicit self-loop) behind the same class boundary; A/B against
+mean-GraphSAGE on identical splits: **GAT is worse at 400 epochs on every
+metric** (§4.2), so mean stays the default and gat ships opt-in via
+`--agg gat`. *Effort: M.*
 ### P5 · TGN — time ☐ — temporal snapshots from provenance `created_at`;
 learn drift ("fast yesterday ≠ fast today"). *Effort: L.*
 ### P6 · combinations — the 10k example end-to-end ☑ (2026-11-29) — score
@@ -294,9 +331,26 @@ unknown GPU count never satisfies `--gpu` (unknown ≠ proven). Surfaces:
 `hivv route --needs coding,compute.donated,web.search --gpu 1`.
 No model loaded → combo still answers from the profile (`source: profile`);
 no graph at all → `combo: null`, never a fake team. *Effort: L (done).*
-### P7 · the loop ☐ — periodic training under supervision (pm2/systemd
-timer), stale-model watchdog, reward labels flowing from provenance
-automatically. *Effort: M.*
+### P7 · the loop ☑ (2026-11-29) — the brain keeps itself fresh.
+`ml/refresh.py` runs snapshot → train → export as **three isolated
+subprocesses** (a crash inside one cannot corrupt the parent); transactionality
+is by construction, no locks: graph.json swaps before training (so a dead
+train leaves an old checkpoint naming an old `graph_hash` → export refuses it),
+and export renames weights/embeddings first with **manifest LAST** — a crash
+mid-swap leaves a sha mismatch the loader refuses → NEUTRAL, a lie-free gap,
+never a mismatched pair scored as valid. Every attempt — success or failure —
+lands in `refresh.json`, surfaced by `state()` into the dry-run and `hivv
+route` (a FAILED refresh shouts amber **before** the 14-day horizon silently
+neutralizes the factor). Watchdog: `python3 ml/refresh.py --check` → exit 0
+fresh · 1 stale/absent/failed (cron-readable); an UNREADABLE receipt counts as
+failed — garbage never reads as fine. Also fixed en route: a graph with NO
+request nodes (fresh local install) exports `request_encoder: null` instead
+of crashing — affinity neutral by absence, combinations still work.
+First live run: 95.5s (snapshot 2.5 · train 89.3 · export 3.7), receipt at
+`$HIVV_DATA_DIR/hivv-net/refresh.json`. Cron shape (installs when this
+reaches production):
+`17 */6 * * *  cd <repo> && python3 ml/refresh.py >> logs/hivv-net-refresh.log 2>&1`.
+*Effort: M (done).*
 
 ## §9 Non-goals (v1)
 

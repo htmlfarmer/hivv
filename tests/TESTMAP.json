@@ -221,6 +221,7 @@
    "api/tests/tile.test.js"
   ],
   "api/server.js": [
+   "tests/test_api_contract.py",
    "tests/test_board.py",
    "tests/test_file_index.py",
    "tests/test_location_independence.py",
@@ -278,6 +279,7 @@
    "tests/test_cli_link.py",
    "tests/test_cli_parser.py",
    "tests/test_cli_spinner.py",
+   "tests/test_codemem.py",
    "tests/test_contributors.py",
    "tests/test_dev_tools.py",
    "tests/test_dial_setup.py",
@@ -352,6 +354,9 @@
   "public_html/js/hivv-nav.js": [
    "tests/test_dreams.py"
   ],
+  "public_html/openapi.yaml": [
+   "tests/test_api_contract.py"
+  ],
   "public_html/panel.html": [
    "tests/test_panel_update.py"
   ],
@@ -382,6 +387,9 @@
   "scripts/fleet-probe.py": [
    "tests/test_fleet.py"
   ],
+  "scripts/gen_data_catalog.py": [
+   "tests/test_data_catalog.py"
+  ],
   "scripts/gen_file_index.py": [
    "tests/test_file_index.py"
   ],
@@ -407,6 +415,9 @@
   ],
   "scripts/portability/node-state.sh": [
    "tests/test_portability.py"
+  ],
+  "scripts/pulse/pulse.py": [
+   "tests/test_pulse.py"
   ],
   "scripts/scan_secrets.py": [
    "tests/test_location_independence.py",
@@ -607,6 +618,10 @@
   "tests/test_add_personal.py": [
    "public_html/hivv-cli.py"
   ],
+  "tests/test_api_contract.py": [
+   "api/server.js",
+   "public_html/openapi.yaml"
+  ],
   "tests/test_ask_flags.py": [
    "public_html/hivv-cli.py"
   ],
@@ -651,12 +666,18 @@
   "tests/test_cli_spinner.py": [
    "public_html/hivv-cli.py"
   ],
+  "tests/test_codemem.py": [
+   "public_html/hivv-cli.py"
+  ],
   "tests/test_contributors.py": [
    "api/lib/contributors.js",
    "public_html/hivv-cli.py"
   ],
   "tests/test_cross_network.py": [
    "docs/INTEGRATION-CONTRACT.md"
+  ],
+  "tests/test_data_catalog.py": [
+   "scripts/gen_data_catalog.py"
   ],
   "tests/test_dev_tools.py": [
    "public_html/hivv-cli.py",
@@ -791,6 +812,9 @@
   ],
   "tests/test_propose_funnel_cli.py": [
    "public_html/hivv-cli.py"
+  ],
+  "tests/test_pulse.py": [
+   "scripts/pulse/pulse.py"
   ],
   "tests/test_repo_scripts.py": [
    "AGENTS.md",
