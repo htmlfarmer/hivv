@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**519 files** · **480 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**520 files** · **481 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -183,6 +183,7 @@ _the engines — router, policy gate, toolkit, honey, telemetry, task queue, cli
 - `api/lib/suggestions.js` — api/lib/suggestions.js — ONE suggestions engine.
 - `api/lib/task-queue.js` — api/lib/task-queue.js — THE TASK FOUNDATION for distributed execution.
 - `api/lib/telemetry.js` — api/lib/telemetry.js — DEEPER TELEMETRY: spans, counters, histograms, gauges,
+- `api/lib/test-runner.js` — api/lib/test-runner.js — THE HUB RUNS THE TESTS ITSELF.
 - `api/lib/textparse.js` — api/lib/textparse.js — deterministic text → structure.
 - `api/lib/tool-stream.js` — api/lib/tool-stream.js — run a tool loop inside a STREAMING chat response.
 - `api/lib/toolkit.js` — api/lib/toolkit.js — THE CATALOG. Twelve tools, one source of truth.
