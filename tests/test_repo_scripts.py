@@ -163,11 +163,12 @@ def test_every_runtime_store_in_api_data_is_ignored(tmp_path):
     deploy path refuse to run, for everyone, forever, while the file keeps
     being rewritten every heartbeat.
 
-    Found live 2026-11-29: party-routes.js added api/data/dreams.json and
-    shipped without its ignore line. Production went `dirty=0` -> `dirty=1`
-    with a file no session had written, and the watcher blamed "another
-    session". Every sibling (nodes · inbox · identities · party · wishes ·
-    recommendations) had one; dreams did not.
+    Found live 2026-11-29: the dream-wall route added `dreams.json` in
+    the api/data/ directory and shipped without its ignore line.
+    Production went `dirty=0` -> `dirty=1` with a file no session had
+    written, and the watcher blamed "another session". Every sibling
+    (nodes · inbox · identities · party · wishes · recommendations) had
+    one; dreams did not.
 
     The list is DERIVED from the source, not typed here — a new store is
     covered the moment it is written, which is the only version of this
