@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**525 files** · **486 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**544 files** · **505 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -56,6 +56,7 @@ _repository root — guides, plans, entry scripts_
 - `HIVV_DASHBOARD_SPEC.md` — HIVV Dashboard — Complete Specification
 - `HIVV_DIRECTION.md` — HIVV.org — Direction Notes
 - `HIVV_GUARD_PLAN.md` — HIVV-GUARD — Trust & Anomaly Intelligence
+- `HIVV_NET_PLAN.md` — HIVV.org — HIVV-NET: the hive's own graph brain
 - `HIVV_NN_PLAN.md` — HIVV_NN_PLAN.md — the model fleet
 - `HIVV_OPENCODE_PLAN.md` — HIVV.org × OpenCode — Integration Plan
 - `HIVV_PERSONAL_MODELS_PLAN.md` — HIVV — Personal Models & Scoped Access: YOUR gemma, YOUR muse, free, and only when YOU talk
@@ -69,12 +70,14 @@ _repository root — guides, plans, entry scripts_
 - `HIVV_TOOLKIT_PLAN.md` — HIVV Toolkit Plan — twelve tools for every bee, every AI
 - `LICENSE` — the project licence — GNU GPLv3
 - `MOVES.md` — MOVES.md — the ledger of structural changes
+- `OWNERS.md` — OWNERS — hot-file zones and append points
 - `README.md` — HIVV — A Distributed AI Network (both at home and global)
 - `coder-test` — nested git repo used by coder-job tests (excluded from the zip) *(not in hivv.zip: not a regular file (nested repo / symlink))*
 - `hivv_init_node.sh` — bootstrap script for a fresh node (installs + starts the agent)
 - `hivv_node.js` — standalone node-agent prototype (the modern agent lives in public_html/hivv-cli.py)
 - `nohup.out` — stray process log accidentally committed (excluded from the zip) *(not in hivv.zip: old process log)*
 - `opencode.jsonc` — OpenCode config: connects this repo to the hivv MCP server (oauth: false)
+- `requirements-nn.txt` — HIVV-NET — the ONLY requirements file in this repo (HIVV_NET_PLAN.md §3/§7).
 - `restart.sh` — HIVV.org - Quick Restart
 - `setup.sh` — HIVV.org AI Gateway v2.0 — Setup Script
 - `status.sh` — prints the dashboard URL + quick status banner
@@ -143,6 +146,7 @@ _the engines — router, policy gate, toolkit, honey, telemetry, task queue, cli
 - `api/lib/github-relay.js` — api/lib/github-relay.js — THE ONLY SECRET-HOLDER.
 - `api/lib/guard.js` — api/lib/guard.js — HIVV-GUARD: trust & anomaly intelligence.
 - `api/lib/hive-clients.js` — api/lib/hive-clients.js — ONE interface for reaching work that lives
+- `api/lib/hivv-net.js` — api/lib/hivv-net.js — HIVV-NET's hot path: pure JS scoring, no torch.
 - `api/lib/honey.js` — api/lib/honey.js — bee identity: honey accrual, ranks, streaks, hive goals.
 - `api/lib/horizon.js` — api/lib/horizon.js — the physical horizon warning.
 - `api/lib/identity.js` — api/lib/identity.js — persistent Ed25519 identities for bees.
@@ -304,6 +308,7 @@ _live-gateway test suite (node:test — needs a running gateway)_
 - `api/tests/file-permissions.test.js` — api/tests/file-permissions.test.js — a page the web server cannot read is
 - `api/tests/github-relay.test.js` — api/tests/github-relay.test.js — the relay's OWN surface.
 - `api/tests/guard.test.js` — api/tests/guard.test.js — HIVV-GUARD: detection, scoring, and THE LAW.
+- `api/tests/hivv-net-factor.test.js` — api/tests/hivv-net-factor.test.js — HIVV-NET's factor + loader contracts.
 - `api/tests/horizon.test.js` — api/tests/horizon.test.js — pins the physical-horizon layer:
 - `api/tests/identity.test.js` — api/tests/identity.test.js — pins the Ed25519 bee identity layer (Phase 1).
 - `api/tests/install-tabs.test.js` — api/tests/install-tabs.test.js — the homepage install command, per OS.
@@ -400,6 +405,22 @@ _brand logo source files_
 - `logo/hivv-logo.svg` — SVG vector art — HIVV — a distributed AI network
 - `logo/hivv-social-preview.png` — image asset — hivv-social-preview.png *(not in hivv.zip: image asset — not code)*
 - `logo/hivv-social-preview.svg` — SVG vector art — HIVV — a distributed AI network, at home and around the world
+
+## `ml/`
+
+- `ml/build_snapshot.py` — ml/build_snapshot.py — build the HIVV-NET graph from live hub state.
+- `ml/export.py` — ml/export.py — CLI: export a trained HIVV-NET model for the gateway.
+- `ml/train.py` — ml/train.py — CLI entry for HIVV-NET training (logic: hivv_net/train.py).
+
+## `ml/hivv_net/`
+
+- `ml/hivv_net/__init__.py` — HIVV-NET — the hive's graph brain (HIVV_NET_PLAN.md).
+- `ml/hivv_net/export.py` — ml/hivv_net/export.py — trained model -> the gateway's JSON contract.
+- `ml/hivv_net/graph.py` — ml/hivv_net/graph.py — the HIVV-NET graph: schema, validation, hashing.
+- `ml/hivv_net/model.py` — ml/hivv_net/model.py — GraphSAGE, hand-rolled in pure torch.
+- `ml/hivv_net/snapshot.py` — ml/hivv_net/snapshot.py — hub state -> HIVV-NET graph.
+- `ml/hivv_net/synth.py` — ml/hivv_net/synth.py — a synthetic hive where the ground truth is PLANTED.
+- `ml/hivv_net/train.py` — ml/hivv_net/train.py — the training loop: losses, masking, eval.
 
 ## `packaging/`
 
@@ -748,6 +769,7 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_add_personal.py` — Tests for `hivv add --personal` + the honest donation messaging (K2).
 - `tests/test_ask_flags.py` — Tests for the `hivv ask` output modes: --json · --quiet · --details.
 - `tests/test_bee_chat.py` — `hivv ask` / `hivv talk` — chat with ONE bee (2026-11-19).
+- `tests/test_board.py` — hivv board + claims (MERGEWISE v0) + OWNERS — the swarm's visibility layer.
 - `tests/test_boot_command.py` — Tests for `hivv boot` — the auto-start-at-login toggle — and for the
 - `tests/test_bridge.py` — Bridge tests — the kwaai <-> hivv.org hive-to-hive link (open-hives/0.1).
 - `tests/test_cli_chat_diagnostics.py` — Regression tests for the CLI's chat-silence diagnostic + volunteer copy.
@@ -755,6 +777,7 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_cli_install.py` — Regression tests: the `hivv` COMMAND must exist, and `hivv update` must
 - `tests/test_cli_link.py` — Tests for `hivv link` / `hivv unlink` — WHICH copy runs, chosen explicitly.
 - `tests/test_cli_parser.py` — Regression tests for the CLI argument parser.
+- `tests/test_cli_spinner.py` — The CLI's waiting screen — an animated line on STDERR, never on stdout.
 - `tests/test_contributors.py` — Tests for the contributor stats — the hub module and the CLI command.
 - `tests/test_cross_network.py` — Cross-network integration test: HIVV ↔ BLNQ.
 - `tests/test_dev_tools.py` — git + gh at install time — for people who want to work with the source.
@@ -772,6 +795,7 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_git_verbs.py` — The `hivv git` verbs, and the rails they carry.
 - `tests/test_gui_e2e.py` — End-to-end test: a GUI tool pointed at HIVV actually gets answers.
 - `tests/test_gui_setup.py` — Tests for the HIVV GUI-tool setup matrix.
+- `tests/test_hivv_net.py` — tests/test_hivv_net.py — HIVV-NET's python gate.
 - `tests/test_identity_cli.py` — Regression tests: the bee's Ed25519 identity (Phase 1) in hivv-cli.py.
 - `tests/test_installer_ci.py` — CI must run the ONE-LINE installers on every OS we ship them for.
 - `tests/test_llm_build_tools.py` — Regression tests: installing the local LLM must NEVER dead-end.
@@ -794,6 +818,7 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_scan_secrets.py` — Regression tests for the pre-push secret scanner (scripts/scan_secrets.py).
 - `tests/test_setup_prompts.py` — Interactive-prompt regression tests for the HIVV setup scripts.
 - `tests/test_setup_scripts.py` — Regression tests for the setup/install scripts.
+- `tests/test_ship_event.py` — hivv ship + hivv event — the fast lane, and the dataset it feeds.
 - `tests/test_speeds_view.py` — Tests for `hivv speeds` VIEW FALLBACK — the ledger from any machine.
 - `tests/test_submission.py` — Can you file a problem — from the CLI, from OpenCode — and ever get an answer?
 - `tests/test_sync_review.py` — Tests for `hivv sync` (the two-way GitHub check) and `hivv review-diff`

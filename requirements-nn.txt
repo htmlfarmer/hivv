@@ -1,0 +1,22 @@
+# HIVV-NET — the ONLY requirements file in this repo (HIVV_NET_PLAN.md §3/§7).
+#
+# NOTHING installs this automatically. A clone runs with ZERO pip installs
+# (the local-first law, tests/local_install/) — this file exists so the
+# TRAINING half (ml/) has a pinned, reproducible environment when someone
+# CHOOSES to build one:
+#
+#   python3 -m venv .venv-nn && . .venv-nn/bin/activate
+#   pip install -r requirements-nn.txt
+#
+# The gateway never imports any of this. Python trains; Node scores — the
+# hot path (api/lib/hivv-net.js) is plain arithmetic on exported JSON.
+#
+# GraphSAGE is hand-rolled in pure torch: deliberately NO torch-geometric,
+# NO dgl. tests/test_hivv_net.py::test_import_surface_is_torch_and_stdlib_only
+# is the wall that keeps it that way.
+
+torch==2.5.1
+numpy==1.26.4
+# optional: the snapshot builder's PostgreSQL bridge (absent boxes fall back
+# to the orchestrator roster file — snapshot.py degrades, never dead-ends)
+psycopg2-binary==2.9.12

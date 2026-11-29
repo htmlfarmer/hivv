@@ -1,0 +1,381 @@
+// api/lib/hivv-net.js — HIVV-NET's hot path: pure JS scoring, no torch.
+// Plan: HIVV_NET_PLAN.md §5/§6. Python trains (ml/), Node scores.
+//
+// Reads three artifacts from $HIVV_DATA_DIR/hivv-net/ (state-dir law — they
+// are derived files and never live in git):
+//   manifest.json    graph_hash, trained_at, metrics, sha256 of the two below
+//   weights.json     the request tower: encoder stats + 3 linear transforms
+//   embeddings.json  precomputed vectors for every non-request node
+//
+// THE LAWS THIS FILE KEEPS:
+//   1. ABSENT = NEUTRAL = NO LIE. No files / stale / corrupt / hash mismatch /
+//      every other failure collapses to state 'absent' and score null. A
+//      missing model never pretends to be a score of zero (null is not 0),
+//      and it never throws into the request path (fail-open, like policy).
+//   2. The factor only RANKS candidates that already passed the gates.
+//   3. Integrity: manifest sha256 must match the files on disk — an edited
+//      artifact is refused, not executed.
+//   4. The math is EXACTLY model.py's request_tower(): enc -> relu(W1) -> W2
+//      with the neighbor term zeroed (the train/serve rule). Parity with the
+//      Python side is pinned by tests/test_hivv_net.py (both directions).
+//
+// Failure retries are rate-limited: an absent model costs one stat() per
+// 30 s, not one per request.
+
+'use strict';
+
+const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
+
+const MANIFEST_SCHEMA = 'hivv-net.manifest.v1';
+const WEIGHTS_SCHEMA = 'hivv-net.weights.v1';
+const EMBEDDINGS_SCHEMA = 'hivv-net.embeddings.v1';
+const RETRY_MS = 30_000;
+const DEFAULT_MAX_AGE_DAYS = 14;
+
+let cache = null;        // { manifest, weights, vectors: Map, dir }
+let lastError = null;    // why we are neutral — the dry-run prints this
+let lastAttemptMs = 0;
+
+function dataDir() {
+  if (process.env.HIVV_DATA_DIR) return process.env.HIVV_DATA_DIR;
+  const home = require('os').homedir();
+  if (process.platform === 'darwin') {
+    return path.join(home, 'Library', 'Application Support', 'hivv');
+  }
+  if (process.platform === 'win32') {
+    return path.join(process.env.LOCALAPPDATA || path.join(home, 'AppData', 'Local'), 'hivv');
+  }
+  return path.join(home, '.local', 'share', 'hivv');
+}
+
+function baseDir(opts) {
+  return (opts && opts.dir) || path.join(dataDir(), 'hivv-net');
+}
+
+function sha256File(p) {
+  return crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex');
+}
+
+function fail(reason) {
+  lastError = reason;
+  cache = null;
+  return null;
+}
+
+/**
+ * Load (and cache) the three artifacts. Never throws.
+ * Returns the cache object or null (absent -> the factor stays neutral).
+ */
+function load(opts) {
+  opts = opts || {};
+  if (cache && !opts.force) return cache;
+  const now = Date.now();
+  if (!cache && lastError && !opts.force && now - lastAttemptMs < RETRY_MS) {
+    return null; // rate-limited retry: absent must not become per-request I/O
+  }
+  lastAttemptMs = now;
+  try {
+    const dir = baseDir(opts);
+    const manifest = JSON.parse(fs.readFileSync(path.join(dir, 'manifest.json'), 'utf8'));
+    if (manifest.schema !== MANIFEST_SCHEMA) {
+      return fail('manifest schema ' + manifest.schema);
+    }
+    const trained = Date.parse(manifest.trained_at);
+    if (!Number.isFinite(trained)) return fail('manifest trained_at unparseable');
+    const maxAge = (opts.maxAgeDays != null ? opts.maxAgeDays : DEFAULT_MAX_AGE_DAYS) * 86400000;
+    if (now - trained > maxAge) {
+      return fail('stale: trained ' + Math.round((now - trained) / 86400000) + 'd ago');
+    }
+    const wPath = path.join(dir, manifest.files.weights.name);
+    const ePath = path.join(dir, manifest.files.embeddings.name);
+    if (sha256File(wPath) !== manifest.files.weights.sha256) return fail('weights.json sha256 mismatch');
+    if (sha256File(ePath) !== manifest.files.embeddings.sha256) return fail('embeddings.json sha256 mismatch');
+    const weights = JSON.parse(fs.readFileSync(wPath, 'utf8'));
+    const embeddings = JSON.parse(fs.readFileSync(ePath, 'utf8'));
+    if (weights.schema !== WEIGHTS_SCHEMA) return fail('weights schema ' + weights.schema);
+    if (embeddings.schema !== EMBEDDINGS_SCHEMA) return fail('embeddings schema ' + embeddings.schema);
+    const vectors = new Map();
+    for (const id of Object.keys(embeddings.vectors)) {
+      vectors.set(id, Float64Array.from(embeddings.vectors[id]));
+    }
+    lastError = null;
+    // home_profile is the P6 combination substrate: capability adjacency +
+    // gpu_count, GRAPH TRUTH (absent in artifacts older than 2026-11-29 ->
+    // combos answer null, vectors/scoring unaffected).
+    const profile = embeddings.home_profile
+      ? new Map(Object.entries(embeddings.home_profile)) : null;
+    cache = { manifest, weights, vectors, profile, dir };
+    return cache;
+  } catch (e) {
+    return fail(e && e.code === 'ENOENT' ? 'no model files' : (e.name + ': ' + e.message));
+  }
+}
+
+// ── the math (model.py request_tower, element for element) ──────────────────
+
+function matVec(t, v, bias) {
+  const rows = t.shape[0];
+  const cols = t.shape[1];
+  const d = t.data;
+  const out = new Float64Array(rows);
+  for (let j = 0; j < rows; j++) {
+    let s = bias ? bias[j] : 0;
+    const off = j * cols;
+    for (let i = 0; i < cols; i++) s += d[off + i] * v[i];
+    out[j] = s;
+  }
+  return out;
+}
+
+function reluInPlace(v) {
+  for (let i = 0; i < v.length; i++) if (v[i] < 0) v[i] = 0;
+  return v;
+}
+
+function pushZeros(parts, n) {
+  const a = new Float64Array(n);
+  parts.push(a);
+  return a;
+}
+
+/**
+ * Request features -> the 64-d request embedding (the tower).
+ * features: {capability, route_mode, endpoint, total_tokens, hour, age_days,
+ *            tools: [names]}
+ * Returns null when no model is loaded (never throws).
+ */
+function encode(features) {
+  const c = load();
+  if (!c) return null;
+  try {
+    const enc = c.weights.request_encoder;
+    const f = features || {};
+    const parts = [];
+
+    // numerics: (raw - mean) / std, masked to 0 when unknown (law 3 in JS)
+    const nNum = enc.num_names.length;
+    if (nNum) {
+      const z = new Float64Array(nNum);
+      const known = new Float64Array(nNum);
+      for (let j = 0; j < nNum; j++) {
+        const v = f[enc.num_names[j]];
+        if (typeof v === 'number' && Number.isFinite(v)) {
+          z[j] = (v - enc.num_mean[j]) / enc.num_std[j];
+          known[j] = 1;
+        }
+      }
+      parts.push(z, known);
+    }
+    // bools (the request spec has none today; kept for contract parity)
+    const nBool = enc.bool_names.length;
+    if (nBool) {
+      const bv = new Float64Array(nBool);
+      const bk = new Float64Array(nBool);
+      for (let j = 0; j < nBool; j++) {
+        const v = f[enc.bool_names[j]];
+        if (typeof v === 'boolean') { bv[j] = v ? 1 : 0; bk[j] = 1; }
+      }
+      parts.push(bv, bk);
+    }
+    // categoricals: vocab.indexOf(v) + 1 (0 = UNK, same as torch)
+    const catDim = c.weights.cat_dim;
+    for (let j = 0; j < enc.cat_names.length; j++) {
+      const vocab = enc.cat_vocabs[enc.cat_names[j]] || [];
+      const raw = f[enc.cat_names[j]];
+      let idx = 0;
+      if (raw != null) {
+        const at = vocab.indexOf(String(raw));
+        if (at >= 0) idx = at + 1;
+      }
+      const emb = enc.cat_emb[j];
+      const row = new Float64Array(catDim);
+      const off = idx * catDim;
+      for (let i = 0; i < catDim; i++) row[i] = emb.data[off + i];
+      parts.push(row);
+    }
+    // lists: multi-hot over the vocab (unknown items are ignored, like torch)
+    const listParts = [];
+    let width = 0;
+    for (const nm of enc.list_names) width += (enc.list_vocabs[nm] || []).length;
+    if (width) {
+      const mh = pushZeros(listParts, width);
+      let col = 0;
+      for (const nm of enc.list_names) {
+        const vocab = enc.list_vocabs[nm] || [];
+        const items = f[nm];
+        if (Array.isArray(items)) {
+          for (const it of items) {
+            const at = vocab.indexOf(String(it));
+            if (at >= 0) mh[col + at] = 1;
+          }
+        }
+        col += vocab.length;
+      }
+      parts.push(mh);
+    }
+
+    // NOTE: parts.map(Array.from) would pass the INDEX as Array.from's mapFn
+    // argument and throw — map with an arrow, always.
+    let h = parts.length
+      ? Float64Array.from([].concat(...parts.map(p => Array.from(p))))
+      : new Float64Array(0);
+    h = reluInPlace(matVec(enc.proj, h, enc.proj_bias));
+    h = reluInPlace(matVec(c.weights.sage1_self, h, c.weights.sage1_bias));
+    h = matVec(c.weights.sage2_self, h, c.weights.sage2_bias);
+    return h;
+  } catch (e) {
+    lastError = 'encode: ' + e.message;
+    return null;
+  }
+}
+
+function cosine(a, b) {
+  let dot = 0, na = 0, nb = 0;
+  for (let i = 0; i < a.length; i++) { dot += a[i] * b[i]; na += a[i] * a[i]; nb += b[i] * b[i]; }
+  if (na <= 0 || nb <= 0) return null;   // a zero vector has no direction
+  return dot / (Math.sqrt(na) * Math.sqrt(nb));
+}
+
+function homeVector(homeKey) {
+  const c = load();
+  if (!c || !homeKey) return null;
+  const id = String(homeKey).includes(':') ? String(homeKey) : 'home:' + homeKey;
+  return c.vectors.get(id) || null;
+}
+
+/** affinity of ONE home for an already-encoded request -> [0,1] | null. */
+function affinityOf(homeKey, hReq) {
+  if (!hReq) return null;
+  const hv = homeVector(homeKey);
+  if (!hv) return null;                 // unknown home: no data, NOT zero
+  const cos = cosine(hReq, hv);
+  if (cos == null) return null;
+  return Math.max(0, Math.min(1, (cos + 1) / 2));
+}
+
+/** Convenience: encode + score in one call (tests, one-off queries). */
+function affinity(features, homeKey) {
+  return affinityOf(homeKey, encode(features));
+}
+
+/**
+ * P6 — COMBINATION SELECTION (HIVV_NET_PLAN §8): a request that needs a SET
+ * of capabilities gets a small SET of homes whose union covers them.
+ *
+ * THE SPLIT THAT KEEPS IT HONEST: coverage comes from home_profile — the
+ * same has_capability edges routing's capability gate derives — while
+ * affinity only RANKS homes that actually hold the capability. A missing
+ * model therefore changes the ORDER, never the coverage claim; an
+ * impossible need is REPORTED in uncovered, never silently dropped (the
+ * no-data law applied to teams).
+ *
+ * Greedy weighted set cover, deterministic (eligible sorted; ties go to the
+ * earlier home id). opts: { features (request features for affinity),
+ * homes (eligible subset), minGpu (require proven GPU — unknown gpu_count
+ * never counts as a GPU) }.
+ * Returns null when there is no profile to answer from.
+ */
+function selectCombo(needs, opts) {
+  opts = opts || {};
+  const c = load();
+  if (!c || !c.profile || !Array.isArray(needs)) return null;
+  const want = [];
+  const seen = new Set();
+  for (const n of needs) {
+    if (n == null) continue;
+    let id = String(n).trim().toLowerCase();
+    if (!id) continue;
+    if (id.indexOf(':') < 0) id = 'capability:' + id;
+    if (!seen.has(id)) { seen.add(id); want.push(id); }
+  }
+  if (!want.length) return null;
+  let eligible = (Array.isArray(opts.homes) && opts.homes.length
+    ? opts.homes.map(h => (String(h).indexOf(':') >= 0 ? String(h) : 'home:' + h))
+    : Array.from(c.profile.keys())
+  ).filter(h => c.profile.has(h));
+  if (opts.minGpu != null && Number.isFinite(Number(opts.minGpu)) && Number(opts.minGpu) > 0) {
+    const need = Number(opts.minGpu);
+    eligible = eligible.filter(h => {
+      const g = c.profile.get(h).gpu_count;
+      return typeof g === 'number' && g >= need;   // unknown != proven
+    });
+  }
+  eligible = eligible.sort();
+  const hReq = opts.features ? encode(opts.features) : null;
+  const aff = new Map();
+  for (const h of eligible) aff.set(h, affinityOf(h, hReq)); // null w/o model
+  const AFFINITY_WEIGHT = 0.25;  // ranks within coverage; can never BUY coverage
+  const uncovered = new Set(want);
+  const picked = [];
+  while (uncovered.size) {
+    let best = null;
+    let bestScore = 0;
+    let bestAff = -1;
+    for (const h of eligible) {
+      if (picked.some(p => p.home === h)) continue;
+      const caps = c.profile.get(h).caps || [];
+      const cov = caps.filter(x => uncovered.has(x));
+      if (!cov.length) continue;
+      const a = aff.get(h);
+      const av = a == null ? 0 : a;
+      const score = cov.length + AFFINITY_WEIGHT * av;
+      if (score > bestScore || (score === bestScore && av > bestAff)) {
+        best = h; bestScore = score; bestAff = av;
+      }
+    }
+    if (best == null) break;
+    const a = aff.get(best);
+    const cov = (c.profile.get(best).caps || []).filter(x => uncovered.has(x));
+    picked.push({ home: best, covers: cov, affinity: a == null ? null : +a.toFixed(4) });
+    for (const x of cov) uncovered.delete(x);
+  }
+  const covered = want.filter(w => !uncovered.has(w));
+  return {
+    needs: want,
+    covered,
+    uncovered: Array.from(uncovered),
+    coverage: +(covered.length / want.length).toFixed(4),
+    homes: picked,
+    source: hReq ? 'profile+affinity' : 'profile',
+    graph_hash: c.manifest.graph_hash,
+  };
+}
+
+/** Everything the dry-run needs to explain HIVV-NET's state (never throws). */
+function state(opts) {
+  try {
+    const c = load(opts);
+    if (!c) {
+      return { state: 'absent', source: 'absent', factor: 'affinity',
+               formula: '(cos+1)/2', error: lastError, graph_hash: null,
+               trained_at: null, metrics: null, homes: null };
+    }
+    const m = c.manifest;
+    return {
+      state: 'loaded', source: 'file', factor: 'affinity', formula: '(cos+1)/2',
+      error: null,
+      graph_hash: m.graph_hash,
+      trained_at: m.trained_at,
+      age_days: Math.round((Date.now() - Date.parse(m.trained_at)) / 86400000 * 10) / 10,
+      metrics: m.metrics || null,
+      trained_on: m.trained_on || null,
+      homes: m.counts ? m.counts.homes : null,
+    };
+  } catch (e) {
+    return { state: 'absent', source: 'absent', factor: 'affinity',
+             formula: '(cos+1)/2', error: e.message, graph_hash: null,
+             trained_at: null, metrics: null, homes: null };
+  }
+}
+
+/** Tests only: drop the cache so the next call re-reads disk. */
+function reset() {
+  cache = null;
+  lastError = null;
+  lastAttemptMs = 0;
+}
+
+module.exports = { load, encode, affinity, affinityOf, homeVector, selectCombo,
+                   state, reset, MANIFEST_SCHEMA, WEIGHTS_SCHEMA, EMBEDDINGS_SCHEMA };
