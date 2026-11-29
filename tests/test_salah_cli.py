@@ -44,8 +44,15 @@ def _run(args, env_extra=None, timeout=60):
 
 
 def _hub_up() -> bool:
-    """The route lives on the gateway — skip cleanly when it is not running."""
+    """The route lives on the gateway — skip cleanly when it is not running.
+
+    OPT-IN LAW (HIVV_TEN_RECOMMENDATIONS.md · P0-2): hermetic unless
+    HIVV_LIVE_TESTS=1 — these tests drive the RUNNING gateway, which on
+    the deploy box IS production."""
+    import os
     import urllib.request
+    if os.environ.get("HIVV_LIVE_TESTS") != "1":
+        return False
     try:
         with urllib.request.urlopen("http://localhost:3011/api/health", timeout=3):
             return True
@@ -57,7 +64,7 @@ def _require_hub():
     """Skip (never fail) when the gateway is down — including when it goes
     down MID-RUN: other sessions restart it to mount their own routes."""
     if not _hub_up():
-        pytest.skip("gateway not running on :3011")
+        pytest.skip("live gate closed — set HIVV_LIVE_TESTS=1 (or the gateway is down)")
 
 
 def _run_hub(args, tries=4, delay=4.0):

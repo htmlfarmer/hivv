@@ -39,6 +39,12 @@ ANSI = re.compile(r"\033\[[0-9;]*[A-Za-z]")
 
 
 def _gateway_up() -> bool:
+    # OPT-IN LAW (HIVV_TEN_RECOMMENDATIONS.md · P0-2): this probe gates tests
+    # that drive the RUNNING gateway — on the deploy box that IS production
+    # (prod rows, raw psql, real model calls, https writes). The deploy gate
+    # is hermetic unless HIVV_LIVE_TESTS=1.
+    if os.environ.get("HIVV_LIVE_TESTS") != "1":
+        return False
     import urllib.request
     try:
         with urllib.request.urlopen("http://localhost:3011/api/health", timeout=3) as r:
@@ -277,7 +283,8 @@ class TestBuiltColumn:
                            capture_output=True, text=True)
         assert r.returncode == 0, r.stderr
 
-    @pytest.mark.skipif(not _gateway_up(), reason="gateway not running")
+    @pytest.mark.skipif(not _gateway_up(),
+                        reason="live gate closed — set HIVV_LIVE_TESTS=1")
     def test_live_payload_has_wellformed_dates(self):
         import urllib.request
         with urllib.request.urlopen(

@@ -44,6 +44,11 @@ def _cli() -> str:
 
 
 def _gateway_up() -> bool:
+    # OPT-IN LAW (HIVV_TEN_RECOMMENDATIONS.md · P0-2): hermetic unless
+    # HIVV_LIVE_TESTS=1 — this gates a real model round trip on production.
+    import os
+    if os.environ.get("HIVV_LIVE_TESTS") != "1":
+        return False
     try:
         with urllib.request.urlopen(GATEWAY + "/api/health", timeout=3) as r:
             return r.status == 200
@@ -52,7 +57,8 @@ def _gateway_up() -> bool:
 
 
 needs_gateway = pytest.mark.skipif(
-    not _gateway_up(), reason="gateway not running on localhost:3011")
+    not _gateway_up(),
+    reason="live gate closed — set HIVV_LIVE_TESTS=1 to drive the running gateway")
 
 
 class TestTheBeeCountsItsOwnWork:

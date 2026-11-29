@@ -177,7 +177,13 @@ router.get('/audit/snapshots', async (req, res) => {
 // GET /api/policy/delegations[?agent=xyz] — list delegations (own as parent, or any as admin)
 router.get('/delegations', async (req, res) => {
   try {
-    const visitorId = req.headers['x-visitor-id'] || 'visitor:' + (req.ip || 'anon');
+    // The SAME verified identity the grants path uses (_principal: session
+    // -> signed cookie -> header). This used to read the RAW header with an
+    // ip fallback, so a browser (cookie, no header) wrote delegation rows
+    // under `visitor:<ip>` — behind NAT that is a SHARED principal: two
+    // households on one ISP could see and mint each other's delegations,
+    // while their grants lived under a completely different namespace.
+    const { id: visitorId } = await _principal(req);
     const isAdmin = await _isAdmin(req);
     const rows = await policy.listDelegations({ principal: visitorId, agent: req.query.agent || null, isAdmin });
     res.json({ delegations: rows });
@@ -187,7 +193,13 @@ router.get('/delegations', async (req, res) => {
 // POST /api/policy/delegations — create a delegation (parent=own visitor id, agent=target node)
 router.post('/delegations', express.json(), async (req, res) => {
   try {
-    const visitorId = req.headers['x-visitor-id'] || 'visitor:' + (req.ip || 'anon');
+    // The SAME verified identity the grants path uses (_principal: session
+    // -> signed cookie -> header). This used to read the RAW header with an
+    // ip fallback, so a browser (cookie, no header) wrote delegation rows
+    // under `visitor:<ip>` — behind NAT that is a SHARED principal: two
+    // households on one ISP could see and mint each other's delegations,
+    // while their grants lived under a completely different namespace.
+    const { id: visitorId } = await _principal(req);
     const { agent, capability, max_depth } = req.body || {};
     if (!agent) return res.status(400).json({ error: 'agent required' });
     const delegation = await policy.createDelegation({ parent: visitorId, agent, capability, maxDepth: max_depth });
@@ -199,7 +211,13 @@ router.post('/delegations', express.json(), async (req, res) => {
 // DELETE /api/policy/delegations/:id — revoke a delegation (owner or admin)
 router.delete('/delegations/:id', async (req, res) => {
   try {
-    const visitorId = req.headers['x-visitor-id'] || 'visitor:' + (req.ip || 'anon');
+    // The SAME verified identity the grants path uses (_principal: session
+    // -> signed cookie -> header). This used to read the RAW header with an
+    // ip fallback, so a browser (cookie, no header) wrote delegation rows
+    // under `visitor:<ip>` — behind NAT that is a SHARED principal: two
+    // households on one ISP could see and mint each other's delegations,
+    // while their grants lived under a completely different namespace.
+    const { id: visitorId } = await _principal(req);
     const isAdmin = await _isAdmin(req);
     const revoked = await policy.revokeDelegation({ id: req.params.id, principal: visitorId, isAdmin });
     if (!revoked) return res.status(404).json({ error: 'not found or not yours' });

@@ -158,7 +158,18 @@ function resolveToolAttachment(req, tools) {
 }
 
 const app = express();
-app.set('trust proxy', 1);
+// TRUST ONLY LOOPBACK AS A PROXY (was `1` — a CRITICAL admin bypass).
+// Numeric `1` trusts the immediate peer as a proxy, so a request that
+// bypasses Caddy and hits :3011 directly (the listener is 0.0.0.0) could
+// send `X-Forwarded-For: 127.0.0.1` and BECOME loopback — passing every
+// gate that starts with a req.ip loopback test (control writes, policy
+// admin, provenance/telemetry/guard operator views, MCP isAdmin, ...).
+// Reproduced live on the LAN before the fix. `loopback` keeps Caddy's
+// path working (it connects from 127.0.0.1 and appends the real client
+// IP, so the rightmost entry still wins) while a direct LAN peer's XFF
+// is ignored and req.ip stays the peer's real address.
+// Pinned by tests/test_trust_proxy.py (pytest = the deploy gate).
+app.set('trust proxy', 'loopback');
 
 // Security middleware
 // Configure via CSP_CONNECT_SRC env var (comma-separated list of allowed domains)
@@ -4263,6 +4274,14 @@ if (typeof IdentityRoutes.inject === 'function') {
 const CodingRoutes = require('./routes/coding-routes');
 CodingRoutes.inject(orch);
 app.use('/api/coding', CodingRoutes);
+
+// ---- HIVV_CODE_PLAN Stage 1: shared engineering memory + events (CODEMEM) ----
+// `hivv learn` / `hivv event` have always POSTed here — until now the hub
+// answered 404 and the "shared" memory was a single-machine jsonl, so what
+// one bee discovered never reached another. File-backed: works with no
+// database (local-first), no migration number to collide over.
+const CodeRoutes = require('./routes/code-routes');
+app.use('/api/code', CodeRoutes);
 
 // ---- THE PROPOSAL PIPELINE: a change to the source, with the evidence ----
 // A proposal is one proposed change travelling from a diff to a merge.
