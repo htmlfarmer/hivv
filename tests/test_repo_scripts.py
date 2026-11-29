@@ -154,6 +154,81 @@ def test_gitignore_covers_db_password():
     )
 
 
+def test_every_runtime_store_in_api_data_is_ignored(tmp_path):
+    """A store that rail 3 cannot see still blocks every deploy.
+
+    `deploy.sh` refuses a dirty tree, and `git status` reports an
+    UNTRACKED file as dirty. So a runtime store whose .gitignore line was
+    forgotten does not merely look untidy — it makes the ONLY sanctioned
+    deploy path refuse to run, for everyone, forever, while the file keeps
+    being rewritten every heartbeat.
+
+    Found live 2026-11-29: party-routes.js added api/data/dreams.json and
+    shipped without its ignore line. Production went `dirty=0` -> `dirty=1`
+    with a file no session had written, and the watcher blamed "another
+    session". Every sibling (nodes · inbox · identities · party · wishes ·
+    recommendations) had one; dreams did not.
+
+    The list is DERIVED from the source, not typed here — a new store is
+    covered the moment it is written, which is the only version of this
+    test that survives the next feature.
+    """
+    import re
+
+    # path.join(__dirname, '..', 'data', 'inbox.json')  — the house style.
+    pat = re.compile(r"['\"]data['\"]\s*,\s*['\"]([a-z0-9_-]+\.json)['\"]")
+    stores: set[str] = set()
+    for src in (REPO / "api").rglob("*.js"):
+        # node_modules ships a DIRECTORY called ipaddr.js — read_text() on
+        # it raises IsADirectoryError, which failed the whole suite inside
+        # the nested `hivv verify` run (found 2026-11-29). Only real files.
+        if not src.is_file():
+            continue
+        if "node_modules" in src.parts:
+            continue
+        stores.update(pat.findall(src.read_text(encoding="utf-8")))
+
+    assert stores, (
+        "no api/data/*.json stores found in source — the pattern the test "
+        "relies on has drifted"
+    )
+
+    # Ask git — but in a THROWAWAY repo holding only .gitignore.
+    #
+    # Asking this checkout would read .git/info/exclude too, and that file
+    # is (a) never committed and (b) SHARED BY EVERY WORKTREE. On this box
+    # it already carries `api/data/`, so editing .gitignore could not make
+    # the check fail — the local state masked the very regression the test
+    # exists to catch (found 2026-11-29). CI clones have no such exclude,
+    # so a green here meant nothing about a green there.
+    #
+    # A fresh repo has only the committed rules — which is what ships.
+    ignore = (REPO / ".gitignore").read_text(encoding="utf-8")
+    sandbox = tmp_path / "ignorecheck"
+    sandbox.mkdir()
+    subprocess.run(["git", "init", "-q", str(sandbox)], check=True,
+                   capture_output=True)
+    (sandbox / ".gitignore").write_text(ignore, encoding="utf-8")
+
+    missing = []
+    for store in sorted(stores):
+        rel = f"api/data/{store}"
+        proc = subprocess.run(
+            ["git", "check-ignore", "-q", rel], cwd=str(sandbox),
+            capture_output=True, check=False,
+        )
+        if proc.returncode != 0:
+            missing.append(rel)
+
+    assert not missing, (
+        "runtime stores git does NOT ignore — each one blocks deploy.sh "
+        "rail 3 (dirty tree) forever, because the gateway rewrites it "
+        "every heartbeat:\n  " + "\n  ".join(missing)
+    )
+    # and the list must be non-trivial, or the source pattern drifted
+    assert len(stores) >= 5, f"expected the api/data stores, found: {stores}"
+
+
 def test_secret_guard_suppresses_blnq_test_vector():
     text = (REPO / ".secret-guard-suppress").read_text(encoding="utf-8")
     assert "api/tests/interop\\.test\\.js" in text, (
