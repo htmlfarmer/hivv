@@ -783,6 +783,7 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/inspector.py` — HIVE INSPECTOR — continuously test both APIs for security and resilience.
 - `tests/pty_drive.py` — Drive an interactive script through a pty and answer its prompts.
 - `tests/test_add_personal.py` — Tests for `hivv add --personal` + the honest donation messaging (K2).
+- `tests/test_api_contract.py` — openapi.yaml PROMISES these endpoints — this proves they exist.
 - `tests/test_ask_flags.py` — Tests for the `hivv ask` output modes: --json · --quiet · --details.
 - `tests/test_bee_chat.py` — `hivv ask` / `hivv talk` — chat with ONE bee (2026-11-19).
 - `tests/test_board.py` — hivv board + claims (MERGEWISE v0) + OWNERS — the swarm's visibility layer.

@@ -6,9 +6,14 @@ its brain is owned here.
 
 Architecture
     h0_v  = TypeEncoder_type(features_v)          per-type linear encoders
-    h^(k) = ReLU(W_self h^(k-1) + W_neigh MEAN_{u in N(v)} h^(k-1))
+    h^(k) = ReLU(W_self h^(k-1) + W_neigh MEAN_{u in N(v)} h^(k-1))   [agg=mean]
+    h^(k) = ReLU(sum_{j in N(v) U {v}} alpha_ij W h_j)                [agg=gat]
     H1    dot(h_a, h_b)                            link prediction (self-supervised)
     H2    dot(h_req, h_home)                       request->home ranking (provenance)
+
+THE AGGREGATOR IS THE CLASS BOUNDARY (plan P4): SageLayer (mean-GraphSAGE)
+is the default; GATLayer (GAT v1, single head) is the alternative behind the
+same forward()/tower_forward() interface — same heads, same splits, A/B'd.
 
 THE LEAK RULE: the satisfied edge is the ANSWER (home answered request).
 It is excluded from aggregation entirely — otherwise a request node would
@@ -21,7 +26,10 @@ neighbors in the snapshot. So H2 trains the request tower with the
 neighbor term ZEROED (the tower()), exactly as the gateway will run it:
     h_req = W_self2( relu( W_self1( enc(features) ) ) )
 while home embeddings are precomputed with full aggregation (homes ARE in
-the graph). Two towers, one space, no train/serve skew.
+the graph). Two towers, one space, no train/serve skew. This holds for BOTH
+aggregators: GAT's softmax runs over neighbors UNION SELF, so a node with
+zero non-self neighbors has alpha = 1 and propagates exactly W h + b — the
+identical tower math. Hence api/lib/hivv-net.js needs NO change for gat.
 
 Feature specs are the EXPORT CONTRACT: SPECS order defines the vector
 layout the gateway rebuilds in JS (api/lib/hivv-net.js) — a reordering
@@ -36,6 +44,7 @@ from collections import Counter, defaultdict
 
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 
 EMBED_DIM = 64
 CAT_DIM = 4
@@ -353,16 +362,95 @@ class SageLayer(nn.Module):
         return torch.relu(out) if self.activate else out
 
 
-class HIVVNet(nn.Module):
-    """Encoders + 2 GraphSAGE layers + parameter-free dot-product heads."""
+class GATLayer(nn.Module):
+    """GAT v1, single head — P4's alternative aggregator (plan §3).
 
-    def __init__(self, fitted: dict, dim: int = EMBED_DIM):
+        h'_i = sum_{j in N(i) U {i}} alpha_ij * (W h_j + b)
+        e_ij = leaky_relu(a([W h_i || W h_j]), 0.2)
+        alpha = softmax over neighbors UNION SELF
+
+    The EXPLICIT SELF-LOOP is required, not cosmetic: an isolated node then
+    has softmax over {self} = 1, so h'_i = relu-or-not(W h + b) — EXACTLY
+    SageLayer's tower math, which is what keeps the train/serve rule (and
+    therefore api/lib/hivv-net.js) unchanged for both aggregators. Tests
+    pin the equality for agg="gat".
+
+    activate mirrors SageLayer: relu after layer 1, linear after layer 2.
+    """
+
+    def __init__(self, dim: int, activate: bool = True):
         super().__init__()
+        self.activate = activate
+        self.W = nn.Linear(dim, dim)            # the shared W, WITH bias
+        self.a = nn.Linear(2 * dim, 1, bias=False)   # attention over [Wh_i || Wh_j]
+
+    @property
+    def W_self(self):
+        """Export-contract alias: weights.json's sage1_self/sage2_self read
+        this tensor, so the JS tower weights are the same shape and meaning
+        for mean and gat (the gateway never runs attention — only the tower)."""
+        return self.W
+
+    def forward(self, h: torch.Tensor, src: torch.Tensor, dst: torch.Tensor,
+                n: int) -> torch.Tensor:
+        Wh = self.W(h)                                    # (n, dim), bias in
+        # edge scores e_ij = leaky_relu(a([Wh_i || Wh_j]), 0.2); dst aggregates
+        if src.numel():
+            e = F.leaky_relu(
+                self.a(torch.cat([Wh[dst], Wh[src]], dim=1)).squeeze(-1), 0.2)
+        else:
+            e = Wh.new_zeros(0)
+        # explicit SELF scores: every node's own [Wh_i || Wh_i] term
+        e_self = F.leaky_relu(
+            self.a(torch.cat([Wh, Wh], dim=1)).squeeze(-1), 0.2)
+
+        # stable softmax over neighbors UNION self: per-node max over
+        # {self} U N(i). Always finite — every node contributes e_self.
+        idx = torch.cat([torch.arange(n, device=h.device), dst])
+        vals = torch.cat([e_self, e])
+        maxes = torch.full((n,), float("-inf"), dtype=Wh.dtype, device=h.device)
+        maxes.scatter_reduce_(0, idx, vals, "amax", include_self=True)
+
+        p_self = torch.exp(e_self - maxes)                # alpha_ii numerator
+        denom = p_self.clone()
+        out = torch.zeros(n, Wh.shape[1], dtype=Wh.dtype, device=h.device)
+        if src.numel():
+            w = torch.exp(e - maxes[dst])
+            denom.index_add_(0, dst, w)
+            # h'_i = sum_j alpha_ij * (W h_j + b); W h_j + b is Wh[j]
+            out.index_add_(0, dst, (w / denom[dst]).unsqueeze(-1) * Wh[src])
+        out += (p_self / denom).unsqueeze(-1) * Wh        # the self-loop term
+        return torch.relu(out) if self.activate else out
+
+    def tower_forward(self, h: torch.Tensor) -> torch.Tensor:
+        """The NO-NEIGHBOR path. With the self-loop, softmax over {self} = 1
+        and this is relu-or-not(W h + b) — EXACTLY what forward() computes
+        for an isolated node and exactly SageLayer's tower math (the
+        train/serve rule; api/lib/hivv-net.js is unchanged for gat)."""
+        out = self.W(h)
+        return torch.relu(out) if self.activate else out
+
+
+class HIVVNet(nn.Module):
+    """Encoders + 2 aggregator layers + parameter-free dot-product heads.
+
+    agg="mean" (default) = mean-GraphSAGE, byte-identical to every prior
+    run; agg="gat" = GAT v1 behind the same class boundary (plan P4). The
+    two layer classes share forward()/tower_forward() signatures, so
+    propagate() and request_tower() are aggregator-agnostic.
+    """
+
+    def __init__(self, fitted: dict, dim: int = EMBED_DIM, agg: str = "mean"):
+        super().__init__()
+        if agg not in ("mean", "gat"):
+            raise ValueError(f"unknown aggregator {agg!r} (expected mean|gat)")
         self.dim = dim
+        self.agg = agg
         self.encoders = nn.ModuleDict(
             {t: TypeEncoder(f, dim) for t, f in fitted.items()})
-        self.sage1 = SageLayer(dim, activate=True)
-        self.sage2 = SageLayer(dim, activate=False)
+        layer = GATLayer if agg == "gat" else SageLayer
+        self.sage1 = layer(dim, activate=True)
+        self.sage2 = layer(dim, activate=False)
 
     def embed_inputs(self, vec: dict) -> torch.Tensor:
         """Per-type tensors -> one global h0 (row order = graph node order)."""

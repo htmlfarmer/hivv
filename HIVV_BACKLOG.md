@@ -190,3 +190,141 @@ If `hivv bugs` should mean "file a bug", that is a one-line dispatch change to r
 `cmd_submit` instead of the log search; today the filing doors are `hivv submit` and
 `hivv feedback`.
 
+## K. Architecture review (2026-11-29) — the five asks, verified
+
+Every claim below was checked against the tree, not taken from the report.
+Where something was already handled, it says so — the point of a review is to
+separate **real work** from **work someone assumed was needed**.
+
+### K1 · Break up the monolithic entrypoints
+
+| file | size | verdict |
+|---|---|---|
+| `api/server.js` | **240 KB** | real — 102 inline route handlers + mounts + middleware in one file |
+| `api/lib/router.js` | **136 KB** | real, but **half already factored**: scoring lives in `route-factors.js`; what remains is transport vs capability-policy selection |
+| `public_html/hivv-cli.py` | **1.4 MB** | real, **but constrained by design** — see below |
+| `docs/SHIPPED.md` 120 KB · `AGENTS.md` 100 KB | | already addressed: changelog moved to SHIPPED, AGENTS gained a Start-here |
+| 15 × `HIVV_*_PLAN.md` | | **the actual risk** — conflicting design docs, not file size |
+
+**Order, cheapest-first:**
+1. **Plans** — mark each plan SHIPPED / SUPERSEDED / ACTIVE in its header (one
+   line each). An agent following a superseded plan wastes more time than a
+   240 KB file does. *Effort: minutes.*
+2. **`router.js`** — split capability-policy evaluation from
+   transport/endpoint selection. The factor vector is already extracted; this
+   is the remaining seam. *Effort: medium, well-covered by 45 route-factor tests.*
+3. **`server.js`** — extract route registration into a router table. 102
+   inline handlers is the real cost (see K5: a contract test now guards them).
+   *Effort: high, touches everything — do it behind the contract test.*
+4. **`hivv-cli.py` LAST, and think first.** The install contract is *one file*:
+   `d_install_cli` copies a single client, and `hivv update` replaces a single
+   file. Splitting into packages breaks "one file in, one file out" — the
+   update, rollback and self-heal paths all assume it. Splitting is a
+   **design change**, not a refactor. *If* it happens, the entrypoint must stay
+   a thin shim that still works when the submodules are missing.
+
+### K2 · Align `ml/hivv_net/` with production routing & telemetry
+
+**Substantially already done — do not rebuild it.** Verified present:
+
+- **Fail-open loader**: missing / stale / tampered / wrong-schema artifacts all
+  collapse to state `absent` **with the reason**, sha256-verified, never a
+  throw into a request.
+- **Advisory by law**: factor #12 `affinity` has **weight 0 in all six modes**;
+  `null → NEUTRAL` (an absent model is *no data*, never a 0); gates stay gates.
+- **Surfaced**: `routing.hivv_net` (state · graph_hash · trained_at · metrics)
+  in the dry-run block and in `hivv route`.
+- **Two honest rules, both pinned**: the *leak rule* (a home never sees its own
+  answer) and the *train/serve rule* (training math == inference math).
+- **P7 refresh loop**: snapshot → train → export as isolated subprocesses,
+  manifest-last so a crash mid-swap reads as a mismatch and degrades to NEUTRAL.
+
+**Remaining, in order:**
+1. **Record the NN's influence in `request-provenance`** when it actually moves
+   a decision — `routing.hivv_net` is in the *dry-run*, but a live request that
+   was affinity-ranked should say so in the ledger, or "why this bee" is
+   unanswerable after the fact. *Effort: small — provenance already carries a
+   routing block.*
+2. **Schema-validate exports at load, not just at export** — the manifest
+   already carries `graph_hash` + sha256; add an explicit input/output shape
+   check so a *mis-shaped but correctly-hashed* file is refused with the field
+   that mismatched. *Effort: small.*
+3. **Keep synthetic and live apart** — `synth.py` exists for bootstrap and
+   `snapshot.py` for real telemetry. Worth one test asserting the training
+   snapshot did not silently fall back to synthetic when live data exists.
+   *Effort: small.*
+
+### K3 · Harden security boundaries (relay · keys · execution)
+
+**All the named components exist** — `key-donation.js`, `ssrf.js`,
+`error-log.js`, `guard.js`, `node-auth.js`, `sandbox.js`, `policy.js`.
+`guard.js` already pins its own law by **source scan + export-shape
+assertion**, not by convention: *honey = contribution · GUARD = belief ·
+policy = the only door* — reputation is never authorization.
+
+**The gap is not new code, it is an invariant check.** What is missing is a
+test that asserts **no route bypasses the gate**:
+
+- every route that mutates state or spends a resource calls `policy.gate`
+  (today the wire-points are *documented* in AGENTS.md — `routeWithFailover`,
+  `execToolCall`, `/api/tools/:tool/invoke`, `/api/sandbox/exec` — which means
+  the list lives in prose and drifts);
+- key-donation / provider `endpoint` URLs pass through `ssrf.safeFetch`
+  (loopback, link-local, metadata and private ranges refused outside local/LAN
+  modes);
+- key material never reaches `error-log` or `telemetry` labels.
+
+*Effort: medium — one AST-ish test over `api/routes/*.js` + a fixture proving a
+bypass would fail.* **This is the highest-value item in K3** because the other
+half already exists.
+
+### K4 · Migration & generated-file sprawl
+
+**Generated files: DONE.** `scripts/refresh-generated.sh` regenerates all
+three frozen artifacts in one command, and each has a drift test
+(`test_testmap`, `test_file_index`, `test_fast_scan_parity`,
+place-tz `--check`). *No further work.*
+
+**Migrations: two real issues.**
+
+1. **The `015` collision is REAL** — `015_node_tps_ping.sql` and
+   `015_tip_analytics.sql`. The contiguous test tolerates duplicates today, so
+   it is cosmetic *until* someone adds a ledger. Renumbering is **not a quick
+   win**: there is no `schema_migrations` table, so a rename re-runs the file
+   on every box, and only an idempotent migration survives that.
+2. **There is no "forward migration from scratch" check in CI.** I ran it by
+   hand (scratch DB → clone production → apply the new migrations → verify
+   indexes + capability rows) and it **caught `034` never having been applied**.
+   That check is worth automating: *apply every migration in order to a fresh
+   database, in CI.* It is the only thing that would have caught K4's own bug
+   before production did.
+
+**Order:** (a) the from-scratch CI migration check — highest value, catches a
+class of bug; (b) a `schema_migrations` ledger so renumbering becomes safe;
+(c) then renumber `015` under that ledger.
+
+### K5 · Leverage the test harness in CI
+
+1. **Contract test: DONE** (`tests/test_api_contract.py`, PR #43) — openapi
+   promises vs registered routes, no phantoms. Building it found two scanner
+   gaps that would have produced false phantoms: **array registrations**
+   (`app.post(['/a','/b'], …)`) and **param-name drift** (`{node_id}` vs
+   `:nodeId` — compared by *shape*, since the name is not observable in a URL).
+2. **CI never boots a gateway → every LIVE test skips.** This is the one that
+   matters most and it is **not fixed**: it is how the browser-sign bug survived
+   CI and only appeared in production. Until the `unit` job starts a gateway,
+   treat "CI green" as *"the offline tests are green."* *Effort: one job step —
+   boot local-mode gateway, wait for health, run tests.*
+3. **Split fast unit/contract from integration/e2e** so local iteration stays
+   quick. `hivv tests-for --diff` already scopes locally; the CI job could run
+   the same scoping for PRs and the full suite on `main`.
+
+### Priority, if only three things get done
+
+1. **K5.2 — boot a gateway in CI** (closes the blind spot that hid a real
+   production bug).
+2. **K4.2 — migration-from-scratch in CI** (catches a whole class of silent
+   schema failure; already proved its worth by hand).
+3. **K3 — the no-bypass invariant test** (the one thing the security docs
+   assert in prose rather than in code).
+

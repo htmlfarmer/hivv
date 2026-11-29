@@ -221,6 +221,7 @@
    "api/tests/tile.test.js"
   ],
   "api/server.js": [
+   "tests/test_api_contract.py",
    "tests/test_board.py",
    "tests/test_file_index.py",
    "tests/test_location_independence.py",
@@ -352,6 +353,9 @@
   ],
   "public_html/js/hivv-nav.js": [
    "tests/test_dreams.py"
+  ],
+  "public_html/openapi.yaml": [
+   "tests/test_api_contract.py"
   ],
   "public_html/panel.html": [
    "tests/test_panel_update.py"
@@ -607,6 +611,10 @@
   ],
   "tests/test_add_personal.py": [
    "public_html/hivv-cli.py"
+  ],
+  "tests/test_api_contract.py": [
+   "api/server.js",
+   "public_html/openapi.yaml"
   ],
   "tests/test_ask_flags.py": [
    "public_html/hivv-cli.py"
