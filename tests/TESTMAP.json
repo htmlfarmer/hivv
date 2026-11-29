@@ -1,11 +1,15 @@
 {
  "sources": {
   "AGENTS.md": [
-   "tests/test_direct_messaging.py",
+   "tests/test_file_index.py",
    "tests/test_repo_scripts.py"
   ],
+  "FILE_INDEX.md": [
+   "tests/test_file_index.py"
+  ],
   "README.md": [
-   "tests/test_repo_scripts.py"
+   "tests/test_repo_scripts.py",
+   "tests/test_ship_event.py"
   ],
   "api": [
    "tests/test_telemetry_tasks_a2a.py",
@@ -60,6 +64,9 @@
   "api/lib/github-relay.js": [
    "api/tests/github-relay.test.js",
    "api/tests/proposal-funnel.test.js"
+  ],
+  "api/lib/guard.js": [
+   "api/tests/guard.test.js"
   ],
   "api/lib/hive-clients.js": [
    "api/tests/interop.test.js"
@@ -136,7 +143,8 @@
    "api/tests/key-isolation.test.js",
    "api/tests/route-factors.test.js",
    "api/tests/route-prefs.test.js",
-   "api/tests/traffic-count.test.js"
+   "api/tests/traffic-count.test.js",
+   "tests/test_ship_event.py"
   ],
   "api/lib/salah.js": [
    "api/tests/ritual.test.js",
@@ -195,16 +203,21 @@
    "api/tests/tile.test.js"
   ],
   "api/server.js": [
+   "tests/test_file_index.py",
    "tests/test_location_independence.py",
    "tests/test_nodes_offline.py",
    "tests/test_repo_scripts.py",
-   "tests/test_scan_secrets.py"
+   "tests/test_scan_secrets.py",
+   "tests/test_ship_event.py"
   ],
   "docs/HELP.md": [
    "tests/test_fallback.py"
   ],
   "docs/INTEGRATION-CONTRACT.md": [
    "tests/test_cross_network.py"
+  ],
+  "docs/PARTNER-API.md": [
+   "tests/test_ship_event.py"
   ],
   "hivv_init_node.sh": [
    "tests/test_setup_scripts.py"
@@ -251,6 +264,7 @@
    "tests/test_failure_diagnostics.py",
    "tests/test_fallback.py",
    "tests/test_fast_scan_parity.py",
+   "tests/test_file_index.py",
    "tests/test_fleet.py",
    "tests/test_fleet_preview.py",
    "tests/test_git_verbs.py",
@@ -268,6 +282,7 @@
    "tests/test_resume_not_reregister.py",
    "tests/test_rollback.py",
    "tests/test_salah_cli.py",
+   "tests/test_ship_event.py",
    "tests/test_speeds_view.py",
    "tests/test_submission.py",
    "tests/test_sync_review.py",
@@ -279,7 +294,8 @@
    "tests/test_upgrade_review.py",
    "tests/test_user_install_cmd.py",
    "tests/test_verify_drift.py",
-   "tests/test_watchdog.py"
+   "tests/test_watchdog.py",
+   "tests/test_work_cmd.py"
   ],
   "public_html/hivv-gui-setup.py": [
    "tests/test_gui_e2e.py",
@@ -328,13 +344,18 @@
    "tests/test_location_independence.py"
   ],
   "scripts/deploy.sh": [
-   "tests/test_repo_scripts.py"
+   "tests/test_repo_scripts.py",
+   "tests/test_ship_event.py",
+   "tests/test_work_cmd.py"
   ],
   "scripts/emergency-update.py": [
    "tests/test_upgrade_review.py"
   ],
   "scripts/fleet-probe.py": [
    "tests/test_fleet.py"
+  ],
+  "scripts/gen_file_index.py": [
+   "tests/test_file_index.py"
   ],
   "scripts/health-watchdog.sh": [
    "tests/test_location_independence.py",
@@ -349,6 +370,9 @@
    "tests/test_setup_prompts.py",
    "tests/test_setup_scripts.py",
    "tests/test_testmap.py"
+  ],
+  "scripts/nn-bench/bench.py": [
+   "tests/test_nn_bench.py"
   ],
   "scripts/portability/centre-parity.sh": [
    "tests/test_portability.py"
@@ -414,6 +438,9 @@
   "api/tests/github-relay.test.js": [
    "api/lib/github-relay.js",
    "api/lib/policy.js"
+  ],
+  "api/tests/guard.test.js": [
+   "api/lib/guard.js"
   ],
   "api/tests/hivv-net-factor.test.js": [
    "api/lib/hivv-net.js",
@@ -515,6 +542,7 @@
   "api/tests/suggestions.test.js": [
    "api/lib/suggestions.js"
   ],
+  "api/tests/tailscale-transport.test.js": [],
   "api/tests/task-queue.test.js": [
    "api/lib/task-queue.js"
   ],
@@ -597,7 +625,6 @@
    "public_html/hivv-cli.py"
   ],
   "tests/test_direct_messaging.py": [
-   "AGENTS.md",
    "public_html/hivv-cli.py"
   ],
   "tests/test_direct_tool_loop.py": [
@@ -621,6 +648,13 @@
   "tests/test_fast_scan_parity.py": [
    "api/lib/fast-scan.js",
    "public_html/hivv-cli.py"
+  ],
+  "tests/test_file_index.py": [
+   "AGENTS.md",
+   "FILE_INDEX.md",
+   "api/server.js",
+   "public_html/hivv-cli.py",
+   "scripts/gen_file_index.py"
   ],
   "tests/test_fleet.py": [
    "public_html/hivv-cli.py",
@@ -674,6 +708,9 @@
   "tests/test_muhasabah.py": [
    "api/lib/ssrf.js",
    "public_html/hivv-tools.py"
+  ],
+  "tests/test_nn_bench.py": [
+   "scripts/nn-bench/bench.py"
   ],
   "tests/test_nodes_offline.py": [
    "api/server.js",
@@ -744,6 +781,14 @@
    "scripts/setup-local.sh",
    "setup.sh"
   ],
+  "tests/test_ship_event.py": [
+   "README.md",
+   "api/lib/router.js",
+   "api/server.js",
+   "docs/PARTNER-API.md",
+   "public_html/hivv-cli.py",
+   "scripts/deploy.sh"
+  ],
   "tests/test_speeds_view.py": [
    "public_html/hivv-cli.py"
   ],
@@ -805,6 +850,10 @@
   "tests/test_windows_install.py": [
    "public_html",
    "public_html/install-hivv.ps1"
+  ],
+  "tests/test_work_cmd.py": [
+   "public_html/hivv-cli.py",
+   "scripts/deploy.sh"
   ]
  }
 }

@@ -154,6 +154,9 @@ router.get('/nodes', async (req, res) => {
     online: all.filter(n => (typeof orchestrator.isLive === 'function' ? orchestrator.isLive(n) : n.status !== 'offline')).length,
     nodes: all.map(n => ({
       id: n.node_id, name: n.name, ip: n.ip, lan_ip: n.lan_ip,
+      // Tailscale IPv4 — the address a peer dials when the tunnel is up
+      // (see _dial_ip in the CLI). null = no VPN, which is the normal case.
+      tailscale_ip: n.tailscale_ip || null,
       public_ip: n.public_ip || null, version: n.version,
       // WHEN this version was built — a content hash is equality, not a
       // date (hivv nodes VERSION column request, 2026-11-23). null → '—'

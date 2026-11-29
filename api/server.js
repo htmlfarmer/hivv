@@ -3048,6 +3048,11 @@ app.post(['/api/chat', '/v1/chat/stream'], async (req, res) => {
             cost_estimated: false,
             error_message: isErr ? String(extra.error || '').slice(0, 500) || null : null,
             privacy: { privacy_class: 'private' },
+            // Which tools ran, and how many EXTRA model turns they cost —
+            // both were accepted by the recorder but never passed in, so the
+            // ledger answered 0 for every request.
+            tool_call_count: Number.isFinite(extra.tool_call_count) ? extra.tool_call_count : 0,
+            tool_names: Array.isArray(extra.tool_names) ? extra.tool_names.slice(0, 32) : [],
         });
     };
 
@@ -3058,6 +3063,12 @@ app.post(['/api/chat', '/v1/chat/stream'], async (req, res) => {
             const MAX_TOOL_ROUNDS = 5;
             let msgList = [HIVV_IDENTITY_MSG, ...(toolsAttached ? [toolSystemMessage(effectiveTools), ...timeSystemMessages(messages)] : []), ...messages.slice()];
             let lastData = null;
+            // The provenance ledger has tool_call_count / tool_names columns
+            // that the recorder accepted but nobody ever filled — so every
+            // request recorded 0 tools and nobody could tell which tools ran
+            // or how many EXTRA model turns a request cost.
+            let toolCallCount = 0;
+            const usedToolNames = [];
             for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
                 const data = await router.chatCompletion(msgList, {
                     model, provider, userId, apiUrl: targetApiUrl, stream: false, tools: effectiveTools, ...osOpts,
@@ -3071,6 +3082,13 @@ app.post(['/api/chat', '/v1/chat/stream'], async (req, res) => {
                 }
                 const assistantMsg = data.data?.choices?.[0]?.message;
                 const toolCalls = assistantMsg?.tool_calls;
+                if (toolCalls && toolCalls.length) {
+                    toolCallCount += toolCalls.length;
+                    for (const tc of toolCalls) {
+                        const nm = tc && tc.function && tc.function.name;
+                        if (nm && !usedToolNames.includes(nm)) usedToolNames.push(nm);
+                    }
+                }
                 if (!toolCalls || toolCalls.length === 0) {
                     // No more tool calls — return this response
                     const usage = data.data?.usage || {};
@@ -3086,6 +3104,8 @@ app.post(['/api/chat', '/v1/chat/stream'], async (req, res) => {
                         model: data.servedModel || model || 'auto',
                         answeredBy: data.answeredBy || null,
                         policyReceipt: data.policyReceipt || null,
+                        tool_call_count: toolCallCount,
+                        tool_names: usedToolNames,
                     });
                     if (data.answeredBy && !res.headersSent) {
                         res.setHeader('X-Hivv-Answered-By', data.answeredBy);
@@ -3131,7 +3151,8 @@ app.post(['/api/chat', '/v1/chat/stream'], async (req, res) => {
                 // Continue the loop with updated messages
             }
             // Exceeded max rounds
-            _provRecord({ model: model || 'auto', provider: provider || null });
+            _provRecord({ model: model || 'auto', provider: provider || null,
+                tool_call_count: toolCallCount, tool_names: usedToolNames });
             _sendSigned(lastData, data.answeredBy);
             console.log('[SIGNED-DEBUG] exit3 lastData len=' + JSON.stringify(lastData || {}).length);
             return res.json(lastData);
@@ -3148,6 +3169,8 @@ app.post(['/api/chat', '/v1/chat/stream'], async (req, res) => {
         const MAX_TOOL_ROUNDS = 5;
         const streamMsgList = [HIVV_IDENTITY_MSG, ...(toolsAttached ? [toolSystemMessage(effectiveTools), ...timeSystemMessages(messages)] : []), ...messages];
         let result = null;
+        let toolCallCount = 0;
+        const usedToolNames = [];
         for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
             const interceptor = new toolStreamLib.ToolStreamInterceptor(res, { maxRounds: MAX_TOOL_ROUNDS });
             result = await router.routeWithFailover(streamMsgList, {
@@ -3184,6 +3207,11 @@ app.post(['/api/chat', '/v1/chat/stream'], async (req, res) => {
             // The model asked for tools. They never reached the client; the
             // hub runs them and the model continues.
             const calls = interceptor.toolCalls();
+            toolCallCount += calls.length;
+            for (const c of calls) {
+                const nm = c && c.function && c.function.name;
+                if (nm && !usedToolNames.includes(nm)) usedToolNames.push(nm);
+            }
             const assistantMsg = interceptor.assistantMessage();
             streamMsgList.push(assistantMsg);
             if (!toolsAttached) {
@@ -3231,6 +3259,8 @@ app.post(['/api/chat', '/v1/chat/stream'], async (req, res) => {
                 model: result.servedModel || model || 'auto',
                 answeredBy: result.answeredBy || null,
                 policyReceipt: result.policyReceipt || null,
+                tool_call_count: toolCallCount,
+                tool_names: usedToolNames,
             });
         }
     } catch (err) {
@@ -3928,13 +3958,16 @@ app.use('/api/files', FilesRoutes);
 const honeyLib = require('./lib/honey');
 const perfLib = require('./lib/perf');
 const relayLib = require('./lib/relay');
+const guardLib = require('./lib/guard');
 const HoneyRoutes = require('./routes/honey-routes');
 const RelayRoutes = require('./routes/relay-routes');
+const GuardRoutes = require('./routes/guard-routes');
 
 router.setPerf(perfLib);
 router.setRelay(relayLib);
 HoneyRoutes.inject(orch, usageTracker);
 RelayRoutes.inject(orch);
+GuardRoutes.inject(orch, guardLib);
  // BRAND RULE (2026-11-25, the founder's question: "we want hivv, right?"):
  // hivv is the brand — /api/hivv is the CANONICAL namespace for new docs
  // and new consumers. /api/hive stays mounted FOREVER: the share command
@@ -3944,6 +3977,7 @@ RelayRoutes.inject(orch);
  app.use('/api/hivv', HoneyRoutes);
  app.use('/api/hive', HoneyRoutes);
  app.use('/api/relay', RelayRoutes);
+ app.use('/api/guard', GuardRoutes);
 
  const TipsRoutes = require('./routes/tips-routes');
  TipsRoutes.inject(pool);
@@ -3962,6 +3996,7 @@ LyRzRoutes.inject(pool, lyrzLib);
 app.use('/api/lyrz', LyRzRoutes);
 
  honeyLib.start(orch, pool);
+guardLib.start(orch, pool);   // HIVV-GUARD: trust & anomaly intelligence (HIVV_GUARD_PLAN.md)
 perfLib.start(pool);
 
 // The queue table must exist before honey starts accruing, otherwise the

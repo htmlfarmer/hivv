@@ -286,6 +286,13 @@ function _validateApprove(p, e) {
               p.protected_paths.join(', ') + ')'
             : 'the study flagged a possible directive inside the diff — a human must approve');
     }
+    // I3: the test result has to be one the HUB watched happen. A number the
+    // contributor's own machine reported is an assertion, not a measurement,
+    // and a self-modifying system cannot approve on assertions.
+    if (!p.tests_verified && !e.human) {
+        problems.push('the test result is self-reported — the hub must run it '
+            + '(POST /api/proposals/:id/test/verify), or a human must sign');
+    }
     return { ok: problems.length === 0, problems };
 }
 
@@ -450,6 +457,7 @@ function _public(p) {
         high_risk_paths: p.high_risk_paths,
         baseline_suite_digest: p.baseline_suite_digest,
         needs_human: !!p.needs_human,
+        tests_verified: !!p.tests_verified,
         gates: p.gates,
         receipts: p.receipts,
         chain_hash: p.chain_hash,
@@ -523,6 +531,10 @@ function create({
         // never demand a human for an injected diff — only for a protected
         // PATH — and I5 would be a comment instead of a rule.
         needs_human: !!needs_human || cls.protected_hit,
+        // I3, the half that was missing: the test result must be one the HUB
+        // watched happen, not one the contributor's machine reported. Stays
+        // false until test-runner.js has run the suite itself.
+        tests_verified: false,
         protected_hit: cls.protected_hit,
         protected_paths: cls.protected_paths,
         high_risk: cls.high_risk,
@@ -685,6 +697,9 @@ function test(id, evidence, { by } = {}) {
     const v = _validateTest(p, evidence);
     p.gates.test.status = v.ok ? 'passed' : 'failed';
     p.gates.test.evidence = evidence || null;
+    // Evidence that says it was measured by the hub counts; anything else is
+    // a self-reported number, and the approve gate demands a human for it.
+    if (evidence && evidence.verified === 'hub') p.tests_verified = true;
     p.gates.test.problems = v.problems;
     p.gates.test.at = Date.now();
     p.gates.test.by = by ? String(by).slice(0, 200) : null;
@@ -759,6 +774,37 @@ function deployed(id, { by } = {}) {
     }
     p.deployed_at = Date.now();
     p.updated_at = Date.now();
+    _persist(p);
+    return { ok: true, proposal: _public(p) };
+}
+
+// Record that THE HUB ran the suite and watched the result. This is the
+// second half of I3: the test gate accepts a contributor's numbers, and this
+// is what turns an assertion into a measurement. Only a green, hub-measured
+// run clears the flag the approve gate checks.
+function verifyTests(id, { measured, by } = {}) {
+    const p = proposals.get(id);
+    if (!p) return { ok: false, error: 'proposal not found' };
+    if (p.status !== 'open') return { ok: false, error: 'proposal is ' + p.status };
+    const order = _orderCheck(p, 'test');
+    if (!order.ok) return { ok: false, ...order };
+    if (p.gates.test.status !== 'passed') {
+        return { ok: false, error: 'the test gate has not passed yet' };
+    }
+    if (!measured || typeof measured !== 'object') {
+        return { ok: false, error: 'measured results are required' };
+    }
+    // The hub's numbers replace the reported ones — the report is kept as
+    // 'reported' so a disagreement between the two stays visible instead of
+    // being quietly overwritten.
+    const reported = p.gates.test.evidence || {};
+    p.gates.test.evidence = Object.assign({}, measured, {
+        verified: 'hub',
+        reported: reported,
+    });
+    p.tests_verified = true;
+    p.updated_at = Date.now();
+    _receipt(p, 'test', 'passed', p.gates.test.evidence);
     _persist(p);
     return { ok: true, proposal: _public(p) };
 }
@@ -1016,7 +1062,7 @@ function _resetForTests() {
 module.exports = {
     CFG, GATE_ORDER, GATE_STATE, STATES,
     PROTECTED_PATHS, HIGH_RISK_PREFIXES, HIGH_RISK_FILES,
-    create, study, authorize, test, approve, merge, deployed, reject,
+    create, study, authorize, test, verifyTests, approve, merge, deployed, reject,
     findByDedupe, addVote, fileIssue, patchOf,
     get, list, stateOf, chainHash, verifyChain,
     isProtected, isHighRisk, classifyPaths,
