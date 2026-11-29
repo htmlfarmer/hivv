@@ -108,7 +108,10 @@ def export(graph_path: str, model_path: str, out_dir: str, log=print) -> dict:
             "the model never saw (staleness law)")
 
     fitted = ckpt["fitted"]
-    model = HIVVNet(fitted, dim=int(ckpt.get("dim", EMBED_DIM)))
+    # aggregator travels WITH the checkpoint (train.py saves "agg"); old
+    # checkpoints predate the key and are mean by construction
+    agg = ckpt.get("agg") or (ckpt.get("metrics") or {}).get("agg") or "mean"
+    model = HIVVNet(fitted, dim=int(ckpt.get("dim", EMBED_DIM)), agg=agg)
     model.load_state_dict(ckpt["state_dict"])
     model.eval()
 
@@ -201,6 +204,7 @@ def export(graph_path: str, model_path: str, out_dir: str, log=print) -> dict:
         "torch_version": ckpt.get("torch_version"),
         "seed": metrics.get("seed"),
         "device": metrics.get("device"),
+        "aggregator": agg,
         "dim": model.dim,
         "factor": {"name": "affinity", "formula": "(cos+1)/2",
                    "weights_schema": WEIGHTS_SCHEMA,

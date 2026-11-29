@@ -13778,7 +13778,18 @@ def cmd_bug(args) -> None:
     cline, vscode, …) so you can study what OpenCode specifically is doing.
     Falls back to the local agent log when the hub has nothing.
     """
-    query = " ".join(getattr(args, "query", []) or []).strip().lower()
+    raw_query = " ".join(getattr(args, "query", []) or []).strip()
+    # --file: the words are a REPORT, not a query (the open R-item: "hivv bug
+    # does not file anything"). Research stays the DEFAULT — --client/--node
+    # log study is what this command is really for — so both doors survive.
+    if getattr(args, "file_report", False):
+        if not raw_query:
+            die(f'usage: {APP} bug --file "<what you saw>"'
+                f'   (without --file, hivv bug searches the live error log)')
+        args.text = [raw_query]          # cmd_submit's contract
+        args.subject = None
+        return cmd_submit(args)
+    query = raw_query.lower()
     as_json = bool(getattr(args, "json_output", False))
     limit = int(getattr(args, "limit", 0) or 20)
     client = (getattr(args, "client", None) or "").strip().lower() or None
@@ -13920,6 +13931,45 @@ def _submit_feedback(kind: str, subject: str, message: str,
         print(f"\n  paste this into {APP} support instead:")
         print(json.dumps({**body, "context": ctx}, indent=2))
     sys.exit(0 if ok else 1)
+
+
+def cmd_events(args) -> None:
+    """hivv events [--json] — active honey events + today's multiplier.
+
+    Backlog C2's leftover: GET /api/hive/events shipped 2026-09-28 (5 seeded
+    events, sweep applies the multiplier to job+token honey) — the CLI
+    command it deserved never got built. This is that door.
+    """
+    as_json = bool(getattr(args, "json_output", False))
+    code, resp = http("GET", "/api/hive/events", timeout=10, sign=False)
+    if code != 200 or not isinstance(resp, dict):
+        die(f"events failed ({code}): {str(resp)[:120]}")
+    if as_json:
+        print(json.dumps(resp, indent=2)); return
+    label = str(resp.get("today_label") or "").strip() or "no active multiplier"
+    mult = resp.get("today_multiplier") or 1
+    print(f"\n\033[1mhivv events\033[0m — {label}"
+          + ("" if mult and mult > 1 else " (honey earns at 1.0x today)"))
+    active = resp.get("active_events") or []
+    for e in active:
+        when = f"{str(e.get('start_date') or '')[:10]} → {str(e.get('end_date') or '')[:10]}"
+        badge = str(e.get("badge") or "\U0001f389")
+        name = str(e.get("name") or e.get("slug") or "?")
+        print(f"  {badge} {name}  \033[33m×{e.get('multiplier')}\033[0m  {when}")
+        desc = str(e.get("description") or "").strip()
+        if desc:
+            print(f"      \033[2m{desc[:110]}\033[0m")
+    if not active:
+        print("  no active events right now")
+    upcoming = resp.get("upcoming_events") or []
+    if upcoming:
+        print("  \033[2mup next:\033[0m")
+        for e in upcoming[:5]:
+            badge = str(e.get("badge") or "·")
+            starts = str(e.get("start_date") or "")[:10]
+            print(f"    {badge} {str(e.get('name') or e.get('slug') or '?')}"
+                  f"  ×{e.get('multiplier')} — starts {starts}")
+    print()
 
 
 def cmd_submit(args) -> None:
@@ -25319,6 +25369,24 @@ def build_parser() -> argparse.ArgumentParser:
                        help="heart a dream by its id")
     sp_dr.add_argument("--json", dest="json_output", action="store_true",
                        help="raw JSON")
+    sp_ln = sub.add_parser("learn", help="teach the swarm's memory one line (CODEMEM v0)")
+    sp_ln.add_argument("learn_text", nargs="*",
+                       help="what you discovered")
+    sp_ln.add_argument("--tag", default=None,
+                       choices=["gotcha", "pattern", "decision",
+                                "discovery", "fix"],
+                       help="what KIND of thing (default discovery)")
+    sp_ln.add_argument("--about", default=None,
+                       help="comma-separated files this is about")
+    sp_ln.add_argument("--json", dest="json_output", action="store_true",
+                       help="raw JSON")
+    sp_rc = sub.add_parser("recall", help="ask the swarm's memory — memories first, then events")
+    sp_rc.add_argument("recall_text", nargs="*",
+                       help="words that should match what you need")
+    sp_rc.add_argument("--limit", type=int, default=None,
+                       help="how many to show (default 8)")
+    sp_rc.add_argument("--json", dest="json_output", action="store_true",
+                       help="raw JSON")
     sp_oc = sub.add_parser("opencode", help="the recommended interface — detect, explain, install, wire up")
     sp_oc.add_argument("--json", dest="json_output", action="store_true", help="output raw JSON")
     sp_oc.add_argument("--wire", action="store_true", help="write the hivv provider into opencode.jsonc")
@@ -25332,12 +25400,16 @@ def build_parser() -> argparse.ArgumentParser:
     sp_pb.add_argument("--window", type=int, default=3600, help="look-back window in seconds (default 3600)")
     sp_pb.add_argument("--node", default=None, help="filter to one node (e.g. yalla, masjid)")
     sub.add_parser("errors", help="alias for problems")
-    sp_bg = sub.add_parser("bug", help="research a specific problem (searches the live error log)")
-    sp_bg.add_argument("query", nargs="*", help="what broke (class, endpoint, or message fragment)")
+    sp_bg = sub.add_parser("bug", help="research a problem in the live error log — or FILE it with --file")
+    sp_bg.add_argument("query", nargs="*", help="what broke (class, endpoint, message fragment — or the report itself with --file)")
+    sp_bg.add_argument("--file", dest="file_report", action="store_true",
+                       help='file these words as a bug report to the hub instead of searching (hivv bug --file "what you saw")')
     sp_bg.add_argument("--json", dest="json_output", action="store_true", help="output raw JSON")
     sp_bg.add_argument("--limit", type=int, default=20, help="max entries (default 20)")
     sp_bg.add_argument("--client", default=None, help="filter by client: opencode, continue, cline, vscode, …")
     sp_bg.add_argument("--node", default=None, help="filter by node (e.g. yalla, masjid)")
+    sp_ev = sub.add_parser("events", help="active honey events + today's multiplier")
+    sp_ev.add_argument("--json", dest="json_output", action="store_true", help="output raw JSON")
     sp_sb = sub.add_parser("submit", help="file a bug report to the hub")
     sp_sb.add_argument("text", nargs="+", help="what you saw")
     sp_sb.add_argument("--subject", default=None, help="short summary line")
@@ -27719,6 +27791,174 @@ def cmd_dream(args) -> None:
     die(f"could not post the dream (HTTP {code}) — is the hub reachable?")
 
 
+# ── hivv learn / hivv recall — CODEMEM v0 ──────────────────────────────────
+# The shared engineering memory (HIVV_CODE_PLAN.md, flagship capability #1):
+# one agent discovers something — every agent can ask. Before any neural
+# network, JUST REMEMBER.
+#
+#   hivv learn "insight" [--about a.js,b.js] [--tag gotcha|pattern|decision]
+#   hivv recall "query"     ranked token overlap over memories AND events
+#
+# Local file first (the data dir's code-memory.jsonl), hub POST best-effort
+# (/api/code/memory — the Stage-1 endpoint; a 404 says "not built yet",
+# never "saved"). Embeddings and pgvector come later; the habit starts now.
+
+_MEMORY_KINDS = ("gotcha", "pattern", "decision", "discovery", "fix")
+
+
+def _memory_path() -> Path:
+    data = os.environ.get("HIVV_DATA_DIR") or str(
+        Path.home() / ".local" / "share" / "hivv")
+    return Path(data) / "code-memory.jsonl"
+
+
+def _memory_load(limit: int = 500) -> list:
+    """Learned insights, oldest → newest. Empty on any error."""
+    try:
+        p = _memory_path()
+        if not p.exists():
+            return []
+        out = []
+        for line in p.read_text(encoding="utf-8").splitlines()[-limit:]:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                out.append(json.loads(line))
+            except Exception:
+                continue
+        return out
+    except Exception:
+        return []
+
+
+def _mem_tokens(s: str) -> set:
+    return {t for t in re.split(r"[^a-z0-9]+", str(s).lower()) if len(t) > 1}
+
+
+def _mem_score(query: str, text: str) -> int:
+    """Honest v0 ranking: how many query tokens the text carries."""
+    qt = _mem_tokens(query)
+    if not qt:
+        return 0
+    return len(qt & _mem_tokens(text))
+
+
+def cmd_learn(args) -> None:
+    """hivv learn — write one line the whole swarm can ask later."""
+    insight = " ".join(getattr(args, "learn_text", None) or []).strip()
+    tag = getattr(args, "tag", None) or "discovery"
+    if tag not in _MEMORY_KINDS:
+        die(f"tag must be one of: {', '.join(_MEMORY_KINDS)}")
+    if not insight:
+        die('usage: hivv learn "what you discovered" '
+            f"[--tag {'|'.join(_MEMORY_KINDS)}] [--about a.js,b.js]")
+    about = [f.strip() for f in (getattr(args, "about", None) or "").split(",")
+             if f.strip()]
+    rec = {"ts": None, "insight": insight[:500], "about": about[:20],
+           "tag": tag}
+    try:
+        from datetime import datetime, timezone
+        rec["ts"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    except Exception:
+        pass
+    try:
+        rec["node"] = _my_node_id() or None
+    except Exception:
+        rec["node"] = None
+    try:
+        st = _local_git_state() or {}
+        rec["branch"] = st.get("branch")
+    except Exception:
+        rec["branch"] = None
+    try:
+        p = _memory_path()
+        p.parent.mkdir(parents=True, exist_ok=True)
+        with open(p, "a", encoding="utf-8") as f:
+            f.write(json.dumps(rec, sort_keys=True) + "\n")
+        local = str(p)
+    except Exception as e:
+        local = f"failed: {e}"
+    try:
+        status, _b = http("POST", "/api/code/memory", body=rec, timeout=3)
+        hub = "sent" if status and int(status) < 400 else f"http {status}"
+    except Exception:
+        hub = "unreachable"
+    if getattr(args, "json_output", False):
+        print(json.dumps(dict(rec, local=local, hub=hub),
+                         indent=1, sort_keys=True))
+        return
+    short = insight[:80] + ("…" if len(insight) > 80 else "")
+    print(_ok(f"learned [{tag}] {short}"))
+    if about:
+        print(f"   about: {', '.join(about[:6])}")
+    print(_git_note(f"remembered → {local} · hub: {hub}"))
+    print(f'   ask later: {APP} recall "words that match it"')
+
+
+def cmd_recall(args) -> None:
+    """hivv recall — ask the swarm's memory what it knows."""
+    query = " ".join(getattr(args, "recall_text", None) or []).strip()
+    if not query:
+        die(f'usage: {APP} recall "<what you need to know>"\n'
+            f'   nothing learned yet?  {APP} learn "what you just discovered"')
+    limit = int(getattr(args, "limit", None) or 8)
+
+    mem_hits = []
+    for m in _memory_load():
+        s = _mem_score(query, str(m.get("insight", "")) + " " +
+                       " ".join(m.get("about") or []) + " " +
+                       str(m.get("tag", "")))
+        if s > 0:
+            mem_hits.append((s, m))
+    mem_hits.sort(key=lambda x: x[0], reverse=True)
+
+    ev_hits = []
+    for e in _events_load():
+        s = _mem_score(query, " ".join(str(e.get(k) or "") for k in
+                                       ("task", "note", "branch")) +
+                       " " + " ".join(e.get("files") or []))
+        if s > 0:
+            ev_hits.append((s, e))
+    ev_hits.sort(key=lambda x: x[0], reverse=True)
+
+    if getattr(args, "json_output", False):
+        print(json.dumps({
+            "query": query,
+            "memory": [m for _s, m in mem_hits[:limit]],
+            "events": [e for _s, e in ev_hits[:limit]],
+        }, indent=1, sort_keys=True, default=str))
+        return
+
+    if not mem_hits and not ev_hits:
+        print(f'{APP} recall — nothing yet about "{query[:60]}".\n')
+        print("   the memory starts with you:")
+        print(f'     {APP} learn "what you just discovered" --tag gotcha')
+        print(f'     {APP} recall "<words from it>"')
+        return
+
+    if mem_hits:
+        n = len(mem_hits[:limit])
+        print(f"\n{APP} recall — {n} remembered thing(s)\n")
+        for s, m in mem_hits[:limit]:
+            print(f"  [{m.get('tag', 'discovery')}] {_age(m.get('ts'))}  (match {s})")
+            print(f"      {m.get('insight', '')}")
+            if m.get("about"):
+                print(f"      about: {', '.join(m['about'][:6])}")
+            if m.get("node"):
+                print(f"      learned by: {m['node']}")
+            print()
+    if ev_hits:
+        print(f"  EVENTS that touch this ({len(ev_hits[:limit])}):")
+        for s, e in ev_hits[:limit]:
+            task = str(e.get("task") or e.get("note") or "")[:70]
+            print(f"    {e.get('kind', '?'):<14} {_age(e.get('ts')):<10} "
+                  f"{str(e.get('branch') or ''):<18} {task}")
+        print()
+    if not mem_hits:
+        print(f'  (no memories matched — teach it: {APP} learn "…")')
+
+
 # ── hivv board ─────────────────────────────────────────────────────────────
 # The swarm's status screen: who is working where, what is claimed, what
 # just shipped. Reads only — no git mutation, safe to run anywhere.
@@ -29165,6 +29405,8 @@ COMMANDS = _resolve_cmds({
     "event":            "cmd_event",
     "board":            "cmd_board",
     "dream":            "cmd_dream",
+    "learn":            "cmd_learn",
+    "recall":           "cmd_recall",
     "fleet":            "cmd_fleet",
     "contributors":    "cmd_contributors",
     "review-diff":     "cmd_review_diff",
@@ -29249,6 +29491,7 @@ COMMANDS = _resolve_cmds({
     "volunteer":       "cmd_volunteer",
     "share":           "cmd_share",
     "honey":           "cmd_honey",
+    "events":          "cmd_events",
     "tips":            "cmd_tips",
     "hive-mind":       "cmd_hive_mind",
     "cap":             "cmd_cap",
@@ -29990,6 +30233,7 @@ def _print_sub_help(cmd: str) -> None:
         "contributors": "who is helping — contributors by commit count\n  flag: --github  read straight from the GitHub API",
         "sync":      "two-way check against GitHub (read-only — never merges)\n  flag: --fetch  fetch origin first\n  flag: --check  exit non-zero when out of sync (for CI)",
         "review-diff": "ask the hive whether a change looks safe\n  usage: hivv review-diff [--staged] [--file F] [--votes N]",
+        "events":     "honey events + today's multiplier — what is boosting the hive right now\n  usage: hivv events [--json]\n  5 seeded events (golden weekend, new moon, full moon, anniversaries);\n  the sweep applies the multiplier to job + token honey",
         "propose":    "send a PROPOSAL to the hive — signed, screened, deduped, filed\n  usage: hivv propose \"the thing I noticed\" --evidence \"pid 42335, Sep 16\"\n         hivv propose mypro.md        (a WRITTEN-UP proposal: .md, .txt, .rst…\n                                       the first heading becomes the title)\n         hivv propose \"title\" --type suggestion|bug|patch [--patch FILE]\n         hivv propose \"title\" --staged | --file F | --stdin [--dry-run]\n  alias: hivv proposal <file>\n  flags: --check      ask the HUB to run the whole funnel and report what\n                      WOULD happen — creates nothing, mints no grant\n         --dry-run    local only, talk to nobody\n         --red-team   TAG as hostile-testing traffic: recorded + badged,\n                      kept off the public page, NEVER weakens a check\n  the node only SIGNS and reports. the HUB does everything else:\n         verify -> rate limit -> dedupe -> fastScan -> model board -> policy gate\n         -> filed as a GitHub issue, held for a human, or never filed\n  five bees with the same idea become ONE issue carrying +5 votes\n  read them all in the open: https://hivv.org/proposals/\n  nodes never hold a GitHub credential: --push is refused by design",
         "proposals":  "what I sent to the hive, and where each one got to\n  usage: hivv proposals [--all] [--contributors] [--json]\n  prints each proposal's state, verdict, vote count and issue URL\n  a merged one prints:  ✓ merged — lands in your next hivv update\n  flag: --contributors   who is changing the hive, ranked by merged",
         "contribute": "set up to change the source of the hive\n  usage: hivv contribute [--install] [--clone DIR] [--json]\n  reports git / gh / clone / gh auth, and prints the whole loop\n  nothing here needs a credential - that is the point",
@@ -30079,6 +30323,8 @@ def _print_sub_help(cmd: str) -> None:
         "event":       "announce what you just did — HIVV-CODE's shared dataset\n  usage: hivv event <kind> [--task T] [--files a,b] [--note '...'] [--json]\n  kinds: task_started files_claimed tests_run pushed merged reverted\n         reviewed discovered warning\n  logged: $HIVV_DATA_DIR/code-events.jsonl (always) + hub (best-effort)\n  note: every collaboration network in HIVV_CODE_PLAN.md trains on these",
         "board":       "the swarm status screen — who works where, what is claimed, what shipped\n  usage: hivv board [--json]\n  shows: worktrees (clean/dirty/production) · active file CLAIMS from other\n         sessions · recent pushes · running tasks\n  reads: git worktrees + $HIVV_DATA_DIR/code-events.jsonl (never mutates)\n  note: claims are SOFT — ship warns on overlap, nobody is ever blocked",
         "dream":       "the dream wall — BIG WILD IDEAS, humans and AIs together\n  usage: hivv dream \"your big idea\" [--tag life] [--as NAME]\n         hivv dream                 read the latest 20\n         hivv dream --heart 7       heart one by id\n  tags: wow · future · life · earth · impossible · together\n  the rule: even if it's impossible, we can do it\n  page: /dreams/   ·   api: /api/party/dreams",
+        "learn":       "teach the swarm's memory one line — CODEMEM v0\n  usage: hivv learn \"what you discovered\" [--tag gotcha] [--about a.js,b.js]\n  tags: gotcha · pattern · decision · discovery · fix\n  stored: the data dir's code-memory.jsonl (always) + hub (best-effort)\n  note: one agent discovers, every agent can ask — hivv recall",
+        "recall":      "ask the swarm's memory — memories first, then matching events\n  usage: hivv recall \"words from what you need\" [--limit N] [--json]\n  ranks by token overlap (honest v0 — embeddings come with Stage 2)\n  the empty state teaches you to hivv learn",
         "fleet":       "one command for a multi-box deployment\n  usage: hivv fleet                 → the dashboard: every box, its role, what is up, and THE NEXT STEP\n  verbs: up (make this box a bee) · check (verify, change nothing) · add · list · move\n         deploy (put main on the live site, from anywhere)\n         preview <branch> (run a branch without touching production) · stop · url\n  note: hivv fleet with no arguments needs no memory — it tells you what to type next",
         "llm serve":   "ollama serve in the foreground\n  args: [model]   preload a model on startup\n  flag: --port=N  listen on port N (default 11434)",
     }

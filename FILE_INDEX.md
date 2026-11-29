@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**564 files** · **525 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**572 files** · **533 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -54,6 +54,7 @@ _repository root — guides, plans, entry scripts_
 - `HIVV_CODE_PLAN.md` — HIVV-CODE — The Collective Intelligence Engine for AI Software Development
 - `HIVV_COMPLETE_AUDIT.md` — HIVV COMPLETE ARCHITECTURE & PRODUCT AUDIT
 - `HIVV_DASHBOARD_SPEC.md` — HIVV Dashboard — Complete Specification
+- `HIVV_DATA_CATALOG.md` — HIVV_DATA_CATALOG - what the hive recorded, and what it should record next
 - `HIVV_DIRECTION.md` — HIVV.org — Direction Notes
 - `HIVV_GUARD_PLAN.md` — HIVV-GUARD — Trust & Anomaly Intelligence
 - `HIVV_MATCH_PLAN.md` — HIVV-MATCH — Capability Discovery (Semantic Intelligence)
@@ -720,6 +721,7 @@ _ops — deploy, sync-mirrors, secret scan, setup, generators, canaries_
 - `scripts/fleet-probe.py` — fleet-probe.py — print this box's fleet status as JSON.
 - `scripts/gen-agent-card.js` — scripts/gen-agent-card.js — regenerate the static A2A agent card.
 - `scripts/gen-place-tz.py` — Generate api/lib/place-tz-data.js from the system's IANA tzdata.
+- `scripts/gen_data_catalog.py` — gen_data_catalog.py -> HIVV_DATA_CATALOG.md
 - `scripts/gen_file_index.py` — gen_file_index.py — the map of every file, and the shareable hivv.zip.
 - `scripts/health-watchdog.sh` — hivv gateway health watchdog — restart a DEAD or WEDGED gateway automatically.
 - `scripts/kokoro-tts-server.py` — Kokoro TTS microservice — runs on port 3012
@@ -752,6 +754,10 @@ _portability helpers_
 
 - `scripts/portability/centre-parity.sh` — scripts/portability/centre-parity.sh — can these two boxes serve the
 - `scripts/portability/node-state.sh` — scripts/portability/node-state.sh — what state does this bee hold, and
+
+## `scripts/pulse/`
+
+- `scripts/pulse/pulse.py` — HIVV-PULSE v0 — "predict what the network will need before it needs it."
 
 ## `scripts/tzdata/`
 
@@ -788,6 +794,7 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/inspector.py` — HIVE INSPECTOR — continuously test both APIs for security and resilience.
 - `tests/pty_drive.py` — Drive an interactive script through a pty and answer its prompts.
 - `tests/test_add_personal.py` — Tests for `hivv add --personal` + the honest donation messaging (K2).
+- `tests/test_api_contract.py` — openapi.yaml PROMISES these endpoints — this proves they exist.
 - `tests/test_ask_flags.py` — Tests for the `hivv ask` output modes: --json · --quiet · --details.
 - `tests/test_bee_chat.py` — `hivv ask` / `hivv talk` — chat with ONE bee (2026-11-19).
 - `tests/test_board.py` — hivv board + claims (MERGEWISE v0) + OWNERS — the swarm's visibility layer.
@@ -799,8 +806,10 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_cli_link.py` — Tests for `hivv link` / `hivv unlink` — WHICH copy runs, chosen explicitly.
 - `tests/test_cli_parser.py` — Regression tests for the CLI argument parser.
 - `tests/test_cli_spinner.py` — The CLI's waiting screen — an animated line on STDERR, never on stdout.
+- `tests/test_codemem.py` — hivv learn / hivv recall — CODEMEM v0, the shared engineering memory.
 - `tests/test_contributors.py` — Tests for the contributor stats — the hub module and the CLI command.
 - `tests/test_cross_network.py` — Cross-network integration test: HIVV ↔ BLNQ.
+- `tests/test_data_catalog.py` — Tests for scripts/gen_data_catalog.py + HIVV_DATA_CATALOG.md.
 - `tests/test_dev_tools.py` — git + gh at install time — for people who want to work with the source.
 - `tests/test_dial_setup.py` — P2P default for OpenCode: the local dial shim, with the hub as the fallback.
 - `tests/test_dial_startup.py` — The dial shim must not depend on DNS to start.
@@ -808,6 +817,7 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_direct_tool_loop.py` — tests/test_direct_tool_loop.py — the CLI's direct path must offer tools.
 - `tests/test_dreams.py` — hivv dream — the terminal half of the Dream Wall.
 - `tests/test_eval_harness.py` — Regression tests: the eval study bench (hivv eval run).
+- `tests/test_events_cli.py` — tests/test_events_cli.py — hivv events: the C2 leftover, finally built.
 - `tests/test_failure_diagnostics.py` — Failure forensics on upgrade reports: the specific problem, not prose.
 - `tests/test_fallback.py` — The escape hatch: hivv.org is a single point of failure, and GitHub must
 - `tests/test_fast_scan_parity.py` — Cross-implementation parity for the deterministic fast scanner.
@@ -833,6 +843,7 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_prefs_cli.py` — Tests for `hivv prefs` — the per-principal routing defaults (K3/K4).
 - `tests/test_propose_cli.py` — The contributor path: `hivv propose` and `hivv contribute`.
 - `tests/test_propose_funnel_cli.py` — Regression tests: `hivv propose` + `hivv proposals` (the proposal funnel).
+- `tests/test_pulse.py` — Regression tests for HIVV-PULSE (scripts/pulse/pulse.py).
 - `tests/test_repo_scripts.py` — Repo workflow scripts: deploy.sh · sync-mirrors.sh · MOVES.md.
 - `tests/test_rescue.py` — Tests for public_html/rescue — the ONE emergency command.
 - `tests/test_resume_not_reregister.py` — Regression tests: an agent restart must RESUME, not re-register.

@@ -329,11 +329,16 @@ def test_leak_rule_satisfied_edges_never_aggregate():
     assert (a, b) in pairs and (b, a) in pairs
 
 
+@pytest.mark.parametrize("agg", ["mean", "gat"])
 @needs_torch
-def test_train_serve_rule_tower_equals_isolated_propagation():
+def test_train_serve_rule_tower_equals_isolated_propagation(agg):
     """tower(request) must equal propagate(request) WHENEVER the request has
     no aggregate neighbors — that equality is exactly what makes the gateway's
-    zero-neighbor tower honest against a model trained on a full graph."""
+    zero-neighbor tower honest against a model trained on a full graph.
+
+    Runs for BOTH aggregators: GAT's self-loop softmax over {self} = 1 must
+    reduce to the identical tower math (plan P4 — this is why the JS needs
+    no change for gat)."""
     from hivv_net.model import HIVVNet, fit, vectorize
     g = _labeled_graph()
     # requests only participate in these edge types; stripping them makes
@@ -343,7 +348,7 @@ def test_train_serve_rule_tower_equals_isolated_propagation():
     g = G.finalize(g)
     fitted = fit(g)
     vec = vectorize(g, fitted)
-    model = HIVVNet(fitted)
+    model = HIVVNet(fitted, agg=agg)
     model.eval()
     with torch.no_grad():
         tower = model.request_tower(vec)
@@ -512,6 +517,125 @@ def test_import_surface_is_torch_and_stdlib_only():
     assert not rogue, f"forbidden imports in ml/: {rogue}"
 
 
+# ── P4: the GAT aggregator behind the same class boundary ───────────────────
+
+@needs_torch
+def test_gat_forward_shapes_and_all_finite():
+    from hivv_net.model import HIVVNet, fit, vectorize
+    g = _labeled_graph()
+    fitted = fit(g)
+    vec = vectorize(g, fitted)
+    model = HIVVNet(fitted, agg="gat")
+    model.eval()
+    with torch.no_grad():
+        h0 = model.embed_inputs(vec)
+        h = model.propagate(h0, vec["agg_src"], vec["agg_dst"])
+        tower = model.request_tower(vec)
+    assert tuple(h.shape) == (vec["n_nodes"], 64)
+    assert torch.isfinite(h).all(), "GAT propagation produced NaN/Inf"
+    assert tuple(tower.shape) == (vec["n_nodes"], 64)
+    assert torch.isfinite(tower).all()
+    # the class boundary refuses an unknown aggregator loudly
+    with pytest.raises(ValueError, match="aggregator"):
+        HIVVNet(fitted, agg="attention")
+
+
+@needs_torch
+def test_gat_isolated_nodes_exactly_match_the_tower():
+    """EVERY node isolated (no aggregation edges at all): GAT's explicit
+    self-loop makes softmax over {self} = 1, so propagate == tower for every
+    request row — the train/serve rule under gat, from the other direction
+    (all-isolated, not just requests)."""
+    from hivv_net.model import HIVVNet, fit, vectorize
+    g = _labeled_graph()
+    g["edges"] = []                      # every node isolated in aggregation
+    g = G.finalize(g)
+    fitted = fit(g)
+    vec = vectorize(g, fitted)
+    model = HIVVNet(fitted, agg="gat")
+    model.eval()
+    with torch.no_grad():
+        h0 = model.embed_inputs(vec)
+        n, src, dst = vec["n_nodes"], vec["agg_src"], vec["agg_dst"]
+        # per LAYER (both layers, every node) — not just request rows:
+        # with an empty neighborhood the self-loop term is the whole sum
+        l1_p = model.sage1(h0, src, dst, n)
+        l1_t = model.sage1.tower_forward(h0)
+        assert torch.allclose(l1_p, l1_t, atol=1e-6), (
+            "GAT layer 1 self-loop did not reduce to the tower math")
+        l2_p = model.sage2(l1_p, src, dst, n)
+        l2_t = model.sage2.tower_forward(l1_t)
+        assert torch.allclose(l2_p, l2_t, atol=1e-6), (
+            "GAT layer 2 self-loop did not reduce to the tower math")
+        # and the composed request tower matches full propagation row-wise
+        tower = model.request_tower(vec)
+        prop = model.propagate(h0, src, dst)
+    for row in range(*vec["slices"]["request"]):
+        assert torch.allclose(tower[row], prop[row], atol=1e-6), (
+            "GAT tower != isolated propagation — train/serve skew")
+
+
+@needs_torch
+def test_tiny_overfit_gat_loss_actually_falls():
+    """The gat canary: identical synth + seeds to the mean canary, the
+    aggregator is the ONLY difference (plan P4 A/B discipline)."""
+    from hivv_net.synth import generate
+    from hivv_net.train import train
+    g = generate(n_homes=60, seed=3, requests_per_home=4)
+    result = train(g, epochs=90, seed=1, holdout=0.1, agg="gat",
+                   log=lambda *_: None)
+    m = result["metrics"]
+    assert m["agg"] == "gat", "metrics must record which aggregator trained"
+    assert m["loss_first"] is not None
+    # loss_best is the loss at the best (auc+mrr) EVAL, not the minimum —
+    # assert both: the tracked best never regressed, and the training loss
+    # itself fell by >=10% end-to-end (GAT warms up slower than mean at
+    # lr 1e-3, so the fall is measured last-vs-first, same law as the mean
+    # canary's intent: training must actually work)
+    assert m["loss_best"] <= m["loss_first"]
+    assert m["loss_last"] < m["loss_first"] * 0.9, (
+        f"gat loss did not fall: first={m['loss_first']} last={m['loss_last']}")
+    assert m["h1_val_auc"] is not None and m["h1_val_auc"] > 0.55
+    assert m["h2_val"] is not None and m["h2_val"]["n"] > 0
+
+
+@needs_torch
+def test_export_manifest_carries_the_aggregator(tmp_path):
+    """The manifest must SAY which aggregator produced the artifacts —
+    and a legacy checkpoint with no agg key still means mean."""
+    from hivv_net.export import export
+    from hivv_net.synth import generate
+    from hivv_net import train as T
+
+    g = generate(n_homes=30, seed=5, requests_per_home=3)
+    graph_path = tmp_path / "graph.json"
+    graph_path.write_text(json.dumps(g), encoding="utf-8")
+
+    def save(ckpt: dict, agg_key: str):
+        p = tmp_path / agg_key
+        p.mkdir()
+        (p / "graph.json").write_text(json.dumps(g), encoding="utf-8")
+        torch.save(ckpt, p / "model.pt")
+        return p
+
+    result = T.train(g, epochs=3, seed=5, agg="gat", log=lambda *_: None)
+    gat_dir = save({"state_dict": result["model"].state_dict(),
+                    "fitted": result["fitted"],
+                    "metrics": result["metrics"], "dim": 64,
+                    "agg": "gat",
+                    "torch_version": str(torch.__version__)}, "gat")
+    manifest = export(str(graph_path), str(gat_dir / "model.pt"),
+                      str(gat_dir), log=lambda *_: None)
+    assert manifest["aggregator"] == "gat"
+
+    mean_r = T.train(g, epochs=3, seed=5, agg="mean", log=lambda *_: None)
+    mean_dir = save({"state_dict": mean_r["model"].state_dict(),
+                     "fitted": mean_r["fitted"],
+                     "metrics": mean_r["metrics"], "dim": 64,
+                     "torch_version": str(torch.__version__)}, "mean")
+    manifest = export(str(graph_path), str(mean_dir / "model.pt"),
+                      str(mean_dir), log=lambda *_: None)
+    assert manifest["aggregator"] == "mean", "legacy ckpt must default to mean"
 # ── P7: the retrain loop — receipts, atomicity, watchdog ────────────────────
 
 def test_refresh_failure_keeps_artifacts_and_always_writes_receipt(tmp_path):
