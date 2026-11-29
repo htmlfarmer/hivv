@@ -98,6 +98,128 @@ _ANSI_RE = re.compile(r"\033\[[0-9;]*[A-Za-z]")
 PLAIN_OUTPUT = False
 NO_THINK = False
 
+# ── the waiting screen ───────────────────────────────────────────────────
+# A chat spends ~0.8s on the roster + perf fetch + TCP/ctx probes before the
+# first token, and far longer when the chosen bee is busy. The screen just
+# SAT there — and the smart default made it worse: its note prints at 0.5s,
+# so the eye is locked onto the line when it goes still, and silence reads
+# as "hung". One animated line is the whole difference between a slow
+# answer and a broken one.
+#
+# THREE LAWS, all of them about not making anything worse:
+#   1. STDERR, never stdout. stdout is the ANSWER (and --json payloads, and
+#      piped output) — a spinner written there would be spliced into the
+#      reply and would corrupt whatever parses it.
+#   2. Off a real TTY it writes NOTHING at all, so pipes, CI and every test
+#      that asserts on chat text stay byte-identical to before this existed.
+#   3. _spin_off() BEFORE any print. The frame is one line ending in \r, so
+#      printing over it leaves a half-drawn line in the transcript, and a
+#      spinner that outlives its wait leaves a stray line after the answer.
+#      It is idempotent and free when nothing is painted, so calling it at
+#      every choke point costs nothing.
+_SPIN_FRAMES = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+_SPIN_INTERVAL = 0.09          # ~11 fps: alive, not strobing
+_SPIN = None                   # the one live spinner for this process
+
+
+class _Spinner:
+    """One animated line on stderr while the CLI waits for a bee."""
+
+    def __init__(self) -> None:
+        self._label = ""
+        self._i = 0
+        self._stop = threading.Event()
+        self._lock = threading.Lock()     # guards _label / _i
+        self._io = threading.Lock()       # serialises writes to the line
+        self._thread: threading.Thread | None = None
+        self._painted = False
+
+    @staticmethod
+    def _enabled() -> bool:
+        """Would an animation be welcome here? A real terminal, no opt-out."""
+        if PLAIN_OUTPUT or os.environ.get("HIVV_NO_SPINNER", "").lower() in ("1", "true", "yes"):
+            return False
+        try:
+            return bool(sys.stderr.isatty())
+        except Exception:
+            return False
+
+    def _paint(self) -> None:
+        """Draw ONE frame. Called synchronously by show() and by the thread.
+
+        Painting on show() rather than only on the timer is what makes a
+        SHORT stage visible: dialing → thinking can pass in a few
+        milliseconds on a warm box, and a 90ms frame interval would render
+        neither. Every label the caller sets is therefore guaranteed to hit
+        the screen at least once.
+        """
+        with self._lock:
+            label = self._label
+            frame = _SPIN_FRAMES[self._i % len(_SPIN_FRAMES)]
+            self._i += 1
+        with self._io:
+            try:
+                sys.stderr.write("\r\033[36m" + frame + "\033[0m " + label + "\033[K")
+                sys.stderr.flush()
+                self._painted = True
+            except Exception:
+                pass              # a closed stderr must never kill a chat
+
+    def _run(self) -> None:
+        while not self._stop.is_set():
+            self._paint()
+            if self._stop.wait(_SPIN_INTERVAL):
+                break
+
+    def show(self, label: str) -> None:
+        """Paint the line (or re-label it while it runs). No-op off a TTY."""
+        with self._lock:
+            changed = label != self._label
+            self._label = label
+        if not self._enabled():
+            return
+        t = self._thread
+        if t is not None and t.is_alive():
+            if changed:
+                self._paint()      # a short stage must still be visible
+            return                 # one thread, many labels
+        self._stop.clear()
+        self._paint()              # first frame lands before the thread starts
+        self._thread = threading.Thread(target=self._run, daemon=True,
+                                        name="hivv-spinner")
+        self._thread.start()
+
+    def hide(self) -> None:
+        """Erase the line. Idempotent, and a no-op if it never painted."""
+        self._stop.set()
+        t = self._thread
+        if t is not None and t.is_alive() and t is not threading.current_thread():
+            t.join(timeout=0.5)
+        self._thread = None
+        with self._io:
+            if not self._painted:
+                return
+            self._painted = False
+            try:
+                sys.stderr.write("\r\033[K")
+                sys.stderr.flush()
+            except Exception:
+                pass
+
+
+def _spin(label: str) -> None:
+    """Show/refresh the waiting line — _spin("🐝 dialing masjid:8080")."""
+    global _SPIN
+    if _SPIN is None:
+        _SPIN = _Spinner()
+    _SPIN.show(label)
+
+
+def _spin_off() -> None:
+    """Erase the waiting line before printing something real. Idempotent."""
+    if _SPIN is not None:
+        _SPIN.hide()
+
 # OpenAI-format tool schemas for function-calling via the hive's LLM.
 # These are sent to the hub when chatting, enabling the LLM to decide when
 # to call tools (search, fetch, calculate, time, sysinfo).
@@ -552,6 +674,7 @@ def _root_owned_install_hint(client: Path) -> str | None:
 def _print_tips(msg: str, to_stderr: bool = False) -> None:
     if os.environ.get("HIVV_TIPS", "on").lower() in ("off", "0", "no"):
         return
+    _spin_off()
     import threading
     # _tips_for returns tip STRINGS (max 2) — not (pat, tip) pairs
     for tip in _tips_for(msg):
@@ -579,6 +702,7 @@ def warn(msg: str) -> None:
     _print_tips(msg, to_stderr=True)
 
 def die(msg: str, code: int = 1) -> None:
+    _spin_off()
     print(f"\033[0;31m[{APP}]\033[0m {msg}", file=sys.stderr)
     _print_tips(msg, to_stderr=True)
     if os.environ.get("HIVV_TIPS", "on").lower() not in ("off", "0", "no"):
@@ -8491,6 +8615,7 @@ def _verdict_color(v: str) -> str:
     return "\033[31m"
 
 def _print_maybe(d: dict) -> None:
+    _spin_off()
     gid = d.get("grant_id") or (d.get("policy") or {}).get("grant_id") or "?"
     cap = d.get("capability") or (d.get("policy") or {}).get("key") or "?"
     print(f"\033[33mMAYBE\033[0m — '{cap}' needs a human before the hive will run it.")
@@ -8498,6 +8623,7 @@ def _print_maybe(d: dict) -> None:
     print(f"  (once approved, it stays allowed for the grant's lifetime — no repeat asking)")
 
 def _print_no(d: dict) -> None:
+    _spin_off()
     pol = d.get("policy") or {}
     cap = d.get("capability") or pol.get("key") or "?"
     rule = d.get("rule") or pol.get("rule") or "?"
@@ -15311,6 +15437,10 @@ def _do_chat(msg: str, stream: bool = True, mode: str | None = None,
     mode = mode or os.environ.get("HIVV_ROUTE_MODE") or None
     if mode:
         mode = _ROUTE_ALIASES.get(mode, mode)
+    # One line on stderr for the WHOLE wait: tools server → roster → perf →
+    # probes → first token. Started here so the silence before the answer is
+    # never mistaken for a hang (see the THREE LAWS at the top of the file).
+    _spin("🪷 waking the hive…")
     tools_running = _tools_running()
     if not tools_running:
         tools_running = _ensure_tools_running()
@@ -15325,6 +15455,7 @@ def _do_chat(msg: str, stream: bool = True, mode: str | None = None,
     # `hivv chat --local` — this machine ONLY: no node list, no perf fetch, no
     # hub fallback (works with zero network; peers can never see the prompt).
     if local:
+        _spin_off()   # --local prints its own "(local → …)" line; no spinner
         return _chat_local_only(msg, stream=direct_stream, think_off=think_off)
 
     # who am I? (a node whose name/lan_ip matches this box is US — use localhost,
@@ -15408,6 +15539,7 @@ def _do_chat(msg: str, stream: bool = True, mode: str | None = None,
                 if k in _tool_fit_warned:
                     return
                 _tool_fit_warned.add(k)
+                _spin_off()
                 print(
                     f"\n\033[33m⚠ {name}:{port} slot is {slot} tokens; this request "
                     f"needs ~{need} (tools alone ~{tool_tok}). Sending WITHOUT tools "
@@ -15463,6 +15595,7 @@ def _do_chat(msg: str, stream: bool = True, mode: str | None = None,
                     if _is_embed_model(m.get("model") or m.get("name")):
                         continue
                     port = m.get("port", 8080)
+                    _spin(f"🐝 dialing {name}:{port}…")
                     if not _tcp_ok(ip, port):
                         direct_fails[name.lower()] = time.time()
                         _save_fails()
@@ -15540,6 +15673,7 @@ def _do_chat(msg: str, stream: bool = True, mode: str | None = None,
                                 _warn_tool_fit(name, port, _slot_raw, _need, _tool_tok)
                             else:
                                 payload_dict["tools"] = _tool_schemas_list
+                        _spin(f"✨ {name}:{port} is thinking…")
                         payload = json.dumps(payload_dict)
                         # NO `import urllib.request` here: the module already
                         # imports it, and a function-level import made
@@ -15560,6 +15694,7 @@ def _do_chat(msg: str, stream: bool = True, mode: str | None = None,
                                 tool_deltas: list = []
                                 def _banner():
                                     nonlocal banner_shown
+                                    _spin_off()   # first token — the wait is over
                                     if not banner_shown and not PLAIN_OUTPUT:
                                         print(f"\033[2m(direct → {name}:{port})\033[0m")
                                         banner_shown = True
@@ -15603,6 +15738,7 @@ def _do_chat(msg: str, stream: bool = True, mode: str | None = None,
                                         # this bee could not finish — next one
                                         continue
                                     if not PLAIN_OUTPUT:
+                                        _spin_off()
                                         print(f"\033[2m(direct → {name}:{port})\033[0m")
                                     print(answer)
                                     direct_fails.pop(name.lower(), None)
@@ -15622,6 +15758,7 @@ def _do_chat(msg: str, stream: bool = True, mode: str | None = None,
                                         # label it HTTP/config, never "garbage model"
                                         direct_fails[name.lower()] = time.time()
                                         _save_fails()
+                                        _spin_off()
                                         print(f"\033[33m⚠ backend error (not model garbage): "
                                               f"{accum.strip()[:110]}\033[0m", file=sys.stderr)
                                         print(f"  {_eh}", file=sys.stderr)
@@ -15634,6 +15771,7 @@ def _do_chat(msg: str, stream: bool = True, mode: str | None = None,
                                         # demote via direct_fails) and skip perf.
                                         direct_fails[name.lower()] = time.time()
                                         _save_fails()
+                                        _spin_off()
                                         print(f"\033[33m⚠ {name} replied with a repetition loop"
                                               f" — scored as failed, cooling it down\033[0m")
                                         if ip == "127.0.0.1":
@@ -15668,6 +15806,7 @@ def _do_chat(msg: str, stream: bool = True, mode: str | None = None,
                                     if not answer:
                                         continue   # this bee could not finish
                                     if not PLAIN_OUTPUT:
+                                        _spin_off()
                                         print(f"\033[2m(direct → {name}:{port})\033[0m")
                                     print(answer)
                                     direct_fails.pop(name.lower(), None)
@@ -15678,11 +15817,13 @@ def _do_chat(msg: str, stream: bool = True, mode: str | None = None,
                                     return
                                 if content:
                                     if not PLAIN_OUTPUT:
+                                        _spin_off()
                                         print(f"\033[2m(direct → {name}:{port})\033[0m")
                                     print(content)
                                     if _looks_degenerate(content):
                                         direct_fails[name.lower()] = time.time()
                                         _save_fails()
+                                        _spin_off()
                                         print(f"\033[33m⚠ {name} replied with a repetition loop"
                                               f" — scored as failed, cooling it down\033[0m")
                                         if ip == "127.0.0.1":
@@ -15703,6 +15844,7 @@ def _do_chat(msg: str, stream: bool = True, mode: str | None = None,
                             _b = e.read().decode("utf-8", "replace")[:160]
                         except Exception:
                             pass
+                        _spin_off()
                         print(f"  ✗ {ip}:{port} → HTTP {e.code}: {_b} "
                               f"{_http_err_hint(e.code, _b)}", file=sys.stderr)
                         direct_fails[name.lower()] = time.time()
@@ -15750,6 +15892,7 @@ def _do_chat(msg: str, stream: bool = True, mode: str | None = None,
 
     def _why_silent() -> None:
         """A chat that produced NO output must still say something."""
+        _spin_off()
         print()
         print(f"\033[1;33m!\033[0m no answer came back — here is exactly what was tried:")
         if _direct_summary:
@@ -15767,8 +15910,10 @@ def _do_chat(msg: str, stream: bool = True, mode: str | None = None,
         print()
 
     if not hub_stream:
+        _spin("🌐 asking hivv.org…")
         req_body["stream"] = False
         code, p = http("POST", "/api/chat", body=req_body)
+        _spin_off()
         if code == 202 and isinstance(p, dict) and p.get("verdict") == "MAYBE":
             _print_maybe(p)
             return
@@ -15802,7 +15947,9 @@ def _do_chat(msg: str, stream: bool = True, mode: str | None = None,
                     "model": p.get("model"),
                     "provider": p.get("provider")
                 }
+                _spin("✨ finishing the answer…")
                 code2, p2 = http("POST", "/api/chat/continue", body=continue_req)
+                _spin_off()
                 if isinstance(p2, dict):
                     content = p2.get("content", "")
                     if content:
@@ -15823,10 +15970,12 @@ def _do_chat(msg: str, stream: bool = True, mode: str | None = None,
         return
 
     # ── Hub fallback (direct connection failed) ──────────────────────
+    _spin_off()
     print(f"\033[2m(hub fallback — no direct node available)\033[0m")
     url = HUB.rstrip("/") + "/api/chat"
     max_retries = 2
     for attempt in range(max_retries + 1):
+        _spin("🌐 asking hivv.org…")
         req = urllib.request.Request(url, data=json.dumps(req_body).encode(),
                                      method="POST",
                                      headers={"content-type": "application/json",
@@ -15871,6 +16020,7 @@ def _do_chat(msg: str, stream: bool = True, mode: str | None = None,
                         if line_str.startswith("data:"):
                             payload = line_str[5:].strip()
                             if payload in ("[DONE]", ""):
+                                _spin_off()
                                 print()
                                 if not _got_any_content:
                                     _why_silent()
@@ -15884,9 +16034,12 @@ def _do_chat(msg: str, stream: bool = True, mode: str | None = None,
                                     content = delta.get("content")
                                     if content:
                                         _got_any_content = True
+                                        _spin_off()
                                         sys.stdout.write(content); sys.stdout.flush()
                             except json.JSONDecodeError:
+                                _spin_off()
                                 sys.stdout.write(payload); sys.stdout.flush()
+                _spin_off()
                 print()
                 # A stream that produced NO content is still a failed chat.
                 # Say what was tried instead of returning silently.
@@ -15895,6 +16048,7 @@ def _do_chat(msg: str, stream: bool = True, mode: str | None = None,
                 _receipt()
                 return  # Success
         except urllib.error.HTTPError as e:
+            _spin_off()
             body = e.read().decode("utf-8", errors="replace") if e.fp else ""
             if e.code in (202, 403):
                 try:
@@ -15909,12 +16063,14 @@ def _do_chat(msg: str, stream: bool = True, mode: str | None = None,
                 retry_after = e.headers.get("Retry-After") or "5"
                 wait_s = int(retry_after) if retry_after.isdigit() else 3
                 if attempt < max_retries:
+                    _spin_off()
                     sys.stderr.write(f"[{APP}] rate limited — waiting {wait_s}s before retry...\n")
                     time.sleep(wait_s)
                     continue
                 die(f"rate limited — hub is busy. wait {retry_after}s and try again")
             die(f"chat error {e.code}: {body[:200]}")
         except (urllib.error.URLError, socket.timeout, ConnectionError, OSError) as e:
+            _spin_off()
             err_msg = str(e)
             # Show exactly what was tried
             route_path = f"{HUB}/api/chat"
@@ -28163,7 +28319,7 @@ def main(argv: list[str]) -> None:
             print(f"    ask one bee:    {APP} ask <bee> \"<question>\"")
             print(f"    all commands:   {APP} --help")
             sys.exit(2)
-        print(f"  · '{' '.join(argv)}' isn't a command — asking the hive instead "
+        print(f"  · '{' '.join(argv)}' isn't a command — asking the hive instead 🐝 "
               f"(use {APP} chat \"…\" to skip this note)")
         _do_chat(" ".join(argv), stream=True)
         return
