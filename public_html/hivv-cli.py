@@ -17162,6 +17162,11 @@ def cmd_tests_for(args) -> None:
         if r.returncode != 0:
             die(f"map rebuild failed: {(r.stderr or r.stdout)[-400:]}")
         print(f"  {r.stdout.strip()}")
+        # a regenerated map that is not staged is a red suite waiting for
+        # the next person — stage it so it rides along with the tests
+        rc_add, _ = _git("add", "tests/TESTMAP.json", "tests/TESTMAP.md")
+        if rc_add == 0:
+            print("  staged tests/TESTMAP.{json,md} — commit them with your tests")
 
     if diff_ref is not None:
         ref = diff_ref or "HEAD"
@@ -24314,6 +24319,13 @@ def build_parser() -> argparse.ArgumentParser:
                         help="how many commits (log)")
     sp_git.add_argument("--staged", dest="staged", action="store_true",
                         help="the staged diff (diff)")
+    sp_git.add_argument("--force", dest="force", action="store_true",
+                        help="override the production-tree guardian")
+    sp_wk = sub.add_parser("work", help="a clean worktree for your task — the production tree stays clean")
+    sp_wk.add_argument("topic", nargs="?", default=None,
+                       help="topic/branch to create or attach (omit to list)")
+    sp_wk.add_argument("--remove", metavar="TOPIC", default=None,
+                       help="remove TOPIC's worktree (refuses if it has uncommitted work)")
     sp_oc = sub.add_parser("opencode", help="the recommended interface — detect, explain, install, wire up")
     sp_oc.add_argument("--json", dest="json_output", action="store_true", help="output raw JSON")
     sp_oc.add_argument("--wire", action="store_true", help="write the hivv provider into opencode.jsonc")
@@ -26019,6 +26031,10 @@ def _cmd_git_commit(args) -> None:
     """hivv git commit — commit with the conventions applied."""
     if not _git_repo_root():
         die("not a git checkout — hivv git clone first")
+    if not getattr(args, "force", False):
+        refusal = _production_tree_refusal()
+        if refusal:
+            die(refusal)
     msg = getattr(args, "message", None) or ""
     if not msg:
         die("a commit needs a message: hivv git commit -m 'fix(scope): what changed'")
@@ -26149,6 +26165,180 @@ def cmd_git(args) -> None:
     if fn is None:
         die(f"unknown: hivv git {verb}")
     fn(args)
+
+
+# ── hivv work ──────────────────────────────────────────────────────────────
+# ONE command for the thing every session gets wrong: WHERE to work.
+#
+# The production tree (the deploy source on the hub box) stays clean —
+# scripts/deploy.sh REFUSES a dirty tree, so one session's scratch file
+# blocks every other session's deploy. Work happens in a worktree: its own
+# directory, its own branch, its own mess. This command is the ceremony:
+#
+#   hivv work <topic>       create (or attach to) the worktree for <topic>
+#   hivv work               list every worktree: branch, clean/dirty, where
+#   hivv work --remove T    remove T's worktree (refuses if uncommitted)
+#
+# Layout: $HIVV_DATA_DIR/worktrees/<topic>   (default ~/.local/share/hivv)
+# A topic may carry slashes: feat/foo → branch feat/foo, dir hivv-feat-foo.
+
+
+def _worktrees_dir() -> Path:
+    data = os.environ.get("HIVV_DATA_DIR") or str(
+        Path.home() / ".local" / "share" / "hivv")
+    return Path(data) / "worktrees"
+
+
+def _work_safe(topic: str) -> str:
+    """A branch name keeps its slashes; the DIRECTORY does not."""
+    return re.sub(r"[^A-Za-z0-9._-]+", "-", topic).strip("-") or "topic"
+
+
+def _work_list() -> list:
+    """Every worktree of THIS checkout: {path, branch, head}."""
+    if _git_repo_root() is None:
+        return []
+    rc, out = _git("worktree", "list", "--porcelain", timeout=30)
+    if rc != 0:
+        return []
+    trees, cur = [], None
+    for line in out.splitlines():
+        if line.startswith("worktree "):
+            if cur:
+                trees.append(cur)
+            cur = {"path": line[9:].strip(), "branch": "", "head": ""}
+        elif cur is not None and line.startswith("branch "):
+            cur["branch"] = line[7:].strip().replace("refs/heads/", "")
+        elif cur is not None and line.startswith("HEAD "):
+            cur["head"] = line[5:].strip()
+    if cur:
+        trees.append(cur)
+    return trees
+
+
+def _work_dirty(path: str) -> bool:
+    """Uncommitted work in this worktree? (cheap porcelain check)"""
+    try:
+        r = subprocess.run(["git", "-C", path, "status", "--porcelain"],
+                           capture_output=True, text=True, timeout=30)
+        return bool((r.stdout or "").strip())
+    except Exception:
+        return False
+
+
+def _is_production_tree(path) -> bool:
+    """Does THIS directory declare itself the production tree?
+
+    No deployment path is ever written into shipped code — the repo MOVES
+    (pinned by tests/test_location_independence.py). A tree declares
+    itself two ways instead:
+      * a .hivv-production marker at its root — box-local, gitignored,
+        dropped by deploy.sh; only the deploy source carries one
+      * HIVV_PRODUCTION_TREE points at it (explicit, per-session)
+    """
+    try:
+        if (Path(path) / ".hivv-production").exists():
+            return True
+        prod = os.environ.get("HIVV_PRODUCTION_TREE")
+        return bool(prod) and Path(path).resolve() == Path(prod).resolve()
+    except Exception:
+        return False
+
+
+def _production_tree_refusal() -> str | None:
+    """Why committing HERE is refused, or None when it is fine.
+
+    The production tree is the deploy source: deploy.sh refuses a dirty
+    tree, so a session that scratches notes there blocks EVERY other
+    session's deploy. Work happens in worktrees (hivv work <topic>).
+    Escape hatch: --force.
+    """
+    root = _git_repo_root()
+    if not root or not _is_production_tree(root):
+        return None
+    return (f"{root} is the PRODUCTION tree — deploy.sh refuses a "
+            f"dirty tree, so your scratch blocks everyone's deploy.\n"
+            f"  work in a worktree instead:\n"
+            f"    hivv work <topic>\n"
+            f"  (escape hatch: hivv git commit --force)")
+
+
+def cmd_work(args) -> None:
+    """hivv work — a clean worktree for your task, in one command."""
+    topic = (getattr(args, "topic", None) or "").strip()
+    remove = (getattr(args, "remove", None) or "").strip()
+    repo = _git_repo_root()
+    if repo is None:
+        die('no repo found — "hivv work" needs a clone of the project')
+
+    # ── remove ────────────────────────────────────────────────────────
+    if remove:
+        path = _worktrees_dir() / _work_safe(remove)
+        if not path.exists():
+            die(f"no worktree at {path}")
+        if _work_dirty(str(path)):
+            die(f"{path} has uncommitted work — commit or discard it first\n"
+                f"  (nothing is ever deleted for you)")
+        rc, out = _git("worktree", "remove", str(path))
+        if rc != 0:
+            die(f"worktree remove failed: {out.strip()[:300]}")
+        _git("worktree", "prune")
+        print(_ok(f"removed {path}"))
+        return
+
+    # ── list (no topic) ───────────────────────────────────────────────
+    if not topic:
+        trees = _work_list()
+        print(f"\n{APP} work — {len(trees)} worktree(s)\n")
+        for t in trees:
+            p = t["path"]
+            br = t.get("branch") or f"detached@{(t.get('head') or '')[:7]}"
+            mark = "dirty" if _work_dirty(p) else "clean"
+            tag = "  (PRODUCTION — don't work here)" if _is_production_tree(p) else ""
+            here = "  <- you are here" if Path(p).resolve() == Path.cwd().resolve() else ""
+            print(f"  {br:<30} {mark}  {p}{tag}{here}")
+        print(f"\n  create one:  {APP} work <topic>")
+        print(f"  attach:      cd <path>   (or move your session there)")
+        return
+
+    # ── create or attach ──────────────────────────────────────────────
+    path = _worktrees_dir() / _work_safe(topic)
+    for t in _work_list():
+        try:
+            same = Path(t["path"]).resolve() == path.resolve()
+        except Exception:
+            same = False
+        if same:
+            print(_ok(f"{topic} already has a worktree:"))
+            print(f"    {t['path']}")
+            print(_git_note(f"cd {t['path']}   (or move your session there)"))
+            return
+    if path.exists():
+        die(f"{path} exists but is not a worktree of this repo — "
+            f"pick another topic, or remove it")
+
+    _worktrees_dir().mkdir(parents=True, exist_ok=True)
+    rc_l, _ = _git("rev-parse", "--verify", "--quiet", f"refs/heads/{topic}")
+    rc_o, _ = _git("rev-parse", "--verify", "--quiet",
+                   f"refs/remotes/origin/{topic}")
+    # _git() prefixes "git" itself — pass the SUBCOMMAND only
+    if rc_l == 0:
+        cmd = ["worktree", "add", str(path), topic]
+    elif rc_o == 0:
+        cmd = ["worktree", "add", "--track", "-b", topic,
+               str(path), f"origin/{topic}"]
+    else:
+        cmd = ["worktree", "add", "-b", topic, str(path)]
+    rc, out = _git(*cmd, timeout=120)
+    if rc != 0:
+        die(f"worktree add failed: {out.strip()[:400]}")
+    print(_ok(f"worktree ready: {path}  (branch {topic})"))
+    print()
+    print(f"  cd {path}")
+    print(f"    {APP} tests-for --diff     # what you changed -> which tests")
+    print(f"    {APP} git commit -m 'type(scope): what'")
+    print(f"    {APP} git push             # never main — PR from here")
+    print(_git_note("the production tree stays clean — deploy.sh depends on it"))
 
 
 # ── hivv fleet ─────────────────────────────────────────────────────────────
@@ -27449,6 +27639,7 @@ COMMANDS = _resolve_cmds({
     "proposals":       "cmd_proposals",
     "contribute":      "cmd_contribute",
     "git":              "cmd_git",
+    "work":             "cmd_work",
     "fleet":            "cmd_fleet",
     "contributors":    "cmd_contributors",
     "review-diff":     "cmd_review_diff",
@@ -28342,6 +28533,7 @@ def _print_sub_help(cmd: str) -> None:
                              "  (a source build needs git, cmake, a C++ compiler and make)",
         "llm pull":    "ollama pull <model>\n  usage: hivv llm pull qwen3:1.7b",
         "git":        "the contribution loop, last mile, with the rails on\n  verbs: status · clone · branch · commit · push · pr · log · diff\n  usage: hivv git branch my-topic && hivv git commit -m \"fix(scope): what\" && hivv git push\n  rails: never push main · a moved file wants a MOVES.md entry · the message is type(scope): what\n  note: there is deliberately no hivv git merge — merging goes through a PR",
+        "work":        "a clean worktree for your task — the production tree stays clean\n  usage: hivv work <topic>      create/attach the worktree for <topic>\n         hivv work             list every worktree (branch, clean/dirty)\n         hivv work --remove T  remove T's worktree (refuses if uncommitted)\n  layout: $HIVV_DATA_DIR/worktrees/<topic>   (default ~/.local/share/hivv)\n  note: never edit the production tree — deploy.sh refuses a dirty tree",
         "fleet":       "one command for a multi-box deployment\n  usage: hivv fleet                 → the dashboard: every box, its role, what is up, and THE NEXT STEP\n  verbs: up (make this box a bee) · check (verify, change nothing) · add · list · move\n         deploy (put main on the live site, from anywhere)\n         preview <branch> (run a branch without touching production) · stop · url\n  note: hivv fleet with no arguments needs no memory — it tells you what to type next",
         "llm serve":   "ollama serve in the foreground\n  args: [model]   preload a model on startup\n  flag: --port=N  listen on port N (default 11434)",
     }

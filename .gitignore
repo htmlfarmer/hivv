@@ -89,3 +89,6 @@ htmlcov/
 # ── local scratch ──────────────────────────────────────────────────────────
 *.local
 public_html/bridge-status.json
+
+# ── box-local: marks THE deploy source tree (the guardian reads it) ────────
+.hivv-production

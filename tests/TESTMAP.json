@@ -273,7 +273,8 @@
    "tests/test_upgrade_review.py",
    "tests/test_user_install_cmd.py",
    "tests/test_verify_drift.py",
-   "tests/test_watchdog.py"
+   "tests/test_watchdog.py",
+   "tests/test_work_cmd.py"
   ],
   "public_html/hivv-gui-setup.py": [
    "tests/test_gui_e2e.py",
@@ -322,7 +323,8 @@
    "tests/test_location_independence.py"
   ],
   "scripts/deploy.sh": [
-   "tests/test_repo_scripts.py"
+   "tests/test_repo_scripts.py",
+   "tests/test_work_cmd.py"
   ],
   "scripts/emergency-update.py": [
    "tests/test_upgrade_review.py"
@@ -791,6 +793,10 @@
   "tests/test_windows_install.py": [
    "public_html",
    "public_html/install-hivv.ps1"
+  ],
+  "tests/test_work_cmd.py": [
+   "public_html/hivv-cli.py",
+   "scripts/deploy.sh"
   ]
  }
 }
