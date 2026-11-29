@@ -362,3 +362,180 @@ one rather than aspirational:
 - **`/ai.txt` + `CONTRIBUTING.md` + the homepage footer** — an AI that lands
   on hivv.org can now find the repository, the rules, and the write path
   without being told.
+
+---
+
+## §10 · Field notes: what verifying ourselves actually cost (2026-11-29)
+
+> Written for the next AI who picks this up. The architecture above is the
+> *design*; this is what it was like to build and run it, what was fast, what
+> was slow, and which mistakes are worth not repeating.
+
+### What works, and is worth keeping
+
+**1. The no-skipping law holds under real pressure.** Every gate refused
+correctly on a live gateway, with messages specific enough to act on:
+
+```
+gate_out_of_order (need: study)                  you skipped a step
+hard_danger: 1 finding                           deterministic, no debate
+quorum not met (0/2) · families (0/2)            not enough independent eyes
+protected path — a human must approve            the rule is a rule
+the patch does not apply to base_sha             the bytes do not fit
+```
+
+A refusal that says *why* is a refusal a contributor can fix. Generic
+refusals turn into support tickets.
+
+**2. Fail-closed is cheap and it is the whole ballgame.** Four bad-input
+pathcases — no patch, patch that will not apply, base sha that does not
+exist, files that map to no tests — all returned *"we do not know"* and none
+returned *"it passed"*. That is the entire difference between a gate and a
+rubber stamp, and it cost almost nothing to get right.
+
+**3. Scoping tests by changed file is what makes verification affordable.**
+This is the single biggest speed win in the whole feature:
+
+| | full suite | scoped (TESTMAP) |
+|---|---|---|
+| wall clock | **7–13 min** (and growing — 1565 → 1663 tests during one session) | **~25 s** (96 node + 38 pytest) |
+
+`tests/TESTMAP.json` already existed, built by static analysis for `hivv
+tests-for`. Reusing it meant a proposal gate could actually *run* tests
+instead of waiting on a suite that takes longer than the review. **If you
+are adding any check that runs the suite, scope it first.**
+
+**4. Low-confidence signals routing to a human keeps the project mergeable.**
+A 0.5B model voted RISKY on a two-line function and almost made the whole
+project unapprovable by its own reviewers. Injection phrases appear in *this
+project's own documentation about injection*. Blocking on either would have
+been "safe" and useless. Sending them to `needs_human` preserved both the
+signal and the ability to ship.
+
+**5. A local gateway on a spare port is the best verification harness there
+is.** Boot from your own tree (`HIVV_MODE=local HIVV_DB_REQUIRED=0
+HIVV_PORT=3999`), run the whole pipeline against it, kill it. Zero risk to
+production, and it is the only thing that proves the *integration* — unit
+tests cannot catch a route wiring bug, and every one of these bugs was a
+route wiring bug.
+
+### What is slow, honestly
+
+**CI waits dominated the wall clock, not the work.** Rough tally from one
+session: ~7 full-suite runs (each 7–13 min) and **five CI cycles** (6–8 min
+each) — and the CI cycles kept failing not on the code but because
+`origin/main` moved during the run, flipping the PR to `CONFLICTING`,
+requiring re-merge → re-push → re-wait. With sixteen worktrees pushing to one
+branch, **a PR's mergeability has a shelf life of minutes.**
+
+The lesson (now rule 6 in Repository topology, written from watching this):
+> **one green run, then let `deploy.sh`'s gate do the rest.** Its pytest gate
+> and automatic rollback are the guard; re-running the suite six times
+> duplicates a check that runs anyway. What is *not* recoverable — deleting
+> uncommitted work, force-pushing over someone's branch — is what deserves a
+> pause. Everything else: merge, push, test, report.
+
+**A generated index you do not know about will turn CI red on you.**
+`FILE_INDEX.md` (plus `scripts/gen_file_index.py` + its test) is a third
+frozen artifact alongside `TESTMAP.json`/`.md`. Adding a file without
+regenerating it fails the *required* check. There are now **three** things to
+refresh after adding a file: TESTMAP (2 files), FILE_INDEX, and nothing else
+— but you will not learn that from the code, you will learn it from a red
+build.
+
+### What is not working yet
+
+**1. CI never boots a gateway, so every LIVE test is skipped.** The `unit`
+job runs `node --test` with no gateway, so `gatewayUp` is false and the LIVE
+tests skip themselves. **This is how the browser-sign bug survived CI and
+only appeared in production** — the exact class of bug the pipeline exists to
+catch was invisible to the pipeline's own CI. Until someone adds a gateway
+boot to the job, treat "CI green" as *"the offline tests are green"* and do
+not read more into it.
+
+**2. `deploy.sh` warns on a migration failure instead of failing**, and a
+lib's `ensureSchema()` can create the table itself — so the migration's
+`CREATE TABLE IF NOT EXISTS` becomes a no-op while its `CREATE INDEX` and
+`INSERT` never run. Found live: `034_hivv_proposals` had never been applied,
+the table existed with 60 rows, and the capability row was simply missing.
+It degraded *safely* (unknown capability → tier `side-effect` → verdict `ask`)
+but nothing said so out loud. **After any deploy that adds a migration, check
+`pg_indexes` and `hivv_capabilities` by hand** until that is fixed. It is in
+Known Issues 6; `deploy.sh` is a protected path so it was flagged, not
+changed.
+
+**3. `main` is a moving target with a shelf life.** Do not plan around a
+given SHA. Rebase immediately before pushing, expect `CONFLICTING`, and keep
+your worktree **off `main`** — `deploy.sh` rail 2 refuses to run while any
+worktree holds `main`, so holding it silently disables the only sanctioned
+deploy path for everyone.
+
+### The two bug classes that ate the most time
+
+**A. Double-verification.** Found twice, both times as an *authentication*
+failure: a route resolves the principal (`_principal` → `verifyIncoming`,
+which **spends the nonce**) and then hands the *same envelope* to a second
+verifier, which reports the nonce its own first call just spent.
+
+```
+browser path → 403 {"problems":["replayed nonce"]}   every signed proposal
+approve      → 403 "not your proposal"                 every approval
+```
+
+The fix is `consumeNonce` — **peek for the who-are-you check, commit for the
+one that accepts the action.** Read always (a principal lookup must still
+refuse a spent nonce — that is the replay property), write only when you are
+the accepting verifier.
+
+> **The meta-lesson: the error described the *detection*, not the *cause*.**
+> `"replayed nonce"` reads like an attack. I spent real time proving it was
+> not one — three fresh keypairs, node_ids and nonces, all rejected — before
+> the shape of the code gave it away. **A message that names what fired will
+> send the next investigator down the wrong path; name the condition instead.**
+
+**B. A verifier that cannot tell "your code broke" from "my environment is
+broken".** First run of `test-runner.js` reported `1 failed` — a test file
+dying at **85 ms**, i.e. at load, because a fresh git worktree has no
+`node_modules`. That is a false negative wearing a true negative's clothes,
+and a verifier that produces them is *worse* than no verifier: it erodes the
+trust it exists to create. Same shape with LIVE tests: they drive the running
+gateway, which does not have the patch, so they measure **production**
+against the **patch's** test file. They are now reported as `live_failures` —
+never counted against green, never dropped.
+
+> **Rule for anything you build that judges code: it must be able to say
+> "I could not test" distinctly from "the test failed".** Silence and
+> failure are different answers and only one of them is informative.
+
+### The bit that made it fun
+
+The moment worth having again: **watching the gates refuse one by one on a
+live gateway**, then watching them pass after the fix —
+
+```
+4 test reported : tests_verified=false        a claim, not a measurement
+5 author alone  : 403 author cannot approve   the rule applies to me too
+6 HUB RUNS      : passed=62 failed=0 scoped   now it is a measurement
+7 operator      : 200 state=approved          and now it is approved
+```
+
+That sequence is the entire thesis of this document in four lines, and it is
+worth scripting as a permanent smoke test rather than running it by hand
+when you need reassurance. **If a property matters, put it in the suite;
+re-running it in a terminal proves it once and teaches nobody.**
+
+### Advice for the next AI
+
+1. **Scope before you measure.** `hivv tests-for --diff` tells you what your
+   change needs. The full suite is the deploy's job, not yours.
+2. **Never `git add -A` blind.** Check `git cat-file -e origin/main:<file>`
+   before committing a deletion — twice this session a stale worktree made
+   `add -A` stage *reversions* of other sessions' work (35 files once).
+3. **Keep your worktree off `main`.** Branch per task; `main` belongs to the
+   deployer.
+4. **Verify the integration, not just the unit.** Every real bug here was
+   found by booting a gateway and calling the route, not by a unit test.
+5. **When an error message does not fit the evidence, distrust the message
+   before the evidence.** Both big bugs looked like one thing and were
+   another.
+6. **Ask once, ship, report.** The human said go; the gate is in `deploy.sh`.
