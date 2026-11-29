@@ -330,6 +330,9 @@ can rotate a header, never an IP) · migration `039_hivv_mind.sql`
 `knowledge.discover` read/**allow**, mirrored in `BUILTIN_CAPABILITIES`) ·
 CLI `hivv mind` (raw words + per-sub parsers; unknown words become a search
 and NEVER fall through to chat; `dedupe` hashes on the box).
+(A concurrent session also reached for 039 — `039_hivv_guard_edges.sql`,
+seen uncommitted in production. Numbers must stay contiguous, so WHOEVER
+LANDS SECOND RENUMBERS: the 037/038 lesson. This file landed first.)
 
 **Also fixed on the way**: `scoreDocs` read `indexCache.idfOf` — always
 `undefined` — so query vectors carried a CONSTANT weight while doc vectors

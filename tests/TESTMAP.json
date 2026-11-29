@@ -249,6 +249,9 @@
   "hivv_init_node.sh": [
    "tests/test_setup_scripts.py"
   ],
+  "packaging/check_deps.py": [
+   "tests/test_binary_contract.py"
+  ],
   "public_html": [
    "tests/test_bridge.py",
    "tests/test_cli_install.py",
@@ -641,6 +644,9 @@
   ],
   "tests/test_bee_chat.py": [
    "public_html/hivv-cli.py"
+  ],
+  "tests/test_binary_contract.py": [
+   "packaging/check_deps.py"
   ],
   "tests/test_board.py": [
    "AGENTS.md",
