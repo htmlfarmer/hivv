@@ -20,7 +20,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/lib/bee-identity.js` | `api/tests/ritual.test.js` |
 | `api/lib/brainboard.js` | `api/tests/brainboard.test.js` |
 | `api/lib/cache.js` | `api/tests/cache.test.js` |
-| `api/lib/capabilities.js` | `api/tests/embed-model.test.js` |
+| `api/lib/capabilities.js` | `api/tests/embed-model.test.js`, `tests/test_hivv_net.py` |
 | `api/lib/circuit-breaker.js` | `api/tests/circuit-breaker.test.js` |
 | `api/lib/contributors.js` | `tests/test_contributors.py` |
 | `api/lib/crypto-utils.js` | `api/tests/crypto-utils.test.js` |
@@ -28,6 +28,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/lib/fast-scan.js` | `api/tests/fast-scan.test.js`, `tests/test_fast_scan_parity.py` |
 | `api/lib/github-relay.js` | `api/tests/github-relay.test.js`, `api/tests/proposal-funnel.test.js` |
 | `api/lib/hive-clients.js` | `api/tests/interop.test.js` |
+| `api/lib/hivv-net.js` | `api/tests/hivv-net-factor.test.js` |
 | `api/lib/horizon.js` | `api/tests/horizon.test.js` |
 | `api/lib/identity.js` | `api/tests/identity.test.js`, `api/tests/proposal-auth.test.js`, `api/tests/proposal-funnel.test.js`, `api/tests/proposal-sign.test.js`, `api/tests/trust.test.js`, `tests/test_identity_cli.py` |
 | `api/lib/key-donation.js` | `api/tests/key-donation.test.js`, `api/tests/key-isolation.test.js` |
@@ -44,8 +45,8 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/lib/proposal-funnel.js` | `api/tests/proposal-funnel.test.js` |
 | `api/lib/proposal.js` | `api/tests/proposal-funnel.test.js`, `api/tests/proposal.test.js` |
 | `api/lib/request-provenance.js` | `api/tests/provenance-schema.test.js`, `api/tests/request-provenance.test.js` |
-| `api/lib/route-factors.js` | `api/tests/route-factors.test.js` |
-| `api/lib/router.js` | `api/tests/embed-model.test.js`, `api/tests/key-isolation.test.js`, `api/tests/route-factors.test.js`, `api/tests/route-prefs.test.js`, `api/tests/traffic-count.test.js` |
+| `api/lib/route-factors.js` | `api/tests/hivv-net-factor.test.js`, `api/tests/route-factors.test.js` |
+| `api/lib/router.js` | `api/tests/embed-model.test.js`, `api/tests/hivv-net-factor.test.js`, `api/tests/key-isolation.test.js`, `api/tests/route-factors.test.js`, `api/tests/route-prefs.test.js`, `api/tests/traffic-count.test.js` |
 | `api/lib/salah.js` | `api/tests/ritual.test.js`, `api/tests/salah.test.js` |
 | `api/lib/ssrf.js` | `api/tests/interop.test.js`, `api/tests/key-donation.test.js`, `tests/test_muhasabah.py` |
 | `api/lib/suggestions.js` | `api/tests/suggestions.test.js` |
@@ -116,6 +117,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/tests/fast-scan.test.js` | `api/lib/fast-scan.js` |
 | `api/tests/file-permissions.test.js` | *(no static source reference — part of the full suite)* |
 | `api/tests/github-relay.test.js` | `api/lib/github-relay.js`, `api/lib/policy.js` |
+| `api/tests/hivv-net-factor.test.js` | `api/lib/hivv-net.js`, `api/lib/route-factors.js`, `api/lib/router.js` |
 | `api/tests/horizon.test.js` | `api/lib/horizon.js` |
 | `api/tests/identity.test.js` | `api/lib/attest.js`, `api/lib/identity.js` |
 | `api/tests/install-tabs.test.js` | *(no static source reference — part of the full suite)* |
@@ -179,6 +181,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `tests/test_git_verbs.py` | `public_html/hivv-cli.py` |
 | `tests/test_gui_e2e.py` | `public_html/hivv-cli.py`, `public_html/hivv-gui-setup.py` |
 | `tests/test_gui_setup.py` | `public_html/hivv-cli.py`, `public_html/hivv-gui-setup.py` |
+| `tests/test_hivv_net.py` | `api/lib/capabilities.js` |
 | `tests/test_identity_cli.py` | `api/lib/attest.js`, `api/lib/identity.js`, `public_html/hivv-cli.py` |
 | `tests/test_installer_ci.py` | `github/workflows/installers.yml`, `public_html/hivv-cli.py`, `public_html/install-hivv.ps1`, `public_html/install-hivv.sh` |
 | `tests/test_llm_build_tools.py` | `api/routes/control-routes.js`, `public_html/hivv-cli.py`, `public_html/install-hivv.sh`, `scripts/lib/deps.sh` |
@@ -291,6 +294,16 @@ Editing one of these has no dedicated test — the full suite is your gate.
 - `docs/usability-evidence/journeys.py`
 - `docs/usability-evidence/score.py`
 - `hivv_node.js`
+- `ml/build_snapshot.py`
+- `ml/export.py`
+- `ml/hivv_net/__init__.py`
+- `ml/hivv_net/export.py`
+- `ml/hivv_net/graph.py`
+- `ml/hivv_net/model.py`
+- `ml/hivv_net/snapshot.py`
+- `ml/hivv_net/synth.py`
+- `ml/hivv_net/train.py`
+- `ml/train.py`
 - `packaging/check_deps.py`
 - `public_html/app.js`
 - `public_html/hivv_worker.py`

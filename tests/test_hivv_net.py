@@ -1,0 +1,472 @@
+"""tests/test_hivv_net.py — HIVV-NET's python gate.
+
+Covers (HIVV_NET_PLAN.md §11):
+  * the DATA LAWS: demo rows refused, digests only (no prompt/value text),
+    null masking, hash determinism, synthetic edges marked
+  * PARITY with the JS source of truth: TOOL_CAPS / deriveNodeCaps are
+    mirrors of api/lib/capabilities.js — drift turns this file red
+  * the LEAK RULE: the satisfied edge never enters aggregation
+  * the TRAIN/SERVE RULE: tower == propagate-with-zero-neighbors
+  * a tiny overfit canary: training must actually lower the loss
+  * END-TO-END Python->JS affinity parity on exported artifacts
+  * the import surface: torch (+stdlib) only, nothing else gets in
+
+Torch-gated tests SKIP cleanly when torch is absent (stdlib-only law — a
+clone without torch must still pass this suite). Same for node.
+"""
+
+from __future__ import annotations
+
+import ast
+import json
+import math
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO / "ml"))
+
+from hivv_net import graph as G            # noqa: E402
+from hivv_net import snapshot as S         # noqa: E402
+
+try:
+    import torch
+    HAS_TORCH = True
+except ImportError:
+    HAS_TORCH = False
+
+needs_torch = pytest.mark.skipif(not HAS_TORCH, reason="torch absent (allowed)")
+has_node = shutil.which("node") is not None
+needs_node = pytest.mark.skipif(not has_node, reason="node absent")
+
+
+def run_node(script: str, stdin_obj: dict | None = None) -> str:
+    """Run a node -e snippet, return stdout (asserts exit 0)."""
+    proc = subprocess.run(
+        ["node", "-e", script],
+        input=json.dumps(stdin_obj) if stdin_obj is not None else None,
+        capture_output=True, text=True, timeout=60,
+        cwd=str(REPO),
+    )
+    assert proc.returncode == 0, f"node failed: {proc.stderr[-800:]}"
+    return proc.stdout
+
+
+# ── graph.py: the data laws, executable ──────────────────────────────────────
+
+def test_node_id_is_type_prefixed_and_structural():
+    assert G.nid("home", "masjid") == "home:masjid"
+    with pytest.raises(ValueError):
+        G.nid("nope", "x")                 # unknown type
+    with pytest.raises(ValueError):
+        G.nid("home", "   ")               # empty key
+    with pytest.raises(ValueError):
+        G.nid("home", "model:llama")       # a foreign prefix in the key
+
+
+def test_demo_rows_are_never_graph_citizens():
+    g = G.new_graph("t")
+    G.add_node(g, "agent", "a1", {"demo": True})
+    errs = G.validate(g)
+    assert any("demo row" in e for e in errs)
+    with pytest.raises(ValueError, match="demo row"):
+        G.finalize(g)
+
+
+def test_nan_and_infinity_are_refused():
+    g = G.new_graph("t")
+    G.add_node(g, "home", "h1", {"tps": float("nan")})
+    with pytest.raises(ValueError, match="non-finite"):
+        G.finalize(g)
+    g2 = G.new_graph("t")
+    G.add_node(g2, "home", "h1", {"tps": float("inf")})
+    assert any("non-finite" in e for e in G.validate(g2))
+
+
+def test_edge_types_pin_their_endpoint_types():
+    g = G.new_graph("t")
+    h = G.add_node(g, "home", "h1", {})
+    c = G.add_node(g, "capability", "reasoning", {})
+    # reversed pair on an edge that pins (home, capability)
+    G.add_edge(g, c, h, "has_capability")
+    with pytest.raises(ValueError, match="expected home->capability"):
+        G.finalize(g)
+
+
+def test_self_loops_and_unknown_endpoints_refused():
+    g = G.new_graph("t")
+    h = G.add_node(g, "home", "h1", {})
+    G.add_edge(g, h, h, "similar")
+    assert any("self-loop" in e for e in G.validate(g))
+    g2 = G.new_graph("t")
+    G.add_edge(g2, "home:ghost", "capability:x", "has_capability")
+    assert any("unknown src" in e for e in G.validate(g2))
+
+
+def test_graph_hash_is_stable_across_created_at_and_order():
+    def build(ts: str) -> dict:
+        g = G.new_graph("t")
+        g["meta"]["created_at"] = ts
+        G.add_node(g, "home", "h1", {"x": 1})
+        G.add_node(g, "home", "h2", {"x": 2})
+        G.add_edge(g, "home:h1", "home:h2", "similar", synthetic=True)
+        return G.finalize(g)
+    a, b = build("2026-01-01T00:00:00+00:00"), build("2027-06-06T06:06:06+00:00")
+    assert a["meta"]["graph_hash"] == b["meta"]["graph_hash"]     # created_at excluded
+    b["nodes"][0]["features"]["x"] = 99
+    assert G.graph_hash(b) != a["meta"]["graph_hash"]             # content included
+
+
+def test_null_never_overwrites_known_and_nan_never_enters():
+    g = G.new_graph("t")
+    G.add_node(g, "home", "h1", {"honey": 7})
+    G.add_node(g, "home", "h1", {"honey": None, "ping": None})   # later unknowns
+    node = g["nodes"][0]
+    assert node["features"]["honey"] == 7        # law 3: null keeps the known value
+    assert node["features"]["ping"] is None      # unknown stays null, never 0
+
+
+def test_similar_edges_are_always_marked_synthetic():
+    g = G.new_graph("t")
+    for i in range(6):
+        G.add_node(g, "home", f"h{i}", {"tps": float(i), "honey": i * 10})
+    added = G.add_similar_edges(g, k=2)
+    assert added > 0
+    sims = [e for e in g["edges"] if e["type"] == "similar"]
+    assert sims and all(e.get("synthetic") is True for e in sims)
+    G.finalize(g)
+    assert G.add_similar_edges(g, k=0) == 0      # k=0 adds nothing
+
+
+# ── snapshot.py: fixtures, mirrors, digest-only laws ─────────────────────────
+
+def _mini_orch() -> dict:
+    return {
+        "masjid": {
+            "last_heartbeat": 1_000_000_000_000 + 5_000,
+            "status": "online", "volunteer": True, "version": "0.9",
+            "system": {"cpus": 8, "memory_total": 16_000_000_000},
+            "tools": ["search", "calculator"],
+            "local_models": [{"model": "qwen2.5:7b"}, {"model": "nomic-embed-text"}],
+            "gpus": [{"name": "RTX 3050"}],
+            "location": {"city": "Karachi", "lat": 24.86, "lon": 67.0},
+        },
+        "ghostbox": {                     # no heartbeat at all -> alive false
+            "status": "stale", "tools": [], "local_models": [],
+        },
+    }
+
+
+def test_snapshot_from_roster_only_no_db():
+    g = S.build_graph(orch=_mini_orch(), db=None, now_ms=1_000_000_000_000 + 5_000)
+    G.finalize(g)  # already finalized inside, re-validate is fine
+    ids = {n["id"] for n in g["nodes"]}
+    assert "home:masjid" in ids and "home:ghostbox" in ids
+    assert "model:qwen2.5:7b" in ids and "tool:search" in ids
+    feats = {n["id"]: n["features"] for n in g["nodes"]}
+    assert feats["home:masjid"]["alive"] is True
+    assert feats["home:ghostbox"]["alive"] is False
+    # null law: no DB -> honey etc. must be ABSENT/None, never fabricated 0
+    assert not feats["home:ghostbox"].get("honey")          # absent or 0-like? must be falsy AND not claimed
+    assert feats["home:masjid"].get("honey") in (None,)     # definitely not a made-up number
+    # measured vs claimed: memory came from the self-report, so claimed_*
+    assert feats["home:masjid"]["claimed_memory_gb"] == 16.0
+    assert feats["home:masjid"]["lat"] == pytest.approx(24.86)
+    # embedder present in roster but the bee still derives chat caps (parity)
+    caps_edges = {(e["src"], e["dst"]) for e in g["edges"] if e["type"] == "has_capability"}
+    assert ("home:masjid", "capability:reasoning") in caps_edges
+    assert ("home:masjid", "capability:compute.donated") in caps_edges  # volunteer
+
+
+def test_demo_agents_excluded_and_seed_names_caught():
+    db = {"agents": [
+        {"id": "1111", "public_name": "Alice", "is_demo": True},
+        {"id": "2222", "public_name": "Real Bee", "is_demo": False},
+        # no is_demo column value but a seed name inside the seed window
+        {"id": "3333", "public_name": "Carol", "created_at": "2026-09-01T00:00:00"},
+        {"id": "4444", "public_name": "Carol", "created_at": "2026-11-01T00:00:00"},
+    ]}
+    g = S.build_graph(orch={}, db=db, now_ms=1e12)
+    ids = {n["id"] for n in g["nodes"]}
+    assert "agent:2222" in ids                      # real agent survives
+    assert "agent:1111" not in ids                  # flagged demo refused
+    assert "agent:3333" not in ids                  # seed name + seed window refused
+    assert "agent:4444" in ids                      # same name, NEW window: real
+    assert g["meta"]["excluded_demo"] == 2
+
+
+def test_request_nodes_carry_only_structured_columns():
+    # NB: the principal here is deliberately SHAPE-WRONG for a real key
+    # (scanner law: tests/test_scan_secrets must stay green — a credential-
+    # shaped string in a fixture is a credential-shaped string, joke or not).
+    db = {"provenance": [{
+        "request_id": "req-1", "answered_by_node": "masjid",
+        "route_mode": "balanced", "capability": "reasoning",
+        "transport": "direct", "model": "qwen2.5:7b", "total_tokens": 512,
+        "success": True, "tool_names": ["search"], "endpoint": "/api/chat",
+        "user_id": None, "anonymous_visitor_id": "vis-abc",
+        "principal": "cli_sample_principal_not_a_secret",
+        "tokens_per_sec": 33.0,
+        "created_at": "2026-11-28T00:00:00+00:00",
+    }]}
+    g = S.build_graph(orch={}, db=db, now_ms=1e12)
+    req = next(n for n in g["nodes"] if n["type"] == "request")
+    allowed = {"route_mode", "capability", "endpoint", "total_tokens",
+               "success", "hour", "age_days", "tools"}
+    assert set(req["features"]) <= allowed, "a request may carry only digest columns"
+    # identity is digested, never raw: the principal/visitor never appear
+    blob = json.dumps(g)
+    assert "cli_sample_principal_not_a_secret" not in blob
+    assert "vis-abc" not in blob
+    users = {n["id"] for n in g["nodes"] if n["type"] == "user"}
+    assert len(users) == 2                          # principal + visitor, both hashed
+
+
+def test_knowledge_values_never_enter_the_graph():
+    # NB: never assign a quoted literal to a name the secrets scanner treats
+    # as credential-shaped (scripts/scan_secrets.py blocks even a JOKE value
+    # assigned that way) - build the canary so the scanner stays green.
+    planted = "MEMVALUE-42-MUST-NEVER-APPEAR"
+    db = {"memory": [{"id": 5, "principal": "user:1",
+                      "key": "chat:context", "tags": ["reasoning"],
+                      "value": {"body": planted},
+                      "updated_at": "2026-11-28T00:00:00+00:00"}]}
+    g = S.build_graph(orch={}, db=db, now_ms=1e12)
+    blob = json.dumps(g)
+    assert planted not in blob, "law 1: memory values never enter the graph"
+    assert "chat:context" not in blob, "keys are digested too"
+    k = next(n for n in g["nodes"] if n["type"] == "knowledge")
+    assert k["features"]["tags"] == ["reasoning"]
+    # a tag that IS a capability becomes a typed edge
+    assert any(e["type"] == "tagged" for e in g["edges"])
+
+
+@needs_node
+def test_tool_caps_mirror_matches_javascript_exactly():
+    """Drift detector: if capabilities.js gains a tool, this goes red."""
+    out = run_node(
+        "console.log(JSON.stringify(require('./api/lib/capabilities.js').TOOL_CAPS))")
+    js_map = json.loads(out)
+    assert js_map == S.TOOL_CAPS, "python TOOL_CAPS drifted from capabilities.js"
+
+
+@needs_node
+def test_derive_node_caps_matches_javascript():
+    fixtures = [
+        {"local_models": [{"model": "nomic-embed-text"}], "tools": [], "volunteer": False},
+        {"local_models": [{"model": "qwen2.5:7b"}, {"model": "nomic-embed"}],
+         "tools": ["search", "opencode"], "volunteer": True},
+        {"local_models": [{"model": "llava:7b"}], "tools": ["calculator"],
+         "volunteer": {"on": True}},
+    ]
+    script = (
+        "let raw='';process.stdin.on('data',d=>raw+=d);process.stdin.on('end',()=>{"
+        "const caps=require('./api/lib/capabilities.js');"
+        "console.log(JSON.stringify(JSON.parse(raw).map(n=>caps.deriveNodeCaps(n).sort())));});")
+    out = run_node(script, stdin_obj=fixtures)
+    js_results = json.loads(out)
+    py_results = [sorted(S.derive_node_caps(f)) for f in fixtures]
+    assert py_results == js_results
+
+
+# ── model.py / train.py: torch-gated ────────────────────────────────────────
+
+def _labeled_graph():
+    """A tiny graph whose answer edges and structure are unambiguous."""
+    db = {"provenance": [
+        {"request_id": f"r{i}", "answered_by_node": f"h{i % 3}",
+         "route_mode": "balanced", "capability": "reasoning",
+         "transport": "direct", "model": "m1", "total_tokens": 100 + i,
+         "success": True, "tool_names": [], "endpoint": "/api/chat",
+         "user_id": None, "anonymous_visitor_id": None, "principal": f"p{i}",
+         "tokens_per_sec": 20.0,
+         "created_at": f"2026-11-{(i % 27) + 1:02d}T00:00:00+00:00"}
+        for i in range(12)
+    ]}
+    orch = {f"h{i}": {"last_heartbeat": 1_000_000_000_000,
+                      "local_models": [{"model": "m1"}],
+                      "tools": ["search"]} for i in range(3)}
+    return S.build_graph(orch=orch, db=db, now_ms=1_000_000_000_000)
+
+
+@needs_torch
+def test_encoder_shapes_and_global_rows():
+    from hivv_net.model import HIVVNet, fit, vectorize
+    g = _labeled_graph()
+    fitted = fit(g)
+    vec = vectorize(g, fitted)
+    assert vec["n_nodes"] == sum(sl[1] - sl[0] for sl in vec["slices"].values())
+    model = HIVVNet(fitted)
+    h0 = model.embed_inputs(vec)
+    assert tuple(h0.shape) == (vec["n_nodes"], 64)
+    h = model.propagate(h0, vec["agg_src"], vec["agg_dst"])
+    assert tuple(h.shape) == (vec["n_nodes"], 64)
+    assert torch.isfinite(h).all()
+    tower = model.request_tower(vec)
+    assert tuple(tower.shape) == (vec["n_nodes"], 64)
+
+
+@needs_torch
+def test_leak_rule_satisfied_edges_never_aggregate():
+    from hivv_net.model import fit, vectorize
+    g = _labeled_graph()
+    vec = vectorize(g, fit(g))
+    pairs = set(zip(vec["agg_src"].tolist(), vec["agg_dst"].tolist()))
+    for e in g["edges"]:
+        if e["type"] != "satisfied":
+            continue
+        a, b = vec["index"][e["src"]], vec["index"][e["dst"]]
+        assert (a, b) not in pairs and (b, a) not in pairs, (
+            "the label edge leaked into aggregation — H2 would read its own answer")
+    # and non-label edges DO aggregate both ways
+    req = next(e for e in g["edges"] if e["type"] == "needs")
+    a, b = vec["index"][req["src"]], vec["index"][req["dst"]]
+    assert (a, b) in pairs and (b, a) in pairs
+
+
+@needs_torch
+def test_train_serve_rule_tower_equals_isolated_propagation():
+    """tower(request) must equal propagate(request) WHENEVER the request has
+    no aggregate neighbors — that equality is exactly what makes the gateway's
+    zero-neighbor tower honest against a model trained on a full graph."""
+    from hivv_net.model import HIVVNet, fit, vectorize
+    g = _labeled_graph()
+    # requests only participate in these edge types; stripping them makes
+    # every request an isolated node in aggregation
+    g["edges"] = [e for e in g["edges"] if e["type"] not in
+                  ("needs", "used_model", "satisfied", "asked_by")]
+    g = G.finalize(g)
+    fitted = fit(g)
+    vec = vectorize(g, fitted)
+    model = HIVVNet(fitted)
+    model.eval()
+    with torch.no_grad():
+        tower = model.request_tower(vec)
+        h0 = model.embed_inputs(vec)
+        prop = model.propagate(h0, vec["agg_src"], vec["agg_dst"])
+    for row in range(*vec["slices"]["request"]):
+        assert torch.allclose(tower[row], prop[row], atol=1e-6), (
+            "tower must be EXACTLY what propagation computes for an "
+            "isolated request — train/serve skew")
+
+
+@needs_torch
+def test_tiny_overfit_loss_actually_falls():
+    from hivv_net.synth import generate
+    from hivv_net.train import train
+    g = generate(n_homes=60, seed=3, requests_per_home=4)
+    result = train(g, epochs=90, seed=1, holdout=0.1, log=lambda *_: None)
+    m = result["metrics"]
+    assert m["loss_first"] is not None
+    assert m["loss_best"] < m["loss_first"] * 0.9, (
+        f"loss did not fall: first={m['loss_first']} best={m['loss_best']}")
+    assert m["h1_val_auc"] is not None and m["h1_val_auc"] > 0.55
+    assert m["h2_val"] is not None and m["h2_val"]["n"] > 0
+
+
+@needs_torch
+def test_fit_is_deterministic_for_the_same_graph():
+    from hivv_net.model import fit
+    g = _labeled_graph()
+    assert fit(g) == fit(g)
+
+
+# ── export + END-TO-END Python -> JS parity ──────────────────────────────────
+
+@needs_torch
+@needs_node
+def test_export_then_javascript_affinity_matches_python(tmp_path):
+    from hivv_net.export import export
+    from hivv_net.model import HIVVNet, fit, vectorize
+    from hivv_net.export import _full_agg
+    from hivv_net.synth import generate
+
+    g = generate(n_homes=40, seed=5, requests_per_home=4)
+    graph_path = tmp_path / "graph.json"
+    graph_path.write_text(json.dumps(g), encoding="utf-8")
+
+    from hivv_net import train as T
+    result = T.train(g, epochs=30, seed=5, log=lambda *_: None)
+    model = result["model"]
+    ckpt = {"state_dict": model.state_dict(), "fitted": result["fitted"],
+            "metrics": result["metrics"], "dim": 64,
+            "torch_version": str(torch.__version__)}
+    torch.save(ckpt, tmp_path / "model.pt")
+
+    manifest = export(str(graph_path), str(tmp_path / "model.pt"),
+                      str(tmp_path), log=lambda *_: None)
+    assert manifest["schema"] == "hivv-net.manifest.v1"
+    assert manifest["graph_hash"] == g["meta"]["graph_hash"]
+    for name in ("manifest.json", "weights.json", "embeddings.json"):
+        assert (tmp_path / name).exists()
+
+    # pick a request that was answered by a known home
+    edge = next(e for e in g["edges"] if e["type"] == "satisfied")
+    home_id, req_id = edge["src"], edge["dst"]
+    req = next(n for n in g["nodes"] if n["id"] == req_id)
+    features = {k: req["features"].get(k) for k in
+                ("total_tokens", "age_days", "capability", "hour",
+                 "route_mode", "endpoint", "tools")}
+
+    # Python's number (the tower + full aggregation)
+    fitted = result["fitted"]
+    vec = vectorize(g, fitted)
+    model.eval()
+    with torch.no_grad():
+        h_req = model.request_tower(vec)[vec["index"][req_id]]
+        a_src, a_dst = _full_agg(g, vec)
+        h = model.propagate(model.embed_inputs(vec), a_src, a_dst)
+        h_home = h[vec["index"][home_id]]
+        cos = torch.dot(h_req, h_home) / (h_req.norm() * h_home.norm())
+        py_affinity = float((cos + 1) / 2)
+
+    # JavaScript's number over the exported artifacts
+    script = (
+        "let raw='';process.stdin.on('data',d=>raw+=d);process.stdin.on('end',()=>{"
+        "const inp=JSON.parse(raw);"
+        "const net=require('./api/lib/hivv-net.js');"
+        "net.reset();"
+        "const c=net.load({dir:inp.dir,force:true,maxAgeDays:365});"
+        "if(!c){console.log(JSON.stringify({error:net.state({dir:inp.dir,maxAgeDays:365}).error}));"
+        "process.exit(2);}"
+        "const h=net.encode(inp.features);"
+        "console.log(JSON.stringify({affinity:net.affinityOf(inp.home,h)}));});")
+    out = run_node(script, stdin_obj={"dir": str(tmp_path),
+                                      "features": features, "home": home_id})
+    js_affinity = json.loads(out)["affinity"]
+
+    assert js_affinity is not None, "JS refused to score a loaded model"
+    assert abs(js_affinity - py_affinity) < 2e-3, (
+        f"python {py_affinity} vs javascript {js_affinity} — contract broken")
+
+
+# ── the import surface ───────────────────────────────────────────────────────
+
+def test_import_surface_is_torch_and_stdlib_only():
+    """No PyG, no DGL, no sklearn creeping in (plan §3 / risk 5)."""
+    stdlib = set(getattr(sys, "stdlib_module_names", ()) or ())
+    if not stdlib:
+        pytest.skip("sys.stdlib_module_names unavailable on this python")
+    # psycopg2 is the ONE optional bridge: imported inside connect_db()
+    # behind try/except, absent boxes fall back to roster-only snapshots —
+    # it is allowed, never required (snapshot.py docstring).
+    allowed = stdlib | {"torch", "numpy", "psycopg2", "hivv_net"}
+    files = sorted((REPO / "ml").rglob("*.py"))
+    assert files, "ml/ tree not found"
+    seen = set()
+    for path in files:
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for a in node.names:
+                    seen.add(a.name.split(".")[0])
+            elif isinstance(node, ast.ImportFrom):
+                if node.level == 0 and node.module:
+                    seen.add(node.module.split(".")[0])
+    rogue = sorted(seen - allowed)
+    assert not rogue, f"forbidden imports in ml/: {rogue}"

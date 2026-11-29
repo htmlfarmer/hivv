@@ -7,6 +7,7 @@ const { looksDegenerate } = require('./degenerate');
 // The scoring vector: every candidate gets the same factors, a mode is a
 // weight table over them. See HIVV_ROUTING_PLAN.md §7.
 const routeFactors = require('./route-factors');
+const hivvNet = require('./hivv-net');   // HIVV-NET graph affinity (HIVV_NET_PLAN §6)
 // ONE definition of "what kind of model is this" — shared with capabilities,
 // so a bee the router refuses to offer is also one that cannot CLAIM the cap.
 const modelKind = require('./model-kind');
@@ -774,6 +775,23 @@ class AIRouter {
         const RANK_SCORE = { 'queen-bee': 6, 'royal-jelly': 5, scout: 4, forager: 3, worker: 2, larva: 1 };
         const cfg = this._routeCfg;
         const weights = routeFactors.weightsFor(mode, cfg.weights);
+        // HIVV-NET: encode THIS request once, then score every candidate's
+        // home against the same embedding (the tower runs in JS, no torch).
+        // FAIL-OPEN BY CONSTRUCTION: no model loaded -> hivvReq null -> every
+        // affinity null -> NEUTRAL for all -> the score is arithmetically
+        // what it was before HIVV-NET existed.
+        let hivvReq = null;
+        try {
+            hivvReq = hivvNet.encode({
+                capability: options.capability || 'reasoning',
+                route_mode: mode,
+                endpoint: options.endpoint || '/api/chat',
+                total_tokens: options.promptEst || 0,
+                hour: new Date().getUTCHours(),
+                age_days: 0,
+                tools: Array.isArray(options.tools) ? options.tools.slice(0, 32) : [],
+            });
+        } catch (_e) { hivvReq = null; }
         const stick = this._stickyGet(options);
         const bigPrompt = (options.promptEst || 0) > 1200; // ≈OpenCode's 5k-token system prompt
         const hubLoc = this._hubLocation();
@@ -846,6 +864,8 @@ class AIRouter {
                 hubLoc, nodeLoc: node?.location || null,
                 contextOk: reqs.contextOk, toolsOk: reqs.toolsOk,
                 trustScore: trust,
+                // null (no model / unknown home) -> NEUTRAL, never 0
+                affinity: hivvReq ? hivvNet.affinityOf(label, hivvReq) : null,
             });
             const f = built.factors;
             let score = routeFactors.scoreWith(weights, f);
@@ -951,7 +971,9 @@ class AIRouter {
         const filtered = privacy === 'localhost' ? targets.filter(t => this._isLocalUrl(t.url))
             : privacy === 'self' ? this.filterSelfTargets(targets, keyScopes)
                 : targets;
-        const scored = await this._scoreTargets(filtered, mode);
+        // capability rides along so the affinity tower scores the preview
+        // exactly as the real request would (same features, same embedding)
+        const scored = await this._scoreTargets(filtered, mode, { capability });
         const relay = [];
         if (this.orchestrator && privacy !== 'localhost') {
             for (const n of this.orchestrator.nodes.values()) {
@@ -994,6 +1016,9 @@ class AIRouter {
                 weights,
                 weight_total: +routeFactors.weightTotal(weights).toFixed(2),
                 factors: routeFactors.FACTORS,
+                // HIVV-NET, said out loud: which model answered this question
+                // ("absent" is a STATE, not a zero — HIVV_NET_PLAN §6)
+                hivv_net: hivvNet.state(),
                 // 'unknown' → the geography factor is NEUTRAL for everyone right now
                 hub_location: hubLoc ? (hubLoc.city || hubLoc.country_code || 'set') : 'unknown',
                 // modes whose weight table was merged over the defaults

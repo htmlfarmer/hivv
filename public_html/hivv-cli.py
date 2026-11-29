@@ -8642,6 +8642,25 @@ def cmd_route(args) -> None:
             # rewrite modes if we guessed at it — say so instead.
             print(f"  \033[33m\u26a0 unapplied: {json.dumps(rt['unapplied_weights'])}"
                   f" — {rt.get('unapplied_note') or 'rekey as routing.weights.<mode>.<factor>'}\033[0m")
+        # ── HIVV-NET: say the graph brain's state OUT LOUD (HIVV_NET_PLAN §6).
+        # "absent" is a state with a reason, never a silent zero.
+        hn = rt.get("hivv_net") or {}
+        if hn:
+            if hn.get("state") == "loaded":
+                met = hn.get("metrics") or {}
+                h2 = met.get("h2_val") or {}
+                bit = f"graph {str(hn.get('graph_hash') or '')[:12]} · trained {hn.get('trained_at','?')}"
+                if isinstance(h2.get("hit@1"), (int, float)):
+                    bit += f" · hit@1 {h2['hit@1']:.0%} of {hn.get('trained_on',{}).get('requests','?')} requests"
+                aff_w = wts.get("affinity", 0)
+                if aff_w:
+                    state_s = f"\033[32mloaded + weight {aff_w:g}\033[0m"
+                else:
+                    state_s = "\033[32mloaded\033[0m \033[2m(weight 0 — advisory, scores unchanged)\033[0m"
+                print(f"  hivv-net: {state_s} · {bit}")
+            else:
+                print(f"  hivv-net: \033[2mabsent — {hn.get('error') or 'no model'}"
+                      f" (affinity neutral for every candidate)\033[0m")
     t = resp.get("transports") or {}
     direct = t.get("direct") or []
     if direct:
@@ -8649,7 +8668,8 @@ def cmd_route(args) -> None:
         # COMPARED row by row, so it must not truncate mid-word.
         short = {"latency": "lat", "speed": "tps", "capacity": "cap", "queue": "que",
                  "reliability": "rel", "quality": "qual", "cost": "cost", "privacy": "priv",
-                 "geography": "geo", "capability": "need", "trust": "trust"}
+                 "geography": "geo", "capability": "need", "trust": "trust",
+                 "affinity": "aff"}
         print(f"  \033[2m{'NODE':<14} {'MODEL':<22} {'T/S':<5} {'LAT':<7} {'TTFT':<7} {'SCORE':<7} {'TOP FACTORS':<28}\033[0m")
         for d in direct[:6]:
             tt = d.get("ttfb_ms")
