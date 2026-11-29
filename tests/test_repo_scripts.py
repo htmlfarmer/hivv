@@ -444,11 +444,16 @@ def test_deploy_without_db_password_skips_migrations_cleanly(tmp_path):
 
     # Fakes for what runs AFTER the skip — this fixture must never restart
     # the REAL gateway (same law as the migration-abort test above).
+    # psql is faked PRESENT on purpose: macOS runners have no psql, which
+    # would take the "psql not installed" branch instead of the no-password
+    # branch this test exists to pin (ubuntu has psql — the split is what
+    # made this red on macOS only). With no password it is never CALLED.
     bin_ = tmp_path / "bin"
     bin_.mkdir()
+    (bin_ / "psql").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
     (bin_ / "pm2").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
     (bin_ / "curl").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
-    for f in (bin_ / "pm2", bin_ / "curl"):
+    for f in (bin_ / "psql", bin_ / "pm2", bin_ / "curl"):
         f.chmod(0o755)
     env = {"PATH": str(bin_) + os.pathsep + os.environ.get("PATH", "")}
 
