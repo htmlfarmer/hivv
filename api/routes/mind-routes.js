@@ -13,6 +13,8 @@
 //   GET    /api/mind/similar/:id  related cards, same engine + same IDF space
 //   POST   /api/mind/links        declare src --kind--> dst (own cards only)
 //   GET    /api/mind/links/:id    outgoing + incoming relations
+//   GET    /api/mind/solutions/:id  P2: declared + nearest solutions for a problem
+//   GET    /api/mind/expertise      P2: who has advertised knowledge of a concept
 //   POST   /api/mind/dedupe       {sha256s:[…]}  query-only fingerprints
 //   GET    /api/mind/topics       concept frequency across recent cards
 //
@@ -289,6 +291,8 @@ router.post('/mind/search', express.json({ limit: '64kb' }), async (req, res) =>
       scopes: g.scopes,
       admin: _isAdmin(req),
       log: true,
+      cardKinds: Array.isArray(body.card_kinds) && body.card_kinds.length
+        ? body.card_kinds.map(String).slice(0, 8) : null,
     });
     if (out.match_id) res.set('X-Hivv-Match-Id', out.match_id);
     res.json({
@@ -325,6 +329,47 @@ router.get('/mind/similar/:id', async (req, res) => {
   } catch (e) {
     res.status(400).json({ error: e.message || 'similar failed' });
   }
+});
+
+// ── GET /api/mind/solutions/:id — previously solved problems (P2) ──────────
+router.get('/mind/solutions/:id', async (req, res) => {
+  const rl = _limit('mr:' + req.ip, READ_MAX);
+  if (!rl.allowed) {
+    res.set('Retry-After', '60');
+    return res.status(429).json({ error: 'mind read rate limit — 30/min' });
+  }
+  const g = await _gate(req, res, 'knowledge.discover', 'mind.solutions');
+  if (!g.ok) return;
+  try {
+    const out = await mind.solutionsFor(req.params.id, {
+      topK: req.query.top_k,
+      scopes: g.scopes,
+      admin: _isAdmin(req),
+    });
+    if (out.error) return res.status(404).json(out);
+    res.json(out);
+  } catch (e) {
+    res.status(400).json({ error: e.message || 'solutions failed' });
+  }
+});
+
+// ── GET /api/mind/expertise — who knows what (P2) ──────────────────────────
+router.get('/mind/expertise', async (req, res) => {
+  const rl = _limit('mr:' + req.ip, READ_MAX);
+  if (!rl.allowed) {
+    res.set('Retry-After', '60');
+    return res.status(429).json({ error: 'mind read rate limit — 30/min' });
+  }
+  const g = await _gate(req, res, 'knowledge.discover', 'mind.expertise');
+  if (!g.ok) return;
+  const out = await mind.expertise({
+    concept: req.query.concept || null,
+    limit: req.query.limit,
+    scopes: g.scopes,
+    admin: _isAdmin(req),
+  });
+  res.set('Cache-Control', 'no-store');
+  res.json(out);
 });
 
 // ── POST /api/mind/links — declare a relation about YOUR card ──────────────

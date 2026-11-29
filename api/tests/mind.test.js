@@ -332,6 +332,99 @@ test('topics: counts concepts across VISIBLE cards, with distinct homes', async 
   assert.equal(sat2.cards, 3);
 });
 
+// ── P2: previously solved problems ─────────────────────────────────────────
+test('P2: solutionsFor returns declared solves-links, visibility-filtered', async () => {
+  const problem = await pub({ title: 'Relay double-delivery under NAT',
+    abstract: 'Volunteers answer the same inference job twice after timeout.',
+    visibility: 'public' });
+  const solA = await pub({ title: 'Solution: single-flight lease tokens',
+    abstract: 'Lease tokens make double delivery impossible.', kind: 'solution',
+    visibility: 'public' });
+  const solB = await pub({ title: 'Solution: hive-side dedupe ledger',
+    abstract: 'The hub dedupes by job digest before dispatch.', kind: 'solution' });
+  const solC = await pub({ title: 'Lease token expiry windows',
+    abstract: 'Expiry windows prevent double delivery of leases.', kind: 'solution',
+    visibility: 'public' });
+  await mind.addLink({ src: solA.card_id, dst: problem.card_id, kind: 'solves' }, PUB);
+  await mind.addLink({ src: solB.card_id, dst: problem.card_id, kind: 'solves' }, PUB);
+
+  // anonymous: the HIVE solution must stay invisible even though it is linked
+  const anon = await mind.solutionsFor(problem.card_id, { scopes: [] });
+  assert.ok(!anon.error, JSON.stringify(anon));
+  assert.deepEqual(anon.linked.map((c) => c.card_id), [solA.card_id],
+    'anon sees only the public declared solution');
+  assert.ok(anon.similar.some((r) => r.id === solC.card_id),
+    'an unlinked but on-point solution still surfaces');
+  assert.equal(anon.similar.some((r) => r.id === solA.card_id), false,
+    'declared solutions are not repeated in similar');
+  assert.equal(anon.similar.some((r) => r.id === solB.card_id), false,
+    'a hive solution never reaches an anonymous caller');
+
+  // signed: both declared solutions, hive one included
+  const signed = await mind.solutionsFor(problem.card_id, { scopes: ['visitor:x'] });
+  assert.deepEqual(signed.linked.map((c) => c.card_id).sort(),
+    [solA.card_id, solB.card_id].sort());
+
+  // an invisible problem is simply not found
+  const hiveProblem = await pub({ title: 'Hidden relay problem' });
+  const probe = await mind.solutionsFor(hiveProblem.card_id, { scopes: [] });
+  assert.equal(probe.error, 'not_found');
+});
+
+test('P2: search card_kinds narrows to solutions only', async () => {
+  await pub({ title: 'Lease recovery research notes',
+    abstract: 'A study of lease recovery behaviours.', visibility: 'public' });
+  await pub({ title: 'Lease recovery recipe',
+    abstract: 'The fix that ends lease recovery failures.', kind: 'solution',
+    visibility: 'public' });
+
+  const all = await mind.search('lease recovery', { scopes: [] });
+  assert.ok(all.results.length >= 2, 'unfiltered search sees both cards');
+
+  const sols = await mind.search('lease recovery',
+    { scopes: [], cardKinds: ['solution'] });
+  assert.ok(sols.results.length >= 1);
+  for (const r of sols.results) {
+    assert.equal(r.card_kind, 'solution', 'card_kinds must narrow, not widen');
+  }
+});
+
+// ── P2: related technical expertise ────────────────────────────────────────
+test('P2: expertise groups per home and never leaks hive holders', async () => {
+  await pub({ title: 'Satellite pipeline A',
+    abstract: 'Geospatial pipelines for crop imagery.', kind: 'expertise',
+    visibility: 'public' });
+  await pub({ title: 'Satellite pipeline B',
+    abstract: 'More geospatial crop imagery work.', kind: 'expertise',
+    visibility: 'public' });
+  // a SECOND home, holding only a hive card — grouping is per home, and
+  // an anonymous reader must never learn that home exists
+  const other = await mind.publish(
+    { title: 'Hive-only satellite work',
+      abstract: 'Geospatial work kept in the hive.', kind: 'expertise' },
+    { principal: 'visitor:other-home', node_id: 'yalla' });
+  assert.ok(!other.error, JSON.stringify(other));
+
+  const anon = await mind.expertise({ concept: 'geospatial', scopes: [] });
+  assert.equal(anon.identified, false);
+  assert.equal(anon.expertise.length, 1, 'anon sees only the public holder');
+  assert.equal(anon.expertise[0].cards, 2);
+  assert.equal(anon.expertise[0].node_id, null);
+  assert.equal(anon.expertise.some((h) => h.principal === 'visitor:other-home'), false,
+    'the hive-only home must not leak into an anonymous rollup');
+
+  const signed = await mind.expertise({ concept: 'geospatial', scopes: ['node:ashy'] });
+  const cards = signed.expertise.reduce((n, h) => n + h.cards, 0);
+  assert.equal(cards, 3, 'a signed caller sees every holder');
+  const otherHome = signed.expertise.find((h) => h.principal === 'visitor:other-home');
+  assert.ok(otherHome && otherHome.cards === 1 && otherHome.node_id === 'yalla',
+    'per-home grouping keeps the second home whole and named');
+
+  // wrong concept → honest empty, never a partial lie
+  const none = await mind.expertise({ concept: 'knitting', scopes: ['node:ashy'] });
+  assert.equal(none.expertise.length, 0);
+});
+
 // ── local-first (law 4) ────────────────────────────────────────────────────
 test('law 4: the whole path works with pool === null (memory ring)', async () => {
   assert.ok(mind._mem());

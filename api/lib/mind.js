@@ -331,11 +331,12 @@ async function list({ kind = null, limit = 25, scopes = [], admin = false } = {}
 
 // search — MATCH owns the scoring; mind owns the visibility filter (the
 // match engine skips hive cards unless the caller is identified)
-async function search(query, { topK = 10, principal = null, scopes = [], admin = false, log = true } = {}) {
+async function search(query, { topK = 10, principal = null, scopes = [], admin = false, log = true, cardKinds = null } = {}) {
   return matchLib.match({
     query,
     topK,
     kinds: ['card'],
+    cardKinds: Array.isArray(cardKinds) && cardKinds.length ? cardKinds : null,
     nodes: nodeSource ? nodeSource() : [],
     principal,
     log,
@@ -509,6 +510,84 @@ async function topics({ days = 30, limit = 20, scopes = [], admin = false } = {}
   return { topics: rows, days: d, identified };
 }
 
+// ── P2: previously solved problems ─────────────────────────────────────────
+// Given a PROBLEM card: the solutions the hive has DECLARED (incoming
+// 'solves' links) plus the nearest solution-kind cards when nobody linked
+// yet. The problem must be visible to the caller and EVERY returned solution
+// must be visible too (law 5, all the way down).
+async function solutionsFor(cardId, { topK = 5, scopes = [], admin = false } = {}) {
+  const got = await get(cardId, { scopes, admin });
+  if (got.error) return got;
+  const links = await linksOf(cardId, { scopes, admin });
+  const linked = [];
+  for (const l of (links.incoming || [])) {
+    if (l.kind !== 'solves') continue;
+    const s = await get(l.src, { scopes, admin });
+    if (!s.error) linked.push(s.card);   // an invisible solution stays invisible
+  }
+  // nearest solution cards by the same engine — declared links first, then
+  // similarity, so an unlinked but on-point answer still shows up
+  const index = await matchLib.ensureIndex(nodeSource ? nodeSource() : []);
+  const identified = _identified({ scopes, admin });
+  const docs = index.docs.filter((d) => d.kind === 'card'
+    && d.card_kind === 'solution' && d.id !== cardId
+    && (d.visibility === 'public' || identified));
+  const qtext = [got.card.title, got.card.abstract, ...(got.card.tags || [])].join(' ');
+  const { concepts } = ont.resolve(qtext);
+  const { rows, engine } = await matchLib.scoreDocs(
+    qtext, docs, ont.bucketOf(concepts), { missNeuralDocs: false });
+  const linkedSet = new Set(linked.map((c) => c.card_id));
+  const similar = rows.filter((r) => !linkedSet.has(r.id))
+    .slice(0, Math.max(1, Math.min(Number(topK) || 5, 20)));
+  return { problem: got.card, linked, similar, engine };
+}
+
+// ── P2: related technical expertise ────────────────────────────────────────
+// WHO has advertised knowledge about a concept (or, with no concept, every
+// holder of advertised knowledge). Grouped per home; visibility filtered per
+// caller — an anonymous reader only ever sees public homes.
+async function expertise({ concept = null, limit = 20, scopes = [], admin = false } = {}) {
+  const identified = _identified({ scopes, admin });
+  const lim = Math.max(1, Math.min(Number(limit) || 20, 100));
+  const want = concept ? String(concept).trim().slice(0, 64) : null;
+
+  if (pool) {
+    await ensureSchema();
+    const r = await pool.query(
+      "SELECT principal, node_id, "
+      + "COUNT(*)::int AS cards, "
+      + "array_agg(title ORDER BY created_at DESC LIMIT 3) AS sample, "
+      + "array_agg(DISTINCT kind) AS kinds "
+      + "FROM hivv_mind_cards "
+      + "WHERE ($1::boolean OR visibility = 'public') "
+      + "AND ($2::text IS NULL OR concepts @> ARRAY[$2::text]) "
+      + "GROUP BY principal, node_id "
+      + "ORDER BY cards DESC, principal "
+      + "LIMIT $3",
+      [identified, want, lim]);
+    return { expertise: r.rows, concept: want, identified };
+  }
+
+  const agg = new Map();
+  for (const c of mem.cards) {
+    if (!identified && c.visibility !== 'public') continue;
+    if (want && !(c.concepts || []).includes(want)) continue;
+    const key = c.principal + '|' + (c.node_id || '');
+    const a = agg.get(key) || {
+      principal: c.principal, node_id: c.node_id || null,
+      cards: 0, sample: [], kinds: [],
+    };
+    a.cards += 1;
+    if (a.sample.length < 3) a.sample.push(c.title);
+    if (!a.kinds.includes(c.kind)) a.kinds.push(c.kind);
+    agg.set(key, a);
+  }
+  const rows = [...agg.values()]
+    .sort((x, y) => y.cards - x.cards || String(x.principal).localeCompare(String(y.principal)))
+    .slice(0, lim);
+  return { expertise: rows, concept: want, identified };
+}
+
 // ── the index source (match.js buildIndex source #4) ───────────────────────
 // Returns ALL cards — visibility filtering happens at scoring time (match()
 // skips hive docs unless the caller is identified), because the index cache
@@ -555,6 +634,8 @@ module.exports = {
   publish, retract, addLink,
   // reads (law 5)
   get, list, search, similar, linksOf, dedupe, topics,
+  // P2
+  solutionsFor, expertise,
   // match integration
   listForIndex,
   // local-first state, for tests
