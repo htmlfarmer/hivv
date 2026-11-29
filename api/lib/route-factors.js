@@ -49,6 +49,13 @@ const FACTORS = [
   'geography',    // network/region proximity to the hub
   'capability',   // does this candidate satisfy THIS request's requirements?
   'trust',        // honey rank (queen-bee … larva) — used by `trusted` mode
+  'affinity',     // HIVV-NET graph affinity (HIVV_NET_PLAN §6) — LEARNED and
+                  // ADVISORY: weight 0 in every mode by default, so it cannot
+                  // move a score until an operator gives it one. An absent
+                  // model arrives as null -> NEUTRAL (no data, never 0), and
+                  // because every candidate gets the SAME neutral, enabling
+                  // the weight without a model loaded cannot scramble a
+                  // ranking either. Ranks what the gates already allowed.
 ];
 
 // Per-mode weight tables. Tuned so each mode keeps the intent of the old
@@ -65,30 +72,35 @@ const DEFAULT_WEIGHTS = {
     speed: 1.0, reliability: 0.9, latency: 0.6, capability: 0.5, queue: 0.4,
     quality: 0.4, capacity: 0.3, cost: 0.3, privacy: 0.25, geography: 0.15,
     trust: 0,
+    affinity: 0,
   },
   // was: (20000/lat)·rel — first byte is everything.
   fast: {
     latency: 2.0, speed: 0.7, queue: 0.5, reliability: 0.6, geography: 0.3,
     capability: 0.3, capacity: 0.3, quality: 0.2, cost: 0.15, privacy: 0.15,
     trust: 0,
+    affinity: 0,
   },
   // was: quality*12 + tps*0.15·rel — the model dominates, speed is a tiebreak.
   quality: {
     quality: 6, capability: 1.5, reliability: 1, speed: 0.8, latency: 0.5,
     queue: 0.4, capacity: 0.3, cost: 0.3, privacy: 0.3, geography: 0.2,
     trust: 0,
+    affinity: 0,
   },
   // was: free(0|100) + tps*0.1·rel — donated compute beats anything priced.
   cost: {
     cost: 4, speed: 0.5, reliability: 0.6, queue: 0.35, latency: 0.3,
     capability: 0.3, capacity: 0.25, quality: 0.2, privacy: 0.2,
     geography: 0.1, trust: 0,
+    affinity: 0,
   },
   // was: trust*20 + tps*0.1·rel — honey rank first, health second.
   trusted: {
     trust: 4, reliability: 0.7, speed: 0.4, capability: 0.4, latency: 0.3,
     queue: 0.3, capacity: 0.2, quality: 0.3, cost: 0.2, privacy: 0.2,
     geography: 0.1,
+    affinity: 0,
   },
   // was: tps·rel + jitter, but only after the privacy HARD gate had already
   // removed anything outside the hive. The factor ranks what survived it.
@@ -96,6 +108,7 @@ const DEFAULT_WEIGHTS = {
     privacy: 3, reliability: 0.7, speed: 0.5, latency: 0.4, capability: 0.4,
     queue: 0.3, capacity: 0.25, quality: 0.3, cost: 0.2, geography: 0.1,
     trust: 0.2,
+    affinity: 0,
   },
 };
 
@@ -256,6 +269,21 @@ function trustFactor({ trustScore } = {}) {
   return clamp01(t / 6);
 }
 
+/**
+ * HIVV-NET: learned graph affinity — how well THIS candidate's neighborhood
+ * (models, capabilities, history) matches THIS request (HIVV_NET_PLAN §6).
+ *
+ * The value comes from api/lib/hivv-net.js. A model that is absent, stale or
+ * corrupt arrives as null -> NEUTRAL: "no data" must never read as "bad
+ * match" (law 1). The factor only ranks; privacy/capability remain hard
+ * gates upstream and no affinity can buy one back (law 2).
+ */
+function affinityFactor(input) {
+  const v = input.affinity;
+  if (v === null || v === undefined) return NEUTRAL;
+  return clamp01(Number(v));
+}
+
 // ── assembly ─────────────────────────────────────────────────────────────────
 
 /**
@@ -276,6 +304,7 @@ function computeFactors(input = {}) {
     geography: geographyFactor(input),
     capability: capabilityFactor(input),
     trust: trustFactor(input),
+    affinity: affinityFactor(input),
   };
   // Belt: a factor that somehow escaped its normalizer must not poison the
   // score with NaN — a NaN score sorts nowhere and silently empties the roster.
@@ -344,6 +373,7 @@ module.exports = {
   geographyFactor,
   capabilityFactor,
   trustFactor,
+  affinityFactor,
   computeFactors,
   weightsFor,
   scoreWith,
