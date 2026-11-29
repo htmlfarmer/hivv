@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**520 files** · **481 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**524 files** · **485 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -56,6 +56,7 @@ _repository root — guides, plans, entry scripts_
 - `HIVV_DASHBOARD_SPEC.md` — HIVV Dashboard — Complete Specification
 - `HIVV_DIRECTION.md` — HIVV.org — Direction Notes
 - `HIVV_GUARD_PLAN.md` — HIVV-GUARD — Trust & Anomaly Intelligence
+- `HIVV_NN_PLAN.md` — HIVV_NN_PLAN.md — the model fleet
 - `HIVV_OPENCODE_PLAN.md` — HIVV.org × OpenCode — Integration Plan
 - `HIVV_PERSONAL_MODELS_PLAN.md` — HIVV — Personal Models & Scoped Access: YOUR gemma, YOUR muse, free, and only when YOU talk
 - `HIVV_PLAN.md` — HIVV.org — Plan: Fun · Easy · Helpful
@@ -696,6 +697,11 @@ _shared shell helpers (cross-platform dependency installer)_
 
 - `scripts/lib/deps.sh` — scripts/lib/deps.sh — shared, cross-platform dependency installer.
 
+## `scripts/nn-bench/`
+
+- `scripts/nn-bench/bench.py` — nn-bench — speed + quality benchmark for HIVV's own neural networks.
+- `scripts/nn-bench/probe_ollama.py` — Fair measurement of LLM-as-classifier, three ways.
+
 ## `scripts/portability/`
 
 _portability helpers_
@@ -769,6 +775,7 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_llm_build_tools.py` — Regression tests: installing the local LLM must NEVER dead-end.
 - `tests/test_location_independence.py` — Location independence — the repo must work from ANY clone path.
 - `tests/test_muhasabah.py` — MUHASABAH — our guards, accounting for themselves.
+- `tests/test_nn_bench.py` — Regression tests for the NN benchmark harness (scripts/nn-bench/bench.py).
 - `tests/test_nodes_offline.py` — `hivv nodes` must survive a DEAD HUB, and the gateway must fail FAST.
 - `tests/test_nodes_table.py` — Tests for the `hivv nodes` table: it must FIT the terminal, and the
 - `tests/test_panel_update.py` — Tests for the POCKET PANEL (public_html/panel.html) + POST
