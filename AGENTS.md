@@ -17,11 +17,30 @@ Last updated: 2026-11-28
 re-run first (rule 6 in [Repository topology](#repository-topology--one-code-repo-2026-11-25)).
 
 ```bash
-hivv tests-for --diff        # which tests YOUR changed files need — ~90s instead of the full suite
-python3 -m pytest tests/ -q  # the full gate (no network, no $HOME writes)
-scripts/deploy.sh --dry-run  # what would land, change nothing
-scripts/deploy.sh            # land it: rails → merge → restart → health → gate → rollback
+scripts/refresh-generated.sh  # AFTER adding/renaming a file: regenerates ALL three
+                             # frozen artifacts (TESTMAP.json, TESTMAP.md, FILE_INDEX.md).
+                             # One command — discovering them from red builds is slower.
+hivv tests-for --diff         # which tests YOUR changed files need — ~90s instead of the full suite
+python3 -m pytest tests/ -q   # the full gate (no network, no $HOME writes)
+scripts/deploy.sh --dry-run   # what would land, change nothing
+scripts/deploy.sh             # land it: rails → merge → restart → health → gate → rollback
 ```
+
+> **Before you commit: is your working tree lying to you?** In a shared or
+> long-lived worktree, `HEAD` can advance (fast-forward) without the files
+> following — and then `git add -A` stages **reversions of other sessions'
+> work** as if you had deleted it. Twice this happened (35 files once).
+> Thirty seconds of checking:
+>
+> ```bash
+> git status --porcelain          # anything you did NOT write? stop.
+> git diff --cached --stat        # are you deleting files you never touched?
+> git cat-file -e origin/main:<file>   # exists upstream? then it is NOT yours to delete
+> ```
+>
+> If the answer to the third is *yes* for a file your tree calls deleted, your
+> tree is stale: `git reset --hard origin/main` (after saving your own files).
+> **Stage by path, never `git add -A`, in a worktree you did not start.**
 
 **Never:** commit to `main` from a session · push to `hivv.org` (it is
 generated) · share a working tree (`git worktree add ../hivv-<topic> -b
