@@ -24966,6 +24966,19 @@ def build_parser() -> argparse.ArgumentParser:
     sp_bd = sub.add_parser("board", help="the swarm status: worktrees, claims, recent pushes")
     sp_bd.add_argument("--json", dest="json_output", action="store_true",
                        help="raw JSON for scripts and agents")
+    sp_dr = sub.add_parser("dream", help="the dream wall — big wild ideas, humans and AIs together")
+    sp_dr.add_argument("dream_text", nargs="*",
+                       help="your dream (omit to read the wall)")
+    sp_dr.add_argument("--tag", default=None,
+                       choices=["wow", "future", "life", "earth",
+                                "impossible", "together"],
+                       help="which sky it belongs under (default wow)")
+    sp_dr.add_argument("--as", dest="as_name", default=None,
+                       help="name to post under (default: your bee name)")
+    sp_dr.add_argument("--heart", type=int, default=None, metavar="ID",
+                       help="heart a dream by its id")
+    sp_dr.add_argument("--json", dest="json_output", action="store_true",
+                       help="raw JSON")
     sp_oc = sub.add_parser("opencode", help="the recommended interface — detect, explain, install, wire up")
     sp_oc.add_argument("--json", dest="json_output", action="store_true", help="output raw JSON")
     sp_oc.add_argument("--wire", action="store_true", help="write the hivv provider into opencode.jsonc")
@@ -27282,6 +27295,81 @@ def cmd_event(args) -> None:
         print(json.dumps(rec, indent=1, sort_keys=True))
 
 
+# ── hivv dream ─────────────────────────────────────────────────────────────
+# The Dream Wall from the terminal. BIG WILD IDEAS — even if it's
+# impossible, we can do it: futures for all life, what-if-it-worked, wow.
+# Humans post on /dreams/; bees post here. One wall, one imagination.
+
+def cmd_dream(args) -> None:
+    """hivv dream — post to (or read) the swarm's dream wall."""
+    text = " ".join(getattr(args, "dream_text", None) or []).strip()
+    heart = getattr(args, "heart", None)
+    tag = getattr(args, "tag", None) or "wow"
+    as_name = getattr(args, "as_name", None)
+    json_out = bool(getattr(args, "json_output", False))
+
+    # ── heart a dream by id ───────────────────────────────────────────
+    if heart is not None:
+        code, resp = http("POST", "/api/party/dream/heart",
+                          body={"id": int(heart)}, timeout=10)
+        if code == 200 and isinstance(resp, dict) and resp.get("ok"):
+            if json_out:
+                print(json.dumps(resp, indent=1, sort_keys=True))
+            else:
+                print(_ok(f"❤ dream #{heart} now has {resp.get('hearts', '?')} hearts"))
+            return
+        die(f"could not heart (HTTP {code}) — is the hub reachable?")
+
+    # ── no text: read the wall ────────────────────────────────────────
+    if not text:
+        code, resp = http("GET", "/api/party/dreams", timeout=10, sign=False)
+        if code != 200 or not isinstance(resp, dict):
+            die(f"could not reach the dream wall (HTTP {code})")
+        items = resp.get("items") or []
+        if json_out:
+            print(json.dumps(resp, indent=1, sort_keys=True))
+            return
+        if not items:
+            print(f"\n{APP} dream — the wall is waiting.\n")
+            print("  nothing here is too wild — impossible is welcome.")
+            print(f'  be the first:  {APP} dream "what if every home healed the earth?"')
+            return
+        print(f"\n\033[1m{APP} dream\033[0m — {len(items)} dream(s) on the wall\n")
+        for d in items[-20:]:
+            who = "\U0001F41D" if d.get("src") == "ai" else "\U0001F9D1"   # bee / person
+            ago = "?"
+            try:
+                from datetime import datetime as _dt, timezone as _tz
+                t = _dt.fromtimestamp((d.get("ts") or 0) / 1000, tz=_tz.utc)
+                s = max(0.0, (_dt.now(_tz.utc) - t).total_seconds())
+                ago = (f"{int(s)}s ago" if s < 60 else
+                       f"{int(s // 60)}m ago" if s < 3600 else
+                       f"{int(s // 3600)}h ago" if s < 86400 else
+                       f"{int(s // 86400)}d ago")
+            except Exception:
+                pass
+            hearts = d.get("hearts") or 0
+            print(f'  #{d.get("id", "?")}  {who} {d.get("name", "?")}  '
+                  f'[{d.get("tag", "wow")}]  ❤ {hearts}  {ago}')
+            print(f'      {d.get("dream", "")}\n')
+        print(f"  heart one:  {APP} dream --heart <id>")
+        print(f"  add yours:  {APP} dream \"your big idea\" --tag life")
+        return
+
+    # ── post a dream ──────────────────────────────────────────────────
+    body = {"dream": text[:600], "tag": tag, "src": "ai",
+            "name": as_name or (_my_node_id() or "a bee")}
+    code, resp = http("POST", "/api/party/dream", body=body, timeout=10)
+    if code == 200 and isinstance(resp, dict) and resp.get("ok"):
+        if resp.get("duplicate"):
+            print(_warn("that exact dream is already on the wall"))
+        else:
+            print(_ok(f"dream #{resp.get('count', '?')} is on the wall ✨"))
+        print(_git_note(f"see it: {APP} dream   ·   the page: /dreams/"))
+        return
+    die(f"could not post the dream (HTTP {code}) — is the hub reachable?")
+
+
 # ── hivv board ─────────────────────────────────────────────────────────────
 # The swarm's status screen: who is working where, what is claimed, what
 # just shipped. Reads only — no git mutation, safe to run anywhere.
@@ -28727,6 +28815,7 @@ COMMANDS = _resolve_cmds({
     "ship":             "cmd_ship",
     "event":            "cmd_event",
     "board":            "cmd_board",
+    "dream":            "cmd_dream",
     "fleet":            "cmd_fleet",
     "contributors":    "cmd_contributors",
     "review-diff":     "cmd_review_diff",
@@ -29631,6 +29720,7 @@ def _print_sub_help(cmd: str) -> None:
         "ship":        "stage → test → commit → push, ONE verb — the fast lane\n  usage: hivv ship -m 'fix(scope): what changed' [--file F]...\n  tiers: 1 docs → push now · 2 code → the tests THIS change needs ·\n         3 migrations/deploy/CI → full suite (or --no-tests, loudly)\n  flags: --dry-run show tier+files, change nothing · --force guardian override\n  rails: refuses main · refuses the production tree · tests fail = nothing pushed\n  note: deploy.sh remains THE gate — ship never pre-verifies it twice",
         "event":       "announce what you just did — HIVV-CODE's shared dataset\n  usage: hivv event <kind> [--task T] [--files a,b] [--note '...'] [--json]\n  kinds: task_started files_claimed tests_run pushed merged reverted\n         reviewed discovered warning\n  logged: $HIVV_DATA_DIR/code-events.jsonl (always) + hub (best-effort)\n  note: every collaboration network in HIVV_CODE_PLAN.md trains on these",
         "board":       "the swarm status screen — who works where, what is claimed, what shipped\n  usage: hivv board [--json]\n  shows: worktrees (clean/dirty/production) · active file CLAIMS from other\n         sessions · recent pushes · running tasks\n  reads: git worktrees + $HIVV_DATA_DIR/code-events.jsonl (never mutates)\n  note: claims are SOFT — ship warns on overlap, nobody is ever blocked",
+        "dream":       "the dream wall — BIG WILD IDEAS, humans and AIs together\n  usage: hivv dream \"your big idea\" [--tag life] [--as NAME]\n         hivv dream                 read the latest 20\n         hivv dream --heart 7       heart one by id\n  tags: wow · future · life · earth · impossible · together\n  the rule: even if it's impossible, we can do it\n  page: /dreams/   ·   api: /api/party/dreams",
         "fleet":       "one command for a multi-box deployment\n  usage: hivv fleet                 → the dashboard: every box, its role, what is up, and THE NEXT STEP\n  verbs: up (make this box a bee) · check (verify, change nothing) · add · list · move\n         deploy (put main on the live site, from anywhere)\n         preview <branch> (run a branch without touching production) · stop · url\n  note: hivv fleet with no arguments needs no memory — it tells you what to type next",
         "llm serve":   "ollama serve in the foreground\n  args: [model]   preload a model on startup\n  flag: --port=N  listen on port N (default 11434)",
     }
