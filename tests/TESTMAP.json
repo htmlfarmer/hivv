@@ -279,6 +279,7 @@
    "tests/test_cli_link.py",
    "tests/test_cli_parser.py",
    "tests/test_cli_spinner.py",
+   "tests/test_codemem.py",
    "tests/test_contributors.py",
    "tests/test_dev_tools.py",
    "tests/test_dial_setup.py",
@@ -663,6 +664,9 @@
    "public_html/hivv-cli.py"
   ],
   "tests/test_cli_spinner.py": [
+   "public_html/hivv-cli.py"
+  ],
+  "tests/test_codemem.py": [
    "public_html/hivv-cli.py"
   ],
   "tests/test_contributors.py": [
