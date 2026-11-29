@@ -24636,6 +24636,28 @@ def build_parser() -> argparse.ArgumentParser:
                        help="topic/branch to create or attach (omit to list)")
     sp_wk.add_argument("--remove", metavar="TOPIC", default=None,
                        help="remove TOPIC's worktree (refuses if it has uncommitted work)")
+    sp_ship = sub.add_parser("ship", help="stage → test → commit → push, one verb (the fast lane)")
+    sp_ship.add_argument("-m", "--message", dest="message", default=None,
+                         help="commit message: type(scope): what changed")
+    sp_ship.add_argument("--file", dest="files", action="append", default=None,
+                         help="stage ONLY this file (repeatable) — else stage all")
+    sp_ship.add_argument("--dry-run", dest="dry_run", action="store_true",
+                         help="show the tier and the files, change nothing")
+    sp_ship.add_argument("--no-tests", dest="no_tests", action="store_true",
+                         help="skip tests (the deploy gate still runs, with rollback)")
+    sp_ship.add_argument("--force", dest="force", action="store_true",
+                         help="override the production-tree guardian")
+    sp_ev = sub.add_parser("event", help="announce what you just did — HIVV-CODE's dataset")
+    sp_ev.add_argument("event_kind", choices=["task_started", "files_claimed",
+                                              "tests_run", "pushed", "merged",
+                                              "reverted", "reviewed",
+                                              "discovered", "warning"],
+                       help="what happened")
+    sp_ev.add_argument("--task", default=None, help="the task in one line")
+    sp_ev.add_argument("--files", default=None, help="comma-separated file paths")
+    sp_ev.add_argument("--note", default=None, help="what happened / what you learned")
+    sp_ev.add_argument("--json", dest="json_output", action="store_true",
+                       help="print the record as JSON")
     sp_oc = sub.add_parser("opencode", help="the recommended interface — detect, explain, install, wire up")
     sp_oc.add_argument("--json", dest="json_output", action="store_true", help="output raw JSON")
     sp_oc.add_argument("--wire", action="store_true", help="write the hivv provider into opencode.jsonc")
@@ -26665,6 +26687,252 @@ def cmd_work(args) -> None:
     print(_git_note("the production tree stays clean — deploy.sh depends on it"))
 
 
+# ── hivv ship ──────────────────────────────────────────────────────────────
+# The whole last mile in ONE verb: stage → tier → test → commit → push.
+#
+# THE LAW this command institutionalizes (HIVV_SWARM_PLAN.md): when
+# something is well-tested and works, JUST PUSH. The failure it exists to
+# prevent, observed in the Phase-0 study: an AI created a branch,
+# retested dozens of times, and NEVER PUSHED ONCE — the process ate the
+# progress.
+#
+# Tiers — slow where slow is correct, fast everywhere else:
+#   1  docs only           → push now, no tests
+#   2  ordinary code       → the tests THIS change needs, then push
+#   3  migrations/deploy/CI → full suite (correctly slow; --no-tests
+#                             overrides, loudly — the deploy gate runs
+#                             anyway, with automatic rollback)
+#
+# Ship gets your work to the branch in MINUTES; deploy.sh remains the
+# gate that protects production. Never pre-verify the gate twice.
+
+_SHIP_CEREMONY = re.compile(r"^(api/migrations/|scripts/deploy\.|\.github/workflows/)")
+_SHIP_DOCS = re.compile(r"^(docs/|.*\.md$)")
+
+
+def _ship_tier(paths) -> int:
+    """1 = push now · 2 = mapped tests · 3 = full ceremony."""
+    if not paths:
+        return 2
+    if all(_SHIP_DOCS.match(p) for p in paths):
+        return 1
+    if any(_SHIP_CEREMONY.match(p) for p in paths):
+        return 3
+    return 2
+
+
+def _next_migration_number() -> str:
+    """The next free NNN_ prefix.
+
+    Two agents claiming 038 at once turns the suite red for everyone
+    (test_bridge pins unique sequential numbers) — so ship NAMES the next
+    free number instead of letting you guess.
+    """
+    root = _git_repo_root()
+    mdir = (Path(root) / "api" / "migrations") if root else None
+    if not mdir or not mdir.exists():
+        return "001"
+    nums = []
+    for f in mdir.glob("*.sql"):
+        m = re.match(r"^(\d+)_", f.name)
+        if m:
+            nums.append(int(m.group(1)))
+    return f"{max(nums) + 1:03d}" if nums else "001"
+
+
+def _ship_run_tests(staged: list, tier: int, root: str) -> int:
+    """Run what THIS change needs — not everything, not nothing."""
+    full = [sys.executable, "-m", "pytest", "tests/", "-q", "--tb=line"]
+    if tier == 3:
+        print("  full suite (tier 3: migrations/deploy/CI) …")
+        return subprocess.run(full, cwd=root, timeout=1800).returncode
+
+    run_py = [p for p in staged if p.startswith("tests/") and p.endswith(".py")]
+    run_js = [p for p in staged if p.endswith(".test.js")]
+    try:
+        per, _missing = _tests_for_paths(staged)
+        for tsts in per.values():
+            for t in tsts:
+                clean = re.sub(r"\s*\(via [^)]+\)$", "", t)
+                (run_js if clean.endswith(".test.js") else run_py).append(clean)
+    except Exception:
+        pass
+    run_py = sorted(set(run_py))
+    run_js = sorted(set(run_js))
+
+    if not run_py and not run_js:
+        print("  no mapped tests — full suite (safe default) …")
+        return subprocess.run(full, cwd=root, timeout=1800).returncode
+
+    rc = 0
+    if run_py:
+        print(f"  pytest: {len(run_py)} file(s)")
+        r = subprocess.run([sys.executable, "-m", "pytest", *run_py,
+                            "-q", "--tb=line"], cwd=root, timeout=900)
+        rc = r.returncode or rc
+    if run_js:
+        print(f"  node: {len(run_js)} file(s)")
+        js = [p[4:] if p.startswith("api/") else p for p in run_js]
+        r = subprocess.run(["node", "--test", *js], cwd=str(Path(root) / "api"),
+                           timeout=600)
+        rc = r.returncode or rc
+    return rc
+
+
+def cmd_ship(args) -> None:
+    """hivv ship — stage, test, commit, push: the fast lane, with rails."""
+    msg = (getattr(args, "message", None) or "").strip()
+    files = list(getattr(args, "files", None) or [])
+    dry = bool(getattr(args, "dry_run", False))
+    no_tests = bool(getattr(args, "no_tests", False))
+
+    root = _git_repo_root()
+    if root is None:
+        die('not a git checkout — "hivv work <topic>" first, ship from there')
+    if not msg:
+        die("ship needs a message: hivv ship -m 'fix(scope): what changed'")
+    if not _git_msg_ok(msg):
+        print(_warn("the message does not look like 'type(scope): what changed'"))
+        print(_git_note("the types: " + ", ".join(_GIT_MSG_TYPES)))
+    if not getattr(args, "force", False):
+        refusal = _production_tree_refusal()
+        if refusal:
+            die(refusal)
+
+    st = _local_git_state()
+    branch = st.get("branch") or ""
+    if branch.lower() in ("main", "master"):
+        die("refusing to ship main — hivv work <topic>, ship from the worktree")
+    if not branch:
+        die("detached HEAD — check out a branch first")
+
+    if files:
+        rc, out = _git("add", "--", *files)
+        if rc != 0:
+            die(f"git add failed: {out.strip()[:300]}")
+    else:
+        _git("add", "-A")
+
+    staged = [l.strip() for l in _git("diff", "--cached", "--name-only")[1]
+              .splitlines() if l.strip()]
+    if not staged:
+        die("nothing staged — nothing to ship (pass --file F, or stage your work)")
+
+    tier = _ship_tier(staged)
+    tier_txt = {1: "docs only — push now",
+                2: "ordinary — the tests this change needs, then push",
+                3: "CEREMONY — migrations/deploy/CI: full suite"}[tier]
+
+    print(f"{APP} ship — {len(staged)} file(s) → {branch}")
+    print(f"  tier {tier}: {tier_txt}")
+    migs = [p for p in staged
+            if p.startswith("api/migrations/") and p.endswith(".sql")]
+    if migs:
+        print(f"  next free migration number: {_next_migration_number()}")
+
+    if dry:
+        for p in staged[:20]:
+            print(f"    {p}")
+        if len(staged) > 20:
+            print(f"    ... +{len(staged) - 20} more")
+        print("  dry run — nothing committed, nothing pushed")
+        return
+
+    if not no_tests:
+        if _ship_run_tests(staged, tier, root) != 0:
+            die("tests failed — nothing was committed or pushed\n"
+                "  fix them, or --no-tests to ship anyway (the deploy gate"
+                " still runs, with rollback)")
+    else:
+        print(_warn("--no-tests: the deploy gate is your only check now"))
+
+    rc, out = _git("commit", "-m", msg)
+    if rc != 0:
+        die(f"commit failed: {out.strip()[:300]}")
+    sha = _git("rev-parse", "--short", "HEAD")[1].strip()
+    print(_ok(f"committed {sha}"))
+
+    if _git("rev-parse", "--verify", "--quiet",
+            f"refs/remotes/origin/{branch}")[0] == 0:
+        rc, out = _git("push")
+    else:
+        rc, out = _git("push", "-u", "origin", branch)
+    if rc != 0:
+        die(f"push failed: {out.strip()[:400]}\n"
+            f"  origin moved?  git fetch && git merge origin/main  → re-ship")
+    print(_ok(f"pushed {branch} → origin"))
+    print(_git_note("next: hivv git pr   (or ship again — small commits)"))
+    _event_record("pushed", task=msg, files=staged[:20], announce=False)
+
+
+# ── hivv event ─────────────────────────────────────────────────────────────
+# One line of collaboration history. This is HIVV-CODE's DATASET: every
+# network in HIVV_CODE_PLAN.md (CODEMEM, MERGEWISE, CODEMATCH, TEAM)
+# trains on events that agents announce here. Local JSONL always; the hub
+# POST is best-effort (the /api/code/events endpoint lands in Stage 1).
+
+_EVENT_KINDS = ("task_started", "files_claimed", "tests_run", "pushed",
+                "merged", "reverted", "reviewed", "discovered", "warning")
+
+
+def _event_record(kind: str, *, task=None, files=None, note=None,
+                  announce: bool = True) -> dict:
+    """Append one event locally (always), POST to the hub (best-effort)."""
+    try:
+        from datetime import datetime, timezone
+        ts = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    except Exception:
+        ts = None
+    rec = {"ts": ts, "kind": kind, "task": task or None,
+           "files": list(files or [])[:50], "note": note or None}
+    try:
+        st = _local_git_state() or {}
+        rec["branch"] = st.get("branch")
+        rc, sha = _git("rev-parse", "--short", "HEAD")
+        rec["commit"] = sha.strip() if rc == 0 else None
+    except Exception:
+        rec["branch"] = rec["commit"] = None
+    try:
+        rec["node"] = _my_node_id() or None
+    except Exception:
+        rec["node"] = None
+
+    try:
+        data = os.environ.get("HIVV_DATA_DIR") or str(
+            Path.home() / ".local" / "share" / "hivv")
+        p = Path(data) / "code-events.jsonl"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        with open(p, "a", encoding="utf-8") as f:
+            f.write(json.dumps(rec, sort_keys=True) + "\n")
+        rec["local"] = str(p)
+    except Exception as e:
+        rec["local"] = f"failed: {e}"
+    try:
+        status, _body = http("POST", "/api/code/events", body=rec, timeout=3)
+        # honest: 404 means "endpoint not built yet" (Stage 1), not success
+        rec["hub"] = "sent" if status and int(status) < 400 else f"http {status}"
+    except Exception:
+        rec["hub"] = "unreachable"   # offline or endpoint absent — fine
+    if announce:
+        print(_ok(f"event: {kind}" + (f" — {note}" if note else "")))
+        print(_git_note(f"logged → {rec.get('local')}"))
+    return rec
+
+
+def cmd_event(args) -> None:
+    """hivv event — announce what you just did (HIVV-CODE's dataset)."""
+    kind = getattr(args, "event_kind", None) or "discovered"
+    files = [f.strip() for f in (getattr(args, "files", None) or "").split(",")
+             if f.strip()]
+    rec = _event_record(kind,
+                        task=getattr(args, "task", None),
+                        files=files,
+                        note=getattr(args, "note", None),
+                        announce=not bool(getattr(args, "json_output", False)))
+    if getattr(args, "json_output", False):
+        print(json.dumps(rec, indent=1, sort_keys=True))
+
+
 # ── hivv fleet ─────────────────────────────────────────────────────────────
 # ONE command for a multi-box deployment.
 #
@@ -27964,6 +28232,8 @@ COMMANDS = _resolve_cmds({
     "contribute":      "cmd_contribute",
     "git":              "cmd_git",
     "work":             "cmd_work",
+    "ship":             "cmd_ship",
+    "event":            "cmd_event",
     "fleet":            "cmd_fleet",
     "contributors":    "cmd_contributors",
     "review-diff":     "cmd_review_diff",
@@ -28860,6 +29130,8 @@ def _print_sub_help(cmd: str) -> None:
         "llm pull":    "ollama pull <model>\n  usage: hivv llm pull qwen3:1.7b",
         "git":        "the contribution loop, last mile, with the rails on\n  verbs: status · clone · branch · commit · push · pr · log · diff\n  usage: hivv git branch my-topic && hivv git commit -m \"fix(scope): what\" && hivv git push\n  rails: never push main · a moved file wants a MOVES.md entry · the message is type(scope): what\n  note: there is deliberately no hivv git merge — merging goes through a PR",
         "work":        "a clean worktree for your task — the production tree stays clean\n  usage: hivv work <topic>      create/attach the worktree for <topic>\n         hivv work             list every worktree (branch, clean/dirty)\n         hivv work --remove T  remove T's worktree (refuses if uncommitted)\n  layout: $HIVV_DATA_DIR/worktrees/<topic>   (default ~/.local/share/hivv)\n  note: never edit the production tree — deploy.sh refuses a dirty tree",
+        "ship":        "stage → test → commit → push, ONE verb — the fast lane\n  usage: hivv ship -m 'fix(scope): what changed' [--file F]...\n  tiers: 1 docs → push now · 2 code → the tests THIS change needs ·\n         3 migrations/deploy/CI → full suite (or --no-tests, loudly)\n  flags: --dry-run show tier+files, change nothing · --force guardian override\n  rails: refuses main · refuses the production tree · tests fail = nothing pushed\n  note: deploy.sh remains THE gate — ship never pre-verifies it twice",
+        "event":       "announce what you just did — HIVV-CODE's shared dataset\n  usage: hivv event <kind> [--task T] [--files a,b] [--note '...'] [--json]\n  kinds: task_started files_claimed tests_run pushed merged reverted\n         reviewed discovered warning\n  logged: $HIVV_DATA_DIR/code-events.jsonl (always) + hub (best-effort)\n  note: every collaboration network in HIVV_CODE_PLAN.md trains on these",
         "fleet":       "one command for a multi-box deployment\n  usage: hivv fleet                 → the dashboard: every box, its role, what is up, and THE NEXT STEP\n  verbs: up (make this box a bee) · check (verify, change nothing) · add · list · move\n         deploy (put main on the live site, from anywhere)\n         preview <branch> (run a branch without touching production) · stop · url\n  note: hivv fleet with no arguments needs no memory — it tells you what to type next",
         "llm serve":   "ollama serve in the foreground\n  args: [model]   preload a model on startup\n  flag: --port=N  listen on port N (default 11434)",
     }
