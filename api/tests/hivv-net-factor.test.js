@@ -44,6 +44,14 @@ function writeArtifacts(dir, opts = {}) {
   const embeddings = {
     schema: 'hivv-net.embeddings.v1', dim: 4, count: 2,
     vectors: { 'home:a': [1, 0, 0, 0], 'home:b': [0, 1, 0, 0] },
+    // P6 combination substrate: GRAPH TRUTH adjacency. home:c is deliberately
+    // profiled WITHOUT a vector (affinity must go null, coverage must not).
+    // home:a's gpu is deliberately null (unknown must never count as proven).
+    home_profile: {
+      'home:a': { caps: ['capability:coding', 'capability:vision'], gpu_count: null },
+      'home:b': { caps: ['capability:coding', 'capability:web.search'], gpu_count: 1 },
+      'home:c': { caps: ['capability:vision'], gpu_count: 2 },
+    },
   };
   const wPath = path.join(dir, 'weights.json');
   const ePath = path.join(dir, 'embeddings.json');
@@ -217,6 +225,88 @@ test('wrong schema: an artifact from another contract is refused', () => {
   hivvNet.reset();
 });
 
+// ── P6: combination selection (the team, not the individual) ────────────────
+
+test('combo: greedy set cover over graph truth, affinity only ranks', () => {
+  const dir = tmp();
+  writeArtifacts(dir);
+  hivvNet.reset();
+  assert.ok(hivvNet.load({ dir, force: true, maxAgeDays: 365 }));
+  const combo = hivvNet.selectCombo(['coding', 'web.search', 'vision'], {
+    features: { capability: 'coding', route_mode: 'balanced',
+                endpoint: '/api/chat', total_tokens: 0, hour: 12,
+                age_days: 0, tools: [] },
+  });
+  assert.ok(combo, 'a combo answers');
+  assert.strictEqual(combo.coverage, 1, 'b+c+a together cover all three');
+  assert.deepStrictEqual(combo.uncovered, []);
+  // every need is covered by SOME picked home (union law)
+  const union = new Set(combo.homes.flatMap(h => h.covers));
+  for (const need of combo.needs) assert.ok(union.has(need), need);
+  assert.strictEqual(combo.source, 'profile+affinity');
+  for (const h of combo.homes) {
+    if (h.affinity != null) assert.ok(h.affinity >= 0 && h.affinity <= 1);
+  }
+  fs.rmSync(dir, { recursive: true, force: true });
+  hivvNet.reset();
+});
+
+test('combo: an impossible need is REPORTED, never dropped', () => {
+  const dir = tmp();
+  writeArtifacts(dir);
+  hivvNet.reset();
+  hivvNet.load({ dir, force: true, maxAgeDays: 365 });
+  const combo = hivvNet.selectCombo(['coding', 'physical.world'], {});
+  assert.deepStrictEqual(combo.uncovered, ['capability:physical.world']);
+  assert.strictEqual(combo.coverage, 0.5);
+  assert.strictEqual(combo.source, 'profile');   // no features -> no ranking
+  fs.rmSync(dir, { recursive: true, force: true });
+  hivvNet.reset();
+});
+
+test('combo: minGpu excludes unknown GPUs; profile-only home still covers', () => {
+  const dir = tmp();
+  writeArtifacts(dir);
+  hivvNet.reset();
+  hivvNet.load({ dir, force: true, maxAgeDays: 365 });
+  // a has gpu_count null -> never counts as proven, so ['coding'] must not
+  // pick a even though it holds the capability
+  const g1 = hivvNet.selectCombo(['coding'], { minGpu: 1 });
+  assert.ok(g1.homes.every(h => h.home !== 'home:a'), 'unknown GPU is not a GPU');
+  // vision with minGpu 1 -> only c qualifies (b lacks vision, a lacks GPU)
+  const g2 = hivvNet.selectCombo(['vision'], { minGpu: 1 });
+  assert.deepStrictEqual(g2.homes.map(h => h.home), ['home:c']);
+  // c has NO vector: coverage works, affinity says null (no data, not 0)
+  assert.strictEqual(g2.homes[0].affinity, null);
+  assert.strictEqual(g2.source, 'profile');
+  fs.rmSync(dir, { recursive: true, force: true });
+  hivvNet.reset();
+});
+
+test('combo: eligible subset + deterministic across calls', () => {
+  const dir = tmp();
+  writeArtifacts(dir);
+  hivvNet.reset();
+  hivvNet.load({ dir, force: true, maxAgeDays: 365 });
+  // restrict to a single home that CANNOT cover everything -> honest partial
+  const only = hivvNet.selectCombo(['coding', 'web.search'], { homes: ['a'] });
+  assert.strictEqual(only.coverage, 0.5);
+  assert.deepStrictEqual(only.uncovered, ['capability:web.search']);
+  const twice = hivvNet.selectCombo(['coding', 'vision'], {});
+  const again = hivvNet.selectCombo(['coding', 'vision'], {});
+  assert.deepStrictEqual(twice, again, 'same graph + same ask = same team');
+  fs.rmSync(dir, { recursive: true, force: true });
+  hivvNet.reset();
+});
+
+test('combo: no artifacts at all -> null (absent, never a fake team)', () => {
+  const dir = tmp();
+  hivvNet.reset();
+  assert.strictEqual(hivvNet.load({ dir, force: true, maxAgeDays: 365 }), null);
+  assert.strictEqual(hivvNet.selectCombo(['coding'], {}), null);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
 // ── the dry-run explains HIVV-NET, in the shape users already read ──────────
 
 test('routePreview carries a hivv_net block and per-candidate affinity', async () => {
@@ -239,6 +329,15 @@ test('routePreview carries a hivv_net block and per-candidate affinity', async (
   assert.strictEqual(prev.routing.factors[prev.routing.factors.length - 1], 'affinity');
   // the weight table printed in the preview still defaults to 0
   assert.strictEqual(prev.routing.weights.affinity, 0);
+  // P6: asking the SAME dry-run for a team attaches a combo key; with no
+  // model loaded it is null — absent, not an empty/fake team
+  const withNeeds = await rt.routePreview({ capability: 'reasoning',
+    mode: 'balanced', needs: ['coding', 'web.search'], minGpu: null });
+  assert.ok(Object.prototype.hasOwnProperty.call(withNeeds.routing.hivv_net, 'combo'),
+    'needs requested -> combo key present');
+  if (withNeeds.routing.hivv_net.state === 'absent') {
+    assert.strictEqual(withNeeds.routing.hivv_net.combo, null);
+  }
   for (const c of prev.transports.direct || []) {
     assert.ok(c.factors && Object.prototype.hasOwnProperty.call(c.factors, 'affinity'),
       'every scored candidate row carries the affinity factor');

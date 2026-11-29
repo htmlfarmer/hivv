@@ -405,6 +405,21 @@ def test_export_then_javascript_affinity_matches_python(tmp_path):
     for name in ("manifest.json", "weights.json", "embeddings.json"):
         assert (tmp_path / name).exists()
 
+    # P6: home_profile IS the graph's has_capability edges — combination
+    # coverage must be graph truth, never model opinion. Every edge appears
+    # in the profile; every home is profiled (empty caps, not a missing key).
+    emb = json.loads((tmp_path / "embeddings.json").read_text())
+    prof = emb.get("home_profile") or {}
+    assert prof, "export must carry the combination substrate"
+    edge_caps = [e for e in g["edges"] if e["type"] == "has_capability"]
+    assert edge_caps, "fixture must have capability edges"
+    for e in edge_caps:
+        assert e["src"] in prof, e["src"]
+        assert e["dst"] in prof[e["src"]]["caps"], (
+            "profile drifted from the graph — coverage would be a claim the "
+            "capability gate never made")
+    assert all(set(p) >= {"caps", "gpu_count"} for p in prof.values())
+
     # pick a request that was answered by a known home
     edge = next(e for e in g["edges"] if e["type"] == "satisfied")
     home_id, req_id = edge["src"], edge["dst"]

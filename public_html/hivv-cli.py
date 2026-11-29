@@ -8824,6 +8824,11 @@ def cmd_route(args) -> None:
     mode = getattr(args, "mode", None) or os.environ.get("HIVV_ROUTE_MODE") or "balanced"
     mode = _ROUTE_ALIASES.get(mode, mode)
     cap = getattr(args, "capability", None) or "reasoning"
+    # P6 combos: --needs a,b,c asks for a TEAM. Sanitize to capability-key
+    # characters so user text can never reshape the URL.
+    needs_raw = getattr(args, "needs", None) or ""
+    needs_q = "".join(ch for ch in needs_raw if ch.isalnum() or ch in ".,_-").strip(",")
+    min_gpu = getattr(args, "min_gpu", None)
     # HIVV-MATCH: a question travels as `intent` — the dry-run then ranks by
     # semantic fit (factors.semantic) and explains what the task resolved to.
     q = " ".join(getattr(args, "question", []) or []).strip()
@@ -8831,6 +8836,10 @@ def cmd_route(args) -> None:
            f"&mode={urllib.parse.quote(mode)}")
     if q:
         url += "&intent=" + urllib.parse.quote(q)
+    if needs_q:
+        url += f"&needs={needs_q}"
+    if min_gpu:
+        url += f"&gpu={int(min_gpu)}"
     code, resp = http("GET", url, timeout=15, sign=False)
     if code != 200 or not isinstance(resp, dict):
         die(f"planner failed ({code}): {str(resp)[:120]}")
@@ -8888,6 +8897,31 @@ def cmd_route(args) -> None:
             else:
                 print(f"  hivv-net: \033[2mabsent — {hn.get('error') or 'no model'}"
                       f" (affinity neutral for every candidate)\033[0m")
+            # ── P6: the team (asked for only with --needs / --gpu) ─────────
+            if needs_q or min_gpu:
+                combo = hn.get("combo")
+                if combo is None:
+                    print("  combo: \033[2mno graph loaded — coverage is absent, not 0\033[0m")
+                else:
+                    nc = len(combo.get("needs") or [])
+                    homes = combo.get("homes") or []
+                    if homes:
+                        print(f"  combo: {len(homes)} home(s) cover "
+                              f"{len(combo.get('covered') or [])}/{nc} needs"
+                              f" · source {combo.get('source')}")
+                        for hm in homes:
+                            aff = hm.get("affinity")
+                            aff_s = f"{aff:.2f}" if isinstance(aff, (int, float)) else "—"
+                            covers = ", ".join(str(c).split(":", 1)[-1] for c in (hm.get("covers") or []))
+                            print(f"    {str(hm.get('home', '')).split(':', 1)[-1][:20]:<20}"
+                                  f" covers {covers[:44]:<44} aff {aff_s}")
+                    unc = combo.get("uncovered") or []
+                    if unc:
+                        print(f"  \033[33muncovered: "
+                              f"{', '.join(str(u).split(':', 1)[-1] for u in unc)}"
+                              f" — no home here can do it\033[0m")
+                    elif nc:
+                        print(f"  \033[32mcoverage: {nc}/{nc} needs covered ✓\033[0m")
     t = resp.get("transports") or {}
     direct = t.get("direct") or []
     if direct:
@@ -25248,6 +25282,10 @@ def build_parser() -> argparse.ArgumentParser:
                        choices=["balanced", "quality", "fast", "cost", "private", "trusted", "smart", "cheap"],
                        help="routing strategy to preview (default: balanced)")
     sp_rt.add_argument("--capability", default="reasoning", help="capability to plan for (default reasoning)")
+    sp_rt.add_argument("--needs", default=None,
+                       help="comma capabilities needing a TEAM of homes (P6): --needs coding,compute.donated,web.search")
+    sp_rt.add_argument("--gpu", dest="min_gpu", type=int, default=None,
+                       help="each combo home must have at least N proven GPUs")
     sp_rt.add_argument("--json", dest="json_output", action="store_true", help="output raw JSON")
 
     sp_mt = sub.add_parser("match", help="HIVV-MATCH — find who/what in the hive can do a task (semantic; learns from outcomes)")
