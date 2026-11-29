@@ -93,7 +93,12 @@ function isAdmin(req) {
 
 // ── GET /api/tools/catalog ──────────────────────────────────────────────────
 router.get('/catalog', async (req, res) => {
-    const tools = toolkit.catalog();
+    // ?profile=fast → the four allow-tier tools + the briefing that matches
+    // THEM. The default (no profile) is byte-identical to before: a client
+    // that has never heard of profiles must see exactly what it always saw.
+    const profile = String(req.query.profile || '').trim().toLowerCase();
+    const profNames = (profile && profile !== 'all') ? (toolkit.PROFILES[profile] || null) : null;
+    const tools = profNames ? toolkit.catalog().filter((t) => profNames.includes(t.name)) : toolkit.catalog();
     const advertised = toolkit.advertisedTools().map((t) => t.name);
     let verdicts = {};
     try {
@@ -124,7 +129,11 @@ router.get('/catalog', async (req, res) => {
         // this and prepends it: a model handed tool schemas with no instruction
         // improvises — on a time question it either called a tool with a
         // made-up zone or answered from memory.
-        briefing: toolkit.toolBriefing(null),
+        // A briefing filtered to THIS payload — never tell a model to use a
+        // tool it was not given.
+        briefing: profNames ? toolkit.toolBriefing(toolkit.openaiSchemas({ only: profNames })) : toolkit.toolBriefing(null),
+        profile: profNames ? profile : 'all',
+        profiles: toolkit.PROFILES,
         tools: tools.map((t) => ({ ...t, for_you: verdicts[t.name] || null }))
     });
 });
