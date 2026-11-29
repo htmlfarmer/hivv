@@ -1,52 +1,101 @@
 const https = require('https');
 const { mergeToolCalls } = require('./tool-stream');
+const { isVisionModel } = require('./model-kind');
+
+// The model a cloud request should ACTUALLY send. Precedence: an explicit
+// model from the caller → the key's configured model → the provider's
+// catalogued default. 'auto'/'*' are NOT model names — passing them through
+// made every auto-routed cloud request die with a provider 404. Returns
+// null only when nothing at all is configured, so the caller can say so
+// instead of sending the string "auto" to an API.
+function resolveModel(requested, keyModel, providerDefault) {
+    const req = String(requested || '').trim();
+    if (req && req.toLowerCase() !== 'auto') return req;
+    const km = String(keyModel || '').trim();
+    if (km && km !== '*' && km.toLowerCase() !== 'auto') return km;
+    const pd = String(providerDefault || '').trim();
+    return pd || null;
+}
+
+// Can this provider's DEFAULT setup accept an image request? Used to fail
+// fast with an honest message rather than burning retries on a guaranteed
+// 400 (deepseek-chat/groq's llama/mistral-large are text-only).
+function providerVisionOk(name, model) {
+    if (model && model !== 'auto') return isVisionModel(model);
+    const d = PROVIDER_DEFAULTS[String(name || '').toLowerCase()];
+    if (d && d.vision != null) return d.vision;
+    return true;   // unknown provider → fail-open, let the API decide
+}
 const http = require('http');
 const crypto = require('crypto');
 
+// `model` is the default sent when the caller passes model:'auto'/null —
+// without it, an auto request reached the cloud as literally model:"auto"
+// and 404'd on every provider. These mirror MODEL_CATALOG's first entry
+// per provider (pinned by tests/test_chat_attachments.py so the two lists
+// cannot drift). `vision` marks providers whose DEFAULT cannot accept
+// images — used to fail an image request fast with an honest message
+// instead of burning retries on a guaranteed 400.
 const PROVIDER_DEFAULTS = {
     'openai': {
         url: 'https://api.openai.com/v1/chat/completions',
-        format: 'openai'
+        format: 'openai',
+        model: 'gpt-4o'
     },
     'anthropic': {
         url: 'https://api.anthropic.com/v1/messages',
-        format: 'anthropic'
+        format: 'anthropic',
+        model: 'claude-sonnet-4-20250514'
     },
     'google': {
         url: 'https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent',
-        format: 'google'
+        format: 'google',
+        model: 'gemini-2.0-flash-exp'
     },
     'minimax': {
         url: 'https://api.minimax.io/v1/chat/completions',
-        format: 'openai'
+        format: 'openai',
+        model: 'MiniMax-Text-01',
+        vision: false
     },
     'mimo': {
         url: 'https://token-plan-sgp.xiaomimimo.com/v1/chat/completions',
-        format: 'openai'
+        format: 'openai',
+        vision: false
     },
     'mistral': {
         url: 'https://api.mistral.ai/v1/chat/completions',
-        format: 'openai'
+        format: 'openai',
+        model: 'mistral-large-2411',
+        vision: false
     },
     'groq': {
         url: 'https://api.groq.com/openai/v1/chat/completions',
-        format: 'openai'
+        format: 'openai',
+        model: 'llama-3.3-70b-versatile',
+        vision: false
     },
     'deepseek': {
         url: 'https://api.deepseek.com/v1/chat/completions',
-        format: 'openai'
+        format: 'openai',
+        model: 'deepseek-chat',
+        vision: false
     },
     'openrouter': {
         url: 'https://openrouter.ai/api/v1/chat/completions',
-        format: 'openai'
+        format: 'openai',
+        model: 'openrouter/auto'
     },
     'together': {
         url: 'https://api.together.xyz/v1/chat/completions',
-        format: 'openai'
+        format: 'openai',
+        model: 'meta-llama/Llama-3.3-70B-Instruct',
+        vision: false
     },
     'qwen': {
         url: 'https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions',
-        format: 'openai'
+        format: 'openai',
+        vision: false
     },
     'minimax': {
         url: 'https://api.minimax.io/v1/chat/completions',
@@ -385,7 +434,19 @@ class ProviderClient {
 
     async makeRequest(model, messages, streamToRes = null, options = {}) {
         const startTime = Date.now();
-        const { body, format } = this.buildRequestBody(model, messages, !!streamToRes, options.tools || null, options.gen || {}, options.toolChoice ?? null);
+        // Resolve 'auto'/null → the model we will ACTUALLY send (caller →
+        // key → provider default). A caller that pinned a text-only model
+        // on an image request is rejected HERE with a clear message rather
+        // than letting the upstream API 400 three times.
+        const effModel = resolveModel(model, this.key.model, PROVIDER_DEFAULTS[String(this.provider.name || '').toLowerCase()]?.model);
+        if (!effModel) {
+            return { ok: false, error: `no model configured for provider '${this.provider.name}' — pass model=<id>`, status: 0 };
+        }
+        if (options.vision && !providerVisionOk(this.provider.name, effModel)) {
+            return { ok: false, visionBlocked: true, status: 400,
+                error: `'${this.provider.name}' cannot view images (its model '${effModel}' is text-only) — detach the image or pick Auto, OpenAI, Anthropic or Google` };
+        }
+        const { body, format } = this.buildRequestBody(effModel, messages, !!streamToRes, options.tools || null, options.gen || {}, options.toolChoice ?? null);
         const endpoint = this.key.api_endpoint || this.provider.defaultEndpoint;
 
         if (!endpoint) {
@@ -395,10 +456,10 @@ class ProviderClient {
         let url;
         try {
             if (format === 'google') {
-                const filled = endpoint.replace('{model}', encodeURIComponent(model || this.key.model));
+                const filled = endpoint.replace('{model}', encodeURIComponent(effModel));
                 url = new URL(`${filled  }?key=${  this.key.keyValue}`);
             } else {
-                const filled = endpoint.replace('{model}', encodeURIComponent(model || this.key.model));
+                const filled = endpoint.replace('{model}', encodeURIComponent(effModel));
                 url = new URL(filled);
             }
         } catch (e) {
@@ -487,5 +548,7 @@ module.exports = {
     AIKey,
     ProviderClient,
     StreamCapture,
-    PROVIDER_DEFAULTS
+    PROVIDER_DEFAULTS,
+    resolveModel,
+    providerVisionOk
 };

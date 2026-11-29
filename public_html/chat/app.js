@@ -114,7 +114,19 @@
     renderSidebar();
     return c;
   }
-  function saveConversations() { localStorage.setItem('hivv_conversations', JSON.stringify(conversations)); }
+  function saveConversations() {
+    try { localStorage.setItem('hivv_conversations', JSON.stringify(conversations)); }
+    catch (e) {
+      // A big inlined document can blow the ~5MB quota. The chat must keep
+      // working this session — it just won't reload after a refresh.
+      console.warn('[chat] could not persist conversations:', e && e.message);
+      if (!window._hivvQuotaToast) {
+        window._hivvQuotaToast = true;
+        setTimeout(() => { window._hivvQuotaToast = false; }, 8000);
+        showToast('⚠️ Conversation too large to save locally — it still works, it just won\'t reload');
+      }
+    }
+  }
   function getActive() { return conversations.find(c => c.id === activeConvId); }
   function renderSidebar() {
     sidebarList.innerHTML = '';
@@ -242,7 +254,9 @@
   }
   function addFiles(files) {
     for (const file of files) {
-      if (file.size > 25 * 1024 * 1024) { showToast('⚠️ File too large (25MB max): ' + file.name); continue; }
+      // Matches the server default (HIVV_UPLOAD_MAX_MB=20); a bigger file
+      // passed here only to die with a confusing 413 at upload time.
+      if (file.size > 20 * 1024 * 1024) { showToast('⚠️ File too large (20MB max): ' + file.name); continue; }
       const preview = file.type.startsWith('image/') ? URL.createObjectURL(file) : null;
       pendingFiles.push({ file, preview });
     }
@@ -465,13 +479,28 @@
     const _pa = activePersona();
     const sysContent = (_pa && _pa.prompt) || gen.system_prompt || DEFAULT_SYSTEM;
 
-    // Build messages array
+    // Build messages array.
+    //
+    // HISTORY IS EVERYTHING *BEFORE* THIS TURN. sendMessage() already pushed
+    // this turn's user message onto conv.messages, and it goes out below as
+    // `userContent` (rich: file context + images). Looping over it too sent
+    // EVERY message to the model twice — found live 2026-11-29, the request
+    // body carried each user turn twice.
+    const hist = conv.messages.slice(0, -1);
     const apiMessages = [{ role: 'system', content: sysContent }];
-    for (const m of conv.messages) {
-      apiMessages.push({ role: m.role, content: m.content });
+    // ONE shared counter for the whole history pass — decrementing per
+    // MESSAGE let a single message with 5 images blow past the bound.
+    const imgBudget = { left: MAX_HISTORY_IMAGES };
+    for (const m of hist) {
+      if (m.role === 'user' && Array.isArray(m.files) && m.files.length) {
+        apiMessages.push({ role: 'user', content: await rebuildUserContent(m, imgBudget) });
+      } else {
+        apiMessages.push({ role: m.role, content: m.content });
+      }
     }
 
-    // If files were uploaded, add context
+    // File context for THIS turn (text files are inlined; the model would
+    // otherwise forget the document one turn later).
     let contextAddendum = '';
     if (files && files.length) {
       for (const f of files) {
@@ -489,10 +518,9 @@
       if (userText) content.push({ type: 'text', text: userText + contextAddendum });
       else content.push({ type: 'text', text: contextAddendum || 'Please describe this image.' });
       for (const img of imageFiles) {
-        const res = await fetch(img.url);
-        const blob = await res.blob();
-        const dataUrl = await blobToDataUrl(blob);
-        content.push({ type: 'image_url', image_url: { url: dataUrl } });
+        const dataUrl = await imageUrlToDataUrl(img.url);
+        if (dataUrl) content.push({ type: 'image_url', image_url: { url: dataUrl } });
+        else content.push({ type: 'text', text: `[image ${img.name} expired — not re-sent]` });
       }
       userContent = content;
     } else {
@@ -505,11 +533,19 @@
 
     try {
       abortController = new AbortController();
+      // The dropdown holds PROVIDER names, but the API's model field wants a
+      // model id — sending model:"openai" made the local pin match nothing
+      // (silently auto) and the cloud path ask OpenAI for a model literally
+      // named "openai" (404). Map it honestly: provider goes in `provider`,
+      // "Local" becomes a privacy pin so it never silently falls back to cloud.
+      const sel = modelSelect.value;
       const body = {
         messages: apiMessages,
-        model: modelSelect.value,
+        model: 'auto',
         stream: true,
       };
+      if (sel === 'local') body.route = { privacy: 'localhost' };
+      else if (sel !== 'auto') body.provider = sel;
       // attach gen params
       if (gen.temperature != null) body.temperature = gen.temperature;
       if (gen.top_p != null) body.top_p = gen.top_p;
@@ -524,7 +560,17 @@
         body: JSON.stringify(body),
         signal: abortController.signal,
       });
-      if (!stream.ok) throw new Error('API error: ' + stream.status);
+      if (!stream.ok) {
+        // The server's message says WHY (no keys, text-only model, no vision
+        // candidate…) — the bare status code hid all of that behind "API error: 503".
+        let msg = 'API error: ' + stream.status;
+        try {
+          const j = await stream.json();
+          const m = j && ((j.error && (j.error.message || j.error)) || j.message);
+          if (m) msg = String(m);
+        } catch (_e) { /* non-JSON body (proxy page) — keep the status */ }
+        throw new Error(msg);
+      }
 
       const receipt = stream.headers.get('X-Hivv-Answered-By') || '';
       const policyReceipt = stream.headers.get('X-Hivv-Policy') || '';
@@ -916,6 +962,81 @@
   function scrollToBottom() { requestAnimationFrame(() => { chatArea.scrollTop = chatArea.scrollHeight; }); }
   function autoResize(el) { el.style.height = 'auto'; el.style.height = Math.min(el.scrollHeight, 160) + 'px'; }
   function blobToDataUrl(blob) { return new Promise((resolve) => { const r = new FileReader(); r.onload = () => resolve(r.result); r.readAsDataURL(blob); }); }
+
+  // ── ATTACHMENTS ────────────────────────────────────────────────────────
+  // Images are re-encoded BEFORE they enter the request: /api/chat's JSON
+  // body limit is 10mb and a raw phone photo is 3-8MB as base64 — without
+  // this, any real photo died with a 413 the UI could not explain. Longest
+  // edge 1568px @ webp q0.85 is what vision APIs normalize to anyway, so
+  // this also cuts the token cost. Small files pass through untouched.
+  const IMG_MAX_EDGE = 1568;
+  const IMG_SKIP_REENCODE = 512 * 1024;   // ≤512KB AND ≤1568px → send as-is
+  const MAX_HISTORY_IMAGES = 4;           // past images re-sent per request (10mb body!)
+
+  async function blobToSizedDataUrl(blob) {
+    try {
+      const url = URL.createObjectURL(blob);
+      try {
+        const img = await new Promise((res, rej) => {
+          const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = url;
+        });
+        const edge = Math.max(img.naturalWidth, img.naturalHeight);
+        if (!edge) return await blobToDataUrl(blob);
+        if (edge <= IMG_MAX_EDGE && blob.size <= IMG_SKIP_REENCODE) return await blobToDataUrl(blob);
+        const scale = Math.min(1, IMG_MAX_EDGE / edge);
+        const w = Math.max(1, Math.round(img.naturalWidth * scale));
+        const h = Math.max(1, Math.round(img.naturalHeight * scale));
+        const c = document.createElement('canvas');
+        c.width = w; c.height = h;
+        c.getContext('2d').drawImage(img, 0, 0, w, h);
+        const out = c.toDataURL('image/webp', 0.85);
+        // older engines return png when webp encoding is unsupported
+        return out.startsWith('data:image/webp') ? out : c.toDataURL('image/jpeg', 0.9);
+      } finally { URL.revokeObjectURL(url); }
+    } catch (e) {
+      return await blobToDataUrl(blob); // undecodable (svg/gif-quirk) → original bytes
+    }
+  }
+
+  // fetch a stored upload → downscale → dataUrl. Null when expired/failed so
+  // the caller can degrade to a text note instead of crashing the send.
+  async function imageUrlToDataUrl(u) {
+    try {
+      const res = await fetch(u);
+      if (!res.ok) return null;
+      return await blobToSizedDataUrl(await res.blob());
+    } catch (e) { return null; }
+  }
+
+  // Rebuild a past user message with its attachments: text files are
+  // re-inlined from the copy persisted on the message (otherwise the model
+  // forgets the document one turn later), images are re-sent while budget
+  // lasts and degrade to a note after that.
+  async function rebuildUserContent(m, imgBudget) {
+    const fs2 = m.files || [];
+    const text = typeof m.content === 'string' ? m.content : '';
+    let addendum = '';
+    const parts = [];
+    for (const f of fs2) {
+      if (f.kind === 'image') {
+        if (imgBudget.left > 0) {
+          const du = await imageUrlToDataUrl(f.url);
+          if (du) {
+            parts.push({ type: 'image_url', image_url: { url: du } });
+            imgBudget.left -= 1;   // spent, not merely attempted
+            continue;
+          }
+        }
+        addendum += `\n[Image: ${f.name} — earlier turn]`;
+      } else if (f.text) {
+        addendum += `\n\n--- File: ${f.name} (${f.chars} chars) ---\n${f.text}\n--- End: ${f.name} ---`;
+      } else {
+        addendum += `\n[File uploaded: ${f.name} (${f.kind}, ${Math.round(f.size/1024)}KB)]`;
+      }
+    }
+    if (!parts.length) return text + addendum;
+    return [{ type: 'text', text: (text + addendum) || 'Please describe this image.' }, ...parts];
+  }
 
   function handleKeyDown(e) {
     if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendMessage(); }
