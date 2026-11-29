@@ -1,5 +1,11 @@
 -- 039_hivv_mind.sql — HIVV-MIND: knowledge cards across homes (HIVV_MIND_PLAN.md)
 --
+-- COORDINATION NOTE: a concurrent session is building 039_hivv_guard_edges.sql
+-- (seen uncommitted in the production tree while this landed). Migration
+-- numbers must stay contiguous (test_migrations_are_contiguous), so both
+-- cannot hold 039 once the other lands — WHOEVER LANDS SECOND RENUMBERS
+-- (the 037/038 MATCH-vs-GUARD lesson). This file landed first.
+--
 -- Every home may ADVERTISE an abstraction of its private knowledge base.
 -- The underlying documents never leave the home. Three tables:
 --
