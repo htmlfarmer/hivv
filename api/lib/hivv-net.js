@@ -101,7 +101,12 @@ function load(opts) {
       vectors.set(id, Float64Array.from(embeddings.vectors[id]));
     }
     lastError = null;
-    cache = { manifest, weights, vectors, dir };
+    // home_profile is the P6 combination substrate: capability adjacency +
+    // gpu_count, GRAPH TRUTH (absent in artifacts older than 2026-11-29 ->
+    // combos answer null, vectors/scoring unaffected).
+    const profile = embeddings.home_profile
+      ? new Map(Object.entries(embeddings.home_profile)) : null;
+    cache = { manifest, weights, vectors, profile, dir };
     return cache;
   } catch (e) {
     return fail(e && e.code === 'ENOENT' ? 'no model files' : (e.name + ': ' + e.message));
@@ -255,6 +260,89 @@ function affinity(features, homeKey) {
   return affinityOf(homeKey, encode(features));
 }
 
+/**
+ * P6 — COMBINATION SELECTION (HIVV_NET_PLAN §8): a request that needs a SET
+ * of capabilities gets a small SET of homes whose union covers them.
+ *
+ * THE SPLIT THAT KEEPS IT HONEST: coverage comes from home_profile — the
+ * same has_capability edges routing's capability gate derives — while
+ * affinity only RANKS homes that actually hold the capability. A missing
+ * model therefore changes the ORDER, never the coverage claim; an
+ * impossible need is REPORTED in uncovered, never silently dropped (the
+ * no-data law applied to teams).
+ *
+ * Greedy weighted set cover, deterministic (eligible sorted; ties go to the
+ * earlier home id). opts: { features (request features for affinity),
+ * homes (eligible subset), minGpu (require proven GPU — unknown gpu_count
+ * never counts as a GPU) }.
+ * Returns null when there is no profile to answer from.
+ */
+function selectCombo(needs, opts) {
+  opts = opts || {};
+  const c = load();
+  if (!c || !c.profile || !Array.isArray(needs)) return null;
+  const want = [];
+  const seen = new Set();
+  for (const n of needs) {
+    if (n == null) continue;
+    let id = String(n).trim().toLowerCase();
+    if (!id) continue;
+    if (id.indexOf(':') < 0) id = 'capability:' + id;
+    if (!seen.has(id)) { seen.add(id); want.push(id); }
+  }
+  if (!want.length) return null;
+  let eligible = (Array.isArray(opts.homes) && opts.homes.length
+    ? opts.homes.map(h => (String(h).indexOf(':') >= 0 ? String(h) : 'home:' + h))
+    : Array.from(c.profile.keys())
+  ).filter(h => c.profile.has(h));
+  if (opts.minGpu != null && Number.isFinite(Number(opts.minGpu)) && Number(opts.minGpu) > 0) {
+    const need = Number(opts.minGpu);
+    eligible = eligible.filter(h => {
+      const g = c.profile.get(h).gpu_count;
+      return typeof g === 'number' && g >= need;   // unknown != proven
+    });
+  }
+  eligible = eligible.sort();
+  const hReq = opts.features ? encode(opts.features) : null;
+  const aff = new Map();
+  for (const h of eligible) aff.set(h, affinityOf(h, hReq)); // null w/o model
+  const AFFINITY_WEIGHT = 0.25;  // ranks within coverage; can never BUY coverage
+  const uncovered = new Set(want);
+  const picked = [];
+  while (uncovered.size) {
+    let best = null;
+    let bestScore = 0;
+    let bestAff = -1;
+    for (const h of eligible) {
+      if (picked.some(p => p.home === h)) continue;
+      const caps = c.profile.get(h).caps || [];
+      const cov = caps.filter(x => uncovered.has(x));
+      if (!cov.length) continue;
+      const a = aff.get(h);
+      const av = a == null ? 0 : a;
+      const score = cov.length + AFFINITY_WEIGHT * av;
+      if (score > bestScore || (score === bestScore && av > bestAff)) {
+        best = h; bestScore = score; bestAff = av;
+      }
+    }
+    if (best == null) break;
+    const a = aff.get(best);
+    const cov = (c.profile.get(best).caps || []).filter(x => uncovered.has(x));
+    picked.push({ home: best, covers: cov, affinity: a == null ? null : +a.toFixed(4) });
+    for (const x of cov) uncovered.delete(x);
+  }
+  const covered = want.filter(w => !uncovered.has(w));
+  return {
+    needs: want,
+    covered,
+    uncovered: Array.from(uncovered),
+    coverage: +(covered.length / want.length).toFixed(4),
+    homes: picked,
+    source: hReq ? 'profile+affinity' : 'profile',
+    graph_hash: c.manifest.graph_hash,
+  };
+}
+
 /** Everything the dry-run needs to explain HIVV-NET's state (never throws). */
 function state(opts) {
   try {
@@ -289,5 +377,5 @@ function reset() {
   lastAttemptMs = 0;
 }
 
-module.exports = { load, encode, affinity, affinityOf, homeVector, state, reset,
-                   MANIFEST_SCHEMA, WEIGHTS_SCHEMA, EMBEDDINGS_SCHEMA };
+module.exports = { load, encode, affinity, affinityOf, homeVector, selectCombo,
+                   state, reset, MANIFEST_SCHEMA, WEIGHTS_SCHEMA, EMBEDDINGS_SCHEMA };

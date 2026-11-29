@@ -280,10 +280,20 @@ and `hivv route` prints graph_hash + metrics. **Effort:** M (half day).
 boundary; A/B against mean-GraphSAGE on identical splits. *Effort: M.*
 ### P5 · TGN — time ☐ — temporal snapshots from provenance `created_at`;
 learn drift ("fast yesterday ≠ fast today"). *Effort: L.*
-### P6 · combinations — the 10k example end-to-end ☐ — score **sets** of
-homes (greedy coverage over embeddings: capability union + GPU + skill
-complementarity) so *"best combination of homes"* becomes a first-class
-answer. *Effort: L.*
+### P6 · combinations — the 10k example end-to-end ☑ (2026-11-29) — score
+**sets** of homes, so *"Python + GPU + research → which combination?"*
+becomes a first-class answer. The design split that keeps it honest:
+**coverage is GRAPH TRUTH** (exported `home_profile` = the same
+`has_capability` edges routing's gate derives — `export.py`) while
+**affinity only RANKS** homes that hold the capability (greedy weighted set
+cover, 0.25·affinity tiebreak, deterministic). An impossible need is
+REPORTED in `uncovered` (the no-data law applied to teams); a home with
+unknown GPU count never satisfies `--gpu` (unknown ≠ proven). Surfaces:
+`hivvNet.selectCombo(needs, {features, homes, minGpu})` ·
+`GET .../route/dry-run?needs=a,b,c&gpu=1` → `routing.hivv_net.combo` ·
+`hivv route --needs coding,compute.donated,web.search --gpu 1`.
+No model loaded → combo still answers from the profile (`source: profile`);
+no graph at all → `combo: null`, never a fake team. *Effort: L (done).*
 ### P7 · the loop ☐ — periodic training under supervision (pm2/systemd
 timer), stale-model watchdog, reward labels flowing from provenance
 automatically. *Effort: M.*
