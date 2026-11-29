@@ -65,6 +65,18 @@ def _sha256_file(path: str) -> str:
     return h.hexdigest()
 
 
+def _write_atomic(path: str, text: str) -> None:
+    """tmp + rename: a reader never sees a half-written file, and a crash
+    never leaves a partial one at the destination. Call order is the law:
+    weights, embeddings, MANIFEST LAST — a crash between swaps leaves the old
+    manifest whose sha256s no longer match, so the loader goes NEUTRAL (a
+    lie-free gap) instead of scoring with a mismatched pair."""
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(text)
+    os.replace(tmp, path)
+
+
 def _full_agg(graph: dict, vec: dict) -> tuple:
     """Aggregation over ALL non-label edges (export sees the whole graph —
     train-time holdouts fold back in, the standard full-data inference step)."""
@@ -139,20 +151,31 @@ def export(graph_path: str, model_path: str, out_dir: str, log=print) -> dict:
             "gpu_count": int(gpu) if isinstance(gpu, (int, float)) else None,
         }
     emb_path = os.path.join(out_dir, "embeddings.json")
-    with open(emb_path, "w", encoding="utf-8") as f:
-        json.dump({"schema": EMBEDDINGS_SCHEMA, "dim": model.dim,
-                   "count": len(vectors), "vectors": vectors,
-                   "home_profile": home_profile},
-                  f, ensure_ascii=False, separators=(",", ":"))
+    _write_atomic(emb_path, json.dumps(
+        {"schema": EMBEDDINGS_SCHEMA, "dim": model.dim,
+         "count": len(vectors), "vectors": vectors,
+         "home_profile": home_profile},
+        ensure_ascii=False, separators=(",", ":")))
 
     # ---- weights: the request tower, exactly as inference runs it ----------
-    enc = model.encoders["request"]
-    enc_f = fitted["request"]
+    # A graph with NO request nodes (fresh local install, provenance-less
+    # box) never trained a tower: export NULLS it — the JS side then returns
+    # null from encode(), affinity goes NEUTRAL, and combinations still work
+    # off the profile. Absence is reported, never faked, never a crash.
     weights = {
         "schema": WEIGHTS_SCHEMA,
         "dim": model.dim,
         "cat_dim": CAT_DIM,
-        "request_encoder": {
+        "request_encoder": None,
+        "sage1_self": _tensor(model.sage1.W_self.weight),
+        "sage1_bias": _round(model.sage1.W_self.bias.detach().tolist(), 6),
+        "sage2_self": _tensor(model.sage2.W_self.weight),
+        "sage2_bias": _round(model.sage2.W_self.bias.detach().tolist(), 6),
+    }
+    if "request" in fitted and "request" in model.encoders:
+        enc = model.encoders["request"]
+        enc_f = fitted["request"]
+        weights["request_encoder"] = {
             "num_names": enc.num_names,
             "num_mean": _round(enc.num_mean.tolist(), 6),
             "num_std": _round(enc.num_std.tolist(), 6),
@@ -168,15 +191,10 @@ def export(graph_path: str, model_path: str, out_dir: str, log=print) -> dict:
                             for nm in enc.list_names},
             "proj": _tensor(enc.proj.weight),
             "proj_bias": _round(enc.proj.bias.detach().tolist(), 6),
-        },
-        "sage1_self": _tensor(model.sage1.W_self.weight),
-        "sage1_bias": _round(model.sage1.W_self.bias.detach().tolist(), 6),
-        "sage2_self": _tensor(model.sage2.W_self.weight),
-        "sage2_bias": _round(model.sage2.W_self.bias.detach().tolist(), 6),
-    }
+        }
     w_path = os.path.join(out_dir, "weights.json")
-    with open(w_path, "w", encoding="utf-8") as f:
-        json.dump(weights, f, ensure_ascii=False, separators=(",", ":"))
+    _write_atomic(w_path, json.dumps(weights, ensure_ascii=False,
+                                     separators=(",", ":")))
 
     metrics = ckpt.get("metrics") or {}
     manifest = {
@@ -206,8 +224,7 @@ def export(graph_path: str, model_path: str, out_dir: str, log=print) -> dict:
         },
     }
     m_path = os.path.join(out_dir, "manifest.json")
-    with open(m_path, "w", encoding="utf-8") as f:
-        json.dump(manifest, f, ensure_ascii=False, indent=1)
+    _write_atomic(m_path, json.dumps(manifest, ensure_ascii=False, indent=1))  # LAST
 
     if log:
         log(f"[export] graph {str(graph_hash)[:12]} -> {out_dir}")
@@ -247,8 +264,11 @@ def main(argv=None) -> int:
     os.makedirs(out, exist_ok=True)
     try:
         export(graph, model, out)
-    except (OSError, ValueError, KeyError) as e:
-        print(f"[export] REFUSED: {e}", file=sys.stderr)
+    except Exception as e:
+        # ANY failure — stale graph, corrupt checkpoint (UnpicklingError is
+        # not an OSError), a law violation — must be a clean REFUSED line and
+        # a nonzero exit (the P7 receipt parses this stderr), never a traceback.
+        print(f"[export] REFUSED: {type(e).__name__}: {e}", file=sys.stderr)
         return 1
     return 0
 

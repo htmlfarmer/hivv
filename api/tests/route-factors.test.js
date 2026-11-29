@@ -637,3 +637,71 @@ test('CANARY: the ad-hoc switch(mode) formulas are gone from the scorer', () => 
   assert.ok(src.includes('routeFactors.computeFactors'), 'scorer no longer builds a factor vector');
   assert.ok(src.includes('firstTokenAt'), 'TTFT is no longer captured from the stream');
 });
+
+// ═══════════════════════════════════════════════════════════════════════════
+// HIVV-MATCH — the `semantic` factor (added 2026-11-28)
+// ═══════════════════════════════════════════════════════════════════════════
+
+test('semantic: declared, neutral with no intent, clamped, monotone', () => {
+  assert.ok(rf.FACTORS.includes('semantic'), 'semantic must be a declared factor');
+  assert.strictEqual(rf.semanticFactor({}), rf.NEUTRAL);
+  assert.strictEqual(rf.semanticFactor({ semantic: null }), rf.NEUTRAL);
+  assert.strictEqual(rf.semanticFactor({ semantic: undefined }), rf.NEUTRAL);
+  assert.strictEqual(rf.semanticFactor({ semantic: NaN }), rf.NEUTRAL, 'NaN must fall to NEUTRAL');
+  assert.strictEqual(rf.semanticFactor({ semantic: 0.8 }), 0.8);
+  assert.strictEqual(rf.semanticFactor({ semantic: 1.7 }), 1, 'clamped high');
+  assert.strictEqual(rf.semanticFactor({ semantic: -3 }), 0, 'clamped low');
+  assert.ok(rf.semanticFactor({ semantic: 0.9 }) > rf.semanticFactor({ semantic: 0.2 }));
+  const { factors } = rf.computeFactors({ semantic: 0.42 });
+  assert.strictEqual(factors.semantic, 0.42);
+});
+
+test('semantic: EVERY mode has a weight row for it (the module contract)', () => {
+  for (const [mode, row] of Object.entries(rf.DEFAULT_WEIGHTS)) {
+    assert.ok(Object.prototype.hasOwnProperty.call(row, 'semantic'),
+      `mode ${mode} is missing a semantic weight`);
+    assert.ok(Number.isFinite(row.semantic) && row.semantic >= 0,
+      `mode ${mode} semantic weight is ${row.semantic}`);
+    // a ranking nudge, never a new dictator: it must not outweigh the
+    // mode's own headline factors
+    const headline = Math.max(row.capability ?? 0, row.quality ?? 0, row.latency ?? 0);
+    assert.ok(row.semantic <= headline,
+      `mode ${mode}: semantic (${row.semantic}) outweighs capability/quality/latency`);
+  }
+});
+
+test('semantic: differentiates candidates — higher fit wins in EVERY mode', () => {
+  const base = {
+    ttfbMs: 300, tps: 20, okRate: 0.95, qualityScore: 0.7, priceUsd: null,
+    free: true, isLocal: true, isPeer: false, trustScore: 3,
+    contextOk: null, toolsOk: null,
+  };
+  for (const mode of Object.keys(rf.DEFAULT_WEIGHTS)) {
+    const w = rf.weightsFor(mode, {});
+    const low = rf.computeFactors({ ...base, semantic: 0.1 }).factors;
+    const high = rf.computeFactors({ ...base, semantic: 0.9 }).factors;
+    assert.ok(rf.scoreWith(w, high) > rf.scoreWith(w, low),
+      `${mode}: a better semantic fit must score higher`);
+  }
+});
+
+test('semantic: NO intent (all-neutral) preserves the old ordering exactly', () => {
+  // The law of the router hook: a request without intent must rank exactly as
+  // it did before the factor existed. The added weight is affine in the score
+  // (same shift for every candidate) — so pairwise ORDER is invariant.
+  const w = rf.weightsFor('balanced', {});
+  const a = { ttfbMs: 100, tps: 30, okRate: 1, qualityScore: 0.9, free: true, isLocal: true };
+  const b = { ttfbMs: 900, tps: 5, okRate: 0.6, qualityScore: 0.5, free: false, isLocal: false, priceUsd: 1 };
+  const withoutSemantic = (f) => {
+    const copy = { ...f };
+    delete copy.semantic;
+    return rf.scoreWith(w, copy);
+  };
+  const fa = rf.computeFactors(a).factors;
+  const fb = rf.computeFactors(b).factors;
+  assert.strictEqual(fa.semantic, rf.NEUTRAL);
+  assert.strictEqual(fb.semantic, rf.NEUTRAL);
+  const orderBefore = withoutSemantic(fa) > withoutSemantic(fb);
+  const orderAfter = rf.scoreWith(w, fa) > rf.scoreWith(w, fb);
+  assert.strictEqual(orderAfter, orderBefore, 'neutral semantic must not reorder anything');
+});

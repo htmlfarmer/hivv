@@ -106,7 +106,17 @@ function load(opts) {
     // combos answer null, vectors/scoring unaffected).
     const profile = embeddings.home_profile
       ? new Map(Object.entries(embeddings.home_profile)) : null;
-    cache = { manifest, weights, vectors, profile, dir };
+    // P7: the refresh receipt — best-effort, never fatal. A FAILED refresh
+    // must become visible in the dry-run long before the 14-day horizon
+    // silently neutralizes the factor.
+    let refresh = null;
+    try {
+      refresh = JSON.parse(fs.readFileSync(path.join(dir, 'refresh.json'), 'utf8'));
+    } catch (e) {
+      refresh = (e && e.code === 'ENOENT') ? null
+        : { ok: null, error: 'refresh.json unreadable' };
+    }
+    cache = { manifest, weights, vectors, profile, refresh, dir };
     return cache;
   } catch (e) {
     return fail(e && e.code === 'ENOENT' ? 'no model files' : (e.name + ': ' + e.message));
@@ -151,6 +161,9 @@ function encode(features) {
   if (!c) return null;
   try {
     const enc = c.weights.request_encoder;
+    // exported WITHOUT a tower (graph had no request nodes): affinity is
+    // neutral by absence — say null, do not throw or fake a direction
+    if (!enc) return null;
     const f = features || {};
     const parts = [];
 
@@ -350,7 +363,7 @@ function state(opts) {
     if (!c) {
       return { state: 'absent', source: 'absent', factor: 'affinity',
                formula: '(cos+1)/2', error: lastError, graph_hash: null,
-               trained_at: null, metrics: null, homes: null };
+               trained_at: null, metrics: null, homes: null, refresh: null };
     }
     const m = c.manifest;
     return {
@@ -362,11 +375,12 @@ function state(opts) {
       metrics: m.metrics || null,
       trained_on: m.trained_on || null,
       homes: m.counts ? m.counts.homes : null,
+      refresh: c.refresh || null,
     };
   } catch (e) {
     return { state: 'absent', source: 'absent', factor: 'affinity',
              formula: '(cos+1)/2', error: e.message, graph_hash: null,
-             trained_at: null, metrics: null, homes: null };
+             trained_at: null, metrics: null, homes: null, refresh: null };
   }
 }
 

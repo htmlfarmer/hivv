@@ -362,6 +362,15 @@ def test_train_serve_rule_tower_equals_isolated_propagation(agg):
 
 @needs_torch
 def test_tiny_overfit_loss_actually_falls():
+    import torch
+    # Load-invariant canary: under parallel suites OMP dynamically shrinks
+    # the thread count, floating-point reductions reorder, and this run's
+    # auc drifted (0.5428 vs a steady 0.5676) — flipping the 0.55 gate
+    # ONLY when the box was busy, which would roll back deploys for a
+    # failure that does not exist (the configuration-dependence law:
+    # a test that can only pass in one configuration is a test waiting
+    # to block a deploy). One thread = the same arithmetic every time.
+    torch.set_num_threads(1)
     from hivv_net.synth import generate
     from hivv_net.train import train
     g = generate(n_homes=60, seed=3, requests_per_home=4)
@@ -385,7 +394,7 @@ def test_fit_is_deterministic_for_the_same_graph():
 
 @needs_torch
 @needs_node
-def test_export_then_javascript_affinity_matches_python(tmp_path):
+def test_export_then_javascript_affinity_matches_python(tmp_path, monkeypatch):
     from hivv_net.export import export
     from hivv_net.model import HIVVNet, fit, vectorize
     from hivv_net.export import _full_agg
@@ -403,12 +412,28 @@ def test_export_then_javascript_affinity_matches_python(tmp_path):
             "torch_version": str(torch.__version__)}
     torch.save(ckpt, tmp_path / "model.pt")
 
+    # P7 atomicity law, spied at the os.replace seam: every artifact lands
+    # via rename and the MANIFEST is the LAST swap — a crash between swaps
+    # then degrades to a sha mismatch (loader -> NEUTRAL), never to a
+    # mismatched pair scored as valid.
+    replaced: list = []
+    _real_replace = os.replace
+
+    def _spy(src, dst):
+        replaced.append(os.path.basename(str(dst)))
+        return _real_replace(src, dst)
+
+    monkeypatch.setattr(os, "replace", _spy)
     manifest = export(str(graph_path), str(tmp_path / "model.pt"),
                       str(tmp_path), log=lambda *_: None)
+    monkeypatch.setattr(os, "replace", _real_replace)
     assert manifest["schema"] == "hivv-net.manifest.v1"
     assert manifest["graph_hash"] == g["meta"]["graph_hash"]
     for name in ("manifest.json", "weights.json", "embeddings.json"):
         assert (tmp_path / name).exists()
+    assert replaced and replaced[-1] == "manifest.json", (
+        f"manifest must be the LAST swap, got {replaced}")
+    assert not list(tmp_path.glob("*.tmp")), "atomic writes leave no tmp files"
 
     # P6: home_profile IS the graph's has_capability edges — combination
     # coverage must be graph truth, never model opinion. Every edge appears
@@ -611,3 +636,127 @@ def test_export_manifest_carries_the_aggregator(tmp_path):
     manifest = export(str(graph_path), str(mean_dir / "model.pt"),
                       str(mean_dir), log=lambda *_: None)
     assert manifest["aggregator"] == "mean", "legacy ckpt must default to mean"
+# ── P7: the retrain loop — receipts, atomicity, watchdog ────────────────────
+
+def test_refresh_failure_keeps_artifacts_and_always_writes_receipt(tmp_path):
+    from hivv_net.refresh import run_refresh
+    sentinel = '{"graph_hash": "sentinel-old-set"}'
+    (tmp_path / "manifest.json").write_text(sentinel, encoding="utf-8")
+
+    class CP:
+        def __init__(self, rc, err=""):
+            self.returncode, self.stderr = rc, err
+
+    seen: list = []
+
+    def runner(cmd, timeout=None):
+        seen.append(os.path.basename(cmd[1]))
+        if os.path.basename(cmd[1]) == "train.py":
+            return CP(1, "CUDA OOM at epoch 3")
+        return CP(0)
+
+    receipt = run_refresh(str(tmp_path), nodes="/nonexistent-roster.json",
+                          use_db=False, runner=runner, log=lambda *_: None)
+    assert receipt["ok"] is False and receipt["stage"] == "train"
+    assert "CUDA OOM" in receipt["error"]
+    # export never ran; the published set is untouched
+    assert seen == ["build_snapshot.py", "train.py"]
+    assert (tmp_path / "manifest.json").read_text(encoding="utf-8") == sentinel
+    # the receipt ALWAYS lands — failure is recorded, not lost
+    saved = json.loads((tmp_path / "refresh.json").read_text(encoding="utf-8"))
+    assert saved["ok"] is False and saved["stage"] == "train"
+    assert saved["finished_at"] and saved["started_at"]
+
+
+def test_refresh_check_mode_fresh_stale_absent(tmp_path):
+    from hivv_net.refresh import check, is_ok
+    out = str(tmp_path)
+    # absent: no manifest at all
+    rep = check(out)
+    assert rep["state"] == "absent" and is_ok(rep) is False
+    # fresh: manifest young, no receipt yet (pre-P7 artifacts)
+    young = {"graph_hash": "x", "trained_at": "2026-11-29T00:00:00+00:00"}
+    (tmp_path / "manifest.json").write_text(json.dumps(young), encoding="utf-8")
+    from datetime import datetime
+    fresh_now = datetime.fromisoformat(young["trained_at"]).timestamp() + 3600
+    rep = check(out, now=fresh_now)
+    assert rep["state"] == "fresh" and is_ok(rep) is True
+    assert rep["refresh"] is None          # no receipt = pre-P7, tolerated
+    # stale: past the horizon
+    rep = check(out, max_age_days=14, now=fresh_now + 20 * 86400)
+    assert rep["state"] == "stale" and is_ok(rep) is False
+    # fresh BUT last refresh failed -> watchdog must be unhappy
+    (tmp_path / "refresh.json").write_text(
+        json.dumps({"ok": False, "stage": "export", "error": "boom"}),
+        encoding="utf-8")
+    rep = check(out, now=fresh_now)
+    assert rep["state"] == "fresh" and rep["refresh"]["ok"] is False
+    assert is_ok(rep) is False, "a failed refresh must not read as healthy"
+    # corrupt receipt: tolerated, still not ok
+    (tmp_path / "refresh.json").write_text("{broken", encoding="utf-8")
+    rep = check(out, now=fresh_now)
+    assert is_ok(rep) is False
+
+
+@needs_torch
+def test_refresh_end_to_end_tiny_then_check_fresh(tmp_path):
+    """The whole loop as cron will run it: roster -> train -> export, real
+    subprocesses, tiny graph. Also pins the request-less export path (a
+    graph with no provenance never trains a tower -> request_encoder null,
+    not a KeyError crash)."""
+    import time as _t
+    from hivv_net.refresh import check, is_ok, run_refresh
+    roster = {"h1": {"last_heartbeat": _t.time() * 1000,
+                     "local_models": [{"model": "m1"}], "tools": ["search"]}}
+    rpath = tmp_path / "roster.json"
+    rpath.write_text(json.dumps(roster), encoding="utf-8")
+    out = tmp_path / "hivv-net"
+    receipt = run_refresh(str(out), nodes=str(rpath), epochs=5, similar=0,
+                          use_db=False, log=lambda *_: None)
+    assert receipt["ok"] is True, receipt.get("error")
+    for name in ("graph.json", "model.pt", "weights.json", "embeddings.json",
+                 "manifest.json", "train_report.json", "refresh.json"):
+        assert (out / name).exists(), name
+    assert not list(out.glob("*.tmp")), "no tmp debris after success"
+    weights = json.loads((out / "weights.json").read_text(encoding="utf-8"))
+    assert weights["request_encoder"] is None, (
+        "no request nodes -> tower exported as null, never a crash")
+    rep = check(str(out))
+    assert rep["state"] == "fresh" and is_ok(rep) is True
+    assert rep["refresh"]["ok"] is True
+    assert rep["graph_hash"] == receipt["graph_hash"]
+
+
+@needs_torch
+def test_ablation_helpers_mirror_the_training_contract():
+    from hivv_net.ablate import cold_set, verdict
+    # cold_set must mirror train.main EXACTLY: sorted homes, seeded seed+99
+    g = {"nodes": [{"id": f"home:h{i}", "type": "home"} for i in range(50)]}
+    got = cold_set(g, 7, seed=7)
+    import random as _r
+    expect = set(_r.Random(7 + 99).sample(sorted(n["id"] for n in g["nodes"]), 7))
+    assert got == expect and len(got) == 7
+    assert cold_set(g, 0, seed=7) == set()
+    # verdict: honest words from numbers, both directions + missing split
+    rep = {"variants": {
+        "propagated": {"val": {"mrr": 0.5, "hit@10": 0.2}, "val_cold": None},
+        "feature_only": {"val": {"mrr": 0.3, "hit@10": 0.1}, "val_cold": None}}}
+    v = verdict(rep)
+    assert "WINS" in v[0] and "cold-start: no pairs" in v[1]
+    rep["variants"]["propagated"]["val"]["mrr"] = 0.1
+    assert "LOSES" in verdict(rep)[0]
+
+
+@needs_torch
+def test_export_refuses_before_touching_existing_artifacts(tmp_path):
+    from hivv_net.export import export
+    g = _labeled_graph()
+    (tmp_path / "graph.json").write_text(json.dumps(g), encoding="utf-8")
+    (tmp_path / "model.pt").write_bytes(b"corrupt - not a checkpoint")
+    before = '{"sentinel": true}'
+    (tmp_path / "manifest.json").write_text(before, encoding="utf-8")
+    with pytest.raises(Exception):  # UnpicklingError, before ANY write
+        export(str(tmp_path / "graph.json"), str(tmp_path / "model.pt"),
+               str(tmp_path), log=lambda *_: None)
+    assert (tmp_path / "manifest.json").read_text(encoding="utf-8") == before
+    assert not list(tmp_path.glob("*.tmp"))
