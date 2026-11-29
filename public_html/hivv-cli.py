@@ -28224,11 +28224,73 @@ def cmd_recall(args) -> None:
             ev_hits.append((s, e))
     ev_hits.sort(key=lambda x: x[0], reverse=True)
 
+    # ── the HIVE's memory — what makes this SHARED instead of single-box ──
+    # Best-effort, local-first: an old hub answers 404/501 and recall still
+    # answers from the local files (the honest-hub law keeps running: a
+    # failure is NEVER reported as a hit). Same score function, so a hub hit
+    # and a local hit rank identically; LOCAL WINS ties and dedupes, because
+    # the record we just learned is also on the hub — one line, not two.
+    from urllib.parse import quote as _quote
+    hub_status = {"memory": "unreachable", "events": "unreachable"}
+    hub_mems, hub_evs = [], []
+    try:
+        _code, _resp = http("GET", "/api/code/memory?q=" + _quote(query) +
+                            f"&limit={limit}", timeout=3, sign=False)
+        if _code == 200 and isinstance(_resp, dict):
+            hub_mems = list(_resp.get("memories") or [])
+            hub_status["memory"] = "ok"
+        else:
+            hub_status["memory"] = f"http {_code}"
+    except Exception:
+        pass
+    try:
+        _code, _resp = http("GET", "/api/code/events?q=" + _quote(query) +
+                            f"&limit={limit}", timeout=3, sign=False)
+        if _code == 200 and isinstance(_resp, dict):
+            hub_evs = list(_resp.get("events") or [])
+            hub_status["events"] = "ok"
+        else:
+            hub_status["events"] = f"http {_code}"
+    except Exception:
+        pass
+
+    def _insight_key(m) -> str:
+        return str(m.get("insight", "")).strip().lower()
+
+    seen_ins = {_insight_key(m) for _s, m in mem_hits}
+    for hm in hub_mems:
+        if _insight_key(hm) in seen_ins:
+            continue
+        s = _mem_score(query, str(hm.get("insight", "")) + " " +
+                       " ".join(hm.get("about") or []) + " " +
+                       str(hm.get("tag", "")))
+        if s > 0:
+            mem_hits.append((s, hm))
+            seen_ins.add(_insight_key(hm))
+    mem_hits.sort(key=lambda x: x[0], reverse=True)
+
+    def _event_key(e) -> tuple:
+        return (str(e.get("ts")), str(e.get("kind")),
+                str(e.get("task")), str(e.get("note")))
+
+    seen_ev = {_event_key(e) for _s, e in ev_hits}
+    for he in hub_evs:
+        if _event_key(he) in seen_ev:
+            continue
+        s = _mem_score(query, " ".join(str(he.get(k) or "") for k in
+                                       ("task", "note", "branch")) +
+                       " " + " ".join(he.get("files") or []))
+        if s > 0:
+            ev_hits.append((s, he))
+            seen_ev.add(_event_key(he))
+    ev_hits.sort(key=lambda x: x[0], reverse=True)
+
     if getattr(args, "json_output", False):
         print(json.dumps({
             "query": query,
             "memory": [m for _s, m in mem_hits[:limit]],
             "events": [e for _s, e in ev_hits[:limit]],
+            "hub": hub_status,
         }, indent=1, sort_keys=True, default=str))
         return
 

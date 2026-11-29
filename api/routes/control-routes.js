@@ -620,8 +620,8 @@ router.get('/metrics/throughput', (req, res) => {
   res.json({
     total_tokens_all_time: totalTokens,
     avg_tokens_per_second: (totalTokens / totalUptime).toFixed(1),
-    today_tokens: orchestrator.quotaes?.totalTokensToday || 0,
-    today_requests: orchestrator.quotae?.totalRequestsToday || 0
+    today_tokens: orchestrator.quotas?.totalTokensToday || 0,
+    today_requests: orchestrator.quotas?.totalRequestsToday || 0
   });
 });
 
@@ -742,7 +742,7 @@ router.get('/models/costs', (req, res) => {
 
 router.get('/costs/summary', (req, res) => {
   res.json({
-    today: { totalCost: orchestrator.costs.totalCostToday || 0, requests: orchestrator.quotae?.totalRequestsToday || 0 },
+    today: { totalCost: orchestrator.costs.totalCostToday || 0, requests: orchestrator.quotas?.totalRequestsToday || 0 },
     per_provider: orchestrator.costs.perProvider,
     per_model: orchestrator.costs.perModel,
     unit_prices: orchestrator.costs.unitPrices.defaults

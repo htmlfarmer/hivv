@@ -19,8 +19,10 @@
 // BUG 2 — an address treated as a credential
 //   _isAdmin() granted operator rights to any request whose req.ip looked
 //   like loopback. Two ways in: SSRF from anything on this box, and — because
-//   server.js sets `trust proxy = 1` — a direct request carrying
-//   `X-Forwarded-For: 127.0.0.1`.
+//   server.js USED to set `trust proxy = 1` — a direct request carrying
+//   `X-Forwarded-For: 127.0.0.1`. (server.js now says 'loopback' and
+//   tests/test_trust_proxy.py pins it; this test pins the SECOND lock —
+//   _isAdmin itself grants nothing to an address.)
 //
 // NOW: identity is a server-verified session or a FRESH signed statement
 // (verified the way intake verifies one; a replayed nonce is fatal), and an

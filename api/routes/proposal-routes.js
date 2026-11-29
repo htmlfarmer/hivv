@@ -774,6 +774,22 @@ router.get('/:id', (req, res) => {
     // The diff is 400 KB and never rides along on a read — but a reviewer
     // cannot judge a patch they cannot see, so it is one flag away.
     if (req.query.include_patch === '1' || req.query.include_patch === 'true') {
+        // The deterministic scanner FLAGS embedded secrets, it does not
+        // STRIP them — and this is an UNMERGED diff served to anyone who
+        // asks (the public governance page links it). A patch whose own
+        // intake screen found credentials is never handed out; the G1 gate
+        // blocks it from merging anyway, so this only closes the window
+        // where the secret is one click from the internet.
+        const scr = p.screen;
+        const secretHits = (scr && Array.isArray(scr.secret_findings))
+            ? scr.secret_findings.length : 0;
+        if (secretHits > 0) {
+            return res.status(403).json({
+                error: 'patch withheld: the deterministic screen found embedded secrets',
+                code: 'PATCH_WITHHELD',
+                secret_findings: secretHits,
+            });
+        }
         const patch = proposal.patchOf(req.params.id);
         if (patch) return res.json({ ...p, patch });
     }

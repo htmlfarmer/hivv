@@ -71,6 +71,138 @@ def hub():
     srv.server_close()
 
 
+class _Live(BaseHTTPRequestHandler):
+    """A hub whose Stage-1 endpoints EXIST: POST stores, GET recalls.
+
+    Mirrors api/routes/code-routes.js: POST -> 201 + echo, GET /memory ->
+    ranked canned memories, GET /events -> canned events. Used to prove
+    recall actually crosses the wire instead of only reading the local file.
+    """
+
+    stored: list = []
+    canned_events: list = []
+
+    def log_message(self, *a):
+        pass
+
+    def _send(self, code, obj):
+        raw = json.dumps(obj).encode()
+        self.send_response(code)
+        self.send_header("content-type", "application/json")
+        self.send_header("content-length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def do_POST(self):
+        n = int(self.headers.get("content-length") or 0)
+        try:
+            rec = json.loads(self.rfile.read(n) or b"{}")
+        except Exception:
+            rec = {}
+        if not rec.get("ts"):
+            from datetime import datetime, timezone
+            rec["ts"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        _Live.stored.append(rec)
+        self._send(201, {"ok": True, "stored": len(_Live.stored),
+                         "memory": rec})
+
+    def do_GET(self):
+        from urllib.parse import urlparse, parse_qs
+        u = urlparse(self.path)
+        if u.path == "/api/code/memory":
+            self._send(200, {"query": "", "count": len(_Live.stored),
+                             "memories": list(_Live.stored),
+                             "hub": "code-memory-v0"})
+        elif u.path == "/api/code/events":
+            self._send(200, {"query": "", "count": len(_Live.canned_events),
+                             "events": list(_Live.canned_events),
+                             "hub": "code-events-v0"})
+        else:
+            self._send(404, {"error": "not built yet"})
+
+
+@pytest.fixture()
+def live_hub():
+    _Live.stored = []
+    _Live.canned_events = []
+    srv = HTTPServer(("127.0.0.1", 0), _Live)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{srv.server_address[1]}"
+    srv.shutdown()
+    srv.server_close()
+
+
+class TestSharedRecall:
+    """The whole point of Stage 1: memory crosses the wire, honestly."""
+
+    def test_learn_against_a_live_hub_claims_sent(self, live_hub, tmp_path):
+        r = _run(["learn", "the hive remembers now", "--json"],
+                 tmp_path, live_hub)
+        assert r.returncode == 0, r.stdout + r.stderr
+        doc = json.loads(r.stdout)
+        assert doc["hub"] == "sent", doc
+        assert _Live.stored and _Live.stored[-1]["insight"] == \
+            "the hive remembers now", "the POST carried the real record"
+
+    def test_recall_sees_another_bees_memory(self, live_hub, tmp_path):
+        # A memory learned on a DIFFERENT box: it is on the hub, not here.
+        _Live.stored.append({
+            "ts": "2026-11-29T00:00:00Z", "tag": "gotcha",
+            "insight": "yalla relay drops jobs behind NAT unless",
+            "about": ["api/lib/relay.js"], "node": "bee-yalla",
+        })
+        r = _run(["recall", "yalla", "relay", "NAT"], tmp_path, live_hub)
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert "yalla relay drops jobs" in r.stdout, \
+            "recall must read the HIVE, not only this box"
+        assert "bee-yalla" in r.stdout, "attribution survives the wire"
+
+    def test_recall_dedupes_the_hub_echo(self, live_hub, tmp_path):
+        # We learn it locally AND the hub stores our POST: same insight
+        # must print ONCE (local wins the tie), not twice.
+        _run(["learn", "generated maps rot loudly or not at all"],
+             tmp_path, live_hub)
+        r = _run(["recall", "generated", "maps", "rot"], tmp_path, live_hub)
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert r.stdout.count("generated maps rot loudly") == 1, \
+            "a record that exists locally and on the hive is ONE memory"
+
+    def test_recall_json_reports_hub_status(self, live_hub, tmp_path):
+        _Live.stored.append({
+            "ts": "2026-11-29T00:00:00Z", "tag": "fix",
+            "insight": "advisory locks serialize migrations", "node": "b",
+        })
+        r = _run(["recall", "advisory", "locks", "migrations", "--json"],
+                 tmp_path, live_hub)
+        doc = json.loads(r.stdout)
+        assert doc["hub"]["memory"] == "ok", doc
+        assert any("advisory locks" in m["insight"]
+                   for m in doc["memory"]), doc
+
+    def test_recall_merges_hive_events(self, live_hub, tmp_path):
+        _Live.canned_events.append({
+            "ts": "2026-11-29T01:00:00Z", "kind": "pushed",
+            "branch": "ai/shared-memory", "task": "the memory lands",
+            "node": "bee-b",
+        })
+        r = _run(["recall", "memory", "lands"], tmp_path, live_hub)
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert "the memory lands" in r.stdout
+        assert "EVENTS" in r.stdout
+
+    def test_an_old_hub_still_answers_from_local(self, hub, tmp_path):
+        # The 404 stub IS an old hub: recall must degrade to local-only
+        # and never claim a hit it did not get (honest-hub law).
+        _run(["learn", "local only insight about kumquats"], tmp_path, hub)
+        r = _run(["recall", "kumquats", "--json"], tmp_path, hub)
+        doc = json.loads(r.stdout)
+        # whatever the old hub answers (404/501), it is NOT a hit
+        assert doc["hub"]["memory"] != "ok", doc
+        assert doc["hub"]["memory"].startswith("http "), doc
+        assert any("kumquats" in m["insight"] for m in doc["memory"]), \
+            "an old hub must not silence the local file"
+
+
 def _run(args, data_dir, hub_url=None):
     env = dict(os.environ, HIVV_DATA_DIR=str(data_dir))
     if hub_url:
@@ -208,3 +340,39 @@ class TestParserAndHelp:
     def test_memory_kinds_are_closed(self, cli):
         assert set(cli._MEMORY_KINDS) == {
             "gotcha", "pattern", "decision", "discovery", "fix"}
+
+
+class TestHubDoor:
+    """The hub half of CODEMEM — pytest is the deploy gate (node --test
+    never runs there), so the mount, the route shape, and the JS laws are
+    pinned here or they protect nothing."""
+
+    def test_server_mounts_the_memory_and_events_door(self):
+        src = (ROOT / "api" / "server.js").read_text(encoding="utf-8")
+        assert "require('./routes/code-routes')" in src, \
+            "the Stage-1 door must be mounted or every learn is a 404 again"
+        assert "app.use('/api/code', CodeRoutes)" in src
+
+    def test_route_serves_both_stage1_endpoints(self):
+        src = (ROOT / "api" / "routes" / "code-routes.js").read_text(
+            encoding="utf-8")
+        for needle in (
+            "router.post('/memory'",   # hivv learn
+            "router.get('/memory'",    # hivv recall
+            "router.post('/events'",   # hivv event
+            "router.get('/events'",    # cross-box board/recall
+            "delete body.principal",   # law 1: attribution is computed
+        ):
+            assert needle in src, f"missing: {needle}"
+
+    def test_js_laws_run_under_node(self):
+        try:
+            proc = subprocess.run(
+                ["node", "--test", "tests/code-store.test.js"],
+                cwd=str(ROOT / "api"), capture_output=True, text=True,
+                timeout=180,
+            )
+        except (FileNotFoundError, subprocess.TimeoutExpired) as e:
+            pytest.skip(f"node unavailable: {e}")
+        assert proc.returncode == 0, (
+            proc.stdout[-3000:] + proc.stderr[-3000:])

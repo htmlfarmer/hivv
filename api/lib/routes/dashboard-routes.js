@@ -1469,6 +1469,44 @@ router.get('/state-lens', async (req, res) => {
 // SECURITY AUDIT LOG
 // ============================================
 
+// OPERATOR gate (the provenance/telemetry/guard standard: localhost ·
+// control token · admin session). hivv_security_log holds USERNAMES, IPs
+// and user agents from login/inspection events — this GET used to answer
+// the world, because dashboardAuth only ever gated WRITES and forced a
+// 'public perspective' that means nothing to a SELECT *.
+const crypto = require('crypto');
+function _controlToken() {
+    if (process.env.HIVV_CONTROL_TOKEN) return process.env.HIVV_CONTROL_TOKEN;
+    try {
+        const t = require('fs').readFileSync(
+            require('path').join(__dirname, '..', '..', '.control-token'),
+            'utf8').trim();
+        return t || '';
+    } catch (_e) { return ''; }
+}
+const AUDIT_OPERATOR = _controlToken();
+async function isOperator(req) {
+    const ip = req.ip || req.connection?.remoteAddress || '';
+    if (ip.includes('127.0.0.1') || ip.includes('::1') ||
+        ip.includes('localhost')) return true;
+    const token = req.headers['x-control-token'] || req.query?.token;
+    if (AUDIT_OPERATOR && token) {
+        const a = Buffer.from(AUDIT_OPERATOR);
+        const b = Buffer.from(String(token));
+        if (a.length === b.length && crypto.timingSafeEqual(a, b)) return true;
+    }
+    if (req.session?.userId) {
+        try {
+            const r = await pool.query(
+                'SELECT role FROM users WHERE id = $1', [req.session.userId]);
+            if (r.rows[0] && ['admin', 'owner'].includes(r.rows[0].role)) {
+                return true;
+            }
+        } catch (_e) { /* fall through */ }
+    }
+    return false;
+}
+
 router.get('/security/audit',
     [
         query('limit').optional().isInt({ min: 1, max: 500 }),
@@ -1476,6 +1514,15 @@ router.get('/security/audit',
     ],
     validate,
     async (req, res) => {
+        if (!(await isOperator(req))) {
+            return res.status(403).json({
+                success: false,
+                error: {
+                    code: 'OPERATOR_ONLY',
+                    message: 'security audit requires an admin session, control token, or local access',
+                },
+            });
+        }
         try {
             const { limit = 100, event_type } = req.query;
 
