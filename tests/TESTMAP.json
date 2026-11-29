@@ -82,6 +82,9 @@
   "api/lib/hivv-net.js": [
    "api/tests/hivv-net-factor.test.js"
   ],
+  "api/lib/hivv-pulse.js": [
+   "api/tests/pulse.test.js"
+  ],
   "api/lib/horizon.js": [
    "api/tests/horizon.test.js"
   ],
@@ -216,6 +219,9 @@
   ],
   "api/routes/proposal-routes.js": [
    "api/tests/proposal-auth.test.js"
+  ],
+  "api/routes/pulse-routes.js": [
+   "api/tests/pulse.test.js"
   ],
   "api/routes/tile-routes.js": [
    "api/tests/tile.test.js"
@@ -559,6 +565,10 @@
   "api/tests/provenance-schema.test.js": [
    "api/lib/request-provenance.js"
   ],
+  "api/tests/pulse.test.js": [
+   "api/lib/hivv-pulse.js",
+   "api/routes/pulse-routes.js"
+  ],
   "api/tests/quarantine-recovery.test.js": [
    "api/lib/orchestrator.js"
   ],
@@ -741,6 +751,7 @@
   "tests/test_hivv_net.py": [
    "api/lib/capabilities.js"
   ],
+  "tests/test_hivv_pulse.py": [],
   "tests/test_identity_cli.py": [
    "api/lib/attest.js",
    "api/lib/identity.js",

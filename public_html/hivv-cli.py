@@ -8819,6 +8819,285 @@ def cmd_deny(args) -> None:
     for gid in ids:
         _grant_decide(gid, "deny", memo=getattr(args, "memo", None))
 
+def cmd_pulse(args) -> None:
+    """hivv pulse [status|forecast|node <id>] — HIVV-PULSE predictive intelligence.
+
+    Everything is served by the hub (GET /api/pulse/*); this stays a thin
+    printer (plan §10 risk 9: no logic in the CLI). A refusal (absent model,
+    expired forecast) is a STATE with a reason — printed in amber, and
+    `forecast` exits 1 so a script cannot mistake refusal for outlook.
+    """
+    action = getattr(args, "action", None) or "status"
+    as_json = bool(getattr(args, "json_output", False))
+    target = getattr(args, "target", None)
+
+    if action == "status":
+        code, resp = http("GET", "/api/pulse/status", timeout=15, sign=False)
+        if code != 200 or not isinstance(resp, dict):
+            die(f"pulse status failed ({code}): {str(resp)[:120]}")
+        if as_json:
+            print(json.dumps(resp, indent=2)); return
+        print("\n\033[1mhivv pulse — predictive intelligence\033[0m")
+        if resp.get("state") != "loaded":
+            print(f"  \033[2mabsent — {resp.get('error') or 'unknown reason'}"
+                  f" (no predictions, never guesses)\033[0m")
+            return
+        fv = resp.get("forecast_valid")
+        vcol = "\033[32m" if fv else "\033[33m"
+        vbit = ("valid"
+                if fv else
+                f"EXPIRED {round((resp.get('forecast_expires_in_ms') or 0) / -60000)}m ago")
+        print(f"  model: \033[32m{resp.get('model')}\033[0m · series "
+              f"{str(resp.get('series_hash') or '')[:12]} · {resp.get('age_days')}d old "
+              f"· {resp.get('nodes')} bees")
+        print(f"  dated forecast: {vcol}{vbit}\033[0m (origin "
+              f"{_pulse_hm(resp.get('forecast_origin_ms'))} UTC · "
+              f"expires {_pulse_hm(resp.get('forecast_valid_ms'))} UTC)")
+        met = resp.get("metrics") or {}
+        av = met.get("availability") or {}
+        cp = met.get("completion_p50") or {}
+        bits = []
+        if av.get("calibration_mse") is not None:
+            bits.append(f"availability calib MSE {av['calibration_mse']} (n={av.get('n')})")
+        if cp.get("mae") is not None:
+            bits.append(f"completion p50 MAE {cp['mae']}ms (n={cp.get('n')})")
+        if bits:
+            print(f"  holdout: {' · '.join(bits)}")
+        # the beat-the-floor gate, out loud: which ceiling serves which target
+        fits = resp.get("forecast_fit") or {}
+        tcn_bits = []
+        for fk, fv in fits.items():
+            t = (fv or {}).get("tcn")
+            if not t:
+                continue
+            if t.get("passed"):
+                tcn_bits.append(f"\033[32m{fk} {t.get('test_mae')}≤{t.get('floor_mae')}\033[0m")
+            elif "test_mae" in t:
+                tcn_bits.append(f"\033[33m{fk} rejected {t.get('test_mae')}>{t.get('floor_mae')}\033[0m")
+            elif t.get("skipped"):
+                tcn_bits.append(f"\033[2m{fk} skipped: {t['skipped']}\033[0m")
+        if tcn_bits:
+            print(f"  tcn gate: {' · '.join(tcn_bits)}")
+        rf = resp.get("refresh") or {}
+        if rf.get("ok") is False:
+            print(f"  \033[33m\u26a0 refresh FAILED {rf.get('finished_at') or rf.get('started_at')}: "
+                  f"{str(rf.get('error'))[:140]}\033[0m")
+        elif rf.get("ok") is True:
+            print(f"  \033[2mrefresh ok in {rf.get('seconds')}s "
+                  f"({rf.get('finished_at')})\033[0m")
+        elif rf.get("error"):
+            print(f"  \033[33m\u26a0 receipt: {rf['error']}\033[0m")
+        return
+
+    if action == "forecast":
+        h = max(1, min(int(getattr(args, "horizon", None) or 24), 168))
+        url = f"/api/pulse/forecast?horizon={h}"
+        if target:
+            url += "&node=" + urllib.parse.quote(str(target))
+        code, resp = http("GET", url, timeout=15, sign=False)
+        if code != 200 or not isinstance(resp, dict):
+            die(f"pulse forecast failed ({code}): {str(resp)[:120]}")
+        if as_json:
+            print(json.dumps(resp, indent=2)); return
+        if not resp.get("valid"):
+            die(f"forecast refused: {resp.get('error')}")
+        start = resp.get("start_ms") or 0
+        print(f"\n\033[1mhivv pulse forecast — next {resp.get('hours')}h "
+              f"from {_pulse_hm(start)} UTC\033[0m")
+        print(f"  \033[2m{resp.get('model')} · series "
+              f"{str(resp.get('series_hash') or '')[:12]} · valid until "
+              f"{_pulse_hm(resp.get('valid_ms'))} UTC\033[0m")
+        blocks = resp.get("blocks") or {}
+        dr = blocks.get("demand_requests")
+        if dr and "error" not in dr:
+            print("  demand (requests/h):")
+            for i in range(len(dr.get("p50") or [])):
+                v = dr["p50"][i]
+                lo = (dr.get("p10") or [None] * 99)[i]
+                hi = (dr.get("p90") or [None] * 99)[i]
+                t = _pulse_hm(start + i * 3600_000)
+                if v is None:
+                    print(f"    {t}  \033[2munknown (dark hour last week)\033[0m")
+                else:
+                    print(f"    {t}  {v:>7.0f}   [{lo:.0f} .. {hi:.0f}]")
+        elif dr:
+            print(f"  \033[33m demand: {dr.get('error')}\033[0m")
+        for key, label, fmt in (("congestion", "congestion index", "{:.2f}"),
+                                ("demand_tokens", "tokens/h", "{:.0f}")):
+            b = blocks.get(key)
+            if not b:
+                continue
+            if "error" in b:
+                print(f"  \033[33m {label}: {b['error']}\033[0m")
+                continue
+            p50 = [v for v in (b.get("p50") or []) if v is not None]
+            if not p50:
+                print(f"  {label}: \033[2mno data in window\033[0m")
+                continue
+            print(f"  {label}: mean {fmt.format(sum(p50) / len(p50))} · "
+                  f"min {fmt.format(min(p50))} · max {fmt.format(max(p50))} "
+                  f"\033[2m({b.get('method')})\033[0m")
+        st = blocks.get("storage")
+        if st:
+            if "error" in st:
+                print(f"  \033[33m storage: {st['error']}\033[0m")
+            elif st.get("days"):
+                first, last = st["days"][0], st["days"][-1]
+                p50 = st.get("p50") or []
+                if p50:
+                    print(f"  storage: {first} → {last} · "
+                          f"{_pulse_gb(p50[0])} → {_pulse_gb(p50[-1])} "
+                          f"\033[2m(holt trend)\033[0m")
+        if target:
+            _pulse_print_node(resp.get("node") or {}, compact=True)
+        return
+
+    if action == "schedule":
+        h = max(2, min(int(getattr(args, "horizon", None) or 48), 168))
+        dur = max(60, int(getattr(args, "duration_min", 60) or 60))
+        top = max(1, int(getattr(args, "top", 5) or 5))
+        url = (f"/api/pulse/schedule?horizon={h}&duration_min={dur}"
+               f"&top={top}")
+        if target:
+            url += "&node=" + urllib.parse.quote(str(target))
+        code, resp = http("GET", url, timeout=15, sign=False)
+        if code != 200 or not isinstance(resp, dict):
+            die(f"pulse schedule failed ({code}): {str(resp)[:120]}")
+        if as_json:
+            print(json.dumps(resp, indent=2)); return
+        print(f"\n\033[1mhivv pulse schedule — next {resp.get('horizon_hours')}h, "
+              f"{resp.get('duration_min')}m windows\033[0m")
+        print(f"  \033[2m{resp.get('model')} · {resp.get('candidates')} bees with "
+              f"profiles · valid until {_pulse_hm(resp.get('valid_ms'))} UTC\033[0m")
+        wins = resp.get("windows") or []
+        if not resp.get("ok"):
+            # THE REFUSAL — bands travel with it, never a bare "no"
+            print(f"  \033[33m\u26a0 {resp.get('refusal')}: "
+                  f"{resp.get('error')}\033[0m")
+        if wins:
+            label = ("best windows (ranked by lower bound):"
+                     if resp.get("ok") else "closest windows:")
+            print(f"  {label}")
+            for w in wins:
+                eo = w.get("expected_online") or {}
+                print(f"    {_pulse_wday(w.get('start_ms'))} "
+                      f"{_pulse_hm(w.get('start_ms'))}–{_pulse_hm(w.get('end_ms'))}  "
+                      f"online {eo.get('p50', 0):.1f} "
+                      f"[{eo.get('lo', 0):.1f}..{eo.get('hi', 0):.1f}]"
+                      + (f" · congestion {w['congestion_index']:.2f}"
+                         if w.get("congestion_index") is not None else "")
+                      + (f" · demand {w['demand_requests_p50']:.0f}/h"
+                         if w.get("demand_requests_p50") is not None else ""))
+        print("  \033[2mwindows rank by the Wilson lower bound — advisory only, "
+              "PULSE never gates (plan §6)\033[0m")
+        return
+
+    if action == "node":
+        if not target:
+            die("usage: hivv pulse node <bee>")
+        code, resp = http("GET", "/api/pulse/node/" + urllib.parse.quote(str(target)),
+                          timeout=15, sign=False)
+        if code != 200 or not isinstance(resp, dict):
+            die(f"pulse node failed ({code}): {str(resp)[:120]}")
+        if as_json:
+            print(json.dumps(resp, indent=2)); return
+        if not resp.get("ok"):
+            die(f"no profile: {resp.get('error')}")
+        _pulse_print_node(resp, compact=False)
+        return
+
+    die(f"unknown pulse action: {action}")
+
+
+def _pulse_hm(ms) -> str:
+    if not ms:
+        return "?"
+    return time.strftime("%H:%M", time.gmtime(int(ms) / 1000))
+
+
+def _pulse_day(ms) -> str:
+    if not ms:
+        return "?"
+    return time.strftime("%Y-%m-%d", time.gmtime(int(ms) / 1000))
+
+
+def _pulse_wday(ms) -> str:
+    if not ms:
+        return "?"
+    return time.strftime("%a", time.gmtime(int(ms) / 1000))
+
+
+def _pulse_gb(n) -> str:
+    try:
+        v = float(n)
+    except (TypeError, ValueError):
+        return "?"
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if v < 1024 or unit == "TB":
+            return f"{v:.1f}{unit}"
+        v /= 1024
+    return f"{v:.1f}TB"
+
+
+def _pulse_print_node(prof: dict, compact: bool) -> None:
+    """One bee's typical week: availability cells sorted by confidence, plus
+    capacity/completion when the history exists. Cells under the min-sample
+    law show as 'insufficient history', never as 0."""
+    if not prof or not prof.get("availability"):
+        print("  \033[2mno availability profile (insufficient history)\033[0m")
+        return
+    if not compact:
+        print(f"\n\033[1mhivv pulse node {prof.get('node_id')} — typical week (UTC)\033[0m")
+        fs = prof.get("first_seen_ms")
+        roster = prof.get("roster")
+        roster_s = ("yes" if roster is True else
+                    "no" if roster is False else "unknown")
+        print(f"  \033[2mfirst seen {_pulse_day(fs)} · roster {roster_s}\033[0m")
+    cells = prof.get("availability") or []
+    filled = [(i, c) for i, c in enumerate(cells) if isinstance(c, dict) and c.get("p") is not None]
+    if not filled:
+        print("  availability: \033[2mno cell meets the min-sample law yet\033[0m")
+    else:
+        filled.sort(key=lambda ic: -ic[1]["p"])
+        days = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+
+        def _cell_str(i, c):
+            return (f"{days[i // 24]} {i % 24:02d}:00  p={c['p']:.2f} "
+                    f"[{c['lo']:.2f}..{c['hi']:.2f}] n={c['n']}")
+        top = filled[:3]
+        bot = filled[-3:][::-1]
+        if compact:
+            print("  availability best: " + " · ".join(
+                f"{days[i // 24]}{i % 24:02d}={c['p']:.2f}" for i, c in top))
+        else:
+            print("  most likely online:")
+            for i, c in top:
+                print(f"    {_cell_str(i, c)}")
+            print("  least likely online:")
+            for i, c in bot:
+                print(f"    {_cell_str(i, c)}")
+    cap = prof.get("capacity")
+    if cap and isinstance(cap, dict):
+        cpu = [c for c in (cap.get("cpu_pct") or []) if isinstance(c, dict) and c.get("p50") is not None]
+        if cpu and not compact:
+            med = sorted(c["p50"] for c in cpu)
+            print(f"  capacity: cpu p50 median {med[len(med) // 2]:.0f}% across "
+                  f"{len(cpu)} hour-cells (p10..p90 per cell in JSON)")
+        elif not cpu and not compact:
+            print("  capacity: \033[2mcollecting (no samples yet)\033[0m")
+    comp = prof.get("completion")
+    if comp and isinstance(comp, dict) and not compact:
+        cells_c = [c for c in (comp.get("cells") or []) if c.get("p50") is not None]
+        if cells_c:
+            med = sorted(c["p50"] for c in cells_c)
+            print(f"  completion: typical p50 {med[len(med) // 2]:.0f}ms "
+                  f"across {len(cells_c)} hour-cells (range to p95 in JSON)")
+        else:
+            print("  completion: \033[2mno pooled history yet\033[0m")
+    if not compact:
+        print("  \033[2madvisory only — PULSE never gates or routes (plan §6)\033[0m")
+
+
 def cmd_route(args) -> None:
     """hivv route [question] --mode=X — routing planner (dry-run, never executes)."""
     mode = getattr(args, "mode", None) or os.environ.get("HIVV_ROUTE_MODE") or "balanced"
@@ -25326,6 +25605,19 @@ def build_parser() -> argparse.ArgumentParser:
                        help="each combo home must have at least N proven GPUs")
     sp_rt.add_argument("--json", dest="json_output", action="store_true", help="output raw JSON")
 
+    sp_pl = sub.add_parser("pulse", help="HIVV-PULSE — what the network will need: status · forecast · node")
+    sp_pl.add_argument("action", nargs="?", default="status",
+                       choices=["status", "forecast", "node", "schedule"],
+                       help="status = model state · forecast = dated outlook · schedule = ranked windows for nonurgent work · node <id> = one bee's typical week")
+    sp_pl.add_argument("target", nargs="?", default=None, help="bee id (for: hivv pulse node <id>)")
+    sp_pl.add_argument("--horizon", type=int, default=None,
+                       help="hours ahead: 1-168 (default 24 for forecast, 48 for schedule)")
+    sp_pl.add_argument("--duration-min", type=int, default=60,
+                       help="task length in minutes (schedule; default 60)")
+    sp_pl.add_argument("--top", type=int, default=5,
+                       help="how many windows to show (schedule; default 5)")
+    sp_pl.add_argument("--json", dest="json_output", action="store_true", help="output raw JSON")
+
     sp_mt = sub.add_parser("match", help="HIVV-MATCH — find who/what in the hive can do a task (semantic; learns from outcomes)")
     sp_mt.add_argument("query", nargs="*", help="the task in your own words — or: hivv match --feedback <id> good|bad")
     sp_mt.add_argument("--top", type=int, default=10, help="how many results (default 10)")
@@ -29097,6 +29389,7 @@ COMMANDS = _resolve_cmds({
     "approve":         "cmd_approve",
     "deny":            "cmd_deny",
     "route":           "cmd_route",
+    "pulse":           "cmd_pulse",
     "match":           "cmd_match",
     "exec":            "cmd_exec",
     "setup":           "cmd_setup",

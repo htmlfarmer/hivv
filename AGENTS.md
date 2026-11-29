@@ -274,6 +274,56 @@ Temporal Graph Networks later (P4–P7 in the plan).
   fail-open matrix, hand-computed tower math, P6 combos, P7 refresh
   receipt, dry-run block).
 
+### HIVV-PULSE — predictive intelligence (`hivv-pulse.js`)
+
+Shipped 2026-11-29 — plan: [`HIVV_PULSE_PLAN.md`](HIVV_PULSE_PLAN.md). Priority: HIGH.
+
+**Predict what the network will need before it needs it** — which homes will be
+online, capacity, demand, congestion, completion times, storage. The first
+TEMPORAL model in the repo (HIVV-NET is structural; this is time).
+
+- **Python trains, Node serves** — the HIVV-NET runtime law: `ml/build_series.py`
+  → `ml/pulse_train.py` → `ml/pulse_export.py` (three isolated subprocesses)
+  behind `ml/pulse_refresh.py` (receipt ALWAYS written · `--check` = exit-code
+  watchdog · unreadable receipt counts as failed). Artifacts in
+  `$HIVV_DATA_DIR/hivv-pulse/` — `series.json`, `train_report.json`,
+  `profiles.json`, `manifest.json` (**written LAST**, carries the sha256),
+  `refresh.json`, `tcn_*.pt`. Cron intent: `23 */6 * * *` (documented, not wired).
+- **The floor always ships** (stdlib-only, works with zero pip installs):
+  Beta+Wilson availability cells per bee per hour-of-week · Holt-Winters with a
+  **scan-forward init** (the series begin in a sparse pre-honey era) ·
+  seasonal-naive · shrinkage of thin completion cells toward the global ·
+  Holt trend for storage. The **TCN** (hand-rolled torch, dilations 1..64 → 255h
+  receptive field, output[s] predicts y[s+1] — the causal stack never sees the
+  answer) must beat the floor by 2% on the SAME temporal test window or export
+  records `tcn_rejected` and ships the baseline (**live: demand 33.3 vs 40.6 —
+  passed and serving**). Validated-what-ships: the gate model IS the artifact.
+- **The data laws** (each pinned): *a dark hour is UNKNOWN, not zero* (no source
+  recorded anything → the HUB was down → nulls everywhere; a hub outage must
+  never teach the model the hive is offline) · *missing ≠ zero* (before
+  first_seen → null; registered + observed + no minutes → measured 0; no
+  capacity sample → null) · *time only flows forward* (temporal splits; each
+  target splits its OWN observed span — congestion's data started 12 days in) ·
+  determinism (`series_hash`) · NaN refused with the path · **no principal, no
+  prompt** — counts and metrics only.
+- **The loader** (`api/lib/hivv-pulse.js`) is fail-open: sha256-verified,
+  schema-checked, 30-day parameter horizon, **two horizons** — the dated
+  forecast expires 36h after origin and REFUSES ("run ml/pulse_refresh.py")
+  while the typical-week profile keeps answering. Nothing here throws into a
+  request, and **prediction ≠ authorization**: `policy.gate()` never reads PULSE.
+- **Surfaces**: `GET /api/pulse/{status,forecast,schedule,node/:id}` ·
+  `hivv pulse [status|forecast|schedule|node <id>]` · the **scheduler** ranks
+  future windows by the Wilson LOWER bound of expected-online bees, unknown
+  cells count as `unknown_bees` (never 0), and a best window that cannot
+  promise one bee returns `no_confident_window` **with the bands attached**.
+- **The sampler** (`api/lib/pulse-store.js`, migration 039): 5-min per-bee
+  capacity rows + daily storage rows — capacity history lived ONLY in RAM
+  before this (24h `healthHistory`), and `system_load_history` has been dead
+  since 2026-09-05. Hub-observed only; `pool=null` → no-op (local-first).
+- **Tests**: `tests/test_hivv_pulse.py` (50) · `api/tests/pulse.test.js` (27) —
+  torch tests skip cleanly; the TCN no-leakage canary perturbs y[250] and pins
+  inputs[0..249] byte-identical.
+
 ### The Toolkit — twelve tools for every bee, every AI
 
 Shipped 2026-11-22 — plan: [`HIVV_TOOLKIT_PLAN.md`](HIVV_TOOLKIT_PLAN.md).

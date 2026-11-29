@@ -33,6 +33,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/lib/guard.js` | `api/tests/guard.test.js` |
 | `api/lib/hive-clients.js` | `api/tests/interop.test.js` |
 | `api/lib/hivv-net.js` | `api/tests/hivv-net-factor.test.js` |
+| `api/lib/hivv-pulse.js` | `api/tests/pulse.test.js` |
 | `api/lib/horizon.js` | `api/tests/horizon.test.js` |
 | `api/lib/identity.js` | `api/tests/identity.test.js`, `api/tests/proposal-auth.test.js`, `api/tests/proposal-funnel.test.js`, `api/tests/proposal-sign.test.js`, `api/tests/trust.test.js`, `tests/test_identity_cli.py` |
 | `api/lib/key-donation.js` | `api/tests/key-donation.test.js`, `api/tests/key-isolation.test.js` |
@@ -70,6 +71,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/routes/mcp-routes.js` | `tests/test_submission.py` |
 | `api/routes/party-routes.js` | `api/tests/dream-routes.test.js`, `tests/test_dreams.py` |
 | `api/routes/proposal-routes.js` | `api/tests/proposal-auth.test.js` |
+| `api/routes/pulse-routes.js` | `api/tests/pulse.test.js` |
 | `api/routes/tile-routes.js` | `api/tests/tile.test.js` |
 | `api/server.js` | `tests/test_api_contract.py`, `tests/test_board.py`, `tests/test_file_index.py`, `tests/test_location_independence.py`, `tests/test_nodes_offline.py`, `tests/test_repo_scripts.py`, `tests/test_scan_secrets.py`, `tests/test_ship_event.py` |
 | `docs/HELP.md` | `tests/test_fallback.py` |
@@ -157,6 +159,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/tests/proposal-sign.test.js` | `api/lib/attest.js`, `api/lib/identity.js` |
 | `api/tests/proposal.test.js` | `api/lib/proposal.js` |
 | `api/tests/provenance-schema.test.js` | `api/lib/request-provenance.js` |
+| `api/tests/pulse.test.js` | `api/lib/hivv-pulse.js`, `api/routes/pulse-routes.js` |
 | `api/tests/quarantine-recovery.test.js` | `api/lib/orchestrator.js` |
 | `api/tests/request-provenance.test.js` | `api/lib/request-provenance.js` |
 | `api/tests/ritual.test.js` | `api/lib/bee-identity.js`, `api/lib/moon.js`, `api/lib/salah.js` |
@@ -205,6 +208,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `tests/test_gui_e2e.py` | `public_html/hivv-cli.py`, `public_html/hivv-gui-setup.py` |
 | `tests/test_gui_setup.py` | `public_html/hivv-cli.py`, `public_html/hivv-gui-setup.py` |
 | `tests/test_hivv_net.py` | `api/lib/capabilities.js` |
+| `tests/test_hivv_pulse.py` | *(no static source reference — part of the full suite)* |
 | `tests/test_identity_cli.py` | `api/lib/attest.js`, `api/lib/identity.js`, `public_html/hivv-cli.py` |
 | `tests/test_installer_ci.py` | `github/workflows/installers.yml`, `public_html/hivv-cli.py`, `public_html/install-hivv.ps1`, `public_html/install-hivv.sh` |
 | `tests/test_llm_build_tools.py` | `api/routes/control-routes.js`, `public_html/hivv-cli.py`, `public_html/install-hivv.sh`, `scripts/lib/deps.sh` |
@@ -270,6 +274,7 @@ Editing one of these has no dedicated test — the full suite is your gate.
 - `api/lib/place-tz-data.js`
 - `api/lib/proposal-study.js`
 - `api/lib/providers.js`
+- `api/lib/pulse-store.js`
 - `api/lib/rate-limiter.js`
 - `api/lib/redis-test.js`
 - `api/lib/relay.js`
@@ -323,6 +328,7 @@ Editing one of these has no dedicated test — the full suite is your gate.
 - `docs/usability-evidence/score.py`
 - `hivv_node.js`
 - `ml/ablate.py`
+- `ml/build_series.py`
 - `ml/build_snapshot.py`
 - `ml/export.py`
 - `ml/hivv_net/__init__.py`
@@ -334,6 +340,16 @@ Editing one of these has no dedicated test — the full suite is your gate.
 - `ml/hivv_net/snapshot.py`
 - `ml/hivv_net/synth.py`
 - `ml/hivv_net/train.py`
+- `ml/pulse/__init__.py`
+- `ml/pulse/baselines.py`
+- `ml/pulse/export.py`
+- `ml/pulse/refresh.py`
+- `ml/pulse/series.py`
+- `ml/pulse/tcn.py`
+- `ml/pulse/train.py`
+- `ml/pulse_export.py`
+- `ml/pulse_refresh.py`
+- `ml/pulse_train.py`
 - `ml/refresh.py`
 - `ml/train.py`
 - `packaging/check_deps.py`

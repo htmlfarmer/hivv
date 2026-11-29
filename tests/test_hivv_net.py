@@ -500,7 +500,9 @@ def test_import_surface_is_torch_and_stdlib_only():
     # psycopg2 is the ONE optional bridge: imported inside connect_db()
     # behind try/except, absent boxes fall back to roster-only snapshots —
     # it is allowed, never required (snapshot.py docstring).
-    allowed = stdlib | {"torch", "numpy", "psycopg2", "hivv_net"}
+    # `pulse` is HIVV-PULSE's own package (ml/pulse) — a repo-local package
+    # like hivv_net, not a third-party dependency (HIVV_PULSE_PLAN.md §11).
+    allowed = stdlib | {"torch", "numpy", "psycopg2", "hivv_net", "pulse"}
     files = sorted((REPO / "ml").rglob("*.py"))
     assert files, "ml/ tree not found"
     seen = set()

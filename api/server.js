@@ -3997,6 +3997,7 @@ const honeyLib = require('./lib/honey');
 const perfLib = require('./lib/perf');
 const relayLib = require('./lib/relay');
 const guardLib = require('./lib/guard');
+const pulseStore = require('./lib/pulse-store'); // HIVV-PULSE: durable capacity history (HIVV_PULSE_PLAN.md)
 const HoneyRoutes = require('./routes/honey-routes');
 const RelayRoutes = require('./routes/relay-routes');
 const GuardRoutes = require('./routes/guard-routes');
@@ -4016,6 +4017,10 @@ GuardRoutes.inject(orch, guardLib);
  app.use('/api/hive', HoneyRoutes);
  app.use('/api/relay', RelayRoutes);
  app.use('/api/guard', GuardRoutes);
+ // HIVV-PULSE: predictive intelligence — public reads (counts/metrics only),
+ // advisory by law (HIVV_PULSE_PLAN.md §6: prediction ≠ authorization).
+ const PulseRoutes = require('./routes/pulse-routes');
+ app.use('/api/pulse', PulseRoutes);
 
  const TipsRoutes = require('./routes/tips-routes');
  TipsRoutes.inject(pool);
@@ -4035,6 +4040,7 @@ app.use('/api/lyrz', LyRzRoutes);
 
  honeyLib.start(orch, pool);
 guardLib.start(orch, pool);   // HIVV-GUARD: trust & anomaly intelligence (HIVV_GUARD_PLAN.md)
+pulseStore.start(orch, pool); // HIVV-PULSE: 5-min capacity samples + daily storage rows (plan §P1)
 perfLib.start(pool);
 
 // The queue table must exist before honey starts accruing, otherwise the
