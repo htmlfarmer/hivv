@@ -213,6 +213,118 @@ def test_deploy_refuses_dirty_tree(tmp_path):
     assert "fetching" not in proc.stdout
 
 
+def _bare_origin(tmp_path: Path) -> Path:
+    """A bare repo whose PATH satisfies rail 1 (must end in htmlfarmer/hivv.git).
+
+    The other fixtures add a bare *github* URL, which is fine while a rail
+    refuses first — but these two tests have to get all the way to the fetch,
+    so the origin has to be both name-compatible and actually fetchable.
+    """
+    origin = tmp_path / "htmlfarmer" / "hivv.git"
+    origin.parent.mkdir(parents=True, exist_ok=True)
+    run(["git", "init", "--bare", str(origin)], tmp_path)
+    return origin
+
+
+def test_deploy_proceeds_when_another_worktree_holds_main(tmp_path):
+    """git allows ONE worktree per branch — that must not kill the deploy.
+
+    Found 2026-11-28: production sat on a feature branch — clean, zero
+    unpublished commits, byte-identical to origin/main — and rail 2 refused
+    it anyway, because another worktree happened to hold `main`. The only
+    sanctioned deploy path was dead, with nothing to fix.
+    """
+    origin = _bare_origin(tmp_path)
+    repo = init_repo(tmp_path / "prod")
+    commit_file(repo, "x.txt", "hi")
+    # The script has to be on MAIN and published BEFORE we branch: a commit
+    # that exists only on the feature branch is genuinely unpublished, and the
+    # unpublished-code rail must still refuse THAT (it does — verified while
+    # writing this test).
+    install_script(repo, DEPLOY)
+    git(repo, "add", "-A")
+    git(repo, "commit", "-m", "deploy script")
+    git(repo, "remote", "add", "origin", str(origin))
+    git(repo, "push", "-u", "origin", "main")
+    git(repo, "checkout", "-b", "feat/x")
+    # the exact situation: main is checked out somewhere we cannot touch
+    git(repo, "worktree", "add", str(tmp_path / "holder"), "main")
+
+    script = repo / "scripts" / "deploy.sh"
+
+    proc = run([script], repo, check=False)
+    out = proc.stdout + proc.stderr
+    assert proc.returncode == 0, out
+    assert "Already up to date" in proc.stdout, out
+    assert "checked out in ANOTHER" in out, "the held-branch NOTE must be printed"
+    assert "REFUSED — on 'feat/x'" not in out, (
+        "rail 2 must not refuse what git makes impossible")
+
+
+def test_deploy_aborts_when_a_migration_fails(tmp_path):
+    """A migration that exits non-zero must ABORT, not warn (Known Issue 6).
+
+    The old branch warned "some items may already exist" and carried on, so
+    deploy reported green over a schema that was never applied — 034's CREATE
+    TABLE was self-created by ensureSchema while its CREATE INDEX and INSERT
+    never ran. The CODE has to roll back too: by the time migrations run, the
+    fast-forward has already moved HEAD.
+    """
+    origin = _bare_origin(tmp_path)
+    base = init_repo(tmp_path / "base")
+    commit_file(base, "x.txt", "hi")
+    install_script(base, DEPLOY)          # track the script in the fixture
+    git(base, "add", "-A")
+    git(base, "commit", "-m", "deploy script")
+    git(base, "remote", "add", "origin", str(origin))
+    git(base, "push", "-u", "origin", "main")
+
+    prod = clone_repo(base, tmp_path / "prod")
+    # clone_repo points origin at `base`; rail 1 wants the canonical-looking
+    # remote, and prod must read origin/main from the BARE repo to see the
+    # migration at all.
+    git(prod, "remote", "set-url", "origin", str(origin))
+    before = git(prod, "rev-parse", "HEAD").stdout.strip()
+
+    # origin moves ahead with a migration prod has never seen
+    commit_file(base, "api/migrations/001_init.sql", "SELECT 1;")
+    git(base, "push", "origin", "main")
+
+    # A psql that fails, plus fakes for the two things rollback touches, so a
+    # hermetic test can never restart the REAL gateway running on this box.
+    bin_ = tmp_path / "bin"
+    bin_.mkdir()
+    (bin_ / "psql").write_text(
+        "#!/bin/sh\necho 'ERROR: relation \"x\" does not exist' >&2\nexit 1\n",
+        encoding="utf-8")
+    (bin_ / "pm2").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    (bin_ / "curl").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    for f in (bin_ / "psql", bin_ / "pm2", bin_ / "curl"):
+        f.chmod(0o755)
+    env = {
+        "PATH": str(bin_) + os.pathsep + os.environ.get("PATH", ""),
+        # "dummy" is the pre-commit secret guard's own test-fixture word — it
+        # matches PASSWORD=value, so a fixture must say what it is.
+        "HIVV_DB_PASSWORD": "dummy",
+    }
+
+    # `prod` is a CLONE of `base`, which already tracks the script — copying it
+    # again would be byte-identical and there would be nothing to commit.
+    script = prod / "scripts" / "deploy.sh"
+    assert script.is_file(), "the clone must already carry deploy.sh"
+
+    proc = run([script], prod, env=env, check=False)
+    out = proc.stdout + proc.stderr
+    assert proc.returncode != 0, f"a migration failure must fail the deploy: {out}"
+    assert "MIGRATION FAILED" in out, out
+    assert "001_init.sql" in out, out
+    assert "rolling back to" in out, "the CODE must roll back too"
+    assert "already exist" not in out, "the old warn-and-continue path is gone"
+
+    after = git(prod, "rev-parse", "HEAD", check=False).stdout.strip()
+    assert after == before, f"rollback must restore {before}, got {after}"
+
+
 def test_deploy_help_lists_flags():
     # --help exits during argument parsing, before any git/network work
     proc = run([DEPLOY, "--help"], REPO)

@@ -37,6 +37,10 @@ on:
       - 'public_html/hivv'
       - 'public_html/hivv.cmd'
       - 'public_html/hivv-cli.py'
+      # same reason as local-install.yml: a required check that never runs
+      # blocks the PR permanently, and docs PRs used to run nothing at all.
+      - 'docs/**'
+      - '*.md'
       - '.github/workflows/installers.yml'
   workflow_dispatch:
 
