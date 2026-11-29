@@ -195,6 +195,22 @@ async function buildIndex(nodes = []) {
     }
   } catch (_e) { /* no toolkit — fine */ }
 
+  // 4. knowledge cards (HIVV-MIND) — an ADVERTISEMENT, never a document.
+  // Absent mind store (local install) is fine, like the toolkit source.
+  try {
+    const mind = require('./mind');
+    const cards = await mind.listForIndex();
+    for (const c of cards) {
+      const resolved = ont.resolve(c.text);
+      const cmap = new Map(resolved.concepts.map((x) => [x.id, x.weight]));
+      docs.push(_mkDoc('card', c.id, c.label, c.text, cmap, {
+        visibility: c.visibility || 'hive',
+        card_kind: c.card_kind || null,
+        node_id: c.node_id || null,
+      }));
+    }
+  } catch (_e) { /* no mind store — cards are simply not indexable here */ }
+
   const { idfOf, n } = makeIdf(docs);
   for (const d of docs) d.vec = vectorize(d.tokens, idfOf, n);
   const now = Date.now();
@@ -220,6 +236,12 @@ async function ensureIndex(nodes) {
   const fresh = Date.now() - indexCache.at < INDEX_TTL_MS;
   if (!fresh || indexCache.docs.length === 0) await buildIndex(nodes || []);
   return indexCache;
+}
+
+// a card was published or retracted — the shared index must not wait out
+// the 60s TTL (weights and the log ring survive; only the docs drop)
+function invalidateIndex() {
+  indexCache = { at: 0, docs: [], idf: new Map(), n: 0, engine: 'deterministic' };
 }
 
 // ── the neural layer (optional) ────────────────────────────────────────────
@@ -431,7 +453,13 @@ function topResultKey(row) {
 // ── scoring ────────────────────────────────────────────────────────────────
 async function scoreDocs(query, docs, bucket, opts = {}) {
   const { concepts: qConcepts, tokens: qContent } = ont.resolve(query);
-  const idfOf = indexCache.idfOf || (() => Math.log(1 + 1));
+  // buildIndex stores the corpus idf FUNCTION under key "idf". This used to
+  // read indexCache.idfOf — always undefined — so query vectors were built
+  // with a constant weight while doc vectors carried the real corpus IDF:
+  // two differently-weighted spaces scored against each other. Unknown must
+  // degrade to the fallback, never to a silently wrong key.
+  const idfOf = typeof indexCache.idf === 'function'
+    ? indexCache.idf : (() => Math.log(1 + 1));
   const n = indexCache.n || 1;
 
   const qTokens = docTokens(query, qConcepts.map((c) => c.id));
@@ -531,6 +559,8 @@ async function scoreDocs(query, docs, bucket, opts = {}) {
         ? { tier: d.tier, default_verdict: d.default_verdict } : {}),
       ...(d.kind === 'tool'
         ? { capability: d.capability, runs_on: d.runs_on } : {}),
+      ...(d.kind === 'card'
+        ? { visibility: d.visibility, card_kind: d.card_kind, node_id: d.node_id } : {}),
     });
   }
 
@@ -554,6 +584,13 @@ async function match(opts = {}) {
   let docs = index.docs;
   if (Array.isArray(opts.kinds) && opts.kinds.length) {
     docs = docs.filter((d) => opts.kinds.includes(d.kind));
+  }
+  // VISIBILITY LAW (mind.js law 5): a 'hive' card is invisible to an
+  // unidentified caller — filtered BEFORE scoring, so it never reaches the
+  // results, the log, or the count. The index stays viewer-independent;
+  // this is the cut.
+  if (!opts.identified) {
+    docs = docs.filter((d) => d.kind !== 'card' || d.visibility !== 'hive');
   }
   const { rows, engine, qVec } = await scoreDocs(query, docs, bucket);
   const top = rows.slice(0, Math.max(1, Math.min(opts.topK || 10, 50)));
@@ -615,8 +652,10 @@ module.exports = {
   fnv1a, vectorize, dot, clamp01, makeIdf, docTokens, posterior, multiplier,
   weightKey,
   // lifecycle
-  init, match, scoreNodes, intentOf, buildIndex, ensureIndex, getWeights,
-  bumpWeight, logMatch, getMatch, settle, ensureSchema, digest,
+  init, match, scoreNodes, intentOf, buildIndex, ensureIndex, invalidateIndex,
+  getWeights, bumpWeight, logMatch, getMatch, settle, ensureSchema, digest,
+  // scoring, for MIND's similar door (one engine, one IDF space — plan §6)
+  scoreDocs,
   // internals, for tests
   _reset, _indexCache: () => indexCache, _memLog: () => memLog,
   _memWeights: () => memWeights,
