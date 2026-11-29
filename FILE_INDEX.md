@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**512 files** · **473 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**517 files** · **478 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -54,6 +54,7 @@ _repository root — guides, plans, entry scripts_
 - `HIVV_COMPLETE_AUDIT.md` — HIVV COMPLETE ARCHITECTURE & PRODUCT AUDIT
 - `HIVV_DASHBOARD_SPEC.md` — HIVV Dashboard — Complete Specification
 - `HIVV_DIRECTION.md` — HIVV.org — Direction Notes
+- `HIVV_GUARD_PLAN.md` — HIVV-GUARD — Trust & Anomaly Intelligence
 - `HIVV_OPENCODE_PLAN.md` — HIVV.org × OpenCode — Integration Plan
 - `HIVV_PERSONAL_MODELS_PLAN.md` — HIVV — Personal Models & Scoped Access: YOUR gemma, YOUR muse, free, and only when YOU talk
 - `HIVV_PLAN.md` — HIVV.org — Plan: Fun · Easy · Helpful
@@ -138,6 +139,7 @@ _the engines — router, policy gate, toolkit, honey, telemetry, task queue, cli
 - `api/lib/file-extract.js` — api/lib/file-extract.js — one place that knows how to turn bytes into text.
 - `api/lib/file-store.js` — api/lib/file-store.js — the hub's document store (the upload shelf).
 - `api/lib/github-relay.js` — api/lib/github-relay.js — THE ONLY SECRET-HOLDER.
+- `api/lib/guard.js` — api/lib/guard.js — HIVV-GUARD: trust & anomaly intelligence.
 - `api/lib/hive-clients.js` — api/lib/hive-clients.js — ONE interface for reaching work that lives
 - `api/lib/honey.js` — api/lib/honey.js — bee identity: honey accrual, ranks, streaks, hive goals.
 - `api/lib/horizon.js` — api/lib/horizon.js — the physical horizon warning.
@@ -238,6 +240,7 @@ _SQL schema — numbered and idempotent; 007 honey/perf/relay, 008 capabilities/
 - `api/migrations/034_hivv_proposals.sql` — 034_hivv_proposals.sql — THE PROPOSAL TABLE + the source.modify capability.
 - `api/migrations/035_proposal_funnel.sql` — 035_proposal_funnel.sql — THE INTAKE FUNNEL's columns.
 - `api/migrations/036_ai_keys_principal.sql` — 036_ai_keys_principal.sql — K2: personal key binding (HIVV_PERSONAL_MODELS_PLAN.md §6)
+- `api/migrations/037_hivv_guard.sql` — Migration 037: HIVV-GUARD — trust & anomaly intelligence
 
 ## `api/routes/`
 
@@ -255,6 +258,7 @@ _HTTP route modules — /api/{nodes,models,control,hive,capabilities,policy,rela
 - `api/routes/earth-routes.js` — api/routes/earth-routes.js — the earth sensor, first organs.
 - `api/routes/files-routes.js` — api/routes/files-routes.js — file uploads for the /chat UI.
 - `api/routes/github-routes.js` — api/routes/github-routes.js — GitHub, server-side.
+- `api/routes/guard-routes.js` — api/routes/guard-routes.js — HIVV-GUARD's read & dismiss surface.
 - `api/routes/honey-routes.js` — api/routes/honey-routes.js — public read APIs for bee identity (#1),
 - `api/routes/identity-routes.js` — api/routes/identity-routes.js — public read + verify surface for the
 - `api/routes/inbox-routes.js` — api/routes/inbox-routes.js — long-poll inbox for hivv agents.
@@ -296,6 +300,7 @@ _live-gateway test suite (node:test — needs a running gateway)_
 - `api/tests/fast-scan.test.js` — api/tests/fast-scan.test.js — deterministic AI-free scanner.
 - `api/tests/file-permissions.test.js` — api/tests/file-permissions.test.js — a page the web server cannot read is
 - `api/tests/github-relay.test.js` — api/tests/github-relay.test.js — the relay's OWN surface.
+- `api/tests/guard.test.js` — api/tests/guard.test.js — HIVV-GUARD: detection, scoring, and THE LAW.
 - `api/tests/horizon.test.js` — api/tests/horizon.test.js — pins the physical-horizon layer:
 - `api/tests/identity.test.js` — api/tests/identity.test.js — pins the Ed25519 bee identity layer (Phase 1).
 - `api/tests/install-tabs.test.js` — api/tests/install-tabs.test.js — the homepage install command, per OS.
