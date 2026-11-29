@@ -6244,7 +6244,7 @@ def _llm_start_component() -> tuple[bool, str]:
     if not info:
         return False, f"unknown recorded model {model!r} — re-run: {APP} llm setup"
     model_path = os.path.join(_LLAMA_CPP_MODELS, info["file"])
-    srv = os.path.join(_LLAMA_CPP_BIN, "llama-server")
+    srv = _llama_server_bin()
     if not os.path.exists(model_path):
         return False, f"model file missing — {APP} llm pull-gguf {model}"
     if not os.access(srv, os.X_OK):
@@ -17770,7 +17770,13 @@ def _test_toolkit() -> int:
         _chk("web.fetch asks before it runs", False, "HTTP %s %s" % (code, resp.get("error", "")))
 
     code, resp = _hub("web_fetch", {"url": "http://127.0.0.1:3011/api/health"})
-    if code == 200 and not resp.get("ok"):
+    # 400, not just 200: the tool route answers a REFUSED fetch with 400 and
+    # `ok:false` (tool-routes.js), and once web.fetch is standing-allowed the
+    # gate no longer stops it at 202 first — so the refusal arrives as a 400
+    # instead of a 200 body. Either way the guard DID refuse it, which is the
+    # property being checked; the "private network" text still has to be there,
+    # so a 400 for some OTHER reason still fails this line.
+    if code in (200, 400) and not resp.get("ok"):
         _chk("SSRF guard refuses an internal address", "private" in str(resp.get("error", "")),
              str(resp.get("error", ""))[:70])
     elif code == 202:
@@ -19374,7 +19380,7 @@ def cmd_llm_doctor(args) -> None:
     notes: list = []
 
     # 1. binary
-    srv = os.path.join(_LLAMA_CPP_BIN, "llama-server")
+    srv = _llama_server_bin()
     if os.access(srv, os.X_OK):
         print(f"  ✓ llama-server: {srv}")
     else:
@@ -19656,7 +19662,7 @@ def cmd_llm_config(args) -> None:
         print(f"  ollama:     {ov}")
 
     # What llama.cpp actually SEES — answers "is my odd GPU visible at all?"
-    srv = os.path.join(_LLAMA_CPP_BIN, "llama-server")
+    srv = _llama_server_bin()
     if os.access(srv, os.X_OK):
         try:
             r = subprocess.run([srv, "--list-devices"], capture_output=True, text=True, timeout=8)
@@ -20406,16 +20412,66 @@ def _ensure_build_tools(tools: list) -> bool:
 _LLAMA_RELEASES_API = "https://api.github.com/repos/ggerganov/llama.cpp/releases?per_page=10"
 
 
+def _llama_server_bin(bin_dir: str | None = None) -> str:
+    """Where llama-server lives in `bin_dir` (default: this install's).
+
+    Windows builds — the MSVC source build AND the prebuilt zip — produce
+    `llama-server.exe`; every other platform produces `llama-server`. Naming
+    the wrong one is invisible in the other direction: `_llama_tree_state`
+    never reads "built" (so the next run asks for a compiler again) and every
+    serve path reports "llama-server missing" on a box where it is sitting
+    right there. Both spellings are probed, and the platform's own name is
+    returned when neither exists so "missing" stays accurate.
+    """
+    d = _LLAMA_CPP_BIN if bin_dir is None else bin_dir
+    names = (("llama-server.exe", "llama-server") if sys.platform == "win32"
+             else ("llama-server", "llama-server.exe"))
+    for n in names:
+        p = os.path.join(d, n)
+        if os.path.isfile(p):
+            return p
+    return os.path.join(d, "llama-server.exe" if sys.platform == "win32"
+                        else "llama-server")
+
+
+def _llama_server_ready(bin_dir: str | None = None) -> bool:
+    """True when there is a runnable llama-server in `bin_dir`."""
+    p = _llama_server_bin(bin_dir)
+    if not os.path.isfile(p):
+        return False
+    if sys.platform == "win32":
+        return True        # a present .exe is executable — Windows has no X bit
+    return os.access(p, os.X_OK)
+
+
 def _llama_prebuilt_arch() -> str:
-    """'macos-arm64' / 'macos-x64', or '' when we ship no prebuilt for this box."""
-    if sys.platform != "darwin":
-        return ""                       # macOS is the platform we ship these for
+    """The llama.cpp release-asset arch tag for this box, or '' when we ship none.
+
+    macOS   → macos-arm64 / macos-x64        (.tar.gz)
+    Windows → win-cpu-arm64 / win-cpu-x64    (.zip)
+
+    Windows ships the CPU build ON PURPOSE: the CUDA zip is ~370 MB and wants
+    a driver, the Vulkan one wants a working Vulkan stack, and the 25 MB CPU
+    build runs on every machine. That is the entire point of being here — a
+    source build on Windows needs Visual Studio Build Tools (~20 GB), and
+    25 MB beats 20 GB.
+    """
     m = (platform.machine() or "").lower()
-    if m in ("arm64", "arm64e"):
-        return "macos-arm64"
-    if m in ("x86_64", "amd64"):
-        return "macos-x64"
-    return ""                           # an arch llama.cpp does not publish
+    arm = m in ("arm64", "arm64e")
+    x64 = m in ("x86_64", "amd64")
+    if not (arm or x64):
+        return ""                       # an arch llama.cpp does not publish
+    if sys.platform == "darwin":
+        return "macos-arm64" if arm else "macos-x64"
+    if sys.platform == "win32":
+        # Windows reports AMD64 / ARM64 — lower-cased above.
+        return "win-cpu-arm64" if arm else "win-cpu-x64"
+    return ""                           # we ship prebuilt for macOS + Windows only
+
+
+def _llama_prebuilt_ext() -> str:
+    """The release-asset extension for this platform."""
+    return ".zip" if sys.platform == "win32" else ".tar.gz"
 
 
 def _llama_prebuilt_asset():
@@ -20443,7 +20499,7 @@ def _llama_prebuilt_asset():
         tag = str(rel.get("tag_name") or "")
         if not tag:
             continue
-        want = f"llama-{tag}-bin-{arch}.tar.gz"
+        want = f"llama-{tag}-bin-{arch}{_llama_prebuilt_ext()}"
         for a in (rel.get("assets") or []):
             if isinstance(a, dict) and str(a.get("name") or "") == want \
                     and a.get("browser_download_url"):
@@ -20461,7 +20517,7 @@ def _llama_prebuilt_install() -> bool:
     state = _llama_tree_state(_LLAMA_CPP_DIR)
     if state == "built":
         print(f"  \033[32m✓\033[0m llama.cpp already installed: "
-              f"{os.path.join(_LLAMA_CPP_BIN, 'llama-server')}")
+              f"{_llama_server_bin()}")
         return True
     if state == "occupied":
         return False                    # never touch it — the caller names it
@@ -20470,41 +20526,74 @@ def _llama_prebuilt_install() -> bool:
     if not url:
         return False
     arch = _llama_prebuilt_arch()
+    mb = 25 if sys.platform == "win32" else 17   # win-cpu-x64 zip vs macos tarball
     print(f"  \033[1m→\033[0m prebuilt llama.cpp {tag} ({arch}) — "
-          f"no compiler needed (~17 MB)")
+          f"no compiler needed (~{mb} MB)")
 
     import subprocess as _sp
+    ext = _llama_prebuilt_ext()
     tmp = tempfile.mkdtemp(prefix="hivv-llama-bin-")
     try:
-        tgz = os.path.join(tmp, "llama.tar.gz")
+        archive = os.path.join(tmp, "llama-prebuilt" + ext)
+        fetched = False
         if shutil.which("curl"):
             get = ["curl", "-fL", "--retry", "3", "--connect-timeout", "20",
-                   "-o", tgz, url]
+                   "-o", archive, url]
+            try:
+                fetched = _sp.call(get) == 0
+            except OSError:
+                fetched = False
         elif shutil.which("wget"):
-            get = ["wget", "-q", "--tries=3", "-O", tgz, url]
-        else:
-            return False
+            try:
+                fetched = _sp.call(["wget", "-q", "--tries=3", "-O", archive,
+                                    url]) == 0
+            except OSError:
+                fetched = False
+        if not fetched:
+            # No downloader on PATH — Windows 10+ ships curl.exe, but a
+            # stripped install may not, and the whole point of a prebuilt is
+            # that it needs NOTHING the source build does not already need.
+            # The stdlib is always here.
+            try:
+                with urllib.request.urlopen(url, timeout=120) as resp, \
+                        open(archive, "wb") as fh:
+                    shutil.copyfileobj(resp, fh)
+                fetched = os.path.getsize(archive) > 0
+            except Exception:
+                return False
         try:
-            if _sp.call(get) != 0:
+            if not fetched:
                 return False
-            if _sp.call(["tar", "-xzf", tgz, "-C", tmp]) != 0:
+            if ext == ".zip":
+                # Windows ships a .zip, and unzip(1) is not guaranteed there —
+                # the stdlib is, which is part of why the format was worth
+                # choosing rather than shelling out.
+                import zipfile
+                with zipfile.ZipFile(archive) as zf:
+                    zf.extractall(tmp)
+            elif _sp.call(["tar", "-xzf", archive, "-C", tmp]) != 0:
                 return False
-        except OSError:
+        except Exception:
+            # corrupt download / unreadable archive → source build, never a crash
             return False
 
-        # The archive is llama-bNNNNN/<binaries> — find that one directory.
-        inner = [d for d in os.listdir(tmp)
-                 if os.path.isdir(os.path.join(tmp, d))]
-        if not inner:
-            return False
-        src = os.path.join(tmp, inner[0])
-        if not os.path.isfile(os.path.join(src, "llama-server")):
+        # The macOS tarball nests everything in llama-bNNNNN/; the Windows zip
+        # is FLAT at the archive root (verified on b12843). Find whichever
+        # directory actually holds the server.
+        archive_name = os.path.basename(archive)
+        cands = [tmp] + [os.path.join(tmp, d) for d in os.listdir(tmp)
+                         if os.path.isdir(os.path.join(tmp, d))]
+        src = next((c for c in cands
+                    if os.path.isfile(_llama_server_bin(c))), None)
+        if src is None:
             return False                # not a llama.cpp release layout
 
         # Into ~/llama.cpp/build/bin — precisely where _llama_tree_state and
         # every serve path already look, so nothing else has to learn this.
         os.makedirs(_LLAMA_CPP_BIN, exist_ok=True)
         for fn in os.listdir(src):
+            if src == tmp and fn == archive_name:
+                continue                # our own download, not a payload
             s, d = os.path.join(src, fn), os.path.join(_LLAMA_CPP_BIN, fn)
             if os.path.isdir(s):
                 continue
@@ -20512,8 +20601,12 @@ def _llama_prebuilt_install() -> bool:
                 os.remove(d)            # a stale build must not shadow this
             shutil.copy2(s, d)
 
-        bin_path = os.path.join(_LLAMA_CPP_BIN, "llama-server")
-        os.chmod(bin_path, os.stat(bin_path).st_mode | 0o755)
+        bin_path = _llama_server_bin()
+        try:
+            os.chmod(bin_path, os.stat(bin_path).st_mode | 0o755)
+        except OSError:
+            pass                        # Windows has no X bit to set — a present
+            # .exe is executable, and _llama_server_ready knows that.
 
         # PROVE IT RUNS, not merely that it is executable: a wrong-arch
         # download is executable and still fails at exec time. An OSError here
@@ -20552,7 +20645,10 @@ def _llama_tree_state(path: str) -> str:
     """
     if not os.path.isdir(path):
         return "missing"
-    if os.access(os.path.join(path, "build", "bin", "llama-server"), os.X_OK):
+    # Both spellings: a Windows tree holds llama-server.exe, and reading only
+    # the Unix name made every Windows install look unfinished — the next run
+    # asked for a compiler over a binary that was already sitting there.
+    if _llama_server_ready(os.path.join(path, "build", "bin")):
         return "built"
     if os.path.isfile(os.path.join(path, "CMakeLists.txt")):
         return "source"
@@ -20806,7 +20902,7 @@ def cmd_llm_install_llama(args):
     if rc != 0:
         die(f"cmake build failed (rc={rc})")
 
-    bin_path = os.path.join(_LLAMA_CPP_BIN, "llama-server")
+    bin_path = _llama_server_bin()
     if os.access(bin_path, os.X_OK):
         _llm_hand_back(_LLAMA_CPP_DIR)
         print(f"  \033[32m✓\033[0m built successfully: {bin_path}")
@@ -21317,7 +21413,7 @@ def _llm_boot_enable(model: str, port: int, host: str, ctx: int) -> tuple[bool, 
                        f"box — managed outside hivv (sudo systemctl enable {existing})")
     info = _GGUF_MODELS.get(model)
     model_path = os.path.join(_LLAMA_CPP_MODELS, info["file"]) if info else ""
-    srv_bin = os.path.join(_LLAMA_CPP_BIN, "llama-server")
+    srv_bin = _llama_server_bin()
     if not info or not os.path.exists(model_path):
         return False, f"model file for {model} is missing — {APP} llm pull-gguf {model}"
     if not os.access(srv_bin, os.X_OK):
@@ -21394,7 +21490,7 @@ def cmd_llm_serve_llama(args):
     info     = _GGUF_MODELS[model_key]
     fname    = info["file"]
     model_path = os.path.join(_LLAMA_CPP_MODELS, fname)
-    srv_bin  = os.path.join(_LLAMA_CPP_BIN, "llama-server")
+    srv_bin  = _llama_server_bin()
 
     if not os.path.exists(model_path):
         die(f"model not found: {model_path}\n  run \033[1m{APP} llm pull-gguf {model_key}\033[0m first")
@@ -21575,7 +21671,7 @@ def cmd_llm_setup(args) -> None:
               f"  (seen: Radeon Vega on Intel Macs)\033[0m")
     print()
 
-    srv_bin = os.path.join(_LLAMA_CPP_BIN, "llama-server")
+    srv_bin = _llama_server_bin()
     if os.access(srv_bin, os.X_OK):
         print(f"  \033[32m[1/3]\033[0m ✓ llama.cpp built ({srv_bin})")
     else:
