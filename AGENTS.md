@@ -274,6 +274,64 @@ Temporal Graph Networks later (P4–P7 in the plan).
   fail-open matrix, hand-computed tower math, P6 combos, P7 refresh
   receipt, dry-run block).
 
+### HIVV-MIND — knowledge intelligence (`mind.js`)
+
+Shipped 2026-11-29 — plan: [`HIVV_MIND_PLAN.md`](HIVV_MIND_PLAN.md). Priority: HIGH.
+
+**Discover useful information across independent homes — where every home keeps
+a private knowledge base and only ABSTRACTIONS leave it.** A card is an
+advertisement (title + declared-public abstract + tags), never a document.
+
+**One engine, no second scorer.** Cards are index source #4 in
+`match.buildIndex` (bees · capabilities · tools · **cards**), so `hivv match`
+discovers knowledge for free; `hivv mind search` IS
+`match.match({kinds:['card']})` and `similar` uses the exported `scoreDocs` —
+same tokenizer, same 384-d hashed concept vectors, same IDF space, same named
+components, digest-only logs. Publishing invalidates the index immediately
+(no 60s TTL wait).
+
+**The laws, enforced in code (pinned, not conventional):**
+- **law 1 — a card is an advertisement, never a document.** `mind.sanitize()`
+  accepts exactly nine contract fields and **REFUSES** everything else
+  (400 `refused_field`) before any store or logger sees the body;
+  server-computed fields (`card_id`, `principal`, `concepts`) cannot be forged.
+- **law 5 — visibility on EVERY read path.** `hive` (the default) is **404, not
+  403**, to an anonymous reader in list · get · search · similar — existence
+  itself is what visibility protects. The index stays viewer-independent;
+  `match()` cuts hive docs **before** scoring, so they never reach results,
+  the log, or the count. Signed identity = `keyScopesOf` scopes only (the raw
+  `x-visitor-id` header is never a key).
+- **law 6 — fingerprints are query-only, both sides opt in** (`dedupe:true`):
+  never listed, never enumerable; anonymous queriers get counts, signed
+  identities get holders; the CLI hashes files LOCALLY — only hex travels.
+- **law 4 — local-first**: `pool === null` runs everything on a memory ring.
+- **writes check identity BEFORE the gate** — gating first would mint pending
+  grants keyed to a spoofable header (the 2,187-pending-grants lesson) and
+  answer "pending approval" when the truth is "no identity".
+
+**Files**: `api/lib/mind.js` (sanitize · store · visibility · links ·
+fingerprints · topics) · `api/routes/mind-routes.js` (ten doors,
+`X-Hivv-Policy` receipt everywhere, per-door `req.ip` limiters — a flooder
+can rotate a header, never an IP) · migration `039_hivv_mind.sql`
+(cards/links/fingerprints + `knowledge.advertise` side-effect/**ask** ·
+`knowledge.discover` read/**allow**, mirrored in `BUILTIN_CAPABILITIES`) ·
+CLI `hivv mind` (raw words + per-sub parsers; unknown words become a search
+and NEVER fall through to chat; `dedupe` hashes on the box).
+
+**Also fixed on the way**: `scoreDocs` read `indexCache.idfOf` — always
+`undefined` — so query vectors carried a CONSTANT weight while doc vectors
+carried the corpus IDF: two differently-weighted spaces scored against each
+other since MATCH shipped. Pinned by a test that fails under the old key.
+
+**Tests**: `api/tests/mind.test.js` (22) · `api/tests/match.test.js` (+2: the
+card source, the IDF pin) · `tests/test_mind.py` (17 — the JS laws ride
+`node -e` because **pytest is the deploy gate**) · a server-mount pin (deleting
+the mount line fails only this) · 36/36 live HTTP smoke on a no-DB gateway.
+
+**P2–P4 next**: solved problems (`solves` links) + expertise profiles ·
+emerging ideas (temporal rise + linear-AE novelty) · cards join the HIVV-NET
+graph as knowledge nodes (structure only — abstracts never enter the graph).
+
 ### The Toolkit — twelve tools for every bee, every AI
 
 Shipped 2026-11-22 — plan: [`HIVV_TOOLKIT_PLAN.md`](HIVV_TOOLKIT_PLAN.md).
@@ -1440,6 +1498,7 @@ pm2 logs hivv-ai-gateway --lines 20 | grep -i "discover\|register"
 - `hivv policy [show|explain X|history|verify|grants]` — YES/MAYBE/NO defaults + audit chain
 - `hivv approve [--list|--all|G_xxx]` / `hivv deny G_xxx` — answer a MAYBE (standing grants by default)
 - `hivv route [q] --mode=X [--json]` — dry-run routing planner (who answers & why, never executes)
+- `hivv mind [search Q | cards | show ID | similar ID | advertise --title T --abstract A | retract ID | link SRC --to DST | dedupe FILE | topics]` — HIVV-MIND: knowledge discovery across homes (advertisements only — documents never leave home; `hivv mind <words…>` searches)
 - `hivv exec '<code>' [--lang python|bash|node] [--file F] [--timeout ms]` — run code in the isolated hub sandbox (MAYBE→admin-approve→docker/bwrap jail: no net, quotas, ephemeral)
 - `hivv tools [list|status|on|off|share]` — the whole toolkit catalog (what the hive can do, what it costs, who shares what) + the local tool server
 - `hivv call <tool> [--json '{...}'] [--local|--via=node]` — invoke ANY tool in the catalog (web_search, current_time, calculator, web_fetch, http_request, code_interpreter, file_read, file_search, memory, text_parser, timezone_convert, translate). Old names still work
