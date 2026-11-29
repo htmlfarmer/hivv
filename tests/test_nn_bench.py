@@ -16,11 +16,23 @@ from __future__ import annotations
 import os
 import sys
 
-import numpy as np
 import pytest
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(REPO, "scripts", "nn-bench"))
+
+# CI's "unit tests" job (local-install.yml) runs a CLEAN interpreter with
+# only `pytest pyyaml` — no numpy, no sklearn. So the guard comes BEFORE the
+# import it protects: a bare `import numpy as np` in the header raises
+# during COLLECTION on such a box, and collection errors are RED, not a
+# skip. That turns "this harness needs an ML stack nobody installed" into
+# everyone else's broken build.
+#
+# Found by simulating CI (blocking numpy on sys.meta_path) rather than by
+# assuming the skip worked. It did not, at line 19.
+pytest.importorskip("numpy", reason="bench.py imports numpy; CI installs pytest+pyyaml only")
+
+import numpy as np  # noqa: E402 — guarded above, on purpose
 
 bench = pytest.importorskip("bench")
 
@@ -150,6 +162,7 @@ def test_rule_select_is_case_insensitive():
 
 
 def test_rules_beat_random_on_generated_holdout():
+    pytest.importorskip("sklearn", reason="vectorizer/metrics need sklearn")
     """Not a quality bar — just proof the floor is wired up at all."""
     from sklearn.metrics import f1_score
     texts, Y = bench.make_dataset(600)
@@ -160,6 +173,7 @@ def test_rules_beat_random_on_generated_holdout():
 # ── features ─────────────────────────────────────────────────────────────────
 
 def test_vectorizer_is_fixed_width_and_stateless():
+    pytest.importorskip("sklearn", reason="vectorizer/metrics need sklearn")
     vec = bench.build_vectorizer()
     a = vec.transform(["calculate 2+2"])
     b = vec.transform(["a completely different prompt about bees"])
@@ -168,6 +182,7 @@ def test_vectorizer_is_fixed_width_and_stateless():
 
 
 def test_vectorizer_distinguishes_different_prompts():
+    pytest.importorskip("sklearn", reason="vectorizer/metrics need sklearn")
     vec = bench.build_vectorizer()
     a = vec.transform(["calculate 2+2"])
     b = vec.transform(["translate this to urdu"])
@@ -175,6 +190,7 @@ def test_vectorizer_distinguishes_different_prompts():
 
 
 def test_vectorizer_never_fits_so_no_state_to_ship():
+    pytest.importorskip("sklearn", reason="vectorizer/metrics need sklearn")
     """HashingVectorizer has no vocabulary — that is why an ONNX bundle can
     stay ~2 MB. If someone swaps it for a fitted TfidfVectorizer, the model
     artifact silently grows and this test says so."""
