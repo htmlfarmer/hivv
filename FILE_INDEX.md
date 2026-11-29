@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**525 files** · **486 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**528 files** · **489 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -54,6 +54,7 @@ _repository root — guides, plans, entry scripts_
 - `HIVV_CODE_PLAN.md` — HIVV-CODE — The Collective Intelligence Engine for AI Software Development
 - `HIVV_COMPLETE_AUDIT.md` — HIVV COMPLETE ARCHITECTURE & PRODUCT AUDIT
 - `HIVV_DASHBOARD_SPEC.md` — HIVV Dashboard — Complete Specification
+- `HIVV_DATA_CATALOG.md` — HIVV_DATA_CATALOG - what the hive recorded, and what it should record next
 - `HIVV_DIRECTION.md` — HIVV.org — Direction Notes
 - `HIVV_GUARD_PLAN.md` — HIVV-GUARD — Trust & Anomaly Intelligence
 - `HIVV_NN_PLAN.md` — HIVV_NN_PLAN.md — the model fleet
@@ -677,6 +678,7 @@ _ops — deploy, sync-mirrors, secret scan, setup, generators, canaries_
 - `scripts/fleet-probe.py` — fleet-probe.py — print this box's fleet status as JSON.
 - `scripts/gen-agent-card.js` — scripts/gen-agent-card.js — regenerate the static A2A agent card.
 - `scripts/gen-place-tz.py` — Generate api/lib/place-tz-data.js from the system's IANA tzdata.
+- `scripts/gen_data_catalog.py` — gen_data_catalog.py -> HIVV_DATA_CATALOG.md
 - `scripts/gen_file_index.py` — gen_file_index.py — the map of every file, and the shareable hivv.zip.
 - `scripts/health-watchdog.sh` — hivv gateway health watchdog — restart a DEAD or WEDGED gateway automatically.
 - `scripts/kokoro-tts-server.py` — Kokoro TTS microservice — runs on port 3012
@@ -759,6 +761,7 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_cli_parser.py` — Regression tests for the CLI argument parser.
 - `tests/test_contributors.py` — Tests for the contributor stats — the hub module and the CLI command.
 - `tests/test_cross_network.py` — Cross-network integration test: HIVV ↔ BLNQ.
+- `tests/test_data_catalog.py` — Tests for scripts/gen_data_catalog.py + HIVV_DATA_CATALOG.md.
 - `tests/test_dev_tools.py` — git + gh at install time — for people who want to work with the source.
 - `tests/test_dial_setup.py` — P2P default for OpenCode: the local dial shim, with the hub as the fallback.
 - `tests/test_dial_startup.py` — The dial shim must not depend on DNS to start.

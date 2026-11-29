@@ -340,6 +340,9 @@
   "scripts/fleet-probe.py": [
    "tests/test_fleet.py"
   ],
+  "scripts/gen_data_catalog.py": [
+   "tests/test_data_catalog.py"
+  ],
   "scripts/gen_file_index.py": [
    "tests/test_file_index.py"
   ],
@@ -595,6 +598,9 @@
   ],
   "tests/test_cross_network.py": [
    "docs/INTEGRATION-CONTRACT.md"
+  ],
+  "tests/test_data_catalog.py": [
+   "scripts/gen_data_catalog.py"
   ],
   "tests/test_dev_tools.py": [
    "public_html/hivv-cli.py",

@@ -90,6 +90,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `scripts/deploy.sh` | `tests/test_repo_scripts.py`, `tests/test_work_cmd.py` |
 | `scripts/emergency-update.py` | `tests/test_upgrade_review.py` |
 | `scripts/fleet-probe.py` | `tests/test_fleet.py` |
+| `scripts/gen_data_catalog.py` | `tests/test_data_catalog.py` |
 | `scripts/gen_file_index.py` | `tests/test_file_index.py` |
 | `scripts/health-watchdog.sh` | `tests/test_location_independence.py`, `tests/test_nodes_offline.py`, `tests/test_watchdog.py` |
 | `scripts/lib/deps.sh` | `tests/test_cli_install.py`, `tests/test_cli_link.py`, `tests/test_dev_tools.py`, `tests/test_llm_build_tools.py`, `tests/test_setup_prompts.py`, `tests/test_setup_scripts.py`, `tests/test_testmap.py` |
@@ -172,6 +173,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `tests/test_cli_parser.py` | `public_html/hivv-cli.py` |
 | `tests/test_contributors.py` | `api/lib/contributors.js`, `public_html/hivv-cli.py` |
 | `tests/test_cross_network.py` | `docs/INTEGRATION-CONTRACT.md` |
+| `tests/test_data_catalog.py` | `scripts/gen_data_catalog.py` |
 | `tests/test_dev_tools.py` | `public_html/hivv-cli.py`, `public_html/install-hivv.sh`, `scripts/lib/deps.sh`, `scripts/setup-local.sh` |
 | `tests/test_dial_setup.py` | `public_html/hivv-cli.py` |
 | `tests/test_dial_startup.py` | `public_html/hivv-cli.py` |
