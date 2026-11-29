@@ -123,12 +123,7 @@ GAPS = [
      "are thrown away.",
      "Write the winning candidate factors beside the outcome in "
      "router.js _scoreTargets, about 8 lines. Cheapest unblock in the repo."),
-    ("Tool names per request",
-     "hivv_request_provenance.tool_names and tool_call_count exist and are "
-     "ALWAYS empty and 0 - no call site writes them. telemetry defines "
-     "tool_calls_total in SLO_DEFS but nothing increments it.",
-     "Two fields at the existing provenance call sites plus one counter in "
-     "the tool loop. Blocks NN-2, the 1,500-token-per-request win, entirely."),
+
     ("Timestamps on tasks and proposals",
      "hivv_task_queue and hivv_proposals carry NO timestamp column, so "
      "nothing temporal can be trained about orchestration or review - "
@@ -147,6 +142,24 @@ GAPS = [
      "thousands of completed multi-step runs before it can learn anything, "
      "so the counter starts now and pays off in a year.",
      "Log every task_queue transition with timings, from today."),
+]
+
+CLOSED = [
+    ("Tool names per request",
+     "REPORTED AS A GAP AND ALREADY FIXED - one session spent real effort "
+     "documenting it as missing. server.js writes tool_call_count and "
+     "tool_names at 3107-3108, 3155 and 3262-3263, and "
+     "request-provenance.js:283/288 build them from the input.",
+     "Genuinely open part was narrower: tool_calls_total was declared in "
+     "telemetry SLO_DEFS and never incremented by anything, so the "
+     "tool.availability SLO measured nothing. Now bumped by "
+     "_countToolCall() in api/lib/toolkit.js at the three run-it exits - "
+     "policy denials excluded, because an approval prompt is not an "
+     "availability failure."),
+    ("Presence history for forecasting",
+     "REPORTED AS MISSING before PULSE. hivv_honey_events held 249,987 "
+     "minute-level presence events across 65 days the whole time.",
+     "Nothing to gather; it was a discovery, not a gap."),
 ]
 
 LAWS = [
@@ -278,6 +291,18 @@ def render(data) -> str:
         a("")
         a("- **Why it matters:** " + why)
         a("- **The fix:** " + fix)
+        a("")
+    a("## CLOSED - reported as gaps, verified already done")
+    a("")
+    a("Recorded so nobody burns effort re-finding them. One session did "
+      "it on both of these: a gap described as missing can be one "
+      "someone already closed, or a signal never looked for at all.")
+    a("")
+    for i, (title, why, fix) in enumerate(CLOSED, 1):
+        a("### " + str(i) + ". " + title)
+        a("")
+        a("- **The claim:** " + why)
+        a("- **The reality:** " + fix)
         a("")
     a("## The laws that bind whatever we collect")
     a("")

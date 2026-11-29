@@ -2,7 +2,7 @@
 
 > **Generated** by scripts/gen_data_catalog.py - the measured table is
 > not hand-edited. Regenerate after adding a table.
-> Measured: **2026-11-29 07:30 UTC**
+> Measured: **2026-11-29 07:37 UTC**
 
 ## Why this file exists
 
@@ -21,13 +21,13 @@ DATABASE. **Read the data, not the schema**: a gap described as
 
 | table | rows | span | what it holds | trains | privacy |
 |---|---:|---|---|---|---|
-| usage_logs | 56,273 | 2026-09-06 to 2026-11-28 | the long ledger: model, tokens, cost, latency, status, feature, peer_hive, tokens_per_sec, endpoint | NN-4 output-length, NN-15 feature discovery, cost/capacity models | no prompts; ip + user-agent retained |
-| hivv_request_provenance | 5,327 | 2026-11-17 to 2026-11-28 | per-request: which bee answered, ttfb, duration, tokens, transport, route_mode, geo, policy receipt - raw prompts never stored, only sha256 digests and byte/token counts | HIVV-NET labels, NN-4, PULSE v1 task-duration, routing | digests only; private half in hivv_review_registry |
-| hivv_honey_events | 250,002 | 2026-09-25 to 2026-11-28 | one event per minute a bee is online, plus job / tokens_served / proposal_merged | HIVV-PULSE presence (v0: persistence still wins) | node-level, no user content |
+| usage_logs | 56,295 | 2026-09-06 to 2026-11-28 | the long ledger: model, tokens, cost, latency, status, feature, peer_hive, tokens_per_sec, endpoint | NN-4 output-length, NN-15 feature discovery, cost/capacity models | no prompts; ip + user-agent retained |
+| hivv_request_provenance | 5,349 | 2026-11-17 to 2026-11-28 | per-request: which bee answered, ttfb, duration, tokens, transport, route_mode, geo, policy receipt - raw prompts never stored, only sha256 digests and byte/token counts | HIVV-NET labels, NN-4, PULSE v1 task-duration, routing | digests only; private half in hivv_review_registry |
+| hivv_honey_events | 250,026 | 2026-09-25 to 2026-11-28 | one event per minute a bee is online, plus job / tokens_served / proposal_merged | HIVV-PULSE presence (v0: persistence still wins) | node-level, no user content |
 | hivv_incidents | 483 | 2026-09-21 to 2026-11-28 | LABELLED outcomes: type, severity, state, node, evidence, detected_at, resolved_at | NN-6 anomaly, GUARD trust, any supervised failure predictor | node-level evidence |
 | hivv_upgrade_reviews | 699 | 2026-11-14 to 2026-11-28 | human and model votes on whether an upgrade is safe (verdict, votes, static_findings, attempts) | a quality/safety judge - the richest feedback table we have | findings, no user content |
-| hivv_audit | 6,906 | 2026-09-27 to 2026-11-28 | hash-chained policy decisions: capability, tier, verdict, rule, risk | NN-3 injection/policy learning, grant prediction | args summarised, never raw |
-| hivv_grants | 2,996 | - | approval lifecycle: pending/approved/denied/used/expired, scope, decided_by | NN-2 tool selection, approval-workflow prediction | args_summary only |
+| hivv_audit | 6,928 | 2026-09-27 to 2026-11-28 | hash-chained policy decisions: capability, tier, verdict, rule, risk | NN-3 injection/policy learning, grant prediction | args summarised, never raw |
+| hivv_grants | 3,005 | - | approval lifecycle: pending/approved/denied/used/expired, scope, decided_by | NN-2 tool selection, approval-workflow prediction | args_summary only |
 | hivv_telemetry_counters | 17 | - | metric x labels, exact percentiles, 18-class error taxonomy | capacity and demand forecasting, anomaly baselines | LABEL_ALLOW is the privacy boundary |
 | hivv_telemetry_spans | 0 / not live | - | trace/span tree with duration and error_class | task-duration and bottleneck prediction | attributes allow-listed |
 | hivv_model_perf | 25 | - | EWMA tps / latency / TTFT keyed node::model::via | routing priors, PULSE capacity | node-level |
@@ -42,12 +42,12 @@ DATABASE. **Read the data, not the schema**: a gap described as
 
 | table | rows |
 |---|---:|
-| hivv_honey_events | 250,002 |
-| usage_logs | 56,273 |
-| anonymous_sessions | 51,560 |
-| hivv_audit | 6,906 |
-| hivv_request_provenance | 5,327 |
-| hivv_grants | 2,996 |
+| hivv_honey_events | 250,026 |
+| usage_logs | 56,295 |
+| anonymous_sessions | 51,563 |
+| hivv_audit | 6,928 |
+| hivv_request_provenance | 5,349 |
+| hivv_grants | 3,005 |
 | hivv_bridge_attempts | 2,414 |
 | hivv_upgrade_reviews | 699 |
 | hivv_incidents | 483 |
@@ -66,25 +66,34 @@ have to hunt for it.
 - **Why it matters:** computeFactors() builds an 11-dim vector per candidate per request and exports it only in dry-run dbg.factors. The LABEL exists (provenance has answered_by_node, success and ttfb); the FEATURES are thrown away.
 - **The fix:** Write the winning candidate factors beside the outcome in router.js _scoreTargets, about 8 lines. Cheapest unblock in the repo.
 
-### 2. Tool names per request
-
-- **Why it matters:** hivv_request_provenance.tool_names and tool_call_count exist and are ALWAYS empty and 0 - no call site writes them. telemetry defines tool_calls_total in SLO_DEFS but nothing increments it.
-- **The fix:** Two fields at the existing provenance call sites plus one counter in the tool loop. Blocks NN-2, the 1,500-token-per-request win, entirely.
-
-### 3. Timestamps on tasks and proposals
+### 2. Timestamps on tasks and proposals
 
 - **Why it matters:** hivv_task_queue and hivv_proposals carry NO timestamp column, so nothing temporal can be trained about orchestration or review - exactly where ORBIT would need history.
 - **The fix:** created_at and updated_at on both. One migration, about 10 lines.
 
-### 4. Heartbeat metric history
+### 3. Heartbeat metric history
 
 - **Why it matters:** orchestrator.js updateHeartbeat receives vram, cpu, load and gpu data every 60s, but only the LATEST value is kept on the node record - there is no series per bee, only the honey presence bit. tests/test_data_catalog.py rejects this gap for naming no site.
 - **The fix:** Append a downsampled or hourly rollup row beside the roster write in orchestrator.js updateHeartbeat. Unblocks capacity, congestion and congestion forecasting.
 
-### 5. Multi-step task outcomes
+### 4. Multi-step task outcomes
 
 - **Why it matters:** hivv_honey_events has 77 job events ever. RL for ORBIT needs thousands of completed multi-step runs before it can learn anything, so the counter starts now and pays off in a year.
 - **The fix:** Log every task_queue transition with timings, from today.
+
+## CLOSED - reported as gaps, verified already done
+
+Recorded so nobody burns effort re-finding them. One session did it on both of these: a gap described as missing can be one someone already closed, or a signal never looked for at all.
+
+### 1. Tool names per request
+
+- **The claim:** REPORTED AS A GAP AND ALREADY FIXED - one session spent real effort documenting it as missing. server.js writes tool_call_count and tool_names at 3107-3108, 3155 and 3262-3263, and request-provenance.js:283/288 build them from the input.
+- **The reality:** Genuinely open part was narrower: tool_calls_total was declared in telemetry SLO_DEFS and never incremented by anything, so the tool.availability SLO measured nothing. Now bumped by _countToolCall() in api/lib/toolkit.js at the three run-it exits - policy denials excluded, because an approval prompt is not an availability failure.
+
+### 2. Presence history for forecasting
+
+- **The claim:** REPORTED AS MISSING before PULSE. hivv_honey_events held 249,987 minute-level presence events across 65 days the whole time.
+- **The reality:** Nothing to gather; it was a discovery, not a gap.
 
 ## The laws that bind whatever we collect
 
