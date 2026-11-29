@@ -17,11 +17,30 @@ Last updated: 2026-11-28
 re-run first (rule 6 in [Repository topology](#repository-topology--one-code-repo-2026-11-25)).
 
 ```bash
-hivv tests-for --diff        # which tests YOUR changed files need — ~90s instead of the full suite
-python3 -m pytest tests/ -q  # the full gate (no network, no $HOME writes)
-scripts/deploy.sh --dry-run  # what would land, change nothing
-scripts/deploy.sh            # land it: rails → merge → restart → health → gate → rollback
+scripts/refresh-generated.sh  # AFTER adding/renaming a file: regenerates ALL three
+                             # frozen artifacts (TESTMAP.json, TESTMAP.md, FILE_INDEX.md).
+                             # One command — discovering them from red builds is slower.
+hivv tests-for --diff         # which tests YOUR changed files need — ~90s instead of the full suite
+python3 -m pytest tests/ -q   # the full gate (no network, no $HOME writes)
+scripts/deploy.sh --dry-run   # what would land, change nothing
+scripts/deploy.sh             # land it: rails → merge → restart → health → gate → rollback
 ```
+
+> **Before you commit: is your working tree lying to you?** In a shared or
+> long-lived worktree, `HEAD` can advance (fast-forward) without the files
+> following — and then `git add -A` stages **reversions of other sessions'
+> work** as if you had deleted it. Twice this happened (35 files once).
+> Thirty seconds of checking:
+>
+> ```bash
+> git status --porcelain          # anything you did NOT write? stop.
+> git diff --cached --stat        # are you deleting files you never touched?
+> git cat-file -e origin/main:<file>   # exists upstream? then it is NOT yours to delete
+> ```
+>
+> If the answer to the third is *yes* for a file your tree calls deleted, your
+> tree is stale: `git reset --hard origin/main` (after saving your own files).
+> **Stage by path, never `git add -A`, in a worktree you did not start.**
 
 **Never:** commit to `main` from a session · push to `hivv.org` (it is
 generated) · share a working tree (`git worktree add ../hivv-<topic> -b
@@ -188,11 +207,56 @@ nothing but a weight table over them: `score = 100·Σ(wᵢfᵢ)/Σ(wᵢ)`.
   `hivv eval` uses) and a non-streaming upstream sends ONE JSON body with `message.content` —
   no deltas. The loop used to look only for `delta.content`, so those replies recorded **zero
   tokens** (no speed signal at all) and never set a TTFT.
-- Tests: `api/tests/route-factors.test.js` (39) — monotone normalizers + the **mode intent
+- Tests: `api/tests/route-factors.test.js` (45) — monotone normalizers + the **mode intent
   contracts** (fast → lowest TTFT, quality → best model at equal speed, cost → donated beats
   priced, trusted → honey rank, private → LAN > public > cloud, balanced → faster/healthier/
   less-loaded) + the sibling-borrowing regressions + a real fake-upstream test for the
   non-streaming TTFT path + a canary against the old `switch(mode)` formulas.
+
+### HIVV-NET — the graph brain (GraphSAGE)
+
+Shipped 2026-11-29 — plan: [`HIVV_NET_PLAN.md`](HIVV_NET_PLAN.md).
+
+**The first learned model in the repo** — HIVV as a heterogeneous graph (homes,
+users, agents, models, providers, capabilities, tools, requests, tasks,
+knowledge) with an inductive GraphSAGE embedding every node into one 64-d
+space, so a brand-new home gets a brain from its *features and neighbors*
+alone. Architecture: GraphSAGE (hand-rolled, pure torch) → GAT experimental →
+Temporal Graph Networks later (P4–P7 in the plan).
+
+- **Python trains, Node scores.** `ml/hivv_net/` builds a hashed snapshot
+  (`ml/build_snapshot.py` — orchestrator roster + optional PostgreSQL),
+  trains (`ml/train.py --graph … | --synthetic --homes 10000 --cold-homes K`),
+  exports (`ml/export.py`) three JSON artifacts into
+  `$HIVV_DATA_DIR/hivv-net/` — `manifest.json` (graph_hash · metrics · sha256
+  of the files), `weights.json` (the request tower), `embeddings.json`.
+  The gateway's hot path `api/lib/hivv-net.js` is plain arithmetic: **no
+  torch, no subprocess, no new dependency**. `requirements-nn.txt` documents
+  the optional training env; nothing installs it (local-first law).
+- **Two rules make it honest** (both pinned by tests): the **leak rule** —
+  the `satisfied` edge (home answered request) NEVER enters aggregation, or
+  H2 would read its own answer; and the **train/serve rule** — the request
+  tower is the zero-neighbor path, exactly what JS runs at inference, so
+  `tower == propagate` for an isolated request by construction.
+- **Factor #12 `affinity`, advisory by law** — weight **0 in all six modes**
+  (default-off is arithmetically inert, asserted per mode), `null → NEUTRAL`
+  (an absent model is *no data*, never a 0), gates stay gates, and the
+  dry-run carries `routing.hivv_net` (state · graph_hash · trained_at ·
+  metrics) which `hivv route` prints. Missing/stale/tampered/wrong-schema
+  artifacts all collapse to state `absent` **with the reason** — sha256
+  verified, fail-open, never a throw into a request.
+- **Two heads**: H1 link prediction over structure (self-supervised — carries
+  the representation while outcome labels are thin) and H2 request→home
+  ranking on provenance (TEMPORAL split: oldest 80% train, newest 20%
+  validate; positives reward-weighted so it learns *what worked*, not merely
+  *what the old router chose*). Raw prompts never enter the graph; `is_demo`
+  rows are refused; memory keys are digested and values never loaded.
+- **Tests**: `tests/test_hivv_net.py` (21 — data laws, `TOOL_CAPS` /
+  `deriveNodeCaps` drift-detectors against `capabilities.js`, leak rule,
+  tower parity, overfit canary, **Python→JS affinity parity < 2e-3**,
+  import surface = torch+stdlib only; skips cleanly without torch) ·
+  `api/tests/hivv-net-factor.test.js` (11 — factor contract, loader
+  fail-open matrix, hand-computed tower math, dry-run block).
 
 ### The Toolkit — twelve tools for every bee, every AI
 
