@@ -1,7 +1,11 @@
 {
  "sources": {
   "AGENTS.md": [
+   "tests/test_file_index.py",
    "tests/test_repo_scripts.py"
+  ],
+  "FILE_INDEX.md": [
+   "tests/test_file_index.py"
   ],
   "README.md": [
    "tests/test_repo_scripts.py"
@@ -188,6 +192,7 @@
    "api/tests/tile.test.js"
   ],
   "api/server.js": [
+   "tests/test_file_index.py",
    "tests/test_location_independence.py",
    "tests/test_nodes_offline.py",
    "tests/test_repo_scripts.py",
@@ -244,6 +249,7 @@
    "tests/test_failure_diagnostics.py",
    "tests/test_fallback.py",
    "tests/test_fast_scan_parity.py",
+   "tests/test_file_index.py",
    "tests/test_fleet.py",
    "tests/test_fleet_preview.py",
    "tests/test_git_verbs.py",
@@ -328,6 +334,9 @@
   ],
   "scripts/fleet-probe.py": [
    "tests/test_fleet.py"
+  ],
+  "scripts/gen_file_index.py": [
+   "tests/test_file_index.py"
   ],
   "scripts/health-watchdog.sh": [
    "tests/test_location_independence.py",
@@ -609,6 +618,13 @@
   "tests/test_fast_scan_parity.py": [
    "api/lib/fast-scan.js",
    "public_html/hivv-cli.py"
+  ],
+  "tests/test_file_index.py": [
+   "AGENTS.md",
+   "FILE_INDEX.md",
+   "api/server.js",
+   "public_html/hivv-cli.py",
+   "scripts/gen_file_index.py"
   ],
   "tests/test_fleet.py": [
    "public_html/hivv-cli.py",
