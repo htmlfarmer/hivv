@@ -30,6 +30,7 @@ const router = express.Router();
 const crypto = require('crypto');
 
 const proposal = require('../lib/proposal');
+const testRunner = require('../lib/test-runner');
 const funnel = require('../lib/proposal-funnel');
 const githubRelay = require('../lib/github-relay');
 
@@ -884,7 +885,13 @@ router.post('/:id/approve', express.json({ limit: '1mb' }), async (req, res) => 
     }
     const p = proposal.get(req.params.id);
     if (!p) return res.status(404).json({ error: 'proposal not found' });
-    const who = await _principal(req);
+    // consumeNonce:false — _mayWrite below resolves the principal AGAIN (it
+    // calls _principal internally) and THAT call is the one that spends the
+    // nonce. Resolving 'who' with the default would spend it first and make
+    // _mayWrite report the caller's own spent nonce as "not your proposal",
+    // so every approval came back 403. Same double-verify the create route
+    // had; peek here, commit there.
+    const who = await _principal(req, { consumeNonce: false });
     if (!await _mayWrite(req, p)) {
         return res.status(403).json({ error: 'not your proposal' });
     }
@@ -940,6 +947,78 @@ router.post('/:id/approve', express.json({ limit: '1mb' }), async (req, res) => 
         }
     }
     res.json({ ...out.proposal, pull_request: pr });
+});
+
+// G3 · TEST — THE HUB RUNS IT.
+//
+// The test gate above accepts what the contributor reports, because a gate
+// that refuses to even record a result is not a gate. But a reported number
+// is an assertion, and I3 says the hub has to MEASURE it: this endpoint
+// builds a scratch checkout at base_sha, applies the patch, runs the tests
+// the changed files map to, and only a green run clears the flag the approve
+// gate checks. Self-reported results can still be approved — by a human.
+router.post('/:id/test/verify', express.json({ limit: '64kb' }), async (req, res) => {
+    const rl = _limit('w:' + _requester(req), WRITE_MAX, WRITE_WINDOW_MS);
+    if (!rl.allowed) {
+        res.set('Retry-After', String(rl.retry_after_s || 60));
+        return res.status(429).json({ error: 'rate limit', retry_after_s: rl.retry_after_s });
+    }
+    const p = proposal.get(req.params.id);
+    if (!p) return res.status(404).json({ error: 'proposal not found' });
+    if (!await _mayWrite(req, p)) return res.status(403).json({ error: 'not your proposal' });
+
+    const patch = typeof proposal.patchOf === 'function'
+        ? proposal.patchOf(req.params.id) : '';
+    if (!patch) {
+        return res.status(409).json({
+            ok: false, stage: 'verify',
+            problems: ['this proposal carries no patch to verify against'],
+        });
+    }
+
+    const body = req.body || {};
+    let out;
+    try {
+        out = await testRunner.runProposalTests({
+            baseSha: p.base_sha,
+            patch,
+            files: p.files_changed,
+            full: body.full === true,
+            timeoutMs: body.timeout_ms,
+        });
+    } catch (e) {
+        // FAIL CLOSED — a verifier that threw did not verify anything.
+        return res.status(500).json({
+            ok: false, stage: 'verify', needs_human: true,
+            problems: ['verifier unavailable: ' + String(e.message).slice(0, 200)],
+        });
+    }
+
+    if (!out.verified) {
+        return res.status(409).json({
+            ok: false, stage: 'verify', can_full: Boolean(out.can_full),
+            problems: [out.reason || 'could not verify'],
+        });
+    }
+    if (!out.green) {
+        // A red run is a VERDICT, not a transport error — it must be
+        // readable as one, with the names of what broke.
+        return res.status(409).json({
+            ok: false, stage: 'verify', verdict: 'RED',
+            problems: [out.reason || 'the suite failed'],
+            measured: out.measured,
+        });
+    }
+
+    const rec = proposal.verifyTests(req.params.id, {
+        measured: out.measured,
+        by: await _principal(req),
+    });
+    if (!rec.ok) return res.status(409).json(rec);
+    console.log('[PROPOSAL] ' + req.params.id + ' verified by the hub: '
+        + out.measured.passed + ' passed ('
+        + (out.measured.scoped ? 'scoped' : 'full') + ')');
+    res.json(rec.proposal);
 });
 
 // G5 · merge — an operator merges. The machine refuses if anything is missing.

@@ -70,7 +70,7 @@ test('merge BEFORE any other gate is refused', () => {
 test('test BEFORE study is refused', () => {
     const p = make();
     const out = proposal.test(p.id, {
-        base_sha: 'abc1234', baseline_suite_digest: DIGEST, passed: 3, failed: 0,
+        base_sha: 'abc1234', baseline_suite_digest: DIGEST, verified: 'hub', passed: 3, failed: 0,
     });
     assert.equal(out.ok, false);
     assert.equal(out.error, 'gate_out_of_order');
@@ -118,7 +118,7 @@ test('a RISKY vote does NOT block the study — it demands a human', async () =>
     assert.equal(out.proposal.needs_human, true);
     await throughStudy(p);
     proposal.test(p.id, {
-        base_sha: 'abc1234', baseline_suite_digest: DIGEST, passed: 9, failed: 0,
+        base_sha: 'abc1234', baseline_suite_digest: DIGEST, verified: 'hub', passed: 9, failed: 0,
     });
     const ap = proposal.approve(p.id, { votes: [
         { verdict: 'approve', family: 'qwen', bee: 'b1' },
@@ -162,7 +162,7 @@ test('an injection finding does NOT block the study but DOES demand a human', as
     assert.equal(s.proposal.needs_human, true);
     await throughStudy(p);
     const t = proposal.test(p.id, {
-        base_sha: 'abc1234', baseline_suite_digest: DIGEST, passed: 9, failed: 0,
+        base_sha: 'abc1234', baseline_suite_digest: DIGEST, verified: 'hub', passed: 9, failed: 0,
     });
     assert.equal(t.ok, true);
     const ap = proposal.approve(p.id, { votes: [
@@ -179,7 +179,7 @@ test('a test run against a DIFFERENT base commit is refused', async () => {
     const p = make();
     await throughStudy(p);
     const out = proposal.test(p.id, {
-        base_sha: 'deadbee', baseline_suite_digest: DIGEST, passed: 5, failed: 0,
+        base_sha: 'deadbee', baseline_suite_digest: DIGEST, verified: 'hub', passed: 5, failed: 0,
     });
     assert.equal(out.ok, false);
     assert.ok(out.problems.some(x => x.includes('base commit')));
@@ -199,7 +199,7 @@ test('a FAILED test is refused', async () => {
     const p = make();
     await throughStudy(p);
     const out = proposal.test(p.id, {
-        base_sha: 'abc1234', baseline_suite_digest: DIGEST, passed: 5, failed: 2,
+        base_sha: 'abc1234', baseline_suite_digest: DIGEST, verified: 'hub', passed: 5, failed: 2,
     });
     assert.equal(out.ok, false);
 });
@@ -208,7 +208,7 @@ test('a test run that ran NOTHING is refused (no data is not zero)', async () =>
     const p = make();
     await throughStudy(p);
     const out = proposal.test(p.id, {
-        base_sha: 'abc1234', baseline_suite_digest: DIGEST, passed: 0, failed: 0,
+        base_sha: 'abc1234', baseline_suite_digest: DIGEST, verified: 'hub', passed: 0, failed: 0,
     });
     assert.equal(out.ok, false);
 });
@@ -218,7 +218,7 @@ test('a test run that ran NOTHING is refused (no data is not zero)', async () =>
 test('one vote does not meet the quorum', async () => {
     const p = make();
     await throughStudy(p);
-    proposal.test(p.id, { base_sha: 'abc1234', baseline_suite_digest: DIGEST, passed: 5, failed: 0 });
+    proposal.test(p.id, { base_sha: 'abc1234', baseline_suite_digest: DIGEST, verified: 'hub', passed: 5, failed: 0 });
     const out = proposal.approve(p.id, { votes: [
         { verdict: 'approve', family: 'qwen', bee: 'b1' },
     ] });
@@ -229,7 +229,7 @@ test('one vote does not meet the quorum', async () => {
 test('one model family twice is NOT a quorum (diversity)', async () => {
     const p = make();
     await throughStudy(p);
-    proposal.test(p.id, { base_sha: 'abc1234', baseline_suite_digest: DIGEST, passed: 5, failed: 0 });
+    proposal.test(p.id, { base_sha: 'abc1234', baseline_suite_digest: DIGEST, verified: 'hub', passed: 5, failed: 0 });
     const out = proposal.approve(p.id, { votes: [
         { verdict: 'approve', family: 'qwen', bee: 'b1' },
         { verdict: 'approve', family: 'qwen', bee: 'b2' },
@@ -241,7 +241,7 @@ test('one model family twice is NOT a quorum (diversity)', async () => {
 test('one bee holding the whole quorum is refused', async () => {
     const p = make();
     await throughStudy(p);
-    proposal.test(p.id, { base_sha: 'abc1234', baseline_suite_digest: DIGEST, passed: 5, failed: 0 });
+    proposal.test(p.id, { base_sha: 'abc1234', baseline_suite_digest: DIGEST, verified: 'hub', passed: 5, failed: 0 });
     const out = proposal.approve(p.id, { votes: [
         { verdict: 'approve', family: 'qwen', bee: 'b1' },
         { verdict: 'approve', family: 'llama', bee: 'b1' },
@@ -253,7 +253,7 @@ test('one bee holding the whole quorum is refused', async () => {
 test('the AUTHOR cannot approve their own proposal', async () => {
     const p = make({ principal: 'author-1' });
     await throughStudy(p);
-    proposal.test(p.id, { base_sha: 'abc1234', baseline_suite_digest: DIGEST, passed: 5, failed: 0 });
+    proposal.test(p.id, { base_sha: 'abc1234', baseline_suite_digest: DIGEST, verified: 'hub', passed: 5, failed: 0 });
     const out = proposal.approve(p.id, { votes: [
         { verdict: 'approve', family: 'qwen', bee: 'author-1' },
         { verdict: 'approve', family: 'llama', bee: 'b2' },
@@ -266,7 +266,7 @@ test('a PROTECTED path needs a human signature', async () => {
     const p = make({ files_changed: ['api/lib/policy.js'] });
     assert.equal(p.protected_hit, true);
     await throughStudy(p);
-    proposal.test(p.id, { base_sha: 'abc1234', baseline_suite_digest: DIGEST, passed: 5, failed: 0 });
+    proposal.test(p.id, { base_sha: 'abc1234', baseline_suite_digest: DIGEST, verified: 'hub', passed: 5, failed: 0 });
     const votes = [
         { verdict: 'approve', family: 'qwen', bee: 'b1' },
         { verdict: 'approve', family: 'llama', bee: 'b2' },
@@ -280,10 +280,51 @@ test('a PROTECTED path needs a human signature', async () => {
 
 // ── I4 · the rollback never depends on the change ──────────────────────────
 
+test('a SELF-REPORTED test result cannot be approved without a human', async () => {
+    // I3, closed: the hub runs the suite itself (test-runner.js). A number
+    // the contributor's own machine reported is an assertion, not a
+    // measurement — and a self-modifying system must not approve on
+    // assertions.
+    const p = make();
+    await throughStudy(p);
+    proposal.test(p.id, {
+        base_sha: 'abc1234', baseline_suite_digest: DIGEST,
+        passed: 5, failed: 0, // no verified:'hub'
+    });
+    assert.equal(proposal.get(p.id).tests_verified, false);
+    const votes = [
+        { verdict: 'approve', family: 'qwen', bee: 'b1' },
+        { verdict: 'approve', family: 'llama', bee: 'b2' },
+    ];
+    const unverified = proposal.approve(p.id, { votes });
+    assert.equal(unverified.ok, false);
+    assert.ok(unverified.problems.some(x => x.includes('self-reported')),
+        JSON.stringify(unverified.problems));
+
+    // A human signing it is enough — the gate never becomes a wall.
+    const signed = proposal.approve(p.id, { votes, human: 'ash' });
+    assert.equal(signed.ok, true, JSON.stringify(signed.problems));
+});
+
+test('a HUB-MEASURED test result approves without a human', async () => {
+    const p = make();
+    await throughStudy(p);
+    proposal.test(p.id, {
+        base_sha: 'abc1234', baseline_suite_digest: DIGEST,
+        verified: 'hub', passed: 96, failed: 0,
+    });
+    assert.equal(proposal.get(p.id).tests_verified, true);
+    const out = proposal.approve(p.id, { votes: [
+        { verdict: 'approve', family: 'qwen', bee: 'b1' },
+        { verdict: 'approve', family: 'llama', bee: 'b2' },
+    ] });
+    assert.equal(out.ok, true, JSON.stringify(out.problems));
+});
+
 test('a merge with NO rollback artifact is refused', async () => {
     const p = make();
     await throughStudy(p);
-    proposal.test(p.id, { base_sha: 'abc1234', baseline_suite_digest: DIGEST, passed: 5, failed: 0 });
+    proposal.test(p.id, { base_sha: 'abc1234', baseline_suite_digest: DIGEST, verified: 'hub', passed: 5, failed: 0 });
     proposal.approve(p.id, {
         votes: [
             { verdict: 'approve', family: 'qwen', bee: 'b1' },
@@ -298,7 +339,7 @@ test('a merge with NO rollback artifact is refused', async () => {
 test('a merge bound to DIFFERENT patch bytes is refused', async () => {
     const p = make();
     await throughStudy(p);
-    proposal.test(p.id, { base_sha: 'abc1234', baseline_suite_digest: DIGEST, passed: 5, failed: 0 });
+    proposal.test(p.id, { base_sha: 'abc1234', baseline_suite_digest: DIGEST, verified: 'hub', passed: 5, failed: 0 });
     proposal.approve(p.id, {
         votes: [
             { verdict: 'approve', family: 'qwen', bee: 'b1' },
@@ -316,7 +357,7 @@ test('a merge bound to DIFFERENT patch bytes is refused', async () => {
 test('the full happy path reaches merged and the chain verifies', async () => {
     const p = make();
     await throughStudy(p);
-    proposal.test(p.id, { base_sha: 'abc1234', baseline_suite_digest: DIGEST, passed: 5, failed: 0 });
+    proposal.test(p.id, { base_sha: 'abc1234', baseline_suite_digest: DIGEST, verified: 'hub', passed: 5, failed: 0 });
     proposal.approve(p.id, {
         votes: [
             { verdict: 'approve', family: 'qwen', bee: 'b1' },
