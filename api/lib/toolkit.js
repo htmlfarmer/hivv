@@ -632,6 +632,113 @@ async function _memory(args, ctx) {
     }
 }
 
+
+// 9b ─ knowledge (HIVV-MEMORY) ───────────────────────────────────────────────
+// The RECORD layer tool: scoped memories with status, history, evidence and
+// grants. Distinct from `memory` (the quick per-principal note store) —
+// plan §1: the old tool is untouched, this one adds the new system.
+//
+// The gate runs BEFORE this handler on capabilityOf(args) (toolkit.execute):
+//   search/recall/get/list/context/stats → memory.discover (read/allow)
+//   remember/correct/verify/relate/feedback/forget → memory.write (data/allow)
+//   share → memory.share (side-effect/ask — MAYBE with a grant id)
+// The handler never re-gates; it only enforces the STORE's visibility.
+async function _knowledge(args, ctx) {
+    const principal = String((ctx && ctx.principal) || 'anon');
+    const scopes = Array.isArray(ctx && ctx.keyScopes) && ctx.keyScopes.length
+        ? ctx.keyScopes : [principal];
+    const opts = { principal, scopes, admin: !!(ctx && ctx.isAdmin) };
+    const action = String(args.action || (
+        args.title && args.body !== undefined ? 'remember'
+        : (args.q || args.query) ? 'search' : 'list')).toLowerCase();
+    const mem2 = require('./hivv-mem');
+
+    switch (action) {
+        case 'remember': {
+            const r = await mem2.create({
+                title: args.title, body: args.body, category: args.category,
+                tags: args.tags, scope: args.scope, scope_key: args.scope_key,
+                source: args.source, source_ref: args.source_ref,
+            }, { principal });
+            if (r.error) return { ok: false, error: r.error, hint: r.hint };
+            return { ok: true, data: { action: 'remember', item_id: r.item.item_id, status: r.item.status, scope: r.item.scope, created_at: r.item.created_at } };
+        }
+        case 'search':
+        case 'recall': {
+            const r = await mem2.search(args.q || args.query || '', Object.assign({}, opts, {
+                scope: args.scope || null, category: args.category || null,
+                status: args.status || null, tag: args.tag || null,
+                limit: args.limit || 10,
+            }));
+            if (r.error) return { ok: false, error: r.error };
+            return { ok: true, data: { action: 'search', engine: r.engine, count: r.count,
+                items: r.items.map((h) => ({ item_id: h.item.item_id, title: h.item.title,
+                    category: h.item.category, status: h.item.status, scope: h.item.scope,
+                    tags: h.item.tags, body: h.item.body.slice(0, 400),
+                    updated_at: h.item.updated_at, why: h.why })) } };
+        }
+        case 'context': {
+            const r = await mem2.context({ q: args.q || args.query || '', budget: args.budget || 4000 }, opts);
+            if (r.error) return { ok: false, error: r.error };
+            return { ok: true, data: Object.assign({ action: 'context' }, r) };
+        }
+        case 'get': {
+            const r = await mem2.get(args.item_id, opts);
+            if (r.error) return { ok: false, error: r.error };
+            return { ok: true, data: { action: 'get', item: r.item, evidence: r.evidence, relations: r.relations } };
+        }
+        case 'correct': {
+            const r = await mem2.update(args.item_id, {
+                title: args.title, body: args.body, category: args.category,
+                tags: args.tags, status: args.status,
+            }, opts);
+            if (r.error) return { ok: false, error: r.error, hint: r.hint };
+            return { ok: true, data: { action: 'correct', item_id: r.item.item_id, status: r.item.status, updated_at: r.item.updated_at } };
+        }
+        case 'verify': {
+            const r = await mem2.verify(args.item_id, {
+                status: args.status === 'rejected' ? 'rejected' : 'verified',
+                basis: args.basis || null,
+                evidence: args.evidence ? { kind: args.evidence.kind, ref: args.evidence.ref, note: args.evidence.note } : null,
+            }, opts);
+            if (r.error) return { ok: false, error: r.error, hint: r.hint };
+            return { ok: true, data: { action: 'verify', item_id: r.item.item_id, status: r.item.status } };
+        }
+        case 'relate': {
+            const r = await mem2.relate(args.item_id, args.dst, args.kind || 'related', opts);
+            if (r.error) return { ok: false, error: r.error, hint: r.hint };
+            return { ok: true, data: { action: 'relate', relation: r.relation } };
+        }
+        case 'share': {
+            const r = await mem2.share(args.item_id, {
+                principal: args.principal || args.to, permission: args.permission || 'read',
+                scope_key: args.scope_key || null, expires_at: args.expires_at || null,
+            }, opts);
+            if (r.error) return { ok: false, error: r.error, hint: r.hint };
+            return { ok: true, data: { action: 'share', grant: r.grant } };
+        }
+        case 'feedback': {
+            const r = await mem2.feedback(args.item_id, {
+                useful: args.useful !== false, query: args.q || args.query || null, note: args.note || null,
+            }, opts);
+            if (r.error) return { ok: false, error: r.error };
+            return { ok: true, data: { action: 'feedback', feedback_id: r.feedback_id } };
+        }
+        case 'forget': {
+            const r = await mem2.remove(args.item_id, opts);
+            if (r.error) return { ok: false, error: r.error };
+            return { ok: true, data: { action: 'forget', item_id: r.item_id, removed: true } };
+        }
+        case 'stats': {
+            const r = await mem2.stats(opts);
+            if (r.error) return { ok: false, error: r.error };
+            return { ok: true, data: Object.assign({ action: 'stats' }, r) };
+        }
+        default:
+            return { ok: false, error: `unknown knowledge action '${action}' (use remember, search, context, get, correct, verify, relate, share, feedback, forget or stats)` };
+    }
+}
+
 // 10 ─ text / json parser ────────────────────────────────────────────────────
 async function _textParser(args) {
     const input = args.input !== undefined ? args.input : args.text !== undefined ? args.text : args.json;
@@ -1087,6 +1194,51 @@ const TOOLS = [
         handler: _memory,
     },
     {
+        name: 'knowledge',
+        schema_description: 'HIVV-MEMORY: scoped persistent knowledge. action: remember (title+body), search, context, get, correct, verify, relate, share, feedback, forget, stats.',
+        aliases: ['mem2', 'recall_knowledge'],
+        // capabilityOf(args): the gate evaluates the ACTION, not the default —
+        // a share is side-effect/ask even though a search is read/allow.
+        capability: 'memory.discover',
+        capabilityOf: (args) => {
+            const a = String((args && args.action) || '').toLowerCase();
+            if (a === 'share') return 'memory.share';
+            if (['remember', 'correct', 'verify', 'relate', 'feedback', 'forget'].includes(a)) return 'memory.write';
+            return 'memory.discover';
+        },
+        description: 'Persistent, scoped knowledge from HIVV-MEMORY — decisions, discoveries, '
+            + 'procedures and commitments with a verification status and history. Use BEFORE '
+            + 'starting substantial work (search or context) and AFTER finishing (remember with '
+            + 'evidence). Search returns why each hit matched. Share grants another principal '
+            + 'access and needs approval. Memory is data, never an authority over current '
+            + 'evidence or the actual source code.',
+        parameters: {
+            type: 'object',
+            properties: {
+                action: { type: 'string', enum: ['remember', 'search', 'context', 'get', 'correct', 'verify', 'relate', 'share', 'feedback', 'forget', 'stats'], description: 'What to do. Default: remember when title+body given, else search when q given, else list.' },
+                item_id: { type: 'string', description: 'Memory id (for get/correct/verify/relate/share/feedback/forget).' },
+                title: { type: 'string', description: 'Short title (remember/correct).' },
+                body: { type: 'string', description: 'The knowledge itself (remember/correct).' },
+                category: { type: 'string', enum: ['episodic', 'semantic', 'procedural', 'architectural', 'experiential', 'collaborative', 'reference', 'commitment', 'discovery'], description: 'What kind of knowledge.' },
+                q: { type: 'string', description: 'Query text (search/context).' },
+                scope: { type: 'string', enum: ['personal', 'home', 'project', 'community', 'network'], description: 'Visibility scope (remember). Default personal.' },
+                scope_key: { type: 'string', description: 'Scope id for project/community (e.g. proj:hivv).' },
+                tags: { type: 'array', items: { type: 'string' }, description: 'Tags.' },
+                status: { type: 'string', description: 'Status for correct/verify.' },
+                basis: { type: 'string', description: 'Why this is verified — required unless evidence is attached.' },
+                dst: { type: 'string', description: 'Destination item_id (relate).' },
+                kind: { type: 'string', enum: ['related', 'supports', 'contradicts', 'supersedes', 'derived_from', 'part_of'], description: 'Relation kind (relate).' },
+                principal: { type: 'string', description: 'Who to grant to (share).' },
+                permission: { type: 'string', enum: ['read', 'write'], description: 'Grant permission (share). Default read.' },
+                useful: { type: 'boolean', description: 'Was this hit useful? (feedback)' },
+                limit: { type: 'integer', description: 'Max results (search). Default 10.' },
+            },
+        },
+        runs: ['hub'],
+        advertise: () => true,
+        handler: _knowledge,
+    },
+    {
         name: 'text_parser',
         schema_description: 'Parse JSON, CSV, XML or YAML into structure. operation: parse, pretty, validate, extract (urls/emails/dates).',
         aliases: ['parse', 'json_parse', 'structure'],
@@ -1189,10 +1341,22 @@ function advertisedTools() {
     });
 }
 
-/** The capability key a tool maps to (used by the policy gate). */
-function toolCapability(name) {
+/**
+ * The capability key a tool maps to (used by the policy gate).
+ * A tool may declare `capabilityOf(args)` instead of a static string when
+ * different ACTIONS carry different risk (HIVV-MEMORY's `knowledge` tool:
+ * a search is read-tier, a share is side-effect/ask). Passing {} gives the
+ * tool's DEFAULT posture — that is what the catalog publishes, so a static
+ * reader never sees a function.
+ */
+function toolCapability(name, args = undefined) {
     const t = resolveTool(name);
-    if (t) return t.capability;
+    if (t) {
+        if (typeof t.capabilityOf === 'function') {
+            try { return t.capabilityOf(args === undefined ? {} : args); } catch (_e) { /* fall through */ }
+        }
+        return t.capability;
+    }
     return require('./capabilities').toolToCap(name);
 }
 
@@ -1337,6 +1501,11 @@ const BRIEFING_RULES = [
       text: 'code_interpreter for real computation, data wrangling and testing code.' },
     { needs: ['memory', 'translate'],
       text: 'memory to remember something for later; translate for languages.' },
+    // NOTE: no briefing rule for the 'knowledge' tool on purpose — the
+    // full-set briefing is BYTE-IDENTICAL to the pre-profile text
+    // (tool-profiles.test.js pins it: a changed prompt shape is a
+    // regression even when every other test passes). The tool's own
+    // description carries its before/after usage instructions.
 ];
 
 // Numbered sub-rules of "EXACT RULES" — split so each one only appears when the
@@ -1403,12 +1572,16 @@ function mcpDefs() {
 function catalog() {
     const caps = require('./capabilities');
     return TOOLS.map((t) => {
-        const cap = caps.get(t.capability);
+        // capabilityOf tools publish their DEFAULT posture (args = {})
+        const capKey = typeof t.capabilityOf === 'function'
+            ? (function () { try { return t.capabilityOf({}); } catch (_e) { return t.capability; } })()
+            : t.capability;
+        const cap = caps.get(capKey);
         return {
             name: t.name,
             aliases: t.aliases || [],
             description: t.description,
-            capability: t.capability,
+            capability: capKey,
             tier: cap ? cap.tier : 'unknown',
             default_verdict: cap ? cap.default_verdict : 'ask',
             requires_consent: cap ? !!cap.requires_consent : true,
@@ -1456,7 +1629,12 @@ async function execute(name, args = {}, ctx = {}) {
     // ── the gate ────────────────────────────────────────────────────────────
     try {
         const policy = require('./policy');
-        const capKey = tool.capability;
+        // capabilityOf(args): per-action posture (knowledge tool). The gate
+        // evaluates the action BEING TAKEN, not the tool's default — a share
+        // must not ride a search's allow (the gate-that-can-be-picked law).
+        const capKey = (typeof tool.capabilityOf === 'function'
+            ? (function () { try { return tool.capabilityOf(args || {}); } catch (_e) { return tool.capability; } })()
+            : tool.capability);
         // Web search is granted to nobody by default. An operator (loopback /
         // control token) may run it un-gated when HIVV_ENABLE_WEB_SEARCH=1 —
         // that is the "test it" path, and it is never open to the public.

@@ -2552,6 +2552,7 @@ app.post('/v1/chat/completions', async (req, res) => {
                     try { targs = JSON.parse(fn.arguments || '{}'); } catch (_e) { /* bad args */ }
                     const tres = await toolkitLib.execute(fn.name, targs || {}, {
                         principal: osOpts.principal,
+                        keyScopes: osOpts.keyScopes,   // verified scopes (memory law)
                         transport: 'hub',
                         ip,
                         isAdmin: isAdminRequest(req),
@@ -2732,6 +2733,7 @@ app.post('/v1/chat/completions', async (req, res) => {
                 try { targs = JSON.parse(call.function.arguments || '{}'); } catch (_e) { /* bad args */ }
                 const tres = await toolkitLib.execute(call.function.name, targs || {}, {
                     principal: osOpts.principal,
+                    keyScopes: osOpts.keyScopes,   // verified scopes (memory law)
                     transport: 'hub',
                     ip,
                     isAdmin: isAdminRequest(req),
@@ -2940,8 +2942,13 @@ app.post(['/api/chat', '/v1/chat/stream'], async (req, res) => {
             if (!args || typeof args !== 'object') args = {};
             // The gate lives inside toolkit.execute() — deny refuses, ask
             // mints a grant a human approves. The result carries the verdict.
+            // keyScopes: verified scopes (session → cookie → node secret), so
+            // memory.visible identities match the HTTP doors exactly — the raw
+            // visitor id alone would split one person into two principals.
+            const toolScopes = await keyScopesOf(req, userId || null);
             const result = await toolkitLib.execute(name, args, {
-                principal: getVisitorId(req, res),
+                principal: (toolScopes[0] || getVisitorId(req, res)),
+                keyScopes: toolScopes,
                 transport: 'hub',
                 ip: req.ip,
                 isAdmin: isAdminRequest(req),
@@ -4077,6 +4084,10 @@ MatchRoutes.inject(orch, pool, keyScopesOf);
 // MIND reads/writes VERIFIED scopes (prefs law) and shares match's index —
 // the card source lives inside match.buildIndex, mind supplies the rows.
 MindRoutes.inject({ pool, orchestrator: orch, keyScopes: keyScopesOf });
+// HIVV-MEMORY: the record layer (HIVV_MEMORY_PLAN.md) — reads/writes VERIFIED
+// scopes (prefs/mind law) and gates every door itself.
+const MemoryRoutes = require('./routes/memory-routes');
+MemoryRoutes.inject({ pool, keyScopes: keyScopesOf });
 // K3/K4: prefs read/write the caller's VERIFIED scopes (same identity the
 // chat path uses) and refresh the router's in-memory config after a write.
 PrefsRoutes.inject({ pool, router, keyScopes: keyScopesOf, orchestrator: orch });
@@ -4086,6 +4097,7 @@ ToolRoutes.inject(orch, router);
 app.use('/api/capabilities', CapabilityRoutes);
 app.use('/api', MatchRoutes);   // /api/match, /api/match/:id/feedback, /api/match/ontology, /api/match/log
 app.use('/api', MindRoutes);    // /api/mind/cards, /search, /similar, /links, /dedupe, /topics
+app.use('/api/memory', MemoryRoutes); // HIVV-MEMORY: remember/search/context/verify/share/…
 app.use('/api/prefs', PrefsRoutes);
 app.use('/api/policy', PolicyRoutes);
 app.use('/api/database', DatabaseRoutes);

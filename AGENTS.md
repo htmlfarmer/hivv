@@ -348,6 +348,79 @@ the mount line fails only this) · 36/36 live HTTP smoke on a no-DB gateway.
 emerging ideas (temporal rise + linear-AE novelty) · cards join the HIVV-NET
 graph as knowledge nodes (structure only — abstracts never enter the graph).
 
+### HIVV-MEMORY — universal persistent memory (`hivv-mem.js`)
+
+Shipped 2026-11-29 — plan: [`HIVV_MEMORY_PLAN.md`](HIVV_MEMORY_PLAN.md). Priority: HIGH.
+
+**The RECORD layer** — decisions, discoveries, procedures, commitments with an
+OWNER, a SCOPE, a VERIFICATION STATUS, an append-only HISTORY and ACCESS
+GRANTS. It is NOT `memory.js` (the quick key/value note store — untouched,
+tool `memory` keeps `data.memory`), NOT CODEMEM (`hivv learn/recall` — the
+engineering scratchpad, untouched), and NOT MIND (advertisements across homes —
+untouched). Plan §1 holds the boundaries; M5 may publish selected memories AS
+MIND cards, never the records themselves.
+
+**The laws, enforced in code (pinned, not conventional):**
+- **law 1 — ownership is never ambiguous.** `principal` comes from
+  `keyScopesOf` (verified scopes only); `principal` in a body is **REFUSED**
+  at the sanitizer (400 `refused_field`) — you cannot forge an owner.
+- **law 2 — discovery never grants access.** ONE visibility predicate
+  (`_canRead` / `_visibleWhere`) serves every read: get · list · search ·
+  context · stats · events. A memory you cannot read is **404, not 403**.
+  Matrix: personal = owner only · home = any identified principal ·
+  project/community/network = owner or a GRANT ROW (`hivv_mem_access`).
+  The operator lens (`admin`) reads everything — they own the database
+  anyway — but writes stay owner-scope (delete is the one operator write).
+- **law 3 — history is append-only; delete is the designed exception.**
+  Every mutation appends an `hivv_mem_events` row with before/after. DELETE
+  **scrubs every event's detail** to `{purged:true}` (content rights beat
+  history completeness — a patched body would otherwise live forever inside
+  the events table), purges the item, and leaves a tombstone whose **actor
+  column survives** — that is how the owner reads their own tombstone
+  afterwards (anyone else still 404s).
+- **law 4 — verification needs grounds.** `verify` without an evidence row
+  or an explicit `basis` is 400 `verify_needs_basis`.
+- **law 5 — local-first**: `pool === null` → one atomic 0600 JSON file at
+  `$HIVV_DATA_DIR/hivv-mem/store.json`. No DB, no network, no model.
+- **law 9 — search reports which engine answered** (`fts | trgm | ilike |
+  local`) and every hit carries `why` (engine · rank · terms). FTS runs with
+  **OR semantics** on `to_tsquery('simple', …)` — `websearch_to_tsquery`'s
+  AND + no stemming made "lease lock crashed bee" miss "leases … locks"
+  (found live); tokens are sanitized to `[a-z0-9]+` before the `|` join so
+  no operator can be injected. Fallbacks push their OWN param arrays (an
+  unreferenced $n is a 42P18 error — found live).
+- **law 10 — bodies are never training input** (HIVV_DATA_CATALOG): queries
+  travel as sha256 digests; titles/tags/statuses are the metadata that may
+  inform models, bodies/notes/raw queries never.
+
+**Files**: `api/lib/hivv-mem.js` (sanitize · CRUD · the visibility
+choke-point · search/context · verify/relate/share/feedback · events ·
+stats/export · file store) · `api/routes/memory-routes.js` (sixteen doors,
+`X-Hivv-Policy` receipt everywhere, identity BEFORE the gate on writes,
+per-IP limiters 10w/30r) · migration `042_hivv_memory.sql` (seven tables,
+all M1–M3 in ONE migration — the 037/039 collision lesson) ·
+`knowledge` toolkit tool + **`capabilityOf(args)`** — the gate evaluates
+the ACTION (`share` → `memory.share` ask · `remember/correct/verify` →
+`memory.write` allow · `search/context` → `memory.discover` read), so a
+share cannot ride a search's allow · CLI `hivv memory` (raw words, forgiving
+search default, NEVER chat) · `GET /api/memory/protocol` (the agent
+instruction document, one source of truth).
+
+**Identity law (MIND's, inherited):** the raw `x-visitor-id` header is
+never a key — writes need a session, a signed cookie, or a registered bee
+(`x-node-secret`), and the CLI says exactly that when it gets 403
+`NO_IDENTITY`. `execToolCall` now passes `keyScopes` into tool ctx, so a
+tool call and an HTTP door see the SAME principal (they used to be able to
+split one person into two stores).
+
+**Tests**: `tests/test_memory.py` (39 — migration shape · lockstep
+SQL↔BUILTIN↔TOOL_CAPS↔snapshot.py · CLI dispatch/help/forgiving-search ·
+server mount · gate wiring by source shape **never a hardcoded verdict** ·
+the JS laws via `node -e` because **pytest is the deploy gate**) ·
+`api/tests/memory.test.js` (15 — the real router over HTTP in local mode
+with an INJECTED identity seam: receipts, NO_IDENTITY mints no grant, 404s,
+tombstone content-free, share→revoke wall, budget, 429).
+
 ### HIVV-PULSE — predictive intelligence (`hivv-pulse.js`)
 
 Shipped 2026-11-29 — plan: [`HIVV_PULSE_PLAN.md`](HIVV_PULSE_PLAN.md). Priority: HIGH.
