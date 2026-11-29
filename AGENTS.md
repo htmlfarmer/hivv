@@ -564,6 +564,66 @@ side had to redo anything.
 - Public read API: `/api/hive/{leaderboard,honey/:node,goal,perf,share-card/:node.svg}` · relay API: `/api/relay/*`
 - CLI: `hivv honey [--board]`, `hivv hive-mind "q"` (family-diverse fan-out + judge), `hivv share --card`
 
+### HIVV-GUARD — trust & anomaly intelligence (`guard.js`)
+
+Shipped 2026-11-28 — plan: [`HIVV_GUARD_PLAN.md`](HIVV_GUARD_PLAN.md). Priority: CRITICAL.
+
+**THE LAW — three axes, never confused:** *honey = contribution* (`honey.js`) ·
+*GUARD = belief* (`guard.js`) · *policy = the only door* (`policy.js`). **Reputation
+is never security authorization** — a queen-bee can be compromised. GUARD may raise
+incidents and (Phase 2) demote routing preference; it NEVER mints or reads grants,
+and `policy.gate()` reads nothing from GUARD or honey. Enforced by source scans +
+export-shape assertions in `api/tests/guard.test.js`, not by convention.
+
+- **Hub-side 60s sweep** (same law as honey — a node cannot write signals or trust
+  about itself): baselines per node per metric (Welford + EWMA + robust median/MAD
+  reservoirs), then seven detectors, each ≤1 signal per node per sweep:
+  `counter_regression` (counters moving backwards — honey-integrity, hub-ledger
+  contradiction = critical) · `resource_spike` (own-baseline robust z, or pinned
+  critical 3 sweeps) · `task_failure_streak` (hub-observed provenance deltas) ·
+  `capability_mismatch` (advertises a model with ≥3 attempts and 0 successes) ·
+  `behavior_drift` (autoencoder reconstruction z, robust-z fallback while
+  untrained) · `traffic_surge` (medium needs 2 consecutive sweeps) ·
+  `registration_churn` (flap burst before auto-quarantine, active quarantine,
+  version rollback, hw_id change).
+- **The autoencoder is a LINEAR one — PCA by another name, honestly named.** Top-2
+  components via power iteration on the node's own standardized 6-feature window
+  (≥50 observations; below that it reports `insufficient_data` and never blocks —
+  same law as the router's reliability factor). It catches JOINT weirdness:
+  every metric in range, but not in the relationship the bee always had.
+  State persists in `hivv_guard_models`, so a restart doesn't reset learning.
+- **Evidence provenance on every signal**: `hub-observed` (receipts, perf rows,
+  the hub's own ledger) vs `node-claimed` (heartbeats). A compromised bee can lie
+  about its CPU; it cannot fake the hub's receipts. Node-claimed anomalies are
+  weaker evidence — they usually mean *broken*, and escalate only with repetition.
+- **Trust** (`hivv_guard_trust`): `clamp(100 − Σ severity weights, 0, 100)` over
+  ACTIVE signals (low 1 · medium 3 · high 7 · critical 15). One active row per
+  (node, kind); severity only moves UP while open; ongoing states re-fire and
+  refresh, one-time events (hw_id change, regression) live 7 days unless
+  dismissed; trust recovers as signals expire/dismiss. **No evidence →
+  `trust: null, unproven: true`** — no data is not zero and not a hundred.
+- **High/critical signals raise `hivv_incidents`** (types `guard_*`, added to the
+  closed CHECK by migration 037 — full vocabulary carried forward, the 017/031
+  lesson), deduped per (node, type) with attempt-bump — the existing
+  resolve/dismiss flow works unchanged.
+- **API**: `GET /api/guard/{overview,node/:id,signals}` + `POST
+  /api/guard/signals/:id/dismiss` — operator-gated (localhost / control token /
+  admin session); `overview?view=public` returns bands+counts only, never node ids.
+- **CLI**: `hivv guard [status | node <name> | signals [--kind|--node|--state] |
+  dismiss <id>]` — prints the law line on every screen.
+- **Files**: `api/lib/guard.js` (engine) · `api/routes/guard-routes.js` ·
+  `api/migrations/037_hivv_guard.sql` (+ `ensureSchema()` self-heal, so a box
+  that misses the migration still works) · plan `HIVV_GUARD_PLAN.md`.
+- **Tests**: `api/tests/guard.test.js` (21 — baseline math incl. MAD=0 fail-open ·
+  the AE catching jointly-weird in-range vectors while coherent ones score low ·
+  every detector firing on synthetic evidence and staying silent on healthy data ·
+  trust weights/clamp/unproven · the signal & incident planners · **the LAW** ·
+  provenance on every signal · the extractRow rates).
+- **Phase 2**: routing integration (`route-factors.trust` gains guard trust via
+  `trust.js routerTrustScore`, plus a fail-open hard *quarantine* filter for active
+  critical signals) + Command Center 🛡️. **Phase 3**: nonlinear AE (offline Python
+  trainer → JSON weights) and a temporal GNN over relationship edges.
+
 ### Local LLM Discovery
 The gateway probes these ports on startup:
 - `localhost:8080` — llama.cpp (primary)

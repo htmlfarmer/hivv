@@ -116,11 +116,22 @@ def test_no_duplicate_subparser(cli):
     """A second add_parser('propose') bricks every command, not just this one."""
     src = CLI.read_text(encoding="utf-8")
     names = []
+    marker = 'sub.add_parser("'
     for line in src.splitlines():
-        if 'sub.add_parser("' in line:
-            start = line.index('sub.add_parser("') + len('sub.add_parser("')
-            end = line.index('"', start)
-            names.append(line[start:end])
+        idx = line.find(marker)
+        if idx == -1:
+            continue
+        # Only the ROOT subparser counts. `sp_guard_sub.add_parser("status")`
+        # contains this substring but is a child of `guard` — a DIFFERENT
+        # parent, where a repeated name is perfectly legal. Argparse only
+        # bricks a duplicate on the SAME parser; matching the nested ones is
+        # a false positive that goes red the moment any command gains a
+        # subcommand (found live: HIVV-GUARD's `hivv guard status`).
+        if idx > 0 and (line[idx - 1].isalnum() or line[idx - 1] == "_"):
+            continue
+        start = idx + len(marker)
+        end = line.index('"', start)
+        names.append(line[start:end])
     dupes = {n for n in names if names.count(n) > 1}
     assert not dupes, f"duplicate subparser(s) would brick the CLI: {sorted(dupes)}"
 

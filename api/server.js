@@ -3928,13 +3928,16 @@ app.use('/api/files', FilesRoutes);
 const honeyLib = require('./lib/honey');
 const perfLib = require('./lib/perf');
 const relayLib = require('./lib/relay');
+const guardLib = require('./lib/guard');
 const HoneyRoutes = require('./routes/honey-routes');
 const RelayRoutes = require('./routes/relay-routes');
+const GuardRoutes = require('./routes/guard-routes');
 
 router.setPerf(perfLib);
 router.setRelay(relayLib);
 HoneyRoutes.inject(orch, usageTracker);
 RelayRoutes.inject(orch);
+GuardRoutes.inject(orch, guardLib);
  // BRAND RULE (2026-11-25, the founder's question: "we want hivv, right?"):
  // hivv is the brand — /api/hivv is the CANONICAL namespace for new docs
  // and new consumers. /api/hive stays mounted FOREVER: the share command
@@ -3944,6 +3947,7 @@ RelayRoutes.inject(orch);
  app.use('/api/hivv', HoneyRoutes);
  app.use('/api/hive', HoneyRoutes);
  app.use('/api/relay', RelayRoutes);
+ app.use('/api/guard', GuardRoutes);
 
  const TipsRoutes = require('./routes/tips-routes');
  TipsRoutes.inject(pool);
@@ -3962,6 +3966,7 @@ LyRzRoutes.inject(pool, lyrzLib);
 app.use('/api/lyrz', LyRzRoutes);
 
  honeyLib.start(orch, pool);
+guardLib.start(orch, pool);   // HIVV-GUARD: trust & anomaly intelligence (HIVV_GUARD_PLAN.md)
 perfLib.start(pool);
 
 // The queue table must exist before honey starts accruing, otherwise the

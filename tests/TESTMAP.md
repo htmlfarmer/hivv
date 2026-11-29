@@ -27,6 +27,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/lib/degenerate.js` | `api/tests/degenerate.test.js` |
 | `api/lib/fast-scan.js` | `api/tests/fast-scan.test.js`, `tests/test_fast_scan_parity.py` |
 | `api/lib/github-relay.js` | `api/tests/github-relay.test.js`, `api/tests/proposal-funnel.test.js` |
+| `api/lib/guard.js` | `api/tests/guard.test.js` |
 | `api/lib/hive-clients.js` | `api/tests/interop.test.js` |
 | `api/lib/horizon.js` | `api/tests/horizon.test.js` |
 | `api/lib/identity.js` | `api/tests/identity.test.js`, `api/tests/proposal-auth.test.js`, `api/tests/proposal-funnel.test.js`, `api/tests/proposal-sign.test.js`, `api/tests/trust.test.js`, `tests/test_identity_cli.py` |
@@ -116,6 +117,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/tests/fast-scan.test.js` | `api/lib/fast-scan.js` |
 | `api/tests/file-permissions.test.js` | *(no static source reference — part of the full suite)* |
 | `api/tests/github-relay.test.js` | `api/lib/github-relay.js`, `api/lib/policy.js` |
+| `api/tests/guard.test.js` | `api/lib/guard.js` |
 | `api/tests/horizon.test.js` | `api/lib/horizon.js` |
 | `api/tests/identity.test.js` | `api/lib/attest.js`, `api/lib/identity.js` |
 | `api/tests/install-tabs.test.js` | *(no static source reference — part of the full suite)* |
@@ -265,6 +267,7 @@ Editing one of these has no dedicated test — the full suite is your gate.
 - `api/routes/earth-routes.js`
 - `api/routes/files-routes.js`
 - `api/routes/github-routes.js`
+- `api/routes/guard-routes.js`
 - `api/routes/identity-routes.js`
 - `api/routes/inbox-routes.js`
 - `api/routes/lyrz-routes.js`

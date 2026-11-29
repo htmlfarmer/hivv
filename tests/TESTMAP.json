@@ -60,6 +60,9 @@
    "api/tests/github-relay.test.js",
    "api/tests/proposal-funnel.test.js"
   ],
+  "api/lib/guard.js": [
+   "api/tests/guard.test.js"
+  ],
   "api/lib/hive-clients.js": [
    "api/tests/interop.test.js"
   ],
@@ -408,6 +411,9 @@
   "api/tests/github-relay.test.js": [
    "api/lib/github-relay.js",
    "api/lib/policy.js"
+  ],
+  "api/tests/guard.test.js": [
+   "api/lib/guard.js"
   ],
   "api/tests/horizon.test.js": [
    "api/lib/horizon.js"
