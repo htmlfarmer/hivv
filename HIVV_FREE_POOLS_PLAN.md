@@ -726,6 +726,32 @@ in a loop.
 
 ---
 
+## 12.5 — A LIVE PROOF (2026-11-30)
+
+The pool that needs no key answered a real question through the whole
+chain — registry → adapter → wire translator → OpenAI frames → the
+capture that reads them back:
+
+> provider: pollinations (openai dialect, key optional)
+> question: "What is the capital of Pakistan?"  (system: answer in one word)
+> latency:  2818ms
+> the client received:  data: {"...","choices":[{"index":0,"delta":{"content":"Islam"}}]}
+>                       data: {"...","choices":[{"index":0,"delta":{"content":"abad"}}]}
+>                       data: [DONE]
+> read back through the capture:  content: "Islamabad"
+>                                  model: gpt-6-luna-classic
+>                                  usage: {prompt_tokens: 22, completion_tokens: 6}
+
+That is the WHOLE path working: the endpoint came from the registry, the
+body came from the adapter, the frames were re-emitted in OpenAI shape,
+and the reader that every downstream consumer uses (the capture) found
+the words.
+
+The pools that need a key are registered, discoverable and honestly
+reported as "unknown" — they wait for a key, then for a probe.
+
+---
+
 ## §13 — THE PHASES (the todo list, with status)
 
 ### Phase 0 — Foundation
