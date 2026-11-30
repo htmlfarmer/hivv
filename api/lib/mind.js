@@ -596,6 +596,178 @@ async function expertise({ concept = null, limit = 20, scopes = [], admin = fals
   return { expertise: rows, concept: want, identified };
 }
 
+// ── P3: emerging ideas ─────────────────────────────────────────────────────
+// TWO honest signals, deterministic first (plan §8):
+//   rise    — a concept is emerging when it appears across >=2 DIFFERENT
+//             homes in the current window AND rose against the prior window
+//             (one home's diary is not a trend). No cards at all →
+//             observed:false and concepts:null — null means no data, never 0.
+//   novelty — a LINEAR autoencoder (top-2 PCA by power iteration, the
+//             guard.js honest-PCA pattern) over concept multi-hots;
+//             reconstruction error = "nothing like this was advertised
+//             before". Below the data floor → insufficient_data, never a
+//             fabricated score (the router reliability law, restated).
+async function emerging({ days = 7, limit = 20, scopes = [], admin = false } = {}) {
+  const identified = _identified({ scopes, admin });
+  const win = Math.max(1, Math.min(Number(days) || 7, 60));
+  const lim = Math.max(1, Math.min(Number(limit) || 20, 100));
+  const spanMs = (win * 2) * 86400000;   // current window + prior window
+  const now = Date.now();
+
+  // ONE visibility-filtered read serves both signals (law 5, before math)
+  let cards = [];
+  if (pool) {
+    await ensureSchema();
+    const r = await pool.query(
+      "SELECT card_id, principal, node_id, title, concepts, visibility, created_at "
+      + "FROM hivv_mind_cards "
+      + "WHERE created_at > NOW() - ($1 || ' days')::interval "
+      + "AND ($2::boolean OR visibility = 'public') "
+      + "LIMIT 2000",
+      [String(win * 2), identified]);
+    cards = r.rows;
+  } else {
+    cards = mem.cards.filter((c) => (identified || c.visibility === 'public')
+      && (now - Date.parse(c.created_at)) < spanMs);
+  }
+  if (!cards.length) {
+    return {
+      rise: { observed: false, window_days: win, concepts: null, emerging: null },
+      novelty: { state: 'insufficient_data', cards: null, n: 0, dims: 0 },
+      identified,
+    };
+  }
+
+  // ── rise: current window vs the prior window ───────────────────────────
+  const curStart = now - win * 86400000;
+  const cur = new Map();
+  const prev = new Map();
+  for (const c of cards) {
+    const t = Date.parse(c.created_at);
+    if (!Number.isFinite(t)) continue;
+    const bucket = t >= curStart ? cur : prev;
+    const principal = c.principal || 'anon';
+    for (const concept of (c.concepts || [])) {
+      const a = bucket.get(concept) || { n: 0, homes: new Set() };
+      a.n += 1;
+      a.homes.add(principal);
+      bucket.set(concept, a);
+    }
+  }
+  const rows = [...cur.entries()].map(([concept, a]) => {
+    const p = prev.get(concept);
+    const rising = a.n > (p ? p.n : 0);
+    return {
+      concept,
+      cards: a.n,
+      homes: a.homes.size,
+      cards_prev: p ? p.n : 0,
+      homes_prev: p ? p.homes.size : 0,
+      rising,
+      emerging: rising && a.homes.size >= 2,
+    };
+  }).sort((x, y) => y.cards - x.cards || x.concept.localeCompare(y.concept));
+  const rise = {
+    observed: true,
+    window_days: win,
+    concepts: rows.slice(0, lim),
+    emerging: rows.filter((r) => r.emerging),
+  };
+
+  // ── novelty: linear AE over concept multi-hots ─────────────────────────
+  const MIN_CARDS = 10;
+  const MIN_DIMS = 3;
+  const K = 2;                 // the honest small number (guard.js law)
+  const ITERS = 60;
+  const vocab = [...new Set(cards.flatMap((c) => c.concepts || []))].sort();
+  let novelty;
+  if (cards.length < MIN_CARDS || vocab.length < MIN_DIMS) {
+    novelty = {
+      state: 'insufficient_data', cards: null,
+      n: cards.length, dims: vocab.length, need: { cards: MIN_CARDS, dims: MIN_DIMS },
+    };
+  } else {
+    const idx = new Map(vocab.map((v, i) => [v, i]));
+    const X = cards.map((c) => {
+      const v = new Array(vocab.length).fill(0);
+      for (const concept of (c.concepts || [])) {
+        const i = idx.get(concept);
+        if (i !== undefined) v[i] = 1;
+      }
+      return v;
+    });
+    const mean = new Array(vocab.length).fill(0);
+    for (const row of X) for (let j = 0; j < row.length; j++) mean[j] += row[j];
+    for (let j = 0; j < mean.length; j++) mean[j] /= X.length;
+    const M = X.map((row) => row.map((x, j) => x - mean[j]));
+
+    const dotArr = (a, b) => { let s = 0; for (let j = 0; j < a.length; j++) s += a[j] * b[j]; return s; };
+    const comps = [];
+    let work = M.map((r) => r.slice());
+    for (let k = 0; k < K; k++) {
+      // deterministic ASYMMETRIC init (all-ones is the degenerate direction)
+      let v = vocab.map((_, j) => (j + 1));
+      let vn = Math.sqrt(v.reduce((s, x) => s + x * x, 0));
+      v = v.map((x) => x / vn);
+      for (let it = 0; it < ITERS; it++) {
+        const u = work.map((row) => dotArr(row, v));
+        const nv = new Array(vocab.length).fill(0);
+        for (let i = 0; i < work.length; i++) {
+          const ui = u[i];
+          if (!ui) continue;
+          for (let j = 0; j < nv.length; j++) nv[j] += work[i][j] * ui;
+        }
+        const n2 = Math.sqrt(nv.reduce((s, x) => s + x * x, 0));
+        if (n2 < 1e-12) break;
+        let delta = 0;
+        for (let j = 0; j < nv.length; j++) {
+          nv[j] /= n2;
+          delta = Math.max(delta, Math.abs(nv[j] - v[j]));
+        }
+        v = nv;
+        if (delta < 1e-9) break;
+      }
+      comps.push(v.slice());
+      for (let i = 0; i < work.length; i++) {   // deflate for the next component
+        const proj = dotArr(work[i], v);
+        if (!proj) continue;
+        for (let j = 0; j < work[i].length; j++) work[i][j] -= proj * v[j];
+      }
+    }
+    const scored = X.map((row, i) => {
+      const x = M[i];
+      let tot2 = 0;
+      for (let j = 0; j < x.length; j++) tot2 += x[j] * x[j];
+      if (tot2 < 1e-12) {
+        return {   // a conceptless card cannot be assessed — null, never 0
+          card_id: cards[i].card_id, title: cards[i].title,
+          novelty: null, concepts: [],
+        };
+      }
+      const recon = new Array(vocab.length).fill(0);
+      for (const v of comps) {
+        const p = dotArr(x, v);
+        for (let j = 0; j < recon.length; j++) recon[j] += p * v[j];
+      }
+      let err2 = 0;
+      for (let j = 0; j < x.length; j++) { const d = x[j] - recon[j]; err2 += d * d; }
+      const ratio = Math.min(1, Math.sqrt(err2 / tot2));
+      return {
+        card_id: cards[i].card_id, title: cards[i].title,
+        novelty: Math.round(ratio * 1000) / 1000,
+        concepts: (cards[i].concepts || []).slice(0, 6),
+      };
+    }).sort((a, b) => (b.novelty ?? -1) - (a.novelty ?? -1)
+      || String(a.card_id).localeCompare(String(b.card_id)));
+    novelty = {
+      state: 'ok', n: cards.length, dims: vocab.length, k: K,
+      cards: scored.slice(0, lim),
+    };
+  }
+
+  return { rise, novelty, identified };
+}
+
 // ── the index source (match.js buildIndex source #4) ───────────────────────
 // Returns ALL cards — visibility filtering happens at scoring time (match()
 // skips hive docs unless the caller is identified), because the index cache
@@ -644,6 +816,8 @@ module.exports = {
   get, list, search, similar, linksOf, dedupe, topics,
   // P2
   solutionsFor, expertise,
+  // P3
+  emerging,
   // match integration
   listForIndex,
   // local-first state, for tests

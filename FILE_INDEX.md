@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**607 files** · **568 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**617 files** · **578 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -58,9 +58,11 @@ _repository root — guides, plans, entry scripts_
 - `HIVV_DIRECTION.md` — HIVV.org — Direction Notes
 - `HIVV_GUARD_PLAN.md` — HIVV-GUARD — Trust & Anomaly Intelligence
 - `HIVV_MATCH_PLAN.md` — HIVV-MATCH — Capability Discovery (Semantic Intelligence)
+- `HIVV_MEMORY_PLAN.md` — HIVV-MEMORY — Universal Persistent Memory for Humans and Artificial Intelligence
 - `HIVV_MIND_PLAN.md` — HIVV-MIND — Knowledge Intelligence (privacy-preserving discovery)
 - `HIVV_NET_PLAN.md` — HIVV.org — HIVV-NET: the hive's own graph brain
 - `HIVV_NN_PLAN.md` — HIVV_NN_PLAN.md — the model fleet
+- `HIVV_OBSERVATORY_PLAN.md` — HIVV-OBSERVATORY — one window on the whole hive
 - `HIVV_OPENCODE_PLAN.md` — HIVV.org × OpenCode — Integration Plan
 - `HIVV_ORBIT_PLAN.md` — HIVV-ORBIT — THE ORCHESTRATION BRAIN: a declared DAG of tasks, scheduled across the hive
 - `HIVV_PERSONAL_MODELS_PLAN.md` — HIVV — Personal Models & Scoped Access: YOUR gemma, YOUR muse, free, and only when YOU talk
@@ -154,6 +156,7 @@ _the engines — router, policy gate, toolkit, honey, telemetry, task queue, cli
 - `api/lib/github-relay.js` — api/lib/github-relay.js — THE ONLY SECRET-HOLDER.
 - `api/lib/guard.js` — api/lib/guard.js — HIVV-GUARD: trust & anomaly intelligence.
 - `api/lib/hive-clients.js` — api/lib/hive-clients.js — ONE interface for reaching work that lives
+- `api/lib/hivv-mem.js` — api/lib/hivv-mem.js — HIVV-MEMORY: the record layer (HIVV_MEMORY_PLAN.md).
 - `api/lib/hivv-net.js` — api/lib/hivv-net.js — HIVV-NET's hot path: pure JS scoring, no torch.
 - `api/lib/hivv-pulse.js` — api/lib/hivv-pulse.js — HIVV-PULSE's hot-path loader (plan §5, §6).
 - `api/lib/honey.js` — api/lib/honey.js — bee identity: honey accrual, ranks, streaks, hive goals.
@@ -265,6 +268,7 @@ _SQL schema — numbered and idempotent; 007 honey/perf/relay, 008 capabilities/
 - `api/migrations/039_hivv_mind.sql` — 039_hivv_mind.sql — HIVV-MIND: knowledge cards across homes (HIVV_MIND_PLAN.md)
 - `api/migrations/040_hivv_pulse.sql` — Migration 040: HIVV-PULSE — the capacity/storage history PULSE trains on
 - `api/migrations/041_hivv_guard_edges.sql` — Migration 039: HIVV-GUARD Phase 3B — relationship edges + the 8th kind.
+- `api/migrations/042_hivv_memory.sql` — 042_hivv_memory.sql — HIVV-MEMORY: universal persistent memory (HIVV_MEMORY_PLAN.md)
 
 ## `api/routes/`
 
@@ -290,6 +294,7 @@ _HTTP route modules — /api/{nodes,models,control,hive,capabilities,policy,rela
 - `api/routes/lyrz-routes.js` — api/routes/lyrz-routes.js — HIVV ↔ LYRz settlement endpoints.
 - `api/routes/match-routes.js` — api/routes/match-routes.js — HTTP surface for HIVV-MATCH (HIVV_MATCH_PLAN.md §5.1).
 - `api/routes/mcp-routes.js` — api/routes/mcp-routes.js — MCP (Model Context Protocol) server for AI agents.
+- `api/routes/memory-routes.js` — api/routes/memory-routes.js — HTTP surface for HIVV-MEMORY (HIVV_MEMORY_PLAN.md §6).
 - `api/routes/mind-routes.js` — api/routes/mind-routes.js — HTTP surface for HIVV-MIND (HIVV_MIND_PLAN.md §5.1).
 - `api/routes/music-routes.js` — api/routes/music-routes.js — The Music Tests, the voting half.
 - `api/routes/partner-routes.js` — api/routes/partner-routes.js — the public, versioned integration surface.
@@ -345,6 +350,7 @@ _live-gateway test suite (node:test — needs a running gateway)_
 - `api/tests/local-mode.test.js` — api/tests/local-mode.test.js — local-first mode + partner surface contracts.
 - `api/tests/locked-llm.test.js` — node:test suite for the locked-LLM path
 - `api/tests/match.test.js` — api/tests/match.test.js — HIVV-MATCH: the ontology, the engine, the learner.
+- `api/tests/memory.test.js` — api/tests/memory.test.js — HIVV-MEMORY HTTP surface (no gateway, no DB).
 - `api/tests/mind.test.js` — api/tests/mind.test.js — HIVV-MIND unit suite (no gateway, no DB).
 - `api/tests/nav.test.js` — api/tests/nav.test.js — ONE navigation, and it must list EVERY page.
 - `api/tests/node-auth.test.js` — api/tests/node-auth.test.js — pins the 2026-11-14 node-secret work:
@@ -544,6 +550,7 @@ _the website + every browser-facing artefact — served by Caddy as static files
 - `public_html/music-test.json` — the music test itself — what an AI must do to earn a roster entry
 - `public_html/music.html` — 🎵 The Music Tests — HIVV.org
 - `public_html/nodes.html` — Nodes — HIVV Network
+- `public_html/observatory.html` — Observatory — HIVV
 - `public_html/openapi.yaml` — OpenAPI 3 spec for the public gateway API (the /docs Swagger UI reads it)
 - `public_html/opencode-hivv.jsonc` — canonical OpenCode provider snippet — merge into opencode.jsonc to point any OpenAI client at hivv.org/v1
 - `public_html/panel.html` — Panel — HIVV.org
@@ -613,6 +620,7 @@ _shared page components — the ONE nav, the ONE live-stats binding, suggestion 
 - `public_html/js/hivv-nav.js` — THE one navigation — lists every page the site serves, marks the current one, live bee pill
 - `public_html/js/hivv-sign.js` — public_html/js/hivv-sign.js — browser-side Ed25519 for the proposal funnel.
 - `public_html/js/hivv-suggest.js` — suggestion-chip component shared by every chat surface
+- `public_html/js/observatory.js` — HIVV Observatory — ONE window on the whole hive (HIVV_OBSERVATORY_PLAN.md).
 - `public_html/js/shared.js` — HIVV.org Shared Utilities
 
 ## `public_html/lib/chartjs/`
@@ -867,11 +875,13 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_isolation_fixes.py` — The cross-user isolation fixes — pinned where the deploy gate can see them.
 - `tests/test_llm_build_tools.py` — Regression tests: installing the local LLM must NEVER dead-end.
 - `tests/test_location_independence.py` — Location independence — the repo must work from ANY clone path.
+- `tests/test_memory.py` — tests/test_memory.py — HIVV-MEMORY (HIVV_MEMORY_PLAN.md): universal
 - `tests/test_mind.py` — tests/test_mind.py — HIVV-MIND (HIVV_MIND_PLAN.md): knowledge discovery
 - `tests/test_muhasabah.py` — MUHASABAH — our guards, accounting for themselves.
 - `tests/test_nn_bench.py` — Regression tests for the NN benchmark harness (scripts/nn-bench/bench.py).
 - `tests/test_nodes_offline.py` — `hivv nodes` must survive a DEAD HUB, and the gateway must fail FAST.
 - `tests/test_nodes_table.py` — Tests for the `hivv nodes` table: it must FIT the terminal, and the
+- `tests/test_observatory.py` — tests/test_observatory.py — HIVV-OBSERVATORY (HIVV_OBSERVATORY_PLAN.md).
 - `tests/test_panel_update.py` — Tests for the POCKET PANEL (public_html/panel.html) + POST
 - `tests/test_personas.py` — Tests for PERSONAS — named personalities that stay private.
 - `tests/test_portability.py` — Portability scripts: node-state.sh · centre-parity.sh.

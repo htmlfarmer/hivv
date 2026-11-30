@@ -9549,7 +9549,7 @@ def cmd_match(args) -> None:
 # ── HIVV-MIND ──────────────────────────────────────────────────────────────
 _MIND_SUBS = ("search", "cards", "show", "similar", "advertise",
               "retract", "link", "dedupe", "topics",
-              "solved", "solutions", "expertise", "help")
+              "solved", "solutions", "expertise", "emerging", "help")
 _MIND_KINDS = ("research", "project", "problem", "solution", "expertise", "idea")
 
 
@@ -9612,6 +9612,10 @@ def _mind_inner_parser(sub: str):
         p.add_argument("concept", nargs="?", default=None,
                        help="concept id (omit to list every holder)")
         p.add_argument("--limit", type=int, default=20)
+    elif sub == "emerging":
+        p.add_argument("--days", type=int, default=7,
+                       help="current window in days (prior window matches it)")
+        p.add_argument("--limit", type=int, default=20)
     p.add_argument("--json", dest="json_output", action="store_true")
     return p
 
@@ -9637,6 +9641,7 @@ def _mind_help() -> None:
   hivv mind solved "the problem"        previously solved problems (solution cards)
   hivv mind solutions <problem-id>      declared (solves) + nearest solutions
   hivv mind expertise [concept]         who has advertised knowledge of what
+  hivv mind emerging [--days N]         rising concepts (≥2 homes) + novelty
 """)
 
 
@@ -9977,7 +9982,365 @@ def cmd_mind(args) -> None:
         print()
         return
 
+    if sub == "emerging":
+        qs = [f"days={int(getattr(ns, 'days', 7) or 7)}",
+              f"limit={int(getattr(ns, 'limit', 20) or 20)}"]
+        code, resp = http("GET", "/api/mind/emerging?" + "&".join(qs), timeout=30)
+        if code != 200 or not isinstance(resp, dict):
+            _mind_fail(code, resp, "mind emerging")
+        if json_out:
+            print(json.dumps(resp, indent=2)); return
+        rise = resp.get("rise") or {}
+        novelty = resp.get("novelty") or {}
+        ident = "signed" if resp.get("identified") else "public tier only"
+        print(f"\n\033[1mHIVV-MIND emerging\033[0m · window {rise.get('window_days')}d "
+              f"vs prior · {ident}")
+        if rise.get("observed") is False:
+            print("  \033[2mrise: no cards in this window — unknown, NOT zero "
+                  "(concepts: null)\033[0m")
+        else:
+            flagged = rise.get("emerging") or []
+            if flagged:
+                print("  \033[1mRISING across homes\033[0m (≥2 homes, up vs prior window):")
+                for r in flagged:
+                    print(f"    {str(r.get('concept')):<22} {r.get('cards'):>3} card(s) "
+                          f"(prev {r.get('cards_prev')}) · {r.get('homes')} home(s)  ↑")
+            else:
+                print("  \033[2mno concept is rising across ≥2 homes in this window\033[0m")
+        if novelty.get("state") == "insufficient_data":
+            need = novelty.get("need") or {}
+            print(f"  \033[2mnovelty: insufficient_data — n={novelty.get('n')} cards, "
+                  f"dims={novelty.get('dims')} (need ≥{need.get('cards')} and "
+                  f"≥{need.get('dims')})\033[0m")
+        else:
+            print("  \033[1mNOVELTY\033[0m (linear AE — top-2 PCA, reconstruction error):")
+            for c in (novelty.get("cards") or [])[:8]:
+                nov = c.get("novelty")
+                shown = "null" if nov is None else f"{nov:.3f}"
+                tag = " · ".join(c.get("concepts") or [])[:44]
+                print(f"    {shown:>5}  {str(c.get('title'))[:46]:<46}  [{tag}]")
+        print()
+        return
+
     _mind_help()
+
+
+
+
+_MEMORY_SUBS = ("search", "remember", "show", "context", "share", "verify",
+                "stats", "export", "protocol", "help")
+_MEMORY_CATEGORIES = ("episodic", "semantic", "procedural", "architectural",
+                      "experiential", "collaborative", "reference",
+                      "commitment", "discovery")
+
+
+def _memory_inner_parser(sub: str):
+    """Per-subcommand flags for 'hivv memory', parsed AFTER dispatch — the
+    same shape as _mind_inner_parser: raw words first (the forgiving search
+    default), real flags for known verbs."""
+    p = argparse.ArgumentParser(
+        prog=f"hivv memory {sub}",
+        description="HIVV-MEMORY — persistent scoped knowledge (decisions, discoveries, evidence)")
+    if sub == "search":
+        p.add_argument("query", nargs="*", help="what you are looking for")
+        p.add_argument("--limit", type=int, default=20)
+        p.add_argument("--category", default=None, choices=list(_MEMORY_CATEGORIES))
+        p.add_argument("--scope", default=None,
+                       choices=["personal", "home", "project", "community", "network"])
+        p.add_argument("--status", default=None,
+                       choices=["proposed", "observed", "verified", "accepted",
+                                "rejected", "stale", "superseded"])
+    elif sub == "remember":
+        p.add_argument("--title", required=True, help="1..200 chars")
+        p.add_argument("--body", default=None,
+                       help="the knowledge itself (reads stdin if omitted)")
+        p.add_argument("--category", default="semantic", choices=list(_MEMORY_CATEGORIES))
+        p.add_argument("--scope", default="personal",
+                       choices=["personal", "home", "project", "community", "network"])
+        p.add_argument("--scope-key", default=None, dest="scope_key",
+                       help="id for project/community (e.g. proj:hivv)")
+        p.add_argument("--tag", action="append", default=[], dest="tags",
+                       help="repeatable (<=12, each <=40 chars)")
+        p.add_argument("--source-ref", default=None, dest="source_ref",
+                       help="where it came from (url / commit / path)")
+    elif sub in ("show", "verify", "share"):
+        p.add_argument("item_id", help="memory uuid")
+        if sub == "verify":
+            p.add_argument("--basis", default=None,
+                           help="WHY this is verified — required without evidence")
+            p.add_argument("--reject", action="store_true", help="mark rejected instead")
+        if sub == "share":
+            p.add_argument("--to", required=True, dest="principal",
+                           help="principal to grant (user:<id> | visitor:<id> | node:<id>)")
+            p.add_argument("--permission", default="read", choices=["read", "write"])
+    elif sub == "context":
+        p.add_argument("words", nargs="*", help="the task you are about to start")
+        p.add_argument("--budget", type=int, default=4000, help="token budget (default 4000)")
+    elif sub == "export":
+        p.add_argument("--out", default=None, help="write JSON here instead of stdout")
+    p.add_argument("--json", dest="json_output", action="store_true")
+    return p
+
+
+def _memory_help() -> None:
+    print("\n\033[1mHIVV-MEMORY\033[0m — persistent scoped knowledge for humans and AIs")
+    print("  memories carry an owner, a scope, a verification status and a history;")
+    print("  corrections never silently overwrite; queries travel as digests only.")
+    print("  writes and reads need a signed identity — run \033[1mhivv start\033[0m (a")
+    print("  registered bee) or log in; \033[1mhivv memory protocol\033[0m is the agent doc.")
+    print("""
+  hivv memory <words…>                  search (the forgiving default — NEVER chat)
+  hivv memory search "q" [--limit N] [--category C] [--scope S] [--status V]
+  hivv memory remember --title T --body B [--category C] [--scope S]
+             [--scope-key K] [--tag t]... [--source-ref U]
+  hivv memory show <id>                 one memory + evidence + relations + history
+  hivv memory context <task words…>     the context package (inheriting prior work)
+  hivv memory verify <id> --basis "…"   mark verified (evidence or basis required)
+  hivv memory share <id> --to PRINCIPAL [--permission read|write]
+  hivv memory stats                     counts by scope/category/status
+  hivv memory export [--out FILE]       your memories as hivv.memory.v1 JSON
+  hivv memory protocol                  the agent instruction document
+""")
+
+
+def _memory_fail(code, resp, what: str) -> None:
+    """Non-success → a loud, actionable death (never a silent empty result)."""
+    if code == 202 and isinstance(resp, dict):
+        die(f"{what} pending approval — {resp.get('hint') or 'hivv approve --list'}")
+    if code == 403 and isinstance(resp, dict) and resp.get("code") == "NO_IDENTITY":
+        die(f"{what} needs a signed identity — run 'hivv start' (registered bee) "
+            f"or log in; {resp.get('hint') or 'then retry'}")
+    if code == 404 and isinstance(resp, dict) and resp.get("error") == "not_found":
+        die(f"{what}: not found — or it is outside your scope (existence is protected too)")
+    if code == 400 and isinstance(resp, dict) and resp.get("error") == "verify_needs_basis":
+        die(f"{what}: verification needs grounds — pass --basis \"why this is true\" "
+            f"or attach evidence first")
+    if code == 400 and isinstance(resp, dict) and resp.get("error") == "refused_field":
+        die(f"{what}: field '{resp.get('field')}' is not part of the memory contract "
+            f"(the sanitizer refuses loudly, never drops silently)")
+    die(f"{what} failed ({code}): {str(resp)[:200]}")
+
+
+def _memory_item_line(it: dict) -> None:
+    status = str(it.get("status") or "?")
+    colour = {"verified": "\033[32m", "accepted": "\033[32m",
+              "rejected": "\033[31m", "stale": "\033[33m"}.get(status, "")
+    reset = "\033[0m" if colour else ""
+    print(f"  {colour}[{status}]{reset} {it.get('category')} · {it.get('scope')}"
+          + (f":{it.get('scope_key')}" if it.get("scope_key") else ""))
+    print(f"    {it.get('title')}")
+    body = str(it.get("body") or "").replace("\n", " ")
+    if body:
+        print(f"    {body[:300]}{'…' if len(body) > 300 else ''}")
+    if it.get("tags"):
+        print(f"    tags: {', '.join(it['tags'])}")
+    print(f"    {it.get('item_id')} · updated {str(it.get('updated_at') or '')[:16]}")
+
+
+def cmd_memory(args) -> None:
+    """hivv memory … — HIVV-MEMORY: persistent scoped knowledge.
+
+    Forgiving default: unknown words become a SEARCH and NEVER fall through
+    to chat (the COMMANDS law). Writes need a signed identity — the store
+    enforces scope, the policy gate enforces the class of action."""
+    words = list(getattr(args, "words", None) or [])
+    json_top = bool(getattr(args, "json_output", False))
+    if "--json" in words:
+        json_top = True
+        words = [w for w in words if w != "--json"]
+    if not words or str(words[0]).lower() in ("help", "-h", "--help"):
+        _memory_help()
+        return
+    sub = str(words[0]).lower()
+    if sub not in _MEMORY_SUBS:
+        sub, rest = "search", words      # forgiving default — NEVER chat
+    else:
+        rest = words[1:]
+    ns = _memory_inner_parser(sub).parse_args(rest)
+    json_out = json_top or bool(getattr(ns, "json_output", False))
+
+    if sub == "search":
+        q = " ".join(getattr(ns, "query", None) or []).strip()
+        if not q:
+            die('usage: hivv memory search "what you seek" [--limit N]')
+        body = {"q": q, "limit": int(getattr(ns, "limit", 20) or 20)}
+        for k in ("category", "scope", "status"):
+            v = getattr(ns, k, None)
+            if v:
+                body[k] = v
+        code, resp = http("POST", "/api/memory/search", body=body, timeout=30)
+        if code != 200 or not isinstance(resp, dict):
+            _memory_fail(code, resp, "search")
+        if json_out:
+            print(json.dumps(resp, indent=2)); return
+        rows = resp.get("items") or []
+        print(f"\n\033[1mHIVV-MEMORY search\033[0m · engine {resp.get('engine')}"
+              f" · {resp.get('count')} hit(s)"
+              + ("" if resp.get("identified") else " · \033[2mno signed identity — nothing visible\033[0m"))
+        if not rows:
+            print("  \033[2mnothing yet — 'hivv memory remember --title T --body B' starts it\033[0m")
+            if not resp.get("identified"):
+                print("  \033[2m(run 'hivv start' so this box has a signed identity)\033[0m")
+            print()
+            return
+        for h in rows:
+            it = h.get("item") or {}
+            _memory_item_line(it)
+            why = h.get("why") or {}
+            terms = ", ".join(why.get("terms") or [])
+            print(f"    why: {why.get('engine')} rank {why.get('rank')}"
+                  + (f" · terms: {terms}" if terms else ""))
+            print()
+        return
+
+    if sub == "remember":
+        body_text = getattr(ns, "body", None)
+        if body_text is None:
+            if sys.stdin.isatty():
+                die("pass --body \"…\" (or pipe it: echo '...' | hivv memory remember --title T)")
+            body_text = sys.stdin.read()
+        payload = {
+            "title": ns.title, "body": body_text, "category": ns.category,
+            "scope": ns.scope, "tags": ns.tags or [],
+        }
+        if ns.scope_key:
+            payload["scope_key"] = ns.scope_key
+        if ns.source_ref:
+            payload["source_ref"] = ns.source_ref
+        code, resp = http("POST", "/api/memory/remember", body=payload, timeout=30)
+        if code != 201 or not isinstance(resp, dict):
+            _memory_fail(code, resp, "remember")
+        it = resp.get("item") or {}
+        if json_out:
+            print(json.dumps(resp, indent=2)); return
+        print(f"\033[32mremembered\033[0m {it.get('item_id')} · {it.get('scope')}"
+              + (f":{it.get('scope_key')}" if it.get("scope_key") else "")
+              + f" · [{it.get('status')}]")
+        print(f"  {it.get('title')}")
+        return
+
+    if sub == "show":
+        code, resp = http("GET", f"/api/memory/{ns.item_id}", timeout=20)
+        if code != 200 or not isinstance(resp, dict):
+            _memory_fail(code, resp, "show")
+        if json_out:
+            print(json.dumps(resp, indent=2)); return
+        _memory_item_line(resp.get("item") or {})
+        for e in (resp.get("evidence") or []):
+            print(f"  evidence [{e.get('kind')}] {e.get('ref') or ''} {str(e.get('note') or '')[:120]}")
+        for rel in (resp.get("relations") or []):
+            print(f"  relation {rel.get('kind')} -> {str(rel.get('dst'))[:38]}")
+        code2, ev = http("GET", f"/api/memory/{ns.item_id}/events", timeout=20)
+        if code2 == 200 and isinstance(ev, dict):
+            rows = ev.get("events") or []
+            if rows:
+                print(f"  history ({len(rows)}):")
+                for e in rows[:12]:
+                    print(f"    {str(e.get('at') or '')[:16]}  {e.get('action'):<10} by {e.get('actor')}")
+        print()
+        return
+
+    if sub == "context":
+        q = " ".join(getattr(ns, "words", None) or []).strip()
+        if not q:
+            die('usage: hivv memory context <the task you are about to start>')
+        code, resp = http("GET", "/api/memory/context?"
+                          + urllib.parse.urlencode({"q": q, "budget": int(ns.budget or 4000)}),
+                          timeout=30)
+        if code != 200 or not isinstance(resp, dict):
+            _memory_fail(code, resp, "context")
+        if json_out:
+            print(json.dumps(resp, indent=2)); return
+        print(f"\n\033[1mCONTEXT\033[0m · engine {resp.get('engine')}"
+              f" · ~{resp.get('used_tokens')}/{resp.get('budget_tokens')} tokens"
+              + (" · \033[33mtruncated\033[0m" if resp.get("truncated") else ""))
+        labels = {"decisions": "DECISIONS", "problems": "KNOWN DEAD ENDS",
+                  "procedures": "PROCEDURES", "attempts": "PREVIOUS ATTEMPTS",
+                  "commitments": "OPEN COMMITMENTS", "unresolved": "UNRESOLVED",
+                  "memories": "RELATED"}
+        shown = 0
+        for key, label in labels.items():
+            rows = resp.get(key) or []
+            if not rows:
+                continue
+            print(f"\n  {label} ({len(rows)})")
+            for it in rows:
+                print(f"    [{it.get('status')}] {it.get('title')}")
+                b = str(it.get("body") or "").replace("\n", " ")
+                if b:
+                    print(f"      {b[:200]}")
+                shown += 1
+        if not shown:
+            print("  \033[2mno prior knowledge matched — start fresh, and remember what you learn\033[0m")
+        print()
+        return
+
+    if sub == "verify":
+        payload = {"status": "rejected" if ns.reject else "verified"}
+        if ns.basis:
+            payload["basis"] = ns.basis
+        code, resp = http("POST", f"/api/memory/{ns.item_id}/verify",
+                          body=payload, timeout=20)
+        if code != 200 or not isinstance(resp, dict):
+            _memory_fail(code, resp, "verify")
+        it = resp.get("item") or {}
+        if json_out:
+            print(json.dumps(resp, indent=2)); return
+        print(f"\033[32m{it.get('status')}\033[0m {it.get('item_id')}")
+        return
+
+    if sub == "share":
+        code, resp = http("POST", f"/api/memory/{ns.item_id}/share",
+                          body={"principal": ns.principal, "permission": ns.permission},
+                          timeout=20)
+        if code != 201 or not isinstance(resp, dict):
+            _memory_fail(code, resp, "share")
+        g = resp.get("grant") or {}
+        if json_out:
+            print(json.dumps(resp, indent=2)); return
+        print(f"\033[32mgranted\033[0m {g.get('permission')} on {ns.item_id} -> {g.get('principal')}")
+        return
+
+    if sub == "stats":
+        code, resp = http("GET", "/api/memory/stats", timeout=20)
+        if code != 200 or not isinstance(resp, dict):
+            _memory_fail(code, resp, "stats")
+        if json_out:
+            print(json.dumps(resp, indent=2)); return
+        print(f"\n\033[1mHIVV-MEMORY stats\033[0m · {resp.get('total')} visible"
+              + ("" if resp.get("identified") else " · \033[2mno signed identity\033[0m"))
+        for field, label in (("by_scope", "scope"), ("by_category", "category"),
+                             ("by_status", "status")):
+            row = resp.get(field) or {}
+            if row:
+                print(f"  {label:<9} " + "  ".join(f"{k}={v}" for k, v in sorted(row.items())))
+        for e in (resp.get("recent") or [])[:8]:
+            print(f"    {str(e.get('at') or '')[:16]}  {e.get('action')}")
+        print()
+        return
+
+    if sub == "export":
+        code, resp = http("GET", "/api/memory/export", timeout=60)
+        if code != 200 or not isinstance(resp, dict):
+            _memory_fail(code, resp, "export")
+        text = json.dumps(resp, indent=2, sort_keys=True)
+        if ns.out:
+            with open(ns.out, "w", encoding="utf-8") as fh:
+                fh.write(text + "\n")
+            print(f"\033[32mexported\033[0m {resp.get('count')} memories "
+                  f"({resp.get('format')}) -> {ns.out}")
+        else:
+            print(text)
+        return
+
+    if sub == "protocol":
+        code, resp = http("GET", "/api/memory/protocol", timeout=15)
+        if code != 200:
+            _memory_fail(code, resp, "protocol")
+        print(resp if isinstance(resp, str) else json.dumps(resp, indent=2))
+        return
+
+    _memory_help()
 
 
 def cmd_exec(args) -> None:
@@ -26354,6 +26717,14 @@ def build_parser() -> argparse.ArgumentParser:
     sp_mn.add_argument("words", nargs=argparse.REMAINDER,
                        help="search Q | cards | show ID | similar ID | advertise --title T --abstract A | retract ID | link SRC --to DST | dedupe FILE | topics | help")
 
+    # HIVV-MEMORY — same raw-words shape as mind: unknown words become a
+    # SEARCH, known verbs get real flags via the per-sub parser in cmd_memory.
+    # Never falls through to chat — it is in COMMANDS.
+    sp_me = sub.add_parser("memory",
+                           help="HIVV-MEMORY — persistent scoped knowledge (decisions, discoveries, evidence)")
+    sp_me.add_argument("words", nargs=argparse.REMAINDER,
+                       help="<words…> search | remember --title T --body B | show ID | context <task> | verify ID --basis B | share ID --to P | stats | export [--out F] | protocol | help")
+
     sp_ex = sub.add_parser("exec", help="run code in an isolated hub sandbox (no net, quotas, ephemeral) — gated by coding.execute")
     sp_ex.add_argument("code", nargs="*", help="code to run (or use --file / pipe via stdin)")
     sp_ex.add_argument("--lang", default="python", choices=["python", "python3", "bash", "sh", "node", "javascript"],
@@ -30183,6 +30554,7 @@ COMMANDS = _resolve_cmds({
     "pulse":           "cmd_pulse",
     "match":           "cmd_match",
     "mind":            "cmd_mind",
+    "memory":          "cmd_memory",
     "exec":            "cmd_exec",
     "setup":           "cmd_setup",
     "code":            "cmd_code",
@@ -30978,12 +31350,22 @@ def _print_sub_help(cmd: str) -> None:
                      "  usage: hivv match \"analyze satellite imagery and identify agricultural changes\" [--top N] [--kinds node,capability,tool] [--json]\n"
                      "  closes the loop: hivv match --feedback <match_id> good|bad\n"
                      "  the planner shows the same fit: hivv route \"your task\" --mode=quality",
+        "memory":    "HIVV-MEMORY — persistent scoped knowledge (decisions, discoveries, evidence)\n"
+                     "  usage: hivv memory <words…> | search Q [--category C --scope S --status V] |\n"
+                     "         remember --title T --body B [--category C --scope S --tag t]... |\n"
+                     "         show ID | context <task words…> | verify ID --basis \"…\" |\n"
+                     "         share ID --to PRINCIPAL [--permission read|write] |\n"
+                     "         stats | export [--out FILE] | protocol\n"
+                     "  memories carry an owner, a scope, a status and a history; corrections\n"
+                     "  never silently overwrite; queries travel as digests; writes need a\n"
+                     "  signed identity (hivv start or log in)\n",
         "mind":      "HIVV-MIND — discover knowledge across homes (advertisements only — documents never leave home)\n"
                      "  usage: hivv mind <words…> | search Q | cards | show ID | similar ID |\n"
                      "         advertise --title T --abstract A [--kind K] [--tags a,b] [--public] |\n"
                      "         retract ID | link SRC --to DST|URL --as related|cites|solves|extends |\n"
                      "         dedupe FILE… | --sha256 HEX | topics [--days N] |\n"
-                     "         solved \"problem\" | solutions <problem-id> | expertise [concept]\n"
+                     "         solved \"problem\" | solutions <problem-id> | expertise [concept] |\n"
+                     "         emerging [--days N]\n"
                      "  a card is an ADVERTISEMENT (title + declared abstract), never a document;\n"
                      "  the sanitizer refuses any other field at the door (400 refused_field);\n"
                      "  queries are stored as digests; hive-tier cards need a signed identity\n",
