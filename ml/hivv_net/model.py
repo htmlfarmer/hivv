@@ -113,6 +113,10 @@ SPECS: dict[str, list[tuple]] = {
     ],
     "knowledge": [
         ("age_days", "num"), ("tags", "list", 32),
+        # MIND cards (P4): memory nodes lack these (cat → UNK, list → empty
+        # multi-hot — vectorize tolerates missing features by construction)
+        ("card_kind", "cat", 8), ("concepts", "list", 32),
+        ("visibility", "cat", 2),
     ],
 }
 
