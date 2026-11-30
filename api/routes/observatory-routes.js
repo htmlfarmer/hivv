@@ -597,6 +597,32 @@ async function networkStates() {
   });
 }
 
+// summarisePeerState() in bridge-routes counts whatever shape the remote
+// publishes, so a peer's pulse arrives in MORE THAN ONE vocabulary:
+//   model_reports  -> { models, server_rows, online_rows }   (kwaai)
+//   total/online   -> { declared_total, declared_online }
+//   nodes[]        -> { declared_total, declared_online }
+// Reading only one of them made every peer look unsampled while the data
+// sat in the other. This is the single place that translation happens.
+function peerFederation(p) {
+  if (!p || typeof p !== 'object') {
+    return { pulse: null, declared_online: null, declared_total: null,
+             models: null, pulse_age_ms: null };
+  }
+  const online = p.declared_online != null ? p.declared_online
+    : (p.online_rows != null ? p.online_rows : null);
+  const total = p.declared_total != null ? p.declared_total
+    : (p.server_rows != null ? p.server_rows : null);
+  return {
+    pulse: p,
+    declared_online: online,
+    declared_total: total,
+    models: p.models != null ? p.models : null,
+    pulse_age_ms: p.ts ? Date.now() - p.ts : null,
+  };
+}
+router._peerFederation = peerFederation;   // exported for the tests
+
 router.get('/network', async (req, res) => {
   if (!_readDoor(req, res)) return;
   const sources = {};
@@ -642,13 +668,10 @@ router.get('/network', async (req, res) => {
           && (Date.now() - new Date(r.last_check_at).getTime()) < 3600000,
         willing: r.allowance_percent != null && Number(r.allowance_percent) > 0,
         age_ms: r.last_check_at ? Date.now() - new Date(r.last_check_at).getTime() : null,
-        // FEDERATION: what that hive reports about itself. null = we have
-        // not sampled it yet — never a zero, because "unknown" and "no
-        // nodes" are different truths.
-        pulse: p,
-        declared_online: p && p.declared_online != null ? p.declared_online : null,
-        declared_total: p && p.declared_total != null ? p.declared_total : null,
-        pulse_age_ms: p && p.age_ms != null ? p.age_ms : null,
+        // FEDERATION: what that hive reports about itself, in whichever
+        // vocabulary it published (see peerFederation above). null = not
+        // sampled yet — never a zero: "unknown" and "no nodes" differ.
+        ...peerFederation(p),
       };
     }) };
   });

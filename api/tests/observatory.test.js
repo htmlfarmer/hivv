@@ -349,6 +349,39 @@ test('a home reports THREE distinct states, never one green dot (CENTER B)', asy
     'a volunteer and a non-volunteer collapsed into one state: ' + [...states]);
 });
 
+test('a peer pulse is read in WHICHEVER vocabulary it published', async () => {
+  // summarisePeerState() counts whatever shape the remote sends, so a
+  // pulse arrives as model_reports {models,server_rows,online_rows} OR as
+  // total/online {declared_*}. Reading only one made every peer read as
+  // unsampled while the data sat in the other — found live on kwaai.ai.
+  const Obs = require('../routes/observatory-routes');
+  const f = Obs._peerFederation;
+  assert.equal(typeof f, 'function', 'the derivation must be testable');
+
+  // kwaai's actual shape
+  const a = f({ ok: true, ts: 1796043949911, models: 3, server_rows: 23, online_rows: 11 });
+  assert.equal(a.declared_online, 11, 'online_rows must map to declared_online');
+  assert.equal(a.declared_total, 23, 'server_rows must map to declared_total');
+  assert.equal(a.models, 3);
+  assert.ok(a.pulse_age_ms >= 0, 'age is derived from ts');
+
+  // the other vocabulary
+  const b = f({ declared_online: 4, declared_total: 7, ts: Date.now() });
+  assert.equal(b.declared_online, 4);
+  assert.equal(b.declared_total, 7);
+
+  // no pulse at all -> nulls, never zeros
+  const c = f(null);
+  assert.equal(c.pulse, null);
+  assert.equal(c.declared_online, null, 'no sample must be null, not 0');
+  assert.equal(c.declared_total, null);
+
+  // partial vocabulary: only online known -> total stays null, not 0
+  const d = f({ declared_online: 2 });
+  assert.equal(d.declared_online, 2);
+  assert.equal(d.declared_total, null, 'a missing total must not become 0');
+});
+
 test('network edges come from real events, never the demo table', () => {
   const src = fs.readFileSync(
     path.join(REPO, 'api', 'routes', 'observatory-routes.js'), 'utf8');
