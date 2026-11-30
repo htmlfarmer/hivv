@@ -50,6 +50,14 @@
 <script>
 let currentTable = null;
 
+// Table names come from the catalog, but anything that lands in an HTML
+// attribute still gets escaped — a raw quote in markup is what made the
+// old handler's attribute end early.
+function escAttr(s) {
+  return String(s).replace(/&/g, '&amp;').replace(/"/g, '&quot;')
+    .replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
 async function loadTables() {
   try {
     const res = await fetch('/api/database/tables');
@@ -60,11 +68,16 @@ async function loadTables() {
       return;
     }
     const protectedTables = ['api_keys', 'api_key_usage_log'];
+    // NO inline onclick here. Concatenating a handler into the attribute
+    // produced <div onclick="selectTable("problems")"> — the value stops at
+    // the second quote, so V8 compiled the bare "selectTable(" and threw
+    // "Unexpected end of input" against this page for every tile. Tiles carry
+    // their data; ONE delegated listener below does the clicking.
     grid.innerHTML = data.tables.map(function(t) {
       const isProtected = protectedTables.indexOf(t.name) !== -1;
       const color = isProtected ? '#ff6b6b' : '#00ff88';
       const desc = isProtected ? ' (protected)' : '';
-      return '<div class="stat-box" style="border-left-color: ' + color + '; cursor: ' + (isProtected ? 'not-allowed' : 'pointer') + ';" onclick="' + (isProtected ? 'alert(\"Direct access to ' + t.name + ' is blocked. Use the API.\")' : 'selectTable(\"' + t.name + '\")') + '"><div class="stat-label">' + t.name + desc + '</div><div class="stat-value" style="color: ' + color + ';">' + t.row_count + '</div><div class="stat-sub">rows</div></div>';
+      return '<div class="stat-box" data-table="' + escAttr(t.name) + '" data-protected="' + (isProtected ? '1' : '0') + '" style="border-left-color: ' + color + '; cursor: ' + (isProtected ? 'not-allowed' : 'pointer') + ';"><div class="stat-label">' + t.name + desc + '</div><div class="stat-value" style="color: ' + color + ';">' + t.row_count + '</div><div class="stat-sub">rows</div></div>';
     }).join('');
   } catch (err) {
     document.getElementById('tables-grid').innerHTML = '<span style="color: #ff6b6b;">Failed to load tables: ' + err.message + '</span>';
@@ -116,6 +129,20 @@ async function refreshTable() {
     el.innerHTML = '<span style="color: #ff6b6b;">Failed to load: ' + err.message + '</span>';
   }
 }
+
+// ONE listener for the whole grid: the tiles publish data-table /
+// data-protected, and the click is resolved here. Rebuilt innerHTML never
+// loses its handler, because the handler lives on the grid, not the tile.
+document.getElementById('tables-grid').addEventListener('click', function(e) {
+  const box = e.target && e.target.closest ? e.target.closest('.stat-box') : null;
+  if (!box || !box.hasAttribute('data-table')) return;
+  const name = box.getAttribute('data-table');
+  if (box.getAttribute('data-protected') === '1') {
+    alert('Direct access to ' + name + ' is blocked. Use the API.');
+    return;
+  }
+  selectTable(name);
+});
 
 loadTables();
 </script>
