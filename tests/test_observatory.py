@@ -33,7 +33,8 @@ import unittest
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
-PAGE = REPO / "public_html" / "observatory.html"
+PAGE = REPO / "public_html" / "observatory" / "index.html"   # served at /observatory/
+STUB = REPO / "public_html" / "observatory.html"            # redirect stub -> /observatory/
 JS = REPO / "public_html" / "js" / "observatory.js"
 NAV = REPO / "public_html" / "js" / "hivv-nav.js"
 
@@ -138,10 +139,34 @@ class ObservatoryJs(unittest.TestCase):
         self.assertIn("visibilitychange", src, "law 7: pause polling on a hidden tab")
         self.assertIn("BUCKETS", src, "one tick per interval bucket, not per panel")
 
-    def test_public_projection_fallback_law_3(self):
+    def test_operator_gated_endpoints_request_the_public_projection(self):
+        """law 3, shipped form: request the projection you HAVE credentials
+        for — a first request that always 401/403s for non-loopback visitors
+        is a console error every refresh cycle (found live: guard 401 x3,
+        slo 403 x2 in the user's console). No operator credential exists in
+        a browser here, there is nothing to upgrade to, and both panels
+        render the same fields either way."""
         src = _js()
-        self.assertIn("view=public", src, "401/403 retries the public projection")
-        self.assertIn("panelDegraded", src, "and badges the panel when it degrades")
+        self.assertIn("'/api/guard/overview?view=public'", src,
+                      "guard must be requested public from the start")
+        self.assertIn("'/api/telemetry/slo?view=public'", src,
+                      "slo must be requested public from the start")
+        # and the bare operator defaults must NEVER be fetched
+        self.assertNotIn("add('/api/guard/overview'", src)
+        self.assertNotIn("add('/api/telemetry/slo'", src)
+        # the retry machinery is gone with it — no dead fallback paths
+        self.assertNotIn("panelDegraded", src)
+        self.assertNotIn("entry.fallback", src)
+
+    def test_no_failed_request_in_the_registry_law_3(self):
+        """Every registered URL must be one an anonymous visitor can fetch
+        with 200 — the console is part of the product."""
+        src = _js()
+        urls = re.findall(r"add\('(/api/[^']+)'", src)
+        self.assertGreaterEqual(len(urls), 10, "the registry should be full")
+        for u in urls:
+            self.assertNotIn("guard/overview'", u + "'")  # bare default
+            self.assertNotIn("telemetry/slo'", u + "'")    # bare default
 
     def test_null_law_helper_via_node(self):
         """num(null) -> em dash; num(0) -> 0 (no data and measured zero are
@@ -226,13 +251,39 @@ class EndpointsExist(unittest.TestCase):
 
 
 class NavInventory(unittest.TestCase):
-    def test_inventory_lists_the_page(self):
+    def test_inventory_lists_the_page_at_the_directory_url(self):
+        """The canonical URL is /observatory/ — the directory page, listed
+        under the All-pages panel (GROUPS), never the redirect stub."""
         src = NAV.read_text(encoding="utf-8")
-        self.assertIn("'/observatory.html'", src)
+        self.assertIn("href: '/observatory/'", src)
         self.assertIn("Observatory", src)
+        self.assertNotIn("href: '/observatory.html'",
+                         src, "stubs are never listed — the TARGET is")
 
     def test_nav_component_is_the_only_nav(self):
         self.assertNotIn("<nav", _page().lower().replace("<navy", ""))
+
+
+class RedirectStub(unittest.TestCase):
+    """The old URL keeps working: /observatory.html bounces to /observatory/."""
+
+    def test_stub_exists_and_redirects(self):
+        self.assertTrue(STUB.exists(), "the redirect stub is missing")
+        src = STUB.read_text(encoding="utf-8")
+        self.assertIn("url=/observatory/", src)
+        self.assertIn("location.replace('/observatory/')", src)
+
+    def test_stub_is_registered_as_a_stub_in_nav_test(self):
+        # nav.test.js skips REDIRECT_STUBS when demanding every page be
+        # listed — without this entry the stub would fail that suite
+        nav_test = (REPO / "api" / "tests" / "nav.test.js").read_text(encoding="utf-8")
+        self.assertIn("'observatory.html'", nav_test)
+
+    def test_directory_page_is_the_real_one(self):
+        # the moved page is the full observatory, not a stub
+        src = _page()
+        self.assertIn("Observatory.start()", src)
+        self.assertIn('id="obs-knowledge"', src)
 
 
 if __name__ == "__main__":

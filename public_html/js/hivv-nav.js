@@ -37,7 +37,7 @@
         { href: '/map/',        icon: '🗺️', label: 'Map',        desc: 'every bee, every connection, on one map' },
         { href: '/nodes.html',  icon: '🐝',      label: 'Nodes',      desc: 'the registered bees and their hardware' },
         { href: '/live/',       icon: '📡',      label: 'Live',       desc: 'the hive doing things, this second' },
-        { href: '/observatory.html', icon: '🔭', label: 'Observatory', desc: 'one window on the whole hive — measured, read-only' },
+        { href: '/observatory/', icon: '🔭', label: 'Observatory', desc: 'one window on the whole hive — measured, read-only' },
         { href: '/logs/',       icon: '📜',      label: 'Logs',       desc: 'the traffic, in the open' },
         { href: '/bugs/',       icon: '🐛',      label: 'Bugs',       desc: 'the open issues, and the bridge failures' },
         { href: '/proposals/',  icon: '📝',      label: 'Proposals',  desc: 'what the hive is asked to change, and the verdict on each' },

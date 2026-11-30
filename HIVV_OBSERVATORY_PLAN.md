@@ -22,11 +22,15 @@ AGENTS.md "live numbers" law · `public_html/js/hivv-live.js` · `public_html/js
 2. **One nav** — the page loads `/js/hivv-nav.js` and is **added to its
    GROUPS inventory**; `api/tests/nav.test.js` fails otherwise. No
    hand-written nav, ever.
-3. **Public-first with graceful degradation** — every panel works for an
-   anonymous visitor using the public projection of its endpoint
-   (`?view=public`, guard's idiom). An operator cookie upgrades the panel
-   in place; a 401/403 **silently degrades** (hivv-guard-panel.js idiom),
-   never an error wall.
+3. **Public-first — request the projection you HAVE credentials for**
+   (shipped refinement of the original "retry on 401/403" idiom): the two
+   operator-gated endpoints (guard overview, telemetry SLO) are requested
+   with `?view=public` **from the start**, because a first request that
+   always fails for every non-loopback visitor is a console error on every
+   refresh cycle (found live in the user's console: guard 401 ×3, slo 403
+   ×2) — and there is no operator credential in a browser to upgrade to,
+   while both panels render the same fields either way. A dead endpoint
+   still degrades to an in-place banner, never an error wall.
 4. **Local libs only** — Chart.js, d3, Leaflet from `/lib/`; no CDN tag may
    appear in the page (the live-numbers test pins this for existing pages;
    ours joins the same scan).
@@ -119,8 +123,10 @@ one panel that benefits from identity upgrade, proving law 3 both ways.
 
 ## 3. Layout and technical shape
 
-**File:** `public_html/observatory.html` (`/observatory` resolves via
-Caddy `try_files`, the site's normal pattern).
+**File:** `public_html/observatory/index.html` → served at
+**`/observatory/`** (the site's directory pattern, same as `/live/`);
+`public_html/observatory.html` is a redirect stub to it — stubs are never
+listed in the nav, only their target (the nav law).
 
 ```
 ┌ nav (hivv-nav.js — primary row + live pill) ────────────────────────────┐
@@ -146,9 +152,10 @@ Caddy `try_files`, the site's normal pattern).
   intervals pause on `document.hidden`, resume on visible; each panel
   renders its own error state ("source unreachable — retrying") in place.
   **No panel may blank the page**; a dead endpoint colours one tile.
-- **Auth idiom:** plain same-origin fetch; on 401/403 retry once with
-  `?view=public` and mark the panel `degraded` (small badge), exactly like
-  `hivv-guard-panel.js`. No token handling, no login wall.
+- **Auth idiom:** plain same-origin fetch of public projections
+  (`?view=public` requested directly — see law 3; the retry-then-badge
+  machinery shipped first and was REMOVED when the console noise it caused
+  was reported). No token handling, no login wall.
 - **Number law in code:** block A numbers come only from `hivv-live`; every
   other number renders from its fetch payload through the `null → —` helper.
   A grep-testable rule: **no literal count digits in `observatory.js`**

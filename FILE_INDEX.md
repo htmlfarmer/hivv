@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**617 files** · **578 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**618 files** · **579 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -702,6 +702,10 @@ _public log viewers_
 _the live bee map pages_
 
 - `public_html/map/index.html` — hivv.org — Map
+
+## `public_html/observatory/`
+
+- `public_html/observatory/index.html` — Observatory — HIVV
 
 ## `public_html/origin/`
 
