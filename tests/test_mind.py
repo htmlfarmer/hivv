@@ -286,6 +286,61 @@ class P2Doors(unittest.TestCase):
         self.assertEqual(b.words, ["expertise", "geospatial"])
 
 
+class PgPathGuards(unittest.TestCase):
+    """The expertise 500 (found by the post-deploy smoke): memory-mode units
+    passed while the Postgres path was a syntax error. Guard both halves —
+    the SQL shape statically, and the REAL door live whenever a gateway runs."""
+
+    def test_no_limit_inside_array_agg(self):
+        """array_agg(x ORDER BY y LIMIT n) is invalid Postgres — the limit
+        belongs in JS. A regression here is a 500 only on the DB path."""
+        src = (API / "lib" / "mind.js").read_text()
+        self.assertNotRegex(
+            src, r"array_agg\([^)]*LIMIT",
+            "LIMIT inside array_agg is a Postgres syntax error — slice in JS")
+
+    def test_expertise_door_live_not_500(self):
+        """Hit the REAL gateway (which has a REAL database) — the exact
+        request the memory-mode units can never make. Skips when no
+        gateway is up (clone-and-run CI has none)."""
+        import urllib.request
+        import urllib.error
+        try:
+            with urllib.request.urlopen(
+                    self.GATEWAY + "/api/mind/expertise?limit=5",
+                    timeout=8) as r:
+                code = r.status
+        except urllib.error.HTTPError as e:
+            code = e.code
+        except Exception as e:
+            self.skipTest(f"no gateway on 127.0.0.1:3011 ({e})")
+        self.assertEqual(code, 200,
+                         "GET /api/mind/expertise must be 200 — the PG path "
+                         "syntax-error 500 found by the 2026-11-29 smoke")
+
+    def test_solutions_and_list_doors_live(self):
+        """The other PG paths the smoke proved once — keep them honest."""
+        import urllib.request
+        import urllib.error
+        checks = [
+            ("/api/mind/cards?limit=3", 200),
+            ("/api/mind/topics?days=30", 200),
+            ("/api/mind/solutions/11111111-2222-3333-4444-555555555555", 404),
+        ]
+        for path, want in checks:
+            try:
+                with urllib.request.urlopen(self.GATEWAY + path,
+                                            timeout=8) as r:
+                    code = r.status
+            except urllib.error.HTTPError as e:
+                code = e.code
+            except Exception as e:
+                self.skipTest(f"no gateway on 127.0.0.1:3011 ({e})")
+            self.assertEqual(code, want, f"{path} -> {code}, wanted {want}")
+
+    GATEWAY = "http://127.0.0.1:3011"
+
+
 class ServerMount(unittest.TestCase):
     """Deleting the mount line would pass EVERY other suite — pin it here."""
 

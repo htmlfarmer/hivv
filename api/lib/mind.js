@@ -556,7 +556,11 @@ async function expertise({ concept = null, limit = 20, scopes = [], admin = fals
     const r = await pool.query(
       "SELECT principal, node_id, "
       + "COUNT(*)::int AS cards, "
-      + "array_agg(title ORDER BY created_at DESC LIMIT 3) AS sample, "
+      // array_agg has NO LIMIT clause in Postgres — a LIMIT inside
+      // array_agg(... ORDER BY ...) is a syntax error that only the PG path
+      // can hit (found live by the post-deploy smoke: /api/mind/expertise
+      // 500'd while every memory-mode unit test passed). Cap in JS.
+      + "array_agg(title ORDER BY created_at DESC) AS sample, "
       + "array_agg(DISTINCT kind) AS kinds "
       + "FROM hivv_mind_cards "
       + "WHERE ($1::boolean OR visibility = 'public') "
@@ -565,7 +569,11 @@ async function expertise({ concept = null, limit = 20, scopes = [], admin = fals
       + "ORDER BY cards DESC, principal "
       + "LIMIT $3",
       [identified, want, lim]);
-    return { expertise: r.rows, concept: want, identified };
+    const rows = r.rows.map((row) => ({
+      ...row,
+      sample: (row.sample || []).slice(0, 3),
+    }));
+    return { expertise: rows, concept: want, identified };
   }
 
   const agg = new Map();
