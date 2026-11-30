@@ -16,6 +16,8 @@
 'use strict';
 
 const express = require('express');
+const fs = require('fs');
+const path = require('path');
 const pulse = require('../lib/hivv-pulse');
 const router = express.Router();
 
@@ -61,6 +63,27 @@ router.get('/schedule', (req, res) => {
     res.json({ ok: s.ok, ...s });
   } catch (e) {
     res.json({ ok: false, refusal: 'error', error: e.message });
+  }
+});
+
+// The bee's lightweight model (plan §5 P5): served raw so a bee can cache
+// it in its own state dir and forecast ITSELF with the hub unreachable.
+// Absent is a STATE with a reason — a bee that never fetched one gets told
+// exactly that, never a 500 and never a fabricated model.
+router.get('/gru', (req, res) => {
+  try {
+    const p = path.join(pulse.baseDir(), 'gru.json');
+    const raw = fs.readFileSync(p, 'utf8');
+    const art = JSON.parse(raw);              // refuse garbage with a reason
+    if (art.schema !== 'hivv-pulse.gru.v1') {
+      res.json({ ok: false, error: 'wrong gru schema: ' + art.schema });
+      return;
+    }
+    res.type('application/json').send(raw);   // the artifact as written
+  } catch (e) {
+    res.json({ ok: false, error: e && e.code === 'ENOENT'
+      ? 'no GRU artifact yet — torch trains it during ml/pulse_refresh.py'
+      : 'gru unreadable: ' + (e && e.message) });
   }
 });
 

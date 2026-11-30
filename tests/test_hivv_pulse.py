@@ -758,6 +758,7 @@ def test_train_records_the_gate_end_to_end(tmp_path, monkeypatch):
 
 @needs_torch
 def test_export_ships_the_validated_tcn_path(tmp_path):
+
     """The positive path: a real checkpoint + a passed gate → the served
     block is the TCN's own rollout (method 'tcn')."""
     import math as _m
@@ -782,3 +783,182 @@ def test_export_ships_the_validated_tcn_path(tmp_path):
         assert blk["p10"][i] <= blk["p50"][i] <= blk["p90"][i]
 
 
+# ═══════════════ P5 — the bee tier: ring, GRU, offline self ═════════════════
+
+import importlib.util as _ilu
+import random as _rand
+import time as _time
+
+CLI_PATH = REPO / "public_html" / "hivv-cli.py"
+
+
+def _load_cli():
+    spec = _ilu.spec_from_file_location("hivv_pulse_cli", str(CLI_PATH))
+    mod = _ilu.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _gru_fixture(seed=7):
+    """A full-shape artifact with seeded weights — both rollouts read EXACTLY
+    this, so the parity test compares math, not training luck."""
+    rng = _rand.Random(seed)
+    H, F = 16, 3
+    mat = lambda r, c: [[round(rng.gauss(0, 0.1), 4) for _ in range(c)]
+                        for _ in range(r)]
+    return {
+        "schema": "hivv-pulse.gru.v1", "hidden": H, "features": F,
+        "horizon": 24,
+        "weights": {
+            "Wxz": mat(F, H), "Wxr": mat(F, H), "Wxn": mat(F, H),
+            "Whz": mat(H, H), "Whr": mat(H, H), "Whn": mat(H, H),
+            "bz": [0.0] * H, "br": [0.0] * H, "bn": [0.0] * H,
+            "Wo": [round(rng.gauss(0, 0.1), 4) for _ in range(H)], "bo": 0.0,
+        },
+        "bands": {"p10": [-0.1] * 24, "p90": [0.1] * 24},
+        "meta": {"val_brier": 0.01}, "trained_at_ms": 1,
+    }
+
+
+# ---- the ring (agent-side, one row per UTC hour) -----------------------------
+
+def test_ring_tick_writes_one_row_per_hour(tmp_path, monkeypatch):
+    cli = _load_cli()
+    monkeypatch.setattr(cli, "STATE_DIR", tmp_path)
+    monkeypatch.setattr(cli, "PULSE_RING", tmp_path / "pulse-ring.json")
+    monkeypatch.setattr(cli, "PULSE_GRU", tmp_path / "pulse-gru.json")
+    st = {}
+    assert cli._pulse_ring_tick(st) is True
+    rows = json.loads((tmp_path / "pulse-ring.json").read_text())
+    assert len(rows) == 1 and rows[0]["up"] == 1
+    assert isinstance(st.get("pulse_ring_hour"), int)
+    # same hour → no-op: one row per HOUR, not one per heartbeat
+    st2 = dict(st)
+    assert cli._pulse_ring_tick(st2) is False
+    assert len(json.loads((tmp_path / "pulse-ring.json").read_text())) == 1
+
+
+def test_ring_tick_recovers_from_corruption_and_caps(tmp_path, monkeypatch):
+    cli = _load_cli()
+    monkeypatch.setattr(cli, "STATE_DIR", tmp_path)
+    monkeypatch.setattr(cli, "PULSE_RING", tmp_path / "pulse-ring.json")
+    monkeypatch.setattr(cli, "PULSE_GRU", tmp_path / "pulse-gru.json")
+    ring = tmp_path / "pulse-ring.json"
+
+    ring.write_text("{corrupt — not json")
+    st = {}
+    assert cli._pulse_ring_tick(st) is True        # corrupt → fresh, never a crash
+    assert len(json.loads(ring.read_text())) == 1
+
+    # 3000 old rows → capped at 90 days (2160), newest hour kept
+    ring.write_text(json.dumps([{"h": h, "up": 1} for h in range(3000)]))
+    st2 = {}
+    assert cli._pulse_ring_tick(st2) is True
+    rows = json.loads(ring.read_text())
+    assert len(rows) == 2160
+    assert rows[-1]["h"] == st2["pulse_ring_hour"]
+
+
+# ---- the GRU (torch-gated) ---------------------------------------------------
+
+@needs_torch
+def test_gru_trains_small_with_bands(tmp_path):
+    from hivv_pulse import gru as GRU
+    out = str(tmp_path / "gru.json")
+    rec = GRU.train_gru(synth_series(hours=700), out_path=out, epochs=25)
+    assert rec is not None and rec["trained"] is True, rec
+    assert rec["bytes"] < GRU.MAX_BYTES            # the <50 KB law
+    art = json.loads(Path(out).read_text())
+    assert art["schema"] == "hivv-pulse.gru.v1"
+    assert len(art["weights"]["Wo"]) == 16
+    assert len(art["bands"]["p10"]) == 24 and len(art["bands"]["p90"]) == 24
+    assert all(a <= b for a, b in zip(art["bands"]["p10"], art["bands"]["p90"]))
+
+
+@needs_torch
+def test_gru_refuses_oversize_artifact(tmp_path, monkeypatch):
+    from hivv_pulse import gru as GRU
+    monkeypatch.setattr(GRU, "MAX_BYTES", 50)      # anything bigger is REFUSED
+    out = str(tmp_path / "big.json")
+    rec = GRU.train_gru(synth_series(hours=700), out_path=out, epochs=3)
+    assert rec is not None and rec["trained"] is False
+    assert "exceeds" in rec["skipped"]
+    assert not Path(out).exists()                  # refused = not written
+
+
+def test_gru_skips_without_torch(monkeypatch):
+    from hivv_pulse import gru as GRU
+    monkeypatch.setattr(GRU, "HAS_TORCH", False)
+    assert GRU.train_gru(synth_series(hours=300)) is None
+
+
+@needs_torch
+def test_gru_stdlib_rollout_matches_torch_under_2e3():
+    """THE PARITY LAW: hivv-cli.py's pure-python rollout must match the
+    torch reference to < 2e-3 — HIVV-NET's tower-parity law applied to time.
+    A bee runs the stdlib half on a box with no torch; it must be the SAME
+    model, not an approximation of it."""
+    from hivv_pulse import gru as GRU
+    cli = _load_cli()
+    art = _gru_fixture()
+    epoch = SUN + 5 * HOUR_MS                      # a fixed Sunday hour
+    std = cli._gru_rollout(art, 0.7, epoch, steps=24)
+    ref = GRU.reference_rollout(art, 0.7, epoch, steps=24)
+    assert len(std) == len(ref) == 24
+    worst = max(abs(a - b) for a, b in zip(std, ref))
+    assert worst < 2e-3, f"parity drift {worst}"
+
+
+# ---- the done-when: a bee forecasts itself OFFLINE ---------------------------
+
+def test_hivv_pulse_self_works_offline_from_cache(tmp_path):
+    """THE P5 DONE-WHEN: next-24h availability, from this box, with the hub
+    UNREACHABLE (HIVV_HUB points at a dead port) — local ring + cached
+    gru.json are enough."""
+    ring = [{"h": int(_time.time() // 3600) - k, "up": 1} for k in range(48)]
+    (tmp_path / "pulse-ring.json").write_text(json.dumps(ring))
+    (tmp_path / "pulse-gru.json").write_text(json.dumps(_gru_fixture()))
+    env = dict(os.environ)
+    env.update({"HIVV_STATE_DIR": str(tmp_path),
+                "HIVV_HUB": "http://127.0.0.1:1"})   # nothing listens there
+    r = subprocess.run([sys.executable, str(CLI_PATH), "pulse", "self", "--json"],
+                       capture_output=True, text=True, env=env, timeout=60)
+    assert r.returncode == 0, r.stdout + r.stderr
+    out = json.loads(r.stdout)
+    assert out["source"] == "local" and out["fetched_now"] is False
+    assert out["ring"]["hours"] == 48
+    assert len(out["forecast"]["p50"]) == 24
+    assert all(lo <= hi for lo, hi in
+               zip(out["forecast"]["p10"], out["forecast"]["p90"]))
+    assert out["law"].startswith("local model")
+
+
+def test_hivv_pulse_self_human_format_prints(tmp_path):
+    """The --json path was tested; the HUMAN format crashed on a KeyError
+    (art['val_brier'] vs meta.val_brier) in live smoke — this pins it."""
+    ring = [{"h": int(_time.time() // 3600) - k, "up": 1} for k in range(48)]
+    (tmp_path / "pulse-ring.json").write_text(json.dumps(ring))
+    (tmp_path / "pulse-gru.json").write_text(json.dumps(_gru_fixture()))
+    env = dict(os.environ)
+    env.update({"HIVV_STATE_DIR": str(tmp_path),
+                "HIVV_HUB": "http://127.0.0.1:1"})
+    r = subprocess.run([sys.executable, str(CLI_PATH), "pulse", "self"],
+                       capture_output=True, text=True, env=env, timeout=60)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "next 24h availability (THIS bee)" in r.stdout
+    assert "val brier 0.01" in r.stdout          # meta.val_brier, not top-level
+    assert "works offline" in r.stdout
+
+
+def test_hivv_pulse_self_refuses_without_cache_or_hub(tmp_path):
+    ring = [{"h": int(_time.time() // 3600), "up": 1}]
+    (tmp_path / "pulse-ring.json").write_text(json.dumps(ring))
+    env = dict(os.environ)
+    env.update({"HIVV_STATE_DIR": str(tmp_path),
+                "HIVV_HUB": "http://127.0.0.1:1"})
+    r = subprocess.run([sys.executable, str(CLI_PATH), "pulse", "self", "--json"],
+                       capture_output=True, text=True, env=env, timeout=60)
+    assert r.returncode == 1                      # a refusal, not a guess
+    combined = r.stdout + r.stderr
+    assert "no cached gru.json" in combined
+    assert "once while online" in combined

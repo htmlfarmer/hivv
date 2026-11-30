@@ -482,9 +482,25 @@ TEMPORAL model in the repo (HIVV-NET is structural; this is time).
   capacity rows + daily storage rows — capacity history lived ONLY in RAM
   before this (24h `healthHistory`), and `system_load_history` has been dead
   since 2026-09-05. Hub-observed only; `pool=null` → no-op (local-first).
-- **Tests**: `tests/test_hivv_pulse.py` (50) · `api/tests/pulse.test.js` (27) —
-  torch tests skip cleanly; the TCN no-leakage canary perturbs y[250] and pins
-  inputs[0..249] byte-identical.
+- **The bee tier (P5)** — a bee that CANNOT reach the hub still forecasts
+  itself: the agent appends **`pulse-ring.json`** (one row per UTC hour,
+  recorded BEFORE the heartbeat send — offline ≠ down; corrupt → fresh;
+  90-day cap), `ml/hivv_pulse/gru.py` trains a hand-rolled GRU into
+  **`gru.json`** (~12 KB, hard-refused above 50 KB, per-horizon p10/p90
+  bands baked in), `GET /api/pulse/gru` serves it once for caching, and
+  **`hivv pulse self`** answers from local ring + cache with the hub
+  unreachable (no cache + no hub → an honest refusal naming the command).
+  **Parity law**: the CLI's pure-python rollout matches the torch reference
+  to **< 2e-3** (tower-parity applied to time). Recorded deviation: no JS
+  port — the hub serves materialized paths and never rolls a GRU forward.
+- **The dry-run** carries `routing.hivv_pulse` as **state only** (no factor,
+  no weight — asserted); `hivv route` prints it. Cron installed:
+  `23 */6 * * *` → `logs/hivv-pulse-refresh.log`.
+- **Tests**: `tests/test_hivv_pulse.py` (58) · `api/tests/pulse.test.js` (28) ·
+  `api/tests/hivv-net-factor.test.js` +hivv_pulse assertions — torch tests
+  skip cleanly; the TCN no-leakage canary perturbs y[250] and pins
+  inputs[0..249] byte-identical; the offline done-when runs the CLI against
+  a DEAD hub port.
 
 ### The Toolkit — twelve tools for every bee, every AI
 
