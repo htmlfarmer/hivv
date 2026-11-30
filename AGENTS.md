@@ -349,9 +349,19 @@ the mount line fails only this) · 36/36 live HTTP smoke on a no-DB gateway.
 engine — every solution visibility-checked, law 5 all the way down) · `GET
 /api/mind/expertise` (per-home rollup, `concept` filter, hive holders never
 leak into an anonymous rollup) · `card_kinds` on search (narrow, never widen) ·
-CLI `hivv mind solved|solutions|expertise`. **P3–P4 next**: emerging ideas
-(temporal rise + linear-AE novelty) · cards join the HIVV-NET graph as
-knowledge nodes (structure only — abstracts never enter the graph).
+CLI `hivv mind solved|solutions|expertise`.
+**P3 ✅ — emerging ideas**: `GET /api/mind/emerging` = `rise` + `novelty`,
+two honest signals. Rise: current window vs the prior one, a concept is
+*emerging* only when it rose AND spans **≥2 distinct homes** (one home's
+diary is not a trend), with **concepts: null** when the window is empty —
+null means no data, never 0 — and visibility filtered BEFORE the math, so a
+hive home can never manufacture an anonymous trend. Novelty: a LINEAR
+autoencoder (top-2 PCA by power iteration — the guard.js honest-PCA pattern)
+over centered concept multi-hots; reconstruction error in [0,1]; below 10
+cards or 3 dims → `insufficient_data` with `need` attached — never a
+fabricated score; a conceptless card reports `null`, not 0. CLI
+`hivv mind emerging [--days N]`. **P4 next**: cards join the HIVV-NET
+graph as knowledge nodes (structure only — abstracts never enter the graph).
 
 ### HIVV-MEMORY — universal persistent memory (`hivv-mem.js`)
 

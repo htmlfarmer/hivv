@@ -425,6 +425,114 @@ test('P2: expertise groups per home and never leaks hive holders', async () => {
   assert.equal(none.expertise.length, 0);
 });
 
+// ── P3: emerging ideas ─────────────────────────────────────────────────────
+function _backdate(title, days) {
+  const c = mind._mem().cards.find((x) => x.title === title);
+  assert.ok(c, `card not found: ${title}`);
+  c.created_at = new Date(Date.now() - days * 86400000).toISOString();
+}
+
+test('P3: rise flags ≥2 homes up-vs-prior — one home is never a trend', async () => {
+  // current window: two homes on geospatial, one home on translation
+  await pub({ title: 'Sat A', abstract: 'Satellite imagery crop work',
+    visibility: 'public' });
+  await mind.publish(
+    { title: 'Sat B', abstract: 'Satellite imagery ndvi work', visibility: 'public' },
+    { principal: 'visitor:home2' });
+  await pub({ title: 'Trans one', abstract: 'Translation notes for documents',
+    visibility: 'public' });
+  // prior window: home1 already had a geospatial card 8 days ago
+  await pub({ title: 'Sat old', abstract: 'Satellite imagery archive',
+    visibility: 'public' });
+  _backdate('Sat old', 8);
+
+  const out = await mind.emerging({ scopes: [] });
+  assert.equal(out.rise.observed, true);
+  const geo = out.rise.concepts.find((r) => r.concept === 'geospatial');
+  assert.ok(geo, `geospatial missing from ${JSON.stringify(out.rise.concepts)}`);
+  assert.equal(geo.cards, 2, 'current window counts only the current window');
+  assert.equal(geo.cards_prev, 1, 'prior window is measured, not assumed');
+  assert.equal(geo.homes, 2);
+  assert.equal(geo.rising, true);
+  assert.equal(geo.emerging, true);
+  assert.ok(out.rise.emerging.some((r) => r.concept === 'geospatial'));
+
+  const tr = out.rise.concepts.find((r) => r.concept === 'translation');
+  if (tr) {
+    assert.equal(tr.homes, 1, 'a second home must actually exist');
+    assert.equal(tr.emerging, false,
+      "one home's diary is not a trend — homes >= 2 is the gate");
+  }
+});
+
+test('P3: no cards in the window → null, never zero (the null law)', async () => {
+  const out = await mind.emerging({ scopes: [] });
+  assert.equal(out.rise.observed, false);
+  assert.equal(out.rise.concepts, null, 'no data reports null, never 0');
+  assert.equal(out.rise.emerging, null);
+  assert.equal(out.novelty.state, 'insufficient_data');
+  assert.equal(out.novelty.cards, null);
+});
+
+test('P3: law 5 — a hive home never makes an anonymous trend', async () => {
+  await pub({ title: 'Pub satellite', abstract: 'Satellite imagery public work',
+    visibility: 'public' });
+  await mind.publish(
+    { title: 'Hive satellite', abstract: 'Satellite imagery hidden work' },
+    { principal: 'visitor:home2' });   // hive (default)
+
+  const anon = await mind.emerging({ scopes: [] });
+  const anonGeo = (anon.rise.concepts || []).find((r) => r.concept === 'geospatial');
+  assert.ok(anonGeo);
+  assert.equal(anonGeo.homes, 1, 'the hive home must not count for anon');
+  assert.equal(anonGeo.emerging, false, 'anon must not see a phantom trend');
+
+  const signed = await mind.emerging({ scopes: ['node:ashy'] });
+  const sigGeo = (signed.rise.concepts || []).find((r) => r.concept === 'geospatial');
+  assert.equal(sigGeo.homes, 2, 'a signed caller sees both homes');
+  assert.equal(sigGeo.emerging, true);
+});
+
+test('P3: novelty — linear AE scores only above the data floor, deterministically', async () => {
+  // below the floor → honest refusal
+  await pub({ title: 'One lonely card', abstract: 'Satellite imagery work',
+    visibility: 'public' });
+  const poor = await mind.emerging({ scopes: [] });
+  assert.equal(poor.novelty.state, 'insufficient_data');
+  assert.equal(poor.novelty.cards, null, 'never a fabricated score');
+  assert.equal(poor.novelty.need.cards, 10);
+
+  // above the floor: ≥10 cards, ≥3 concept dims
+  mind._reset();
+  const seeds = [
+    'Satellite imagery crop classification', 'Satellite ndvi terrain work',
+    'Translation of technical documents', 'Translation memory for manuals',
+    'Code generation for parsers', 'Programming test suites',
+    'Satellite imagery coastal mapping', 'Language detection heuristics',
+    'Compiler code optimization', 'Satellite aerial observations',
+    'Document translation workflows', 'Code review automation',
+  ];
+  for (let i = 0; i < seeds.length; i++) {
+    await pub({ title: `Card ${i} — ${seeds[i]}`, abstract: seeds[i],
+      visibility: 'public' });
+  }
+  const out = await mind.emerging({ scopes: [] });
+  assert.equal(out.novelty.state, 'ok', JSON.stringify(out.novelty).slice(0, 200));
+  assert.ok(out.novelty.n >= 10 && out.novelty.dims >= 3);
+  assert.equal(out.novelty.k, 2, 'the honest small number, not a fitted one');
+  for (const c of out.novelty.cards) {
+    if (c.novelty === null) continue;
+    assert.ok(c.novelty >= 0 && c.novelty <= 1, `novelty out of range: ${c.novelty}`);
+  }
+  assert.ok(out.novelty.cards.length > 0);
+
+  // determinism: same cards → same scores, same order (tie-break on card_id)
+  const again = await mind.emerging({ scopes: [] });
+  assert.deepEqual(
+    again.novelty.cards.map((c) => [c.card_id, c.novelty]),
+    out.novelty.cards.map((c) => [c.card_id, c.novelty]));
+});
+
 // ── local-first (law 4) ────────────────────────────────────────────────────
 test('law 4: the whole path works with pool === null (memory ring)', async () => {
   assert.ok(mind._mem());

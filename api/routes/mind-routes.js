@@ -15,6 +15,7 @@
 //   GET    /api/mind/links/:id    outgoing + incoming relations
 //   GET    /api/mind/solutions/:id  P2: declared + nearest solutions for a problem
 //   GET    /api/mind/expertise      P2: who has advertised knowledge of a concept
+//   GET    /api/mind/emerging        P3: rising concepts + linear-AE novelty
 //   POST   /api/mind/dedupe       {sha256s:[…]}  query-only fingerprints
 //   GET    /api/mind/topics       concept frequency across recent cards
 //
@@ -364,6 +365,25 @@ router.get('/mind/expertise', async (req, res) => {
   if (!g.ok) return;
   const out = await mind.expertise({
     concept: req.query.concept || null,
+    limit: req.query.limit,
+    scopes: g.scopes,
+    admin: _isAdmin(req),
+  });
+  res.set('Cache-Control', 'no-store');
+  res.json(out);
+});
+
+// ── GET /api/mind/emerging — rising concepts + novelty (P3) ────────────────
+router.get('/mind/emerging', async (req, res) => {
+  const rl = _limit('mr:' + req.ip, READ_MAX);
+  if (!rl.allowed) {
+    res.set('Retry-After', '60');
+    return res.status(429).json({ error: 'mind read rate limit — 30/min' });
+  }
+  const g = await _gate(req, res, 'knowledge.discover', 'mind.emerging');
+  if (!g.ok) return;
+  const out = await mind.emerging({
+    days: req.query.days,
     limit: req.query.limit,
     scopes: g.scopes,
     admin: _isAdmin(req),
