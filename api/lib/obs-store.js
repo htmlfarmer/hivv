@@ -55,7 +55,7 @@ function _reset() { pool = null; ring = []; seq = 0; schemaReady = false; }
 async function ensureSchema() {
   if (!pool || schemaReady) return;
   await pool.query(`
-    CREATE TABLE IF NOT EXISTS hivv_events (
+    CREATE TABLE IF NOT EXISTS hivv_observatory_events (
       id          TEXT PRIMARY KEY,
       ts          TIMESTAMPTZ NOT NULL,
       kind        TEXT NOT NULL,
@@ -73,12 +73,16 @@ async function ensureSchema() {
       attrs       JSONB NOT NULL DEFAULT '{}'::jsonb,
       attrs_dropped INTEGER NOT NULL DEFAULT 0
     );
-    CREATE INDEX IF NOT EXISTS hivv_events_ts ON hivv_events (ts DESC);
-    CREATE INDEX IF NOT EXISTS hivv_events_kind ON hivv_events (kind, ts DESC);
-    CREATE INDEX IF NOT EXISTS hivv_events_trace ON hivv_events (trace_id)
+    -- Index names must match migration 043 EXACTLY: two names for one
+    -- index is how a self-heal and a migration quietly create duplicates.
+    CREATE INDEX IF NOT EXISTS idx_obs_events_ts    ON hivv_observatory_events (ts DESC);
+    CREATE INDEX IF NOT EXISTS idx_obs_events_kind  ON hivv_observatory_events (kind, ts DESC);
+    CREATE INDEX IF NOT EXISTS idx_obs_events_trace ON hivv_observatory_events (trace_id)
       WHERE trace_id IS NOT NULL;
-    CREATE INDEX IF NOT EXISTS hivv_events_task ON hivv_events (task_id)
-      WHERE task_id IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS idx_obs_events_task  ON hivv_observatory_events (task_id)
+      WHERE task_id  IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS idx_obs_events_home  ON hivv_observatory_events (home_id)
+      WHERE home_id  IS NOT NULL;
   `);
   schemaReady = true;
 }
@@ -110,7 +114,7 @@ async function emit(input) {
   try {
     await ensureSchema();
     await pool.query(
-      `INSERT INTO hivv_events
+      `INSERT INTO hivv_observatory_events
          (id, ts, kind, source, outcome, severity,
           trace_id, span_id, request_id, task_id, home_id, agent_id, node_id,
           duration_ms, attrs, attrs_dropped)
@@ -185,7 +189,7 @@ async function query(filter = {}) {
       `SELECT id, ts, kind, source, outcome, severity,
               trace_id, span_id, request_id, task_id, home_id, agent_id, node_id,
               duration_ms, attrs, attrs_dropped
-         FROM hivv_events ${clause}
+         FROM hivv_observatory_events ${clause}
         ORDER BY ts DESC LIMIT $${args.length + 1}`,
       [...args, limit]);
     const events = r.rows.map((row) => ({
@@ -242,7 +246,7 @@ async function stats() {
   if (pool) {
     try {
       await ensureSchema();
-      const r = await pool.query('SELECT count(*)::int AS n FROM hivv_events');
+      const r = await pool.query('SELECT count(*)::int AS n FROM hivv_observatory_events');
       out.total = r.rows[0].n;
     } catch (_e) {
       out.total = null;                            // no data, not zero

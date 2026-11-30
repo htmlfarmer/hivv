@@ -184,7 +184,7 @@ class EventStore(unittest.TestCase):
         self.assertIn("function emit", src)
         self.assertIn("function query", src)
         for verb in ("function remove", "function update", "function patch",
-                     "function delete", "DELETE FROM", "UPDATE hivv_events"):
+                     "function delete", "DELETE FROM", "UPDATE hivv_observatory_events"):
             self.assertNotIn(verb, src, f"obs-store must not offer {verb}")
 
     def test_local_first_ring_answers_without_a_database(self):
@@ -297,6 +297,50 @@ class EventStore(unittest.TestCase):
 class MigrationAgreesWithCode(unittest.TestCase):
     """law 7: ensureSchema() and the migration must describe ONE table."""
 
+    def test_the_table_name_does_not_collide_with_a_pre_existing_one(self):
+        """THE BUG THIS TEST EXISTS FOR (found live, 2026-11-30).
+
+        The migration was first written as `hivv_events` — and
+        `hivv_events` ALREADY EXISTED: the agent-fleet audit table, a
+        different shape entirely (event_type with a 40-value vocabulary,
+        agent_id/authorized_by FKs, perspective, payload, is_demo, rows
+        since 2026-09-07) and still read by hivv-routes, dashboard-routes
+        and agent-routes.
+
+        `CREATE TABLE IF NOT EXISTS` then silently did NOTHING, every
+        CREATE INDEX and ALTER failed on columns that were not there, and
+        the store's INSERT errored — while the deploy reported OK, because
+        nobody re-ran a migration git already considered present.
+
+        A CREATE TABLE IF NOT EXISTS whose name you did not check for is
+        not idempotent, it is INVISIBLE. So: the name must be one this
+        repo does not already use, and the store must write the same name
+        the migration creates.
+        """
+        mig = MIGRATION.read_text(encoding="utf-8")
+        store = STORE.read_text(encoding="utf-8")
+        # Only EXECUTABLE lines — this file's own prose explains the bug and
+        # contains the phrase, and the first draft of this check matched the
+        # word "whose" out of a comment.
+        sql = "\n".join(ln for ln in mig.splitlines() if not ln.strip().startswith("--"))
+        created = re.search(r"CREATE TABLE IF NOT EXISTS\s+(\w+)", sql)
+        self.assertIsNotNone(created, "the migration creates no table")
+        table = created.group(1)
+        self.assertEqual(table, "hivv_observatory_events",
+                         "the canonical store owns its own namespace")
+        # …and it must not be a name anything else already claims
+        self.assertNotEqual(table, "hivv_events",
+                            "hivv_events is the agent-fleet audit table — "
+                            "CREATE TABLE IF NOT EXISTS would no-op and the "
+                            "whole migration would silently not land")
+        # the store writes exactly this name (INSERT, SELECT, count)
+        self.assertIn(f"INSERT INTO {table}", store)
+        self.assertIn(f"FROM {table}", store)
+        # every index the migration creates must be the one ensureSchema asks
+        # for — two names for one index is how they quietly duplicate
+        for idx in re.findall(r"CREATE INDEX IF NOT EXISTS\s+(\w+)", sql):
+            self.assertIn(idx, store, f"ensureSchema never creates {idx}")
+
     def test_migration_exists_and_is_the_next_number(self):
         self.assertTrue(MIGRATION.exists(), "043_hivv_events.sql is missing")
         # The 037/039 lesson: numbers must stay contiguous. If another
@@ -338,7 +382,7 @@ class MigrationAgreesWithCode(unittest.TestCase):
     def test_partial_indexes_exist_for_the_correlation_keys(self):
         mig = MIGRATION.read_text(encoding="utf-8")
         for key in ("trace_id", "task_id", "home_id"):
-            self.assertRegex(mig, rf"ON hivv_events \({key}\)",
+            self.assertRegex(mig, rf"ON hivv_observatory_events \({key}\)",
                              f"no index for {key} — 'everything on this "
                              f"trace' would be a sequential scan")
 

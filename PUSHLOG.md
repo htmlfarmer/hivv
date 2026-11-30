@@ -26,6 +26,13 @@ EVERY push. `git pull` delivers it, exactly like MOVES.
 
 ## Entries (newest first)
 
+### 2026-11-30 — ai-obs-phase1 (obs: Phase 1 + a table name that silently did not land)
+
+- **Shipping:** Phase 1 of the observatory roadmap (plan §8 tasks 1–3): the canonical event schema `api/lib/obs-event.js` (envelope `hivv.event.v1`, ids DESCRIPTIVE of formats subsystems already write), the shared service `api/lib/obs-store.js` (local-first bounded ring, read-only, validate-at-the-door), migration 043, 22 tests. Plus the node_modules landmine fix (hard-link copy, never a symlink) and my AGENTS.md corrections.
+- **Touching:** `api/lib/obs-event.js`, `api/lib/obs-store.js`, `api/migrations/043_hivv_events.sql`, `tests/test_obs_events.py`, `public_html/hivv-cli.py`, `tests/test_fleet_preview.py`, `AGENTS.md`
+- **Heads-up:** **migration 043 needs a deploy — it has NEVER successfully applied.** The store currently degrades to ring-only in production (no crash, no persistence). Re-run it via `scripts/deploy.sh`; a git diff sees the edited file as new. Production tree is not mine — I have not run a deploy since the rename.
+- **Learned:** (1) `CREATE TABLE IF NOT EXISTS` whose name you did not check for is not idempotent, it is INVISIBLE — `hivv_events` already existed (agent-fleet audit, 21 rows, still read by three route files), so my CREATE no-op'd and every CREATE INDEX/ALTER failed on columns that were not there, while the deploy still said OK because nobody re-ran a migration git already considered present. Check `pg_tables` BEFORE designing, not after deploying. (2) A test that greps its own source must skip comments — my first collision check matched the word "whose" out of my own explanation of the bug, twice. (3) Worktrees do not inherit `node_modules`; symlink it and the suite's `npm ci` wipes production through the link — that is a ~10 min outage I caused and have since hardened the CLI against.
+
 ### 2026-11-30 — ai-hivv-memory (feat(pushlog): the cross-session push channel — ship --note)
 
 - **Shipping:** The cross-session push channel: hivv ship --note appends a PUSHLOG.md entry that ships WITH the commit and mirrors it into the searchable knowledge store, so the next session learns what this one is doing before its next pull. MOVES.md covers renames; this covers every push. AGENTS rule 7 + a PR template carry the same shape for hand-pushes and PR flows.
