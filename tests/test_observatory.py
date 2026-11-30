@@ -33,14 +33,18 @@ import unittest
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
+# The page lives at public_html/observatory/index.html so the site serves it
+# at /observatory/ (Caddy try_files), matching /map/ and /live/. The old
+# path stays alive as a redirect stub (nav law: stubs are never listed).
 PAGE = REPO / "public_html" / "observatory" / "index.html"   # served at /observatory/
 STUB = REPO / "public_html" / "observatory.html"            # redirect stub -> /observatory/
 JS = REPO / "public_html" / "js" / "observatory.js"
 NAV = REPO / "public_html" / "js" / "hivv-nav.js"
+ROUTES = REPO / "api" / "routes" / "observatory-routes.js"
 
 
 def _page() -> str:
-    assert PAGE.exists(), "public_html/observatory.html is missing"
+    assert PAGE.exists(), "public_html/observatory/index.html is missing"
     return PAGE.read_text(encoding="utf-8")
 
 
@@ -140,33 +144,43 @@ class ObservatoryJs(unittest.TestCase):
         self.assertIn("BUCKETS", src, "one tick per interval bucket, not per panel")
 
     def test_operator_gated_endpoints_request_the_public_projection(self):
-        """law 3, shipped form: request the projection you HAVE credentials
-        for — a first request that always 401/403s for non-loopback visitors
-        is a console error every refresh cycle (found live: guard 401 x3,
-        slo 403 x2 in the user's console). No operator credential exists in
-        a browser here, there is nothing to upgrade to, and both panels
-        render the same fields either way."""
+        """law 3, door form — same guarantee the shipped form made, stronger.
+
+        The shipped form asked for `?view=public` explicitly, because the
+        page used to fetch guard/slo itself and a bare default 401'd for
+        every non-loopback visitor (found live: guard 401 x3, slo 403 x2 in
+        the console). Under the door architecture the page never reaches an
+        operator endpoint AT ALL — it asks a /api/observatory/* door, and
+        those doors only ever assemble public projections (plan §0 law 8).
+        So there is nothing to upgrade to and nothing to suppress: the
+        console stays clean because the page cannot touch a gated door."""
         src = _js()
-        self.assertIn("'/api/guard/overview?view=public'", src,
-                      "guard must be requested public from the start")
-        self.assertIn("'/api/telemetry/slo?view=public'", src,
-                      "slo must be requested public from the start")
-        # and the bare operator defaults must NEVER be fetched
-        self.assertNotIn("add('/api/guard/overview'", src)
-        self.assertNotIn("add('/api/telemetry/slo'", src)
+        for gated in ("/api/guard/overview", "/api/telemetry/slo",
+                      "/api/control/incidents"):
+            self.assertNotIn(gated, src,
+                             "law 8: never fetch " + gated + " directly")
         # the retry machinery is gone with it — no dead fallback paths
         self.assertNotIn("panelDegraded", src)
         self.assertNotIn("entry.fallback", src)
+        # …and it does ask the doors instead
+        self.assertIn("/api/observatory/understand", src)
 
     def test_no_failed_request_in_the_registry_law_3(self):
         """Every registered URL must be one an anonymous visitor can fetch
-        with 200 — the console is part of the product."""
+        with 200 — the console is part of the product.
+
+        Under the door architecture that collapses to a single check worth
+        more than the old one: the registry holds exactly the capability
+        doors, and a door is public by construction, so NO registered URL
+        can 401. One entry per capability — five, not ten."""
         src = _js()
         urls = re.findall(r"add\('(/api/[^']+)'", src)
-        self.assertGreaterEqual(len(urls), 10, "the registry should be full")
+        self.assertGreaterEqual(len(urls), 5, "one door per capability")
         for u in urls:
-            self.assertNotIn("guard/overview'", u + "'")  # bare default
-            self.assertNotIn("telemetry/slo'", u + "'")    # bare default
+            self.assertTrue(u.startswith("/api/observatory/"),
+                            "the registry must hold only public doors: " + u)
+        self.assertNotIn("guard/overview", src)
+        self.assertNotIn("telemetry/slo", src)
 
     def test_null_law_helper_via_node(self):
         """num(null) -> em dash; num(0) -> 0 (no data and measured zero are
@@ -202,6 +216,8 @@ class EndpointsExist(unittest.TestCase):
         "guard": "guard-routes.js", "control": "control-routes.js",
         "telemetry": "telemetry-routes.js", "pulse": "pulse-routes.js",
         "memory": "memory-routes.js", "mind": "mind-routes.js",
+        # the five capability doors (HIVV_OBSERVATORY_PLAN §2)
+        "observatory": "observatory-routes.js",
     }
 
     def _extract_urls(self):
@@ -232,15 +248,43 @@ class EndpointsExist(unittest.TestCase):
                 f"{' nor '.join(candidates)}")
 
     def test_knowledge_panel_endpoints_exist(self):
-        """O3: the page also fetches HIVV-MEMORY and HIVV-MIND doors."""
-        urls = self._extract_urls()
-        for url in ("/api/memory/stats", "/api/mind/cards", "/api/mind/topics"):
-            self.assertIn(url, urls, f"the knowledge panel must fetch {url}")
+        """O3: the page is wired to HIVV-MEMORY and HIVV-MIND.
+
+        When O3 shipped, the page fetched /api/memory/stats, /api/mind/cards
+        and /api/mind/topics itself. The five-capability rework routes every
+        panel through ONE door per capability (HIVV_OBSERVATORY_PLAN §2), so
+        the guarantee moves with it: the page asks the UNDERSTAND door, and
+        that door reads the memory and mind LIBS. Checking the old URLs in
+        the page would pin a second copy of the assembly the plan exists to
+        prevent — so what is asserted is the same end-to-end wiring, one hop
+        further along.
+        """
+        js = _js()
+        self.assertIn("/api/observatory/understand", js,
+                      "the page must ask the UNDERSTAND door for knowledge")
+        routes = ROUTES.read_text(encoding="utf-8")
+        self.assertIn("mem.stats(", routes, "the door must read HIVV-MEMORY")
+        self.assertIn("mind.list(", routes, "the door must read MIND cards")
+        self.assertIn("mind.topics(", routes, "the door must read MIND topics")
+        # …and the doors underneath must still exist.
         memory = (REPO / "api" / "routes" / "memory-routes.js").read_text(encoding="utf-8")
         self.assertIn("router.get('/stats'", memory)
         mind = (REPO / "api" / "routes" / "mind-routes.js").read_text(encoding="utf-8")
         self.assertIn("router.get('/mind/cards'", mind)
         self.assertIn("router.get('/mind/topics'", mind)
+
+    def test_understand_door_keeps_memory_identity_law(self):
+        """Memory law 2 rides the door: scopes are resolved PER REQUEST from
+        the caller's verified identity, never frozen at boot — otherwise a
+        signed-in reader would lose their own records, or (worse) a cached
+        scope set could hand one visitor another's."""
+        routes = ROUTES.read_text(encoding="utf-8")
+        self.assertIn("_scopesOf(req)", routes,
+                      "scopes must be resolved per request")
+        self.assertIn("keyScopesOf", routes, "the verified-scope resolver is injected")
+        self.assertIn("mem.stats({ scopes", routes, "memory stats take the caller's scopes")
+        # an anonymous caller must still be able to reach the door at all
+        self.assertIn("return []", routes, "no resolver -> empty scopes, never a widening")
 
     def test_stats_binding_endpoint_is_served(self):
         honey = (REPO / "api" / "routes" / "honey-routes.js").read_text(encoding="utf-8")
@@ -255,6 +299,7 @@ class NavInventory(unittest.TestCase):
         """The canonical URL is /observatory/ — the directory page, listed
         under the All-pages panel (GROUPS), never the redirect stub."""
         src = NAV.read_text(encoding="utf-8")
+        # the href FORM, not just the string — the directory URL is canonical
         self.assertIn("href: '/observatory/'", src)
         self.assertIn("Observatory", src)
         self.assertNotIn("href: '/observatory.html'",

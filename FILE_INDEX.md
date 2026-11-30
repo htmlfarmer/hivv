@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**621 files** · **582 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**624 files** · **585 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -77,6 +77,7 @@ _repository root — guides, plans, entry scripts_
 - `HIVV_TEN_RECOMMENDATIONS.md` — The Ten Recommendations — Research, Evidence, and What Shipped
 - `HIVV_TOOLKIT_PLAN.md` — HIVV Toolkit Plan — twelve tools for every bee, every AI
 - `LICENSE` — the project licence — GNU GPLv3
+- `MERGE-NOTICE-OBSERVATORY.md` — MERGE NOTICE — Observatory, from the `ai-observatory` session
 - `MOVES.md` — MOVES.md — the ledger of structural changes
 - `OWNERS.md` — OWNERS — hot-file zones and append points
 - `README.md` — HIVV — A Distributed AI Network (both at home and global)
@@ -297,6 +298,7 @@ _HTTP route modules — /api/{nodes,models,control,hive,capabilities,policy,rela
 - `api/routes/memory-routes.js` — api/routes/memory-routes.js — HTTP surface for HIVV-MEMORY (HIVV_MEMORY_PLAN.md §6).
 - `api/routes/mind-routes.js` — api/routes/mind-routes.js — HTTP surface for HIVV-MIND (HIVV_MIND_PLAN.md §5.1).
 - `api/routes/music-routes.js` — api/routes/music-routes.js — The Music Tests, the voting half.
+- `api/routes/observatory-routes.js` — api/routes/observatory-routes.js — HIVV-OBSERVATORY's machine surface.
 - `api/routes/partner-routes.js` — api/routes/partner-routes.js — the public, versioned integration surface.
 - `api/routes/party-routes.js` — api/routes/party-routes.js — the offline party RSVP.
 - `api/routes/policy-routes.js` — api/routes/policy-routes.js — §3 of the capability/policy plan.
@@ -356,6 +358,7 @@ _live-gateway test suite (node:test — needs a running gateway)_
 - `api/tests/node-auth.test.js` — api/tests/node-auth.test.js — pins the 2026-11-14 node-secret work:
 - `api/tests/node-name-xss.test.js` — api/tests/node-name-xss.test.js — a bee's name must never be markup.
 - `api/tests/node-registration.test.js` — api/tests/node-registration.test.js — registering a bee must not 500.
+- `api/tests/observatory.test.js` — api/tests/observatory.test.js — HIVV-OBSERVATORY's five capability doors.
 - `api/tests/place-tz.test.js` — ── place → timezone, and the clock that must never lie ─────────────────────
 - `api/tests/polite.test.js` — api/tests/polite.test.js — the responsible-fetch layer.
 - `api/tests/proposal-auth.test.js` — api/tests/proposal-auth.test.js — who may act on a proposal.
@@ -621,7 +624,7 @@ _shared page components — the ONE nav, the ONE live-stats binding, suggestion 
 - `public_html/js/hivv-nav.js` — THE one navigation — lists every page the site serves, marks the current one, live bee pill
 - `public_html/js/hivv-sign.js` — public_html/js/hivv-sign.js — browser-side Ed25519 for the proposal funnel.
 - `public_html/js/hivv-suggest.js` — suggestion-chip component shared by every chat surface
-- `public_html/js/observatory.js` — HIVV Observatory — ONE window on the whole hive (HIVV_OBSERVATORY_PLAN.md).
+- `public_html/js/observatory.js` — HIVV Observatory — the five capability doors (HIVV_OBSERVATORY_PLAN.md).
 - `public_html/js/shared.js` — HIVV.org Shared Utilities
 - `public_html/js/track.js` — HIVV Track — what every bee is doing.
 
