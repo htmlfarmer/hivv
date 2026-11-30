@@ -109,6 +109,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `public_html/js/hivv-nav.js` | `tests/test_chat_attachments.py`, `tests/test_dreams.py`, `tests/test_observatory.py` |
 | `public_html/js/observatory.js` | `tests/test_observatory.py` |
 | `public_html/observatory.html` | `tests/test_observatory.py` |
+| `public_html/observatory/index.html` | `tests/test_observatory.py` |
 | `public_html/openapi.yaml` | `tests/test_api_contract.py` |
 | `public_html/panel.html` | `tests/test_panel_update.py` |
 | `public_html/rescue` | `tests/test_fallback.py`, `tests/test_rescue.py` |
@@ -249,7 +250,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `tests/test_nn_bench.py` | `scripts/nn-bench/bench.py` |
 | `tests/test_nodes_offline.py` | `api/server.js`, `public_html/hivv-cli.py`, `scripts/health-watchdog.sh` |
 | `tests/test_nodes_table.py` | `public_html/hivv-cli.py` |
-| `tests/test_observatory.py` | `public_html/js/hivv-nav.js`, `public_html/js/observatory.js`, `public_html/observatory.html` |
+| `tests/test_observatory.py` | `public_html/js/hivv-nav.js`, `public_html/js/observatory.js`, `public_html/observatory.html`, `public_html/observatory/index.html` |
 | `tests/test_panel_update.py` | `public_html/panel.html` |
 | `tests/test_personas.py` | `public_html/chat/app.js`, `public_html/chat/index.html` |
 | `tests/test_portability.py` | `scripts/portability/centre-parity.sh`, `scripts/portability/node-state.sh` |

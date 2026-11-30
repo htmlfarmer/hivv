@@ -52,7 +52,7 @@ function allPages() {
 
 // The pages that bounce straight to another page. A nav on a page that
 // redirects instantly is noise, and the target is already in the menu.
-const REDIRECT_STUBS = new Set(['watch.html', 'account.html', 'hivv-page.html']);
+const REDIRECT_STUBS = new Set(['watch.html', 'account.html', 'hivv-page.html', 'observatory.html']);
 
 // ── the component ──────────────────────────────────────────────────────────
 
@@ -132,7 +132,7 @@ test('the inventory points at pages that EXIST (no dead links)', () => {
 
 test('the nav does not link to a redirect stub (it links to the target)', () => {
   const src = fs.readFileSync(path.join(PUBLIC, 'js', 'hivv-nav.js'), 'utf8');
-  for (const stub of ['/watch.html', '/account.html', '/hivv-page.html']) {
+  for (const stub of ['/watch.html', '/account.html', '/hivv-page.html', '/observatory.html']) {
     assert.ok(!src.includes("href: '" + stub + "'"),
       'the nav must not link to ' + stub + ' - it bounces to another page');
   }

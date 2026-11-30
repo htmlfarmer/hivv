@@ -84,13 +84,9 @@
     const e = n.querySelector('.obs-live-error');
     if (e) e.remove();
   }
-  function panelDegraded(id) {
-    const n = el(id);
-    if (n) n.setAttribute('data-degraded', 'public view');
-  }
 
   // ── the fetch registry (law 7: one tick per interval bucket) ────────────
-  const REG = [];          // {url, bucket, render, degraded}
+  const REG = [];          // {url, bucket, render, target}
   const BUCKETS = { 30000: [], 60000: [], 120000: [], 300000: [] };
   let timers = [];
 
@@ -98,11 +94,6 @@
     let url = entry.url, res = null;
     try {
       res = await fetch(url, { cache: 'no-store' });
-      if ((res.status === 401 || res.status === 403) && entry.fallback) {
-        // law 3: retry once with the public projection, then badge it
-        res = await fetch(entry.fallback, { cache: 'no-store' });
-        if (res && res.ok) { entry.degraded = true; }
-      }
       if (!res || !res.ok) throw new Error(res ? ('HTTP ' + res.status) : 'no response');
       const data = await res.json();
       entry.render(data, entry);
@@ -116,8 +107,6 @@
       url, render,
       error: (msg, e) => panelError(e.target, e.url),
       target: null,
-      fallback: null,
-      degraded: false,
     }, opts || {});
     entry.target = entry.target || url;
     REG.push(entry);
@@ -243,10 +232,9 @@
   const BAND_ORDER = ['excellent', 'good', 'shaky', 'suspect', 'unproven'];
   const BAND_CLASS = { excellent: 'b-exc', good: 'b-good', shaky: 'b-shaky', suspect: 'b-susp', unproven: 'b-unp' };
 
-  function renderGuard(d, entry) {
+  function renderGuard(d) {
     if (!d || d.ok === false) { panelError('obs-guard', '/api/guard/overview'); return; }
     clearError('obs-guard');
-    if (entry.degraded) panelDegraded('obs-guard');
     const bands = d.bands || {};
     const total = Math.max(1, BAND_ORDER.reduce((s, k) => s + (bands[k] || 0), 0));
     setHtml('obs-guard-bands', BAND_ORDER.map((k) => {
@@ -274,10 +262,9 @@
       : '<div class="obs-chip ok">no active incidents</div>');
   }
 
-  function renderSlo(d, entry) {
+  function renderSlo(d) {
     if (!d || !Array.isArray(d.slo)) { panelError('obs-slo', '/api/telemetry/slo'); return; }
     clearError('obs-slo');
-    if (entry.degraded) panelDegraded('obs-slo');
     setHtml('obs-slo', d.slo.length ? d.slo.map((s) => {
       const cls = s.status === 'ok' ? 'slo-ok' : (s.status === 'breach' ? 'slo-bad' : 'slo-warn');
       return '<div class="obs-chip ' + cls + '" title="' + esc(s.id) + ' target ' + esc(s.target)
@@ -403,7 +390,6 @@
   function renderKnowledge(d, entry) {
     if (!d || d.ok === false) { panelError('obs-knowledge', '/api/memory/stats'); return; }
     clearError('obs-knowledge');
-    if (entry.degraded) panelDegraded('obs-knowledge');
     // law 1: an anonymous caller sees NOTHING (memory law 2) — that is no
     // data, so the tiles show an em dash, never a measured-zero lie.
     if (!d.identified) {
@@ -470,13 +456,20 @@
     // B traffic (60s)
     const traffic = add('/api/hive/timeline?hours=' + hours, 60000, renderTimeline,
       { target: 'obs-traffic', error: renderTrafficErr, name: 'traffic' });
-    // D trust: guard (30s, public fallback) · incidents (60s, read-only public) · slo (120s, public fallback)
-    add('/api/guard/overview', 30000, renderGuard,
-      { target: 'obs-guard', fallback: '/api/guard/overview?view=public' });
+    // D trust: guard (30s) · incidents (60s) · slo (120s) — the two
+    // operator-gated ones request ?view=public directly (see above)
+    // law 3, shipped form: operator-gated endpoints are requested with the
+    // public projection FROM THE START — a request that always 401s for
+    // non-loopback visitors is a console error on every refresh cycle
+    // (found in the user's console: guard 401 x3, slo 403 x2). There is no
+    // operator credential in a browser here, so there is nothing to upgrade
+    // to, and the panels render the SAME fields either way.
+    add('/api/guard/overview?view=public', 30000, renderGuard,
+      { target: 'obs-guard' });
     add('/api/control/incidents?state=active&limit=50', 60000, renderIncidents,
       { target: 'obs-incidents' });
-    add('/api/telemetry/slo', 120000, renderSlo,
-      { target: 'obs-slo', fallback: '/api/telemetry/slo?view=public' });
+    add('/api/telemetry/slo?view=public', 120000, renderSlo,
+      { target: 'obs-slo' });
     // E prediction (300s — predictions do not twitch)
     add('/api/pulse/status', 300000, renderPulseStatus, { target: 'obs-pulse' });
     add('/api/pulse/forecast?horizon=24', 300000, renderForecast, { target: 'obs-forecast' });

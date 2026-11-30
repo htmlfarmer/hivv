@@ -435,6 +435,9 @@
   "public_html/observatory.html": [
    "tests/test_observatory.py"
   ],
+  "public_html/observatory/index.html": [
+   "tests/test_observatory.py"
+  ],
   "public_html/openapi.yaml": [
    "tests/test_api_contract.py"
   ],
@@ -944,7 +947,8 @@
   "tests/test_observatory.py": [
    "public_html/js/hivv-nav.js",
    "public_html/js/observatory.js",
-   "public_html/observatory.html"
+   "public_html/observatory.html",
+   "public_html/observatory/index.html"
   ],
   "tests/test_panel_update.py": [
    "public_html/panel.html"
