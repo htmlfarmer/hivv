@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**618 files** · **579 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**621 files** · **582 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -164,6 +164,7 @@ _the engines — router, policy gate, toolkit, honey, telemetry, task queue, cli
 - `api/lib/identity.js` — api/lib/identity.js — persistent Ed25519 identities for bees.
 - `api/lib/key-donation.js` — api/lib/key-donation.js — guard rails for donated cloud keys and endpoints.
 - `api/lib/kokoro-tts.js` — api/lib/kokoro-tts.js — Kokoro TTS wrapper with caching + voice management
+- `api/lib/leaderboard.js` — api/lib/leaderboard.js — THE AI LEADERBOARD: nine honest rankings.
 - `api/lib/licenses.js` — api/lib/licenses.js — what we know about model licenses, and our preference.
 - `api/lib/local-mode.js` — api/lib/local-mode.js — "local-first" operation for self-hosted HIVV.
 - `api/lib/locked-llm.js` — ── keyed ("locked") LLM detection → incident plan ─────────────────────────
@@ -623,6 +624,10 @@ _shared page components — the ONE nav, the ONE live-stats binding, suggestion 
 - `public_html/js/observatory.js` — HIVV Observatory — ONE window on the whole hive (HIVV_OBSERVATORY_PLAN.md).
 - `public_html/js/shared.js` — HIVV.org Shared Utilities
 
+## `public_html/leaderboard/`
+
+- `public_html/leaderboard/index.html` — AI Leaderboard — HIVV
+
 ## `public_html/lib/chartjs/`
 
 - `public_html/lib/chartjs/chart.umd.min.js` — vendored third-party: chart.umd.min.js *(not in hivv.zip: vendored third-party library (minified))*
@@ -877,6 +882,7 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_identity_cli.py` — Regression tests: the bee's Ed25519 identity (Phase 1) in hivv-cli.py.
 - `tests/test_installer_ci.py` — CI must run the ONE-LINE installers on every OS we ship them for.
 - `tests/test_isolation_fixes.py` — The cross-user isolation fixes — pinned where the deploy gate can see them.
+- `tests/test_leaderboard.py` — tests/test_leaderboard.py — THE AI LEADERBOARD (hivv.org/leaderboard/).
 - `tests/test_llm_build_tools.py` — Regression tests: installing the local LLM must NEVER dead-end.
 - `tests/test_location_independence.py` — Location independence — the repo must work from ANY clone path.
 - `tests/test_memory.py` — tests/test_memory.py — HIVV-MEMORY (HIVV_MEMORY_PLAN.md): universal

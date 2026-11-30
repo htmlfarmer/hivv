@@ -9,6 +9,7 @@ const crypto = require('crypto');
 const honey = require('../lib/honey');
 const perf = require('../lib/perf');
 const { buildBrainBoard } = require('../lib/brainboard');
+const leaderboard = require('../lib/leaderboard');
 
 let orchestrator = null;
 let usageTracker = null;
@@ -85,6 +86,41 @@ router.get('/leaderboard', async (req, res) => {
     const rows = await honey.leaderboard({ window, limit: Math.min(parseInt(limit) || 20, 100) });
     res.set('Cache-Control', 'public, max-age=30');
     res.json({ window, bees: rows });
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+// ── GET /api/hive/ai-leaderboard — THE AI LEADERBOARD (2026-11-29) ──────────
+// Nine honest rankings of the hive's AIs (fastest · reliable · code
+// reviewer · researcher · tool user · reasoning · value · local model ·
+// collaborative). Every category states its method and every row carries
+// its evidence — see api/lib/leaderboard.js for the laws. Assembled from
+// measurements the hub ALREADY keeps; nothing here is self-reported or
+// typed. Degrades per-category (never 500s) when a source is missing.
+let _aiLbCache = { data: null, ts: 0 };
+const AI_LB_TTL_MS = 30000;
+router.get('/ai-leaderboard', async (req, res) => {
+  try {
+    if (_aiLbCache.data && Date.now() - _aiLbCache.ts < AI_LB_TTL_MS) {
+      res.set('Cache-Control', 'public, max-age=15');
+      return res.json(_aiLbCache.data);
+    }
+    const { pool } = require('../server');
+    const samples = await perf.snapshot(200).catch(() => []);
+    const extra = await leaderboard.gather(pool);
+    let brains = [];
+    try {
+      brains = buildBrainBoard([...(orchestrator?.nodes.values() || [])], samples);
+    } catch (_e) { /* brain source down → reasoning notes honestly */ }
+    let honeyRows = [];
+    try {
+      honeyRows = await honey.leaderboard({ window: 'all', limit: 20 });
+    } catch (_e) { /* honey down → collaborative notes honestly */ }
+    const data = leaderboard.build({ samples, brains, honeyRows, ...extra });
+    _aiLbCache = { data, ts: Date.now() };
+    res.set('Cache-Control', 'public, max-age=15');
+    res.json(data);
   } catch (e) {
     res.status(500).json({ error: e.message });
   }
