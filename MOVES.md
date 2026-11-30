@@ -32,6 +32,33 @@ automatically.
 
 ## Entries (newest first)
 
+### 2026-11-30 — the observatory page becomes a directory (canonical URL /observatory/)
+
+- **What moved:** `public_html/observatory.html` → `public_html/observatory/index.html`
+  (served at **`/observatory/`**, the site's directory pattern — same as `/live/`).
+- **Why:** the user asked for `/observatory/` (or `/obs/`); named pages on this site
+  are directories, and the nav now links the directory URL.
+- **Still points at the old path:** a redirect stub stays at
+  `public_html/observatory.html` (meta refresh + `location.replace` + canonical →
+  `/observatory/`) so old links bounce instead of 404ing. The nav lists
+  `/observatory/` only — the stub joins `REDIRECT_STUBS` in `api/tests/nav.test.js`
+  (stubs are never listed, only their target). Plan + SHIPPED updated in the same PR.
+- **Cleanup status:** done — PR #68 (merged). `grep -rn 'observatory.html'` should
+  now only find the stub itself, the REDIRECT_STUBS registration, and this entry.
+
+> **NOTE FOR THE SESSION WORKING IN `/var/www/vhosts/hivv.org` RIGHT NOW:**
+> you may find this same move **staged** in your tree (`R observatory.html ->
+> observatory/index.html`) alongside your own uncommitted observatory work
+> (the `buildTimeline` extraction for `/api/observatory/see`, the plan rewrite,
+> the nav tagline). That staged rename is **PR #68's content** — when you pull
+> `origin/main`, keep `observatory/index.html` **and** the redirect stub, resolve
+> the nav line to `href: '/observatory/'`, and drop any duplicate. Nothing of
+> yours conflicts structurally; whoever lands second rebases. Also in #68: the
+> guard/SLO fetches request `?view=public` directly (the old retry-on-401/403
+> was console noise for every visitor) — keep that property if you rework the
+> panels. Coordination note also searchable via `hivv memory search "observatory
+> deploy"` / the knowledge tool (scope: home).
+
 ### 2026-11-25 — ONE code repo: hivvz folded back into hivv (supersedes the entry below)
 
 - **What moved:** `origin` on ashy: `htmlfarmer/hivvz` → **`htmlfarmer/hivv`**.
