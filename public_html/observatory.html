@@ -155,6 +155,24 @@
         <div style="margin-top:8px" id="obs-slo" title="source: /api/telemetry/slo"></div>
       </section>
 
+      <!-- C · KNOWLEDGE — what does it know? (HIVV-MEMORY + HIVV-MIND) -->
+      <section class="obs-panel span7" id="obs-knowledge" title="source: /api/memory/stats (scoped to you) + /api/mind/cards">
+        <h2>C · KNOWLEDGE <span class="obs-badge">what does it know?</span></h2>
+        <div class="obs-tiles">
+          <div class="obs-tile"><div class="v" id="obs-k-total">—</div><div class="k">memories</div></div>
+          <div class="obs-tile"><div class="v" id="obs-k-verified">—</div><div class="k">verified or accepted</div></div>
+          <div class="obs-tile"><div class="v" id="obs-k-decisions">—</div><div class="k">decisions recorded</div></div>
+          <div class="obs-tile"><div class="v" id="obs-k-commitments">—</div><div class="k">commitments open</div></div>
+        </div>
+        <div id="obs-knowledge-activity" style="margin-top:10px"></div>
+        <div id="obs-mind-cards" style="margin-top:10px" title="source: /api/mind/cards"></div>
+      </section>
+
+      <section class="obs-panel span5" id="obs-mind-topics" title="source: /api/mind/topics">
+        <h2>C2 · WHAT HOMES ARE ADVERTISING <span class="obs-badge">MIND, last 30 days</span></h2>
+        <div id="obs-mind-topic-list"></div>
+      </section>
+
       <!-- E · PREDICTION -->
       <section class="obs-panel span7" id="obs-pulse" title="source: /api/pulse/{status,forecast,schedule}">
         <h2>E · PREDICTION <span class="obs-badge">what is coming?</span>

@@ -88,6 +88,14 @@ class ObservatoryPage(unittest.TestCase):
         for b in binds:
             self.assertIn('data-hivv-format=', src, f"{b} must declare a format")
 
+    def test_knowledge_panel_section_and_tiles_exist(self):
+        src = _page()
+        self.assertIn('id="obs-knowledge"', src)
+        for tile in ("obs-k-total", "obs-k-verified", "obs-k-decisions",
+                     "obs-k-commitments"):
+            self.assertIn(tile, src, f"knowledge tile {tile} missing")
+        self.assertIn('id="obs-mind-topic-list"', src)
+
     def test_every_panel_header_carries_its_source_law_5(self):
         # source tooltips: each section states where its numbers come from
         sections = re.findall(r'<section[^>]*title="(source: [^"]+)"', _page())
@@ -168,6 +176,7 @@ class EndpointsExist(unittest.TestCase):
         "hive": "honey-routes.js", "hivv": "honey-routes.js",
         "guard": "guard-routes.js", "control": "control-routes.js",
         "telemetry": "telemetry-routes.js", "pulse": "pulse-routes.js",
+        "memory": "memory-routes.js", "mind": "mind-routes.js",
     }
 
     def _extract_urls(self):
@@ -186,10 +195,27 @@ class EndpointsExist(unittest.TestCase):
             route_file = self.ROUTE_FILES.get(mount)
             self.assertIsNotNone(route_file, f"no route file known for /api/{mount}")
             src = (REPO / "api" / "routes" / route_file).read_text(encoding="utf-8")
-            # GET or router.verb for that handler segment
-            self.assertRegex(
-                src, rf"router\.(get|post)\(['\"]/{re.escape(handler)}['\"]",
-                f"{url} is fetched by the page but {route_file} never defines /{handler}")
+            # two mount styles exist: app.use('/api/x', R) with routes '/y'
+            # (honey/guard/…), and app.use('/api', R) with routes '/x/y' (mind)
+            candidates = [f"/{handler}", f"/{mount}/{handler}"]
+            found = any(
+                re.search(rf"router\.(get|post)\(['\"]{re.escape(c)}['\"]", src)
+                for c in candidates)
+            self.assertTrue(
+                found,
+                f"{url} is fetched by the page but {route_file} defines neither "
+                f"{' nor '.join(candidates)}")
+
+    def test_knowledge_panel_endpoints_exist(self):
+        """O3: the page also fetches HIVV-MEMORY and HIVV-MIND doors."""
+        urls = self._extract_urls()
+        for url in ("/api/memory/stats", "/api/mind/cards", "/api/mind/topics"):
+            self.assertIn(url, urls, f"the knowledge panel must fetch {url}")
+        memory = (REPO / "api" / "routes" / "memory-routes.js").read_text(encoding="utf-8")
+        self.assertIn("router.get('/stats'", memory)
+        mind = (REPO / "api" / "routes" / "mind-routes.js").read_text(encoding="utf-8")
+        self.assertIn("router.get('/mind/cards'", mind)
+        self.assertIn("router.get('/mind/topics'", mind)
 
     def test_stats_binding_endpoint_is_served(self):
         honey = (REPO / "api" / "routes" / "honey-routes.js").read_text(encoding="utf-8")
