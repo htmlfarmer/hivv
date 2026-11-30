@@ -470,6 +470,20 @@
   // ── CHAT → AI ──
   const DEFAULT_SYSTEM = 'You are a helpful, friendly AI assistant on the HIVV distributed network. Keep responses concise and useful. Use markdown when helpful.';
 
+  // ── SPOKEN REPLIES ─────────────────────────────────────────────────────
+  // Prepended to the system prompt whenever the reply will be HEARD rather
+  // than read: voice mode (mic open) OR sound on (🔊 — the default; TTS
+  // reads every reply aloud). The user is having a conversation, not
+  // reading a document — so: short, plain, and NO markdown, because a
+  // bullet list read aloud sounds like a robot falling down stairs.
+  // Mute 🔇 AND mic closed → this is NOT appended and the normal written
+  // ("reading a book") reply stands.
+  const SPOKEN_REPLY_PROMPT = [
+    'SPOKEN REPLIES ARE ACTIVE: you are talking with this person out loud, right now — they hear your answer, they are not reading it.',
+    'Reply the way people actually talk face to face: one to three short sentences unless they ask for more, plain everyday words, contractions, one idea at a time, natural and warm.',
+    'NO markdown, NO lists, NO headings, NO bullet points, NO code blocks — none of that can be spoken aloud and it sounds robotic when read out. Ignore any earlier instruction to format or structure your answer; speak instead.',
+  ].join(' ');
+
   async function chatToAI(userText, files) {
     isGenerating = true;
     updateSendButton();
@@ -477,7 +491,13 @@
     // ACTIVE PERSONA wins over the plain System Prompt box — one source of
     // truth at a time, so "which instruction is live?" is never ambiguous.
     const _pa = activePersona();
-    const sysContent = (_pa && _pa.prompt) || gen.system_prompt || DEFAULT_SYSTEM;
+    const baseSys = (_pa && _pa.prompt) || gen.system_prompt || DEFAULT_SYSTEM;
+    // Voice ON (mic open, or 🔊 sound — the default, TTS speaks every
+    // reply) → spoken rules win over the persona/DEFAULT markdown advice.
+    // Audio OFF (🔇) and mic closed → the plain written reply stands.
+    const sysContent = (isVoiceMode || !isMuted)
+      ? SPOKEN_REPLY_PROMPT + '\n\n' + baseSys
+      : baseSys;
 
     // Build messages array.
     //

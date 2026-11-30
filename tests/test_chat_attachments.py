@@ -232,7 +232,28 @@ def test_chat_ui_surfaces_server_errors_and_resizes_images():
     assert "Could not persist conversations" in src or "could not persist conversations" in src
 
 
-# ── 5. THE COMPOSER GEOMETRY ────────────────────────────────────────────────
+# ── 5. VOICE REPLIES SOUND SPOKEN, NOT WRITTEN ─────────────────────────────
+
+def test_voice_style_follows_the_audio_state():
+    """The reply is SPOKEN (short, plain, no markdown) whenever it will be
+    HEARD — mic open OR 🔊 sound on (the default, TTS reads every reply).
+    Mute 🔇 AND mic closed → the normal written "reading a book" reply."""
+    src = read("public_html/chat/app.js")
+    assert "SPOKEN_REPLY_PROMPT" in src, "voice style needs its own instruction"
+    # conditioned on BOTH voice states — either one makes it a spoken exchange
+    assert re.search(r"isVoiceMode \|\| !isMuted", src), \
+        "style must follow the mic AND the sound state"
+    # conditional prepend, not an unconditional rewrite of the persona
+    assert re.search(r"\? SPOKEN_REPLY_PROMPT \+", src), \
+        "spoken rules must be prepended only in voice state"
+    # the instruction itself: heard-not-read, short, and no markdown
+    block = src.split("SPOKEN_REPLY_PROMPT =")[1].split("].join")[0]
+    assert "not reading" in block, "must say the user is listening, not reading"
+    assert "sentence" in block, "must cap the length like speech"
+    assert "NO markdown" in block, "markdown must be forbidden while speaking"
+
+
+# ── 6. THE COMPOSER GEOMETRY ────────────────────────────────────────────────
 
 def test_nav_publishes_its_height():
     src = read("public_html/js/hivv-nav.js")
