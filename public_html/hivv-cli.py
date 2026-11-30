@@ -7110,7 +7110,297 @@ def cmd_logs(args) -> None:
             data = f.read().decode("utf-8", errors="replace")
         sys.stdout.write("\n".join(data.splitlines()[-n:]) + "\n")
 
+# HIVV FREE POOLS — the CLI surface.
+#
+# `hivv free` is an OLD command (host memory + swap + disk). It now
+# dispatches on its first word: a pool verb goes to the free pools, anything
+# else keeps the memory output exactly as it was. Nothing that worked before
+# stops working.
+#
+# `hivv pools` is the same command under an unambiguous name.
+
+_FREE_POOL_VERBS = ("list", "status", "models", "keys", "add", "probe", "discover", "policy")
+
+
+def _pools_help() -> None:
+    print("\033[1mhivv free — the free pools\033[0m (HIVV FREE POOLS)")
+    print("  list                every pool: quota class, privacy tier, health, key present?")
+    print("  status              live headroom per pool — what is left today")
+    print("  models              the unified model registry (--free --vision --tools --min-context)")
+    print("  keys                which pools have a key (never the key itself)")
+    print("  add <pool>          register a key for a pool (encrypted into the hive)")
+    print("  probe [pool]        shadow-probe one pool (or all) — does it really answer?")
+    print("  discover <pool>     pull the pool's live model catalogue into the registry")
+    print("  policy              the retention gate, explained")
+    print("")
+    print("  \033[2ma bare `hivv free` still prints host memory + swap + disk.\033[0m")
+    print("  \033[2m`hivv pools` is the same command under an unambiguous name.\033[0m")
+    print("")
+
+
+def _pools_inner_parser(sub: str):
+    """Per-subcommand flags, parsed AFTER dispatch."""
+    p = argparse.ArgumentParser(prog=f"hivv free {sub}",
+                                description="HIVV FREE POOLS — the registry, the quota, the privacy")
+    if sub == "models":
+        p.add_argument("--free", dest="free_only", action="store_true",
+                       help="only free-tier models")
+        p.add_argument("--trial", dest="trial_only", action="store_true",
+                       help="only trial-tier models")
+        p.add_argument("--vision", dest="vision_only", action="store_true",
+                       help="only models that can see images")
+        p.add_argument("--tools", dest="tools_only", action="store_true",
+                       help="only models that can call tools")
+        p.add_argument("--available", dest="available_only", action="store_true",
+                       help="only models whose pool has answered")
+        p.add_argument("--provider", default=None, help="filter by pool id (groq, openrouter, ...)")
+        p.add_argument("--min-context", dest="min_context", type=int, default=0,
+                       help="minimum context window")
+        p.add_argument("--capability", default=None,
+                       help="filter by capability (reasoning, vision, embeddings, ...)")
+        p.add_argument("--limit", type=int, default=60)
+    elif sub == "add":
+        p.add_argument("pool", help="the pool id (groq, openrouter, google, ...)")
+        p.add_argument("--key", default=None,
+                       help="the API key (prompted for when omitted)")
+        p.add_argument("--model", default=None, help="pin this key to one model")
+    elif sub == "probe":
+        p.add_argument("pool", nargs="?", default=None, help="the pool id (all pools when omitted)")
+    elif sub == "discover":
+        p.add_argument("pool", help="the pool id")
+    p.add_argument("--json", dest="json_output", action="store_true")
+    return p
+
+
+def _pools_fail(code, resp, what: str) -> None:
+    """Non-success -> a loud, actionable death (never a silent empty)."""
+    if code == 403 and isinstance(resp, dict) and resp.get("error", {}).get("message"):
+        die(f"{what} needs an operator (loopback, control token, or an admin session)")
+    if code == 404 and isinstance(resp, dict):
+        die(f"{what}: not found")
+    die(f"{what} failed ({code}): {str(resp)[:200]}")
+
+
+def cmd_pools(args) -> None:
+    """hivv free <verb> — HIVV FREE POOLS: the free/trial provider registry.
+
+    Every read comes from the hub (GET /api/free/*); the CLI stays a thin
+    printer. A pool without a key is reported as unknown, never as up.
+    """
+    words = list(getattr(args, "words", None) or [])
+    json_top = False
+    if "--json" in words:
+        json_top = True
+        words = [w for w in words if w != "--json"]
+    if not words or str(words[0]).lower() in ("help", "-h", "--help"):
+        _pools_help()
+        return
+    sub = str(words[0]).lower()
+    if sub not in _FREE_POOL_VERBS:
+        die(f"unknown free-pool verb '{sub}' — try: {' | '.join(_FREE_POOL_VERBS)}")
+    rest = words[1:]
+    ns = _pools_inner_parser(sub).parse_args(rest)
+    json_out = json_top or bool(getattr(ns, "json_output", False))
+
+    if sub == "list":
+        code, resp = http("GET", "/api/free/providers", timeout=20, sign=False)
+        if code != 200 or not isinstance(resp, dict):
+            _pools_fail(code, resp, "free list")
+        pools = resp.get("pools") or []
+        if json_out:
+            print(json.dumps(resp, indent=2))
+            return
+        print("\033[1mhivv free — the free pools\033[0m")
+        print(f"  {'POOL':<15}{'ACCESS':<9}{'PRIVACY':<13}{'RPM/RPD':<12}{'STATUS':<11}{'KEY':<5}")
+        for p in pools:
+            q = p.get("quota") or {}
+            rl = f"{q.get('rpm') if q.get('rpm') is not None else '-'}/{q.get('rpd') if q.get('rpd') is not None else '-'}"
+            st = (p.get("health") or {}).get("status") or "unknown"
+            col = "\033[32m" if st == "up" else ("\033[33m" if st == "degraded" else "\033[2m")
+            print(f"  {str(p.get('id',''))[:14]:<15}{str(p.get('access',''))[:8]:<9}"
+                  f"{str(p.get('privacy_tier',''))[:12]:<13}{rl:<12}"
+                  f"{col}{st}\033[0m{' '*(11-len(st)):<11}{'yes' if p.get('key_present') else 'no':<5}")
+        print("\n  \033[2mprivacy_tier: strict = no training · opt_in = may train on free-tier"
+              " prompts · permissive = trains by default\033[0m")
+        return
+
+    if sub == "status":
+        code, resp = http("GET", "/api/free/status", timeout=20, sign=False)
+        if code != 200 or not isinstance(resp, dict):
+            _pools_fail(code, resp, "free status")
+        if json_out:
+            print(json.dumps(resp, indent=2))
+            return
+        print("\033[1mhivv free — what is left today\033[0m")
+        any_row = False
+        for p in resp.get("pools") or []:
+            rpd = p.get("rpd") or {}
+            if rpd.get("limit") is None:
+                continue
+            any_row = True
+            left = rpd.get("remaining")
+            throttled = p.get("throttled_until")
+            flag = "\033[33m (throttled)\033[0m" if throttled else ""
+            print(f"  {str(p.get('id',''))[:15]:<15}rpd {rpd.get('used')}/{rpd.get('limit')} used"
+                  f" · {left} left · resets {p.get('reset')}{flag}")
+        if not any_row:
+            print("  \033[2mno pool has a known daily cap yet — a limit we do not know"
+                  " is 'unknown', never zero\033[0m")
+        return
+
+    if sub == "models":
+        q = []
+        if getattr(ns, "free_only", False):
+            q.append("access=free")
+        if getattr(ns, "trial_only", False):
+            q.append("access=trial")
+        if getattr(ns, "vision_only", False):
+            q.append("vision=true")
+        if getattr(ns, "tools_only", False):
+            q.append("tools=true")
+        if getattr(ns, "available_only", False):
+            q.append("available=true")
+        if getattr(ns, "provider", None):
+            q.append("provider=" + urllib.parse.quote(str(ns.get("provider"))))
+        if getattr(ns, "min_context", 0):
+            q.append("min_context=" + str(int(ns.get("min_context") or 0)))
+        if getattr(ns, "capability", None):
+            q.append("capability=" + urllib.parse.quote(str(ns.get("capability"))))
+        url = "/api/free/models"
+        if q:
+            url += "?" + "&".join(q)
+        code, resp = http("GET", url, timeout=20, sign=False)
+        if code != 200 or not isinstance(resp, dict):
+            _pools_fail(code, resp, "free models")
+        if json_out:
+            print(json.dumps(resp, indent=2))
+            return
+        models = resp.get("models") or []
+        print(f"\033[1mhivv free models\033[0m — {resp.get('total', len(models))} match")
+        for m in models[: int(getattr(ns, "limit", 60) or 60)]:
+            caps = ",".join((m.get("capabilities") or [])[:4])
+            ctx = m.get("context_length")
+            print(f"  {str(m.get('provider_id',''))+'/'+str(m.get('id',''))[:44]:<46}"
+                  f"{(str(ctx) if ctx else '-'):>9} ctx  {caps}")
+        return
+
+    if sub == "keys":
+        code, resp = http("GET", "/api/free/providers", timeout=20, sign=False)
+        if code != 200 or not isinstance(resp, dict):
+            _pools_fail(code, resp, "free keys")
+        pools = resp.get("pools") or []
+        if json_out:
+            print(json.dumps({"pools": [{"id": p.get("id"), "key_present": p.get("key_present")} for p in pools]}, indent=2))
+            return
+        have = [p for p in pools if p.get("key_present")]
+        missing = [p for p in pools if not p.get("key_present")]
+        print(f"\033[1mhivv free keys\033[0m — {len(have)} of {len(pools)} pools have a key")
+        for p in have:
+            print(f"  \033[32mhas\033[0m  {p.get('id')}  ({p.get('name')})")
+        for p in missing:
+            print(f"  \033[2mnone\033[0m {p.get('id')}  ({p.get('name')})")
+        print("\n  \033[2mthe key itself never leaves the hive — this is a boolean, not a secret\033[0m")
+        return
+
+    if sub == "add":
+        pool_id = str(getattr(ns, "pool", "") or "").lower()
+        key = getattr(ns, "key", None)
+        if not key:
+            try:
+                import getpass
+                key = getpass.getpass(f"API key for {pool_id}: ")
+            except Exception:
+                die("no key given — pass --key or run it in a terminal")
+        key = str(key).strip()
+        if not key:
+            die("no key given")
+        body = {"provider": pool_id, "api_key": key, "personal": True}
+        model = getattr(ns, "model", None)
+        if model:
+            body["model"] = model
+        code, resp = http("POST", "/api/keys/donate", body=body, timeout=30)
+        if code not in (200, 201) or not isinstance(resp, dict):
+            _pools_fail(code, resp, f"free add {pool_id}")
+        if json_out:
+            print(json.dumps(resp, indent=2))
+            return
+        print(f"  \033[32mok\033[0m  {pool_id} — the key is encrypted in the hive")
+        print(f"  \033[2mnow run: hivv free probe {pool_id}\033[0m")
+        return
+
+    if sub == "probe":
+        target = getattr(ns, "pool", None)
+        if target:
+            code, resp = http("POST", f"/api/free/probe/{urllib.parse.quote(str(target))}", body={}, timeout=90)
+            if code != 200 or not isinstance(resp, dict):
+                _pools_fail(code, resp, f"free probe {target}")
+            if json_out:
+                print(json.dumps(resp, indent=2))
+                return
+            f = resp.get("findings") or {}
+            print(f"  {target}: chat={f.get('chat')} json={f.get('json')} tools={f.get('tools')} "
+                  f"system={f.get('system')} latency={f.get('latency_ms')}ms")
+            print(f"  \033[2m{resp.get('note') or ''}\033[0m")
+            return
+        code, resp = http("GET", "/api/free/providers", timeout=20, sign=False)
+        if code != 200 or not isinstance(resp, dict):
+            _pools_fail(code, resp, "free probe")
+        pools = [p.get("id") for p in (resp.get("pools") or []) if p.get("key_present")]
+        if not pools:
+            die("no pool has a key — add one first (hivv free add <pool>)")
+        for pid in pools:
+            c, r = http("POST", f"/api/free/probe/{urllib.parse.quote(str(pid))}", body={}, timeout=90)
+            if c != 200 or not isinstance(r, dict):
+                print(f"  {pid}: probe failed ({c})")
+                continue
+            f = r.get("findings") or {}
+            print(f"  {pid}: chat={f.get('chat')} json={f.get('json')} tools={f.get('tools')} "
+                  f"system={f.get('system')} latency={f.get('latency_ms')}ms")
+        return
+
+    if sub == "discover":
+        target = str(getattr(ns, "pool", "") or "").lower()
+        code, resp = http("POST", "/api/free/discover", body={"provider": target}, timeout=60)
+        if code != 200 or not isinstance(resp, dict):
+            _pools_fail(code, resp, f"free discover {target}")
+        if json_out:
+            print(json.dumps(resp, indent=2))
+            return
+        for r in resp.get("results") or []:
+            if r.get("ok"):
+                print(f"  \033[32mok\033[0m  {r.get('pool')}: {r.get('found')} models found, "
+                      f"{r.get('written')} written")
+            else:
+                print(f"  \033[33mno\033[0m {r.get('pool')}: {r.get('error')}")
+        return
+
+    if sub == "policy":
+        print("\033[1mhivv free policy — the retention gate\033[0m")
+        print("  A free pool is a roshni (a spotlight) for experiments, not a parda")
+        print("  (a veil) for private data.")
+        print("")
+        print("  \033[1mstrict\033[0m      no training, no retention beyond the request")
+        print("  \033[1mopt_in\033[0m      may use prompts for product improvement on the free tier")
+        print("  \033[1mpermissive\033[0m  trains on your content by default")
+        print("  \033[1munknown\033[0m     we have not read the terms — NOT treated as safe")
+        print("")
+        print("  A request marked data_class=sensitive (or secret) may ONLY ride a")
+        print("  strict provider. Everything else stays on the local bees.")
+        print('  data_class travels in the request body: {"data_class": "sensitive"}')
+        print("")
+        print("  \033[2mthe gate is a HARD filter: no weight, and no pinned provider,")
+        print("  can buy back a gate.\033[0m")
+        return
+
+
 def cmd_free(args) -> None:
+    # HIVV FREE POOLS: a pool verb goes to the free pools; anything else
+    # keeps the ORIGINAL memory output exactly as it was (this command
+    # predates the pools and must not break anyone's muscle memory).
+    _words = list(getattr(args, "words", None) or [])
+    if _words and str(_words[0]).lower() in _FREE_POOL_VERBS:
+        cmd_pools(args)
+        return
     print(f"  hub:           {HUB}")
     mi = _meminfo_kb()
     if mi:
@@ -26204,7 +26494,15 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("n", nargs="?", type=int, default=50, help="lines (default 50)")
     sp.add_argument("-f", "--follow", action="store_true", help="follow the log")
 
-    sp = sub.add_parser("free",    help="mem + swap + disk + per-process RSS")
+    # HIVV FREE POOLS: 'free' now takes RAW WORDS so that
+    # `hivv free list` reaches the pools while a bare `hivv free` still
+    # prints host memory (the command predates the pools).
+    sp = sub.add_parser("free",    help="mem + swap + disk + per-process RSS - or: hivv free list (the free pools)")
+    sp.add_argument("words", nargs=argparse.REMAINDER,
+                    help="<words...> list | status | models | keys | add <pool> | probe [pool] | discover <pool> | policy")
+    sp = sub.add_parser("pools",   help="HIVV FREE POOLS - the free/trial provider registry (same as `hivv free <verb>`)")
+    sp.add_argument("words", nargs=argparse.REMAINDER,
+                    help="<words...> list | status | models | keys | add <pool> | probe [pool] | discover <pool> | policy")
     sp = sub.add_parser("pct",     help="live CPU%% / MEM%% (use --watch=N to set interval)")
     sp.add_argument("--watch", type=float, default=1.0, help="refresh interval seconds (default 1; 0 = print once)")
 
@@ -30751,6 +31049,7 @@ COMMANDS = _resolve_cmds({
     "deny":            "cmd_deny",
     "route":           "cmd_route",
     "pulse":           "cmd_pulse",
+    "pools":          "cmd_pools",
     "match":           "cmd_match",
     "mind":            "cmd_mind",
     "memory":          "cmd_memory",
@@ -31256,6 +31555,7 @@ hub = {HUB}   version = {VERSION}
   status             pid, uptime, last heartbeat, last error
   logs [N] [-f]      tail ~/.local/share/hivv/agent.log (last N lines; -f to follow)
   free               host memory + swap + disk + per-process RSS
+                    (or: hivv free list - the free AI pools)
   pct [--watch=N]    live CPU%/MEM% line (refreshes every N seconds)
   info               hub URL, version, install paths, hub_health
   update             pull the latest hivv-cli.py + run health checks

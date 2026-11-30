@@ -3,6 +3,11 @@ const CircuitBreaker = require('./circuit-breaker');
 const keyDonation = require('./key-donation');   // K2: spend caps + donor guard-rails
 
 const { PROVIDER_DEFAULTS, providerVisionOk } = require('./providers');
+// HIVV FREE POOLS - the registry, the quota book, the health ledger.
+const freePools = require('./free-pools');
+const freeQuota = require('./free-quota');
+const freeHealth = require('./free-health');
+
 const { looksDegenerate } = require('./degenerate');
 // The scoring vector: every candidate gets the same factors, a mode is a
 // weight table over them. See HIVV_ROUTING_PLAN.md §7.
@@ -309,6 +314,74 @@ function _budgetTokens(messages, { modelName, requestedMax, contextWindow } = {}
         trimmed,
         dropped,
     };
+}
+
+// Which provider names are LOCAL (a box in the room), not a cloud.
+// The cloud tier needs this too, so it lives at module level rather than
+// as a closure inside routeWithFailover.
+function isLocalProviderName(name) {
+    if (!name) {return false;}
+    const lower = String(name).toLowerCase();
+    const localProviders = ['local', 'local-1', 'local-2', 'mcp', 'lmstudio', 'ollama', 'llamacpp', 'localai', 'textgen', 'vllm', 'sglang', 'aphrodite', 'koboldcpp', 'oobabooga'];
+    return localProviders.includes(lower) || !!PROVIDER_DEFAULTS[lower]?.isLocal;
+}
+
+
+/**
+ * The keys this caller MAY use for a provider — filtered by ownership,
+ * budget and the model pin, WITHOUT spending an hourly slot.
+ *
+ * MODULE LEVEL on purpose: `selectKey` is called with `.call(ctx, ...)` by
+ * the key-isolation test, so it must not depend on a method existing on the
+ * receiver. (That test pins the law that a private key is never selected
+ * for another user — a shape change here would break a deploy.)
+ *
+ * (selectKey spends one slot per selection, because a selected key is an
+ * attempted spend. A scorer must NOT spend: it looks at every provider to
+ * rank them, and burning a slot on a provider it never uses would throttle
+ * the donor's own key for nothing.)
+ */
+function keyCandidates(keys, preferredModel = null, userId = null, principals = null) {
+    if (!keys || keys.length === 0) {return [];}
+
+    // K2 (HIVV_PERSONAL_MODELS_PLAN.md 6): verified identity scopes for THIS
+    // caller — 'user:<id>' (session/Bearer), 'visitor:<id>' (SIGNED cookie
+    // only), 'node:<id>' (proven x-node-secret). A key with no owner bindings
+    // (donated) answers to everyone; a bound key answers only to a matching
+    // scope. The raw x-visitor-id header is spoofable and is deliberately NOT
+    // a scope.
+    const scopes = principals == null ? []
+        : (Array.isArray(principals) ? principals : [principals]).filter(Boolean);
+
+    // Is this key owned by somebody who is NOT the current caller?
+    const ownedByOther = (k) => {
+        const kk = k.key;
+        if (!kk.userId && !kk.principal) {return false;}   // donated / system key
+        if (kk.isShared) {return false;}
+        if (userId != null && kk.userId && kk.userId === userId) {return false;}
+        if (kk.principal && scopes.includes(kk.principal)) {return false;}
+        return true;
+    };
+
+    // Available AND within its spend caps (key-donation.js windows).
+    const usable = (k) => k.key.isAvailable() && !keyDonation.keyOverBudget(k.key);
+
+    let candidates = keys.filter(k => {
+        if (!usable(k)) {return false;}
+        if (ownedByOther(k)) {return false;}
+        if (preferredModel && k.key.model !== '*' && k.key.model !== preferredModel) {
+            return false;
+        }
+        return true;
+    });
+
+    if (candidates.length === 0) {
+        // K1 (HIVV_PERSONAL_MODELS_PLAN.md 5 P1): the fallback may relax the
+        // MODEL pin, never ownership — and K2 never relaxes budget either.
+        candidates = keys.filter(k => usable(k) && !ownedByOther(k));
+    }
+
+    return candidates;
 }
 
 class AIRouter {
@@ -1519,51 +1592,12 @@ class AIRouter {
         }
     }
 
+    _keyCandidates(providerId, preferredModel = null, userId = null, principals = null) {
+        return keyCandidates(this.keysByProvider.get(providerId), preferredModel, userId, principals);
+    }
+
     selectKey(providerId, preferredModel = null, userId = null, principals = null) {
-        const keys = this.keysByProvider.get(providerId);
-        if (!keys || keys.length === 0) {return null;}
-
-        // K2 (HIVV_PERSONAL_MODELS_PLAN.md §6): verified identity scopes for
-        // THIS caller — `user:<id>` (session/Bearer), `visitor:<id>` (SIGNED
-        // cookie only), `node:<id>` (proven x-node-secret). A key with no
-        // owner bindings (donated) answers to everyone; a bound key answers
-        // only to a matching scope. The raw `x-visitor-id` header is spoofable
-        // and is deliberately NOT a scope.
-        const scopes = principals == null ? []
-            : (Array.isArray(principals) ? principals : [principals]).filter(Boolean);
-
-        // Is this key owned by somebody who is NOT the current caller?
-        const ownedByOther = (k) => {
-            const kk = k.key;
-            if (!kk.userId && !kk.principal) {return false;}   // donated / system key
-            if (kk.isShared) {return false;}
-            if (userId != null && kk.userId && kk.userId === userId) {return false;}
-            if (kk.principal && scopes.includes(kk.principal)) {return false;}
-            return true;
-        };
-
-        // Available AND within its spend caps (key-donation.js windows).
-        const usable = (k) => k.key.isAvailable() && !keyDonation.keyOverBudget(k.key);
-
-        let candidates = keys.filter(k => {
-            if (!usable(k)) {return false;}
-            if (ownedByOther(k)) {return false;}
-            if (preferredModel && k.key.model !== '*' && k.key.model !== preferredModel) {
-                return false;
-            }
-            return true;
-        });
-
-        if (candidates.length === 0) {
-            // K1 (HIVV_PERSONAL_MODELS_PLAN.md §5 P1): the fallback may relax the
-            // MODEL pin, never ownership — and K2 never relaxes budget either.
-            // The old `keys.filter(k => k.key.isAvailable())` dropped both
-            // filters, so a private key became the catch-all for every OTHER
-            // user — and for anonymous visitors — whenever their own filtered
-            // set came up empty.
-            candidates = keys.filter(k => usable(k) && !ownedByOther(k));
-        }
-
+        const candidates = keyCandidates(this.keysByProvider.get(providerId), preferredModel, userId, principals);
         if (candidates.length === 0) {return null;}
 
         switch (this.loadBalancingStrategy) {
@@ -1590,6 +1624,145 @@ class AIRouter {
         // success or failure (that is what stops a hammering loop).
         try { keyDonation.noteKeyRequest(chosen.key.id); } catch (_e) { /* never break selection */ }
         return chosen;
+    }
+
+    // ── THE CLOUD TIER ──────────────────────────────────────────────────────
+    //
+    // The bees and the clouds used to live in two separate worlds: the bees
+    // were score-ranked, the clouds were tried in database order. That made a
+    // free pool indistinguishable from a paid one, and a pool whose daily
+    // budget was gone indistinguishable from a pool that was merely slow.
+    //
+    // This puts the clouds in the SAME factor vector the bees use:
+    //   · a free pool with headroom beats a priced endpoint in cost mode
+    //   · a pool whose daily budget is spent DEMOTES ITSELF
+    //   · a pool that 429s a lot drops on reliability
+    //   · a pool whose model cannot do what the request asks loses on
+    //     capability
+    //
+    // THE GATES ARE STILL GATES. privacy, max_cost, the retention gate and
+    // the vision filter remove candidates BEFORE anything is scored — a
+    // weight can never buy back a gate (route-factors.js law 2).
+
+    /** Is this provider's REQUESTED model free (a free tier / a free model)? */
+    _isFreeCloud(providerName, model) {
+        const pool = freePools.poolOf(providerName);
+        if (!pool) return false;
+        const pricing = pool.pricing || pool.access;
+        if (pricing === 'free' || pricing === 'trial') return true;
+        if (pricing === 'mixed') return !model || String(model).endsWith(':free');
+        return false;
+    }
+
+    /** The estimated USD for a ~256-in / 512-out request against this provider. */
+    _cloudPriceUsd(providerName) {
+        const p = this._priceMap.get(providerName);
+        if (!p) return null;
+        return (p.in * 256 + p.out * 512) / 1e6;
+    }
+
+    /** The success rate of a cloud provider — null when we have no data. */
+    _cloudOkRate(providerName) {
+        const h = freeHealth.poolHealth(providerName);
+        const attempts = h.ok_count + h.fail_count + h.count_429;
+        if (!attempts) return null;     // unknown → the factor's own prior
+        return h.ok_count / attempts;
+    }
+
+    /** The quota signals for a pool — null for a provider with no quota class. */
+    _cloudQuotaSignals(providerName) {
+        if (!freePools.poolOf(providerName)) return null;
+        const h = freeQuota.poolHeadroom(providerName);
+        return {
+            rpdUsed: h.rpd_used, rpdLimit: h.rpd_limit,
+            rpmUsed: h.rpm_used, rpmLimit: h.rpm_limit,
+        };
+    }
+
+    /** Can this provider's model do what the request asks? null = we do not know. */
+    _cloudToolsOk(providerName, model, options) {
+        if (!options.tools || !options.tools.length) return null;
+        const m = model ? freePools.modelOf(model) : null;
+        if (!m || m.provider_id !== providerName) return null;
+        return m.tool_calling === true;
+    }
+
+    /**
+     * Every cloud provider this caller may use, ranked by the factor vector.
+     * @returns {{candidates: Array}} the ranked candidates
+     */
+    _cloudCandidates(preferredModel, options = {}) {
+        const mode = (options.route && options.route.mode) || 'balanced';
+        const weights = routeFactors.weightsFor(mode, this._routeCfg.weights);
+        const dataClass = options.data_class || 'public';
+        let out = [];
+
+        for (const p of this.providers.values()) {
+            if (!p.isCloud) continue;
+            if (isLocalProviderName(p.name)) continue;
+            if (this._overCostBudget(p.name, options.route)) continue;
+            // THE RETENTION GATE — a sensitive payload never rides a
+            // permissive free tier. Absence of terms is NOT permission, so an
+            // 'unknown' tier is refused exactly like 'permissive'.
+            if (!freePools.allowsDataClass(p.name, dataClass)) continue;
+            // A THROTTLED POOL IS SKIPPED, NOT RETRIED. Its budget is gone;
+            // the next candidate is the answer.
+            if (freeQuota.isThrottled(p.name, '*')) continue;
+            // Does this caller have a usable key here at all? (No slot is
+            // spent — this is a ranking pass, not an attempt.)
+            if (this._keyCandidates(p.id, preferredModel, options.userId, options.keyScopes).length === 0) continue;
+            out.push({ provider: p, name: p.name, model: preferredModel });
+        }
+
+        // IMAGE ATTACHMENTS: skip providers whose default model is known
+        // text-only (deepseek-chat, groq's llama, mistral-large …). Fail-open
+        // if the filter empties the list — same law as every other filter.
+        let visionBlockedAny = false;
+        if (options.vision) {
+            const ok = out.filter(c => {
+                const m = c.model ? freePools.modelOf(c.model) : null;
+                if (m && m.provider_id === c.name) return !!m.vision;
+                return providerVisionOk(c.name, c.model);
+            });
+            if (ok.length) out = ok;
+            else if (out.length) console.log('[ROUTE] no vision-capable cloud default known — trying all (fail-open)');
+        }
+
+        const scored = out.map(c => {
+            const built = routeFactors.computeFactors({
+                latMs: freeHealth.poolHealth(c.name).ewma_latency_ms,
+                tps: null, unknownTps: (this._routeCfg && this._routeCfg.unknown_tps) || 8,
+                okRate: this._cloudOkRate(c.name),
+                qualityScore: this._qualityOf(c.model),
+                free: this._isFreeCloud(c.name, c.model),
+                priceUsd: this._cloudPriceUsd(c.name),
+                isLocal: false, isPeer: false, isPublicPeer: false,
+                hubLoc: null, nodeLoc: null,
+                contextOk: null,
+                toolsOk: this._cloudToolsOk(c.name, c.model, options),
+                semantic: null,
+                trustScore: 0,
+                quota: this._cloudQuotaSignals(c.name),
+                affinity: null,
+            });
+            const score = routeFactors.scoreWith(weights, built.factors);
+            const roundF = {};
+            for (const k of routeFactors.FACTORS) roundF[k] = Number(built.factors[k].toFixed(3));
+            return {
+                provider: c.provider, name: c.name, model: c.model,
+                score, factors: roundF,
+                dbg: {
+                    provider: c.name, model: c.model || 'default',
+                    free: this._isFreeCloud(c.name, c.model),
+                    reliability: built.factors.reliability,
+                    quota: built.factors.quota,
+                    latency_ms: freeHealth.poolHealth(c.name).ewma_latency_ms,
+                    factors: roundF,
+                },
+            };
+        });
+        scored.sort((a, b) => b.score - a.score);
+        return { candidates: scored, visionBlockedAny };
     }
 
     // Account provider-reported usage against the key's daily token budget.
@@ -2455,6 +2628,96 @@ class AIRouter {
         return { ok: false };
     }
 
+    /**
+     * THE CLOUD TIER — every provider this caller may use, ranked, tried in
+     * order. Used by the normal path AND by the burst rule.
+     */
+    async _tryCloudTier(messages, streamToRes, options = {}, preferredModel = null, userId = null) {
+        // The clouds are ranked by the SAME factor vector the bees use, so a
+        // free pool with headroom beats a priced endpoint in cost mode and a
+        // pool whose daily budget is spent demotes ITSELF.
+        const { candidates: cloudCands } = this._cloudCandidates(preferredModel, options);
+
+        let visionBlockedAny = false;
+        for (const cand of cloudCands) {
+            const provider = cand.provider;
+            const keyPair = this.selectKey(provider.id, preferredModel, userId, options.keyScopes);
+            if (!keyPair) {continue;}
+            const modelUsed = cand.model || preferredModel;
+
+            const client = new ProviderClient(keyPair.key, provider);
+            for (let attempt = 0; attempt < this.maxRetries; attempt++) {
+                // Every ATTEMPT is a spend of the pool's budget, whether it
+                // succeeds or not (that is what stops a hammering loop).
+                freeQuota.noteRequest(provider.name, modelUsed);
+
+                // PASS THROUGH for cloud: don't modify any options
+                const res = await client.makeRequest(modelUsed, messages, streamToRes, {
+                    userId,
+                    timeout: options.timeout,
+                    passThrough: true,
+                    vision: options.vision,
+                    tools: options.tools || null,
+                    toolChoice: options.toolChoice ?? null,
+                    gen: options.gen,
+                });
+                if (res.visionBlocked) { visionBlockedAny = true; break; } // this provider's KEY pins a text-only model — no point retrying it
+                if (res.ok) {
+                    this._noteProviderSpend(keyPair.key, res);
+                    freeHealth.noteOk(provider.name, modelUsed, res.latency);
+                    if (res.usage) {
+                        const used = (res.usage.inputTokens || 0) + (res.usage.outputTokens || 0);
+                        freeQuota.noteTokens(provider.name, modelUsed, used);
+                    }
+                    return { ...res, provider: provider.name };
+                }
+
+                // A 429 IS A MEASUREMENT, NOT A FAILURE. Record it, honour
+                // Retry-After, and move to the NEXT candidate — a tight retry
+                // loop is how a hive burns a daily budget in ninety seconds.
+                if (res.throttled) {
+                    freeQuota.note429(provider.name, modelUsed, res.retryAfterMs);
+                    freeHealth.note429(provider.name, modelUsed);
+                    console.log('[FREE] ' + provider.name + ' is rate-limited — demoting it and trying the next pool');
+                    break;
+                }
+
+                freeHealth.noteFail(provider.name, modelUsed, res.error);
+                console.log('Provider ' + provider.name + ' attempt ' + (attempt + 1) + ' failed: ' + res.error);
+                // A context overflow is the CLIENT's prompt being too big.
+                // Every other provider has the same or a smaller limit, so
+                // trying them all is pointless — and the honest answer is
+                // NOT "All providers unavailable" (which says the hive is
+                // down). Stop and report the truth.
+                if (res.contextOverflow) {
+                    return { ok: false, error: res.error || 'Prompt exceeds the model context window', contextOverflow: true, status: 413, detail: res.detail };
+                }
+            }
+        }
+
+        return { ok: false, error: 'All providers unavailable', visionBlocked: visionBlockedAny };
+    }
+
+    /**
+     * Is EVERY local candidate saturated?
+     *
+     * A candidate with no declared capacity is NOT saturated — we refuse to
+     * call a box "busy" when it never told us its limit. The burst rule is
+     * opt-in AND conservative on purpose.
+     */
+    _localSaturated() {
+        let targets = [];
+        try { targets = this.getAllEndpoints(); } catch (e) { return false; }
+        if (!targets.length) return false;
+        return targets.every(t => {
+            const node = this._nodeForTarget(t);
+            const max = node ? node.max_concurrent_jobs : null;
+            const active = node ? (node.active_tasks || 0) : 0;
+            if (max != null && max > 0) return active >= max;
+            return false;
+        });
+    }
+
     async routeWithFailover(messages, options = {}) {
         // IMAGE ATTACHMENTS travel as content parts — detect them ONCE here
         // so every entry point (/api/chat, /v1, MCP, A2A, bridge) gets the
@@ -2532,12 +2795,21 @@ class AIRouter {
             console.log(`Custom api_url ${apiUrl} failed: ${customRes.error}`);
         }
 
-        const isLocalProvider = (name) => {
-            if (!name) {return false;}
-            const lower = name.toLowerCase();
-            const localProviders = ['local', 'local-1', 'local-2', 'mcp', 'lmstudio', 'ollama', 'llamacpp', 'localai', 'textgen', 'vllm', 'sglang', 'aphrodite', 'koboldcpp', 'oobabooga'];
-            return localProviders.includes(lower) || PROVIDER_DEFAULTS[lower]?.isLocal;
-        };
+        const isLocalProvider = isLocalProviderName;
+
+        // ── THE BURST RULE (opt-in) ─────────────────────────────────────────
+        // "Pair free cloud pools with local nodes: use fast or broad free
+        // APIs to burst when local queues are busy, while keeping local
+        // models as the zero-quota, zero-external-leakage anchor."
+        //
+        // OFF by default, and even when asked for it fires ONLY if every
+        // local candidate is saturated. The local tier still answers if the
+        // clouds cannot — the anchor is never removed, only deferred.
+        if (options.route && options.route.burst === true && privacy === 'any'
+            && !preferredProvider && this._localSaturated()) {
+            const burstRes = await this._tryCloudTier(messages, streamToRes, options, preferredModel, userId);
+            if (burstRes.ok) { return burstRes; }
+        }
 
         if (!preferredProvider || isLocalProvider(preferredProvider)) {
             const localRes = await this.tryLocalAI(messages, streamToRes, {
@@ -2578,6 +2850,15 @@ class AIRouter {
             if (this._overCostBudget(preferredProvider, options.route)) {
                 return { ok: false, costBlocked: true, error: `'${preferredProvider}' exceeds the request's max_cost` };
             }
+            // THE RETENTION GATE - a PINNED provider must not be a way around
+            // it. Naming a permissive free tier does not make it safe for a
+            // secret; the gate is the gate, however the pool was chosen.
+            if (!freePools.allowsDataClass(preferredProvider, options.data_class || 'public')) {
+                return { ok: false, privacyBlocked: true, status: 403,
+                    error: "'" + preferredProvider + "' is a " + freePools.privacyTierOf(preferredProvider) +
+                           "-retention pool and cannot carry a " + (options.data_class || 'sensitive') +
+                           " payload - route it to a local or trusted node" };
+            }
             // IMAGE + a pinned provider whose default model is text-only:
             // say so NOW instead of burning maxRetries on guaranteed 400s.
             if (options.vision && !providerVisionOk(preferredProvider, preferredModel)) {
@@ -2585,6 +2866,7 @@ class AIRouter {
                     error: `'${preferredProvider}' cannot view images — detach the image, or pick Auto, OpenAI, Anthropic or Google` };
             }
             for (let attempt = 0; attempt < this.maxRetries; attempt++) {
+                freeQuota.noteRequest(preferredProvider, preferredModel);
                 const res = await this.routeToProvider(preferredProvider, preferredModel, messages, streamToRes, {
                     userId,
                     timeout: options.timeout,
@@ -2593,7 +2875,25 @@ class AIRouter {
                     vision: options.vision,
                     gen: options.gen,
                 });
-                if (res.ok) {return res;}
+                if (res.ok) {
+                    freeHealth.noteOk(preferredProvider, preferredModel, res.latency);
+                    if (res.usage) {
+                        freeQuota.noteTokens(preferredProvider, preferredModel,
+                            (res.usage.inputTokens || 0) + (res.usage.outputTokens || 0));
+                    }
+                    return res;
+                }
+                // A 429 on a PINNED pool: there is no next candidate (the
+                // caller named this one), so the honest answer is the 429
+                // itself - with the pool marked throttled for everyone else.
+                if (res.throttled) {
+                    freeQuota.note429(preferredProvider, preferredModel, res.retryAfterMs);
+                    freeHealth.note429(preferredProvider, preferredModel);
+                    return { ok: false, throttled: true, status: 429, retryAfterMs: res.retryAfterMs,
+                        error: "'" + preferredProvider + "' is rate-limited (429) - try again in " +
+                               Math.ceil((res.retryAfterMs || 1000) / 1000) + "s or route to another pool" };
+                }
+                freeHealth.noteFail(preferredProvider, preferredModel, res.error);
 
                 console.log(`Attempt ${attempt + 1} failed for ${preferredProvider}: ${res.error}`);
                 // A too-big prompt will be too big for every retry too.
@@ -2604,54 +2904,11 @@ class AIRouter {
             return { ok: false, error: `All retries exhausted for ${preferredProvider}` };
         }
 
-        let sortedProviders = Array.from(this.providers.values())
-            .filter(p => !isLocalProvider(p.name))
-            .filter(p => privacy === 'any')                       // §2: privacy filter is a hard gate, not a weight
-            .filter(p => !this._overCostBudget(p.name, options.route)); // §2 COST signal: respect max_cost
-        // IMAGE ATTACHMENTS: skip providers whose default model is known
-        // text-only (deepseek-chat, groq's llama, mistral-large …). Fail-open
-        // if the filter empties the list — same law as every other filter.
-        if (options.vision) {
-            const ok = sortedProviders.filter(p => providerVisionOk(p.name, preferredModel));
-            if (ok.length) sortedProviders = ok;
-            else if (sortedProviders.length) console.log('[ROUTE] no vision-capable provider default known — trying all (fail-open)');
-        }
-
+        // ── THE CLOUD TIER ───────────────────────────────────────────────────
         let visionBlockedAny = false;
-        for (const provider of sortedProviders) {
-            const keyPair = this.selectKey(provider.id, preferredModel, userId, options.keyScopes);
-            if (!keyPair) {continue;}
-
-            const client = new ProviderClient(keyPair.key, provider);
-            for (let attempt = 0; attempt < this.maxRetries; attempt++) {
-                // PASS THROUGH for cloud: don't modify any options
-                const res = await client.makeRequest(preferredModel, messages, streamToRes, {
-                    userId,
-                    timeout: options.timeout,
-                    passThrough: true,
-                    vision: options.vision,
-                    tools: options.tools || null,
-                    toolChoice: options.toolChoice ?? null,
-                    gen: options.gen,
-                });
-                if (res.visionBlocked) { visionBlockedAny = true; break; } // this provider's KEY pins a text-only model — no point retrying it
-                if (res.ok) {
-                    this._noteProviderSpend(keyPair.key, res);
-                    return { ...res, provider: provider.name };
-                }
-
-                console.log(`Provider ${provider.name} attempt ${attempt + 1} failed: ${res.error}`);
-                // A context overflow is the CLIENT's prompt being too big.
-                // Every other provider has the same or a smaller limit, so
-                // trying them all is pointless — and the honest answer is
-                // NOT "All providers unavailable" (which says the hive is
-                // down). Stop and report the truth.
-                if (res.contextOverflow) {
-                    return { ok: false, error: res.error || 'Prompt exceeds the model context window', contextOverflow: true, status: 413, detail: res.detail };
-                }
-            }
-        }
-
+        const cloudRes = await this._tryCloudTier(messages, streamToRes, options, preferredModel, userId);
+        if (cloudRes.ok) { return cloudRes; }
+        if (cloudRes.visionBlocked) { visionBlockedAny = true; }
         if (options.vision && visionBlockedAny) {
             return { ok: false, visionBlocked: true, status: 400,
                 error: 'no reachable model here can view images — detach the image, or pick Auto/OpenAI/Anthropic/Google' };

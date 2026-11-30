@@ -2445,7 +2445,29 @@ app.post('/v1/chat/completions', async (req, res) => {
     const userId = bearerUserId || session?.userId;
     const ip = req.ip || req.connection.remoteAddress;
     // hivv OS envelope: WHO is asking + HOW they want it routed
+// THE DATA CLASS - how sensitive is this payload?
+//   public    (default) - any pool may answer
+//   internal           - any pool may answer
+//   sensitive          - only a provider whose privacy_tier is 'strict'
+//   secret             - only a provider whose privacy_tier is 'strict'
+//
+// It is the RETENTION GATE's input (api/lib/free-pools.js): a sensitive
+// payload never rides a free tier that may train on it. An UNRECOGNISED
+// value is read as 'sensitive' - fail closed, never silently downgraded to
+// 'public'. A typo must not turn a secret into a public prompt.
+const DATA_CLASSES = ['public', 'internal', 'sensitive', 'secret'];
+function dataClassOf(req) {
+    const raw = (req.body && (req.body.data_class || req.body.dataClass))
+        || req.query?.data_class || null;
+    if (raw == null || raw === '') return 'public';
+    const v = String(raw).toLowerCase().trim();
+    if (!DATA_CLASSES.includes(v)) return 'sensitive';
+    return v;
+}
+
     const osOpts = {
+        // THE DATA CLASS - the retention gate reads this (see dataClassOf).
+        data_class: dataClassOf(req),
         principal: peerHive ? `hive:${peerHive}` : (userId ? `user:${userId}` : visitorId),
         capability: capability || 'reasoning',
         route: route || {},
@@ -3036,6 +3058,8 @@ app.post(['/api/chat', '/v1/chat/stream'], async (req, res) => {
     };
     // hivv OS envelope (§1/§2/§3)
     const osOpts = {
+        // THE DATA CLASS - the retention gate reads this (see dataClassOf).
+        data_class: dataClassOf(req),
         principal: userId ? `user:${userId}` : getVisitorId(req, res),
         capability: capability || 'reasoning',
         route: route || {},
@@ -3412,6 +3436,19 @@ const MODEL_CATALOG = [
     { id: "nvidia/Llama-3.1-Nemotron-70B-Instruct", provider: "together", name: "Nemotron 70B", fc: true, ctx: 128000, size: "~70B", speed_tps: "~150 t/s", desc: "NVIDIA optimized, function calling" },
     { id: "MiniMax-Text-01",           provider: "minimax", name: "MiniMax Text-01",    fc: true,  ctx: 1000000, size: "~456B",  speed_tps: "~100 t/s",  desc: "1M context, MoE, function calling" },
     { id: "openrouter/auto",           provider: "openrouter", name: "OpenRouter Auto",  fc: false, ctx: 0,       size: "?",      speed_tps: "?",        desc: "auto-selects best model for your query" },
+    // ── HIVV FREE POOLS (HIVV_FREE_POOLS_PLAN.md) — the tiers that cost
+    // nothing. The full registry (quota classes, privacy tiers, live
+    // health) is at /v1/models and /api/free/providers.
+    { id: "nvidia/nemotron-3.5-super-vl-120b-a12b", provider: "nvidia", name: "Nemotron 3.5 Super VL", fc: true, ctx: 262144, size: "~120B", speed_tps: "~90 t/s", desc: "free NVIDIA NIM - vision + tools" },
+    { id: "nvidia/nemotron-3.5-lightning-30b-a3b", provider: "nvidia", name: "Nemotron 3.5 Lightning", fc: true, ctx: 262144, size: "~30B", speed_tps: "~180 t/s", desc: "free NVIDIA NIM - fast reasoning" },
+    { id: "deepseek-ai/DeepSeek-V3-0324", provider: "huggingface", name: "DeepSeek V3 (HF router)", fc: true, ctx: 163840, size: "~236B", speed_tps: "~60 t/s", desc: "free Hugging Face router - reasoning" },
+    { id: "openai/gpt-4.1", provider: "github_models", name: "GPT-4.1 (GitHub Models)", fc: true, ctx: 1048576, size: "~20B", speed_tps: "~150 t/s", desc: "free GitHub Models - vision + tools" },
+    { id: "llama-3.3-70b", provider: "cerebras", name: "Llama 3.3 70B (Cerebras)", fc: true, ctx: 65536, size: "~70B", speed_tps: "~500 t/s", desc: "free Cerebras tier - very fast" },
+    { id: "@cf/meta/llama-3.1-8b-instruct", provider: "cloudflare", name: "Llama 3.1 8B (Workers AI)", fc: false, ctx: 8192, size: "~8B", speed_tps: "~120 t/s", desc: "free Cloudflare edge - 10k Neurons/day" },
+    { id: "command-a-03-2025", provider: "cohere", name: "Command A (Cohere)", fc: true, ctx: 256000, size: "~111B", speed_tps: "~90 t/s", desc: "Cohere trial - chat + tools" },
+    { id: "openai-fast", provider: "pollinations", name: "Pollinations fast", fc: false, ctx: 8192, size: "?", speed_tps: "~60 t/s", desc: "experimental, community-run" },
+    { id: "Qwen/Qwen3-8B", provider: "siliconflow", name: "Qwen3 8B (SiliconFlow)", fc: true, ctx: 32768, size: "~8B", speed_tps: "~120 t/s", desc: "free SiliconFlow model" },
+    { id: "Qwen/Qwen3.5-27B", provider: "runcrate", name: "Qwen3.5 27B (Runcrate)", fc: true, ctx: 262144, size: "~27B", speed_tps: "~150 t/s", desc: "Runcrate trial allowance" },
     { id: "gemma-4-e2b-it-ud-q4_k_xl", provider: "local", name: "Gemma 4 E2B (Q4)",  fc: true,  ctx: 32768,  size: "~9B",    speed_tps: "~40 t/s",   desc: "YOUR local GGUF — function calling ✓" },
     { id: "llama-3.2-3b-instruct",     provider: "local", name: "Llama 3.2 3B",       fc: true,  ctx: 128000, size: "~3B",    speed_tps: "~60 t/s",   desc: "small, fast, function calling" },
 ];
@@ -4064,6 +4101,8 @@ app.use('/api/lyrz', LyRzRoutes);
 guardLib.start(orch, pool);   // HIVV-GUARD: trust & anomaly intelligence (HIVV_GUARD_PLAN.md)
 pulseStore.start(orch, pool); // HIVV-PULSE: 5-min capacity samples + daily storage rows (plan §P1)
 perfLib.start(pool);
+    // HIVV FREE POOLS - the quota book's mirror + its flush timer.
+    try { require('./lib/free-quota').init(pool); } catch (e) { console.warn('[FREE] quota init failed:', e.message); };
 
 // The queue table must exist before honey starts accruing, otherwise the
 // first accruals fail to enqueue. Create it up front and start the settler
@@ -4084,6 +4123,7 @@ const memoryLib = require('./lib/memory');
 const CapabilityRoutes = require('./routes/capability-routes');
 const MatchRoutes = require('./routes/match-routes');   // HIVV-MATCH: semantic discovery
 const MindRoutes = require('./routes/mind-routes');     // HIVV-MIND: knowledge cards
+const FreeRoutes = require('./routes/free-routes');    // HIVV FREE POOLS: the registry doors
 const PrefsRoutes = require('./routes/prefs-routes');   // K3/K4: per-principal route defaults
 const PolicyRoutes = require('./routes/policy-routes');
 const DatabaseRoutes = require('./routes/database-routes');
@@ -4110,6 +4150,11 @@ PolicyRoutes.inject(orch);
 DatabaseRoutes.inject(pool);
 ToolRoutes.inject(orch, router);
 app.use('/api/capabilities', CapabilityRoutes);
+// HIVV FREE POOLS — the registry, the quota headroom, the observatory.
+// and the agent-facing subset at /v1/providers + /v1/models.
+app.use('/api/free', FreeRoutes);
+app.use('/v1', FreeRoutes.v1router);
+FreeRoutes.inject({ pool, router, keyScopes: keyScopesOf });
 app.use('/api', MatchRoutes);   // /api/match, /api/match/:id/feedback, /api/match/ontology, /api/match/log
 app.use('/api', MindRoutes);    // /api/mind/cards, /search, /similar, /links, /dedupe, /topics
 app.use('/api/memory', MemoryRoutes); // HIVV-MEMORY: remember/search/context/verify/share/…

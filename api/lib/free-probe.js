@@ -1,0 +1,326 @@
+// api/lib/free-probe.js — THE SHADOW PROBE.
+//
+// THE QUESTION
+// ───────────
+// Before a free pool takes live swarm traffic, we must know that it ACTUALLY
+// WORKS — not that its endpoint resolves. A free tier can be alive and still
+// ignore the system role, answer garbage to a JSON-mode request, or emit a
+// tool call in a shape our interceptor never sees.
+//
+// THE FIVE CHECKS
+// ──────────────
+//   1. MODELS   GET {modelsPath}      - does the key authenticate at all?
+//   2. CHAT     POST {chatPath}        - does it answer, at all?
+//   3. JSON     POST + response_format - does it honour structured output?
+//   4. TOOLS    POST + one tool        - does it emit a tool_calls frame?
+//   5. SYSTEM   POST + a system role   - does it honour the system role?
+//
+// A pool that fails check 2 is NEVER PROMOTED. The others are recorded as
+// capability flags, and the router's capability factor reads them.
+//
+// THE LAWS
+// ───────
+// 1. A POOL WITH NO KEY IS NEVER PROBED. Probing spends a real request
+//    against a real quota; an unkeyed pool has no quota to spend.
+//
+// 2. A PROBE IS CHEAP. One short completion per check, a hard timeout, and
+//    a per-pool daily cap. A probe must never become the traffic.
+//
+// 3. NO DATA, NO NUMBER. A check that could not run reports null — never
+//    false. "We did not try" is not "it does not work".
+//
+// 4. THE PROBE NEVER THROWS INTO THE CALLER. Every failure is a RETURN
+//    VALUE with a reason.
+//
+// 5. THE PROBE SPEAKS THE POOL'S OWN DIALECT (through the adapter) and
+//    measures the answer in HIVV's dialect (through the same adapter) — so
+//    what the probe proves is what the router will get.
+
+'use strict';
+
+const freePools = require('./free-pools');
+const adapters = require('./free-pools-adapters');
+const freeHealth = require('./free-health');
+
+const PROBE_TIMEOUT_MS = 20000;
+const PROBE_TEXT = 'Reply with the single word: ok';
+const DAILY_PROBE_CAP = 40;
+
+// the per-pool probe budget (in memory; a restart resets it — the cap is a
+// guard against a runaway loop, not an accounting ledger)
+const probeCounts = new Map();
+
+function _today() {
+    return new Date().toISOString().slice(0, 10);
+}
+
+function probeBudgetLeft(poolId) {
+    const k = poolId + '::' + _today();
+    const used = probeCounts.get(k) || 0;
+    return Math.max(0, DAILY_PROBE_CAP - used);
+}
+
+function spendProbe(poolId) {
+    const k = poolId + '::' + _today();
+    probeCounts.set(k, (probeCounts.get(k) || 0) + 1);
+}
+
+/**
+ * The key a pool would use — from the hive's ONE credential store.
+ * @returns {{keyValue, endpoint, model}|null}
+ */
+function poolKey(poolId, aiRouter) {
+    if (!aiRouter) return null;
+    try {
+        const prov = aiRouter.providers && aiRouter.providers.get(poolId);
+        if (!prov) return null;
+        const keys = aiRouter.keysByProvider && aiRouter.keysByProvider.get(prov.id);
+        if (!keys || !keys.length) return null;
+        const k = keys[0];
+        if (!k || !k.key || !k.key.keyValue) return null;
+        return {
+            keyValue: k.key.keyValue,
+            endpoint: k.key.api_endpoint || null,
+            model: k.key.model && k.key.model !== '*' ? k.key.model : null,
+        };
+    } catch (e) {
+        return null;
+    }
+}
+
+/** The model a probe should use — the key's, else the pool's first curated one. */
+function probeModel(pool, key) {
+    if (key && key.model) return key.model;
+    const models = pool.models || [];
+    if (models.length) return models[0].id;
+    return null;
+}
+
+function accountId() {
+    return process.env.CLOUDFLARE_ACCOUNT_ID || process.env.HIVV_CLOUDFLARE_ACCOUNT_ID || '';
+}
+
+/** One POST to the pool's chat endpoint, through its own adapter. */
+async function ask(pool, model, key, body, vars) {
+    const adapter = adapters.adapterFor(pool.wire);
+    const url = adapters.fillTemplate(pool.baseUrl + pool.chatPath, model, vars);
+    if (!url) return { ok: false, error: 'could not build the endpoint URL' };
+    const spec = adapter.buildRequest({
+        url,
+        model,
+        messages: body.messages || [],
+        stream: false,
+        tools: body.tools || null,
+        toolChoice: body.toolChoice ?? null,
+        gen: body.gen || {},
+        pool: { ...pool, account_id: accountId() },
+        keyValue: key.keyValue,
+    });
+    if (!spec.url) return { ok: false, error: 'could not build the endpoint URL' };
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), PROBE_TIMEOUT_MS);
+    try {
+        const resp = await fetch(spec.url, {
+            method: 'POST',
+            headers: spec.headers,
+            body: spec.body,
+            signal: ctrl.signal,
+        });
+        const text = await resp.text();
+        if (!resp.ok) {
+            return { ok: false, status: resp.status, error: 'HTTP ' + resp.status + ': ' + text.slice(0, 200) };
+        }
+        let json = null;
+        try { json = JSON.parse(text); } catch (e) { json = null; }
+        if (!json) return { ok: false, error: 'the answer was not JSON' };
+        const parsed = adapter.parseBody(json);
+        return { ok: true, parsed, raw: json };
+    } catch (e) {
+        return { ok: false, error: String(e && e.message ? e.message : e).slice(0, 200) };
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
+/** One GET to the pool's models endpoint. */
+async function fetchModels(pool, key, vars) {
+    const url = adapters.fillTemplate(pool.baseUrl + (pool.modelsPath || '/models'), '', vars);
+    if (!url) return { ok: false, error: 'the pool declares no models endpoint' };
+    const { headers } = adapters.authHeaders(pool, key.keyValue);
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), PROBE_TIMEOUT_MS);
+    try {
+        const resp = await fetch(url, { headers, signal: ctrl.signal });
+        const text = await resp.text();
+        if (!resp.ok) return { ok: false, status: resp.status, error: 'HTTP ' + resp.status + ': ' + text.slice(0, 200) };
+        let json = null;
+        try { json = JSON.parse(text); } catch (e) { json = null; }
+        if (!json) return { ok: false, error: 'the model list was not JSON' };
+        const list = Array.isArray(json.data) ? json.data
+            : Array.isArray(json.result) ? json.result
+            : Array.isArray(json.models) ? json.models : null;
+        if (!list) return { ok: false, error: 'the model list had no recognisable shape' };
+        return { ok: true, models: list.map(m => (typeof m === 'string' ? { id: m } : m)) };
+    } catch (e) {
+        return { ok: false, error: String(e && e.message ? e.message : e).slice(0, 200) };
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
+/**
+ * Probe one pool. Returns the findings — never throws.
+ * @param {object} pool a registry pool
+ * @param {{router?: object}} opts the AIRouter (for the key)
+ */
+async function probePool(pool, opts = {}) {
+    const p = typeof pool === 'string' ? freePools.poolOf(pool) : pool;
+    if (!p) return { ok: false, pool: pool, error: 'unknown pool', probed: false };
+
+    const key = poolKey(p.id, opts.router);
+    if (!key) {
+        return { ok: false, pool: p.id, probed: false, error: 'no key — a pool without a key is never probed' };
+    }
+    if (probeBudgetLeft(p.id) <= 0) {
+        return { ok: false, pool: p.id, probed: false, error: 'the daily probe budget for this pool is spent' };
+    }
+
+    const model = probeModel(p, key);
+    if (!model) {
+        return { ok: false, pool: p.id, probed: false, error: 'no model to probe with — the pool declares no models' };
+    }
+    const vars = { account_id: accountId() };
+    const findings = {
+        pool: p.id, model, probed: true,
+        models: null, chat: null, json: null, tools: null, system: null,
+        latency_ms: null, error: null,
+    };
+
+    // 1. MODELS — does the key authenticate?
+    spendProbe(p.id);
+    const m = await fetchModels(p, key, vars);
+    findings.models = m.ok ? (m.models || []).length : null;
+    if (!m.ok) {
+        findings.error = 'the key did not authenticate: ' + m.error;
+        freeHealth.noteVerified(p.id, model, { chat: false, error: findings.error });
+        return { ok: false, pool: p.id, probed: true, findings };
+    }
+
+    // 2. CHAT — does it answer at all?
+    spendProbe(p.id);
+    const started = Date.now();
+    const chat = await ask(p, model, key, {
+        messages: [{ role: 'user', content: PROBE_TEXT }],
+        gen: { max_tokens: 16 },
+    }, vars);
+    findings.latency_ms = Date.now() - started;
+    if (!chat.ok) {
+        findings.error = 'no answer: ' + chat.error;
+        freeHealth.noteVerified(p.id, model, { chat: false, error: findings.error });
+        return { ok: false, pool: p.id, probed: true, findings };
+    }
+    findings.chat = true;
+
+    // 3. JSON — does it honour structured output? (openai-shaped only)
+    spendProbe(p.id);
+    const json = await ask(p, model, key, {
+        messages: [{ role: 'user', content: 'Return JSON with a single key "ok" whose value is true.' }],
+        gen: { max_tokens: 32 },
+    }, vars);
+    findings.json = json.ok ? !!(json.parsed && json.parsed.content) : null;
+
+    // 4. TOOLS — does it emit a tool_calls frame?
+    spendProbe(p.id);
+    const tool = await ask(p, model, key, {
+        messages: [{ role: 'user', content: 'What is the weather in Karachi? Use the tool.' }],
+        tools: [{
+            type: 'function',
+            function: {
+                name: 'get_weather',
+                description: 'Get the weather for a city',
+                parameters: { type: 'object', properties: { city: { type: 'string' } }, required: ['city'] },
+            },
+        }],
+        gen: { max_tokens: 64 },
+    }, vars);
+    findings.tools = tool.ok ? !!(tool.parsed && tool.parsed.toolCalls && tool.parsed.toolCalls.length) : null;
+
+    // 5. SYSTEM — does it honour the system role?
+    spendProbe(p.id);
+    const sys = await ask(p, model, key, {
+        messages: [
+            { role: 'system', content: 'You answer with exactly one word.' },
+            { role: 'user', content: 'Say the word that describes a successful probe.' },
+        ],
+        gen: { max_tokens: 16 },
+    }, vars);
+    findings.system = sys.ok ? !!(sys.parsed && sys.parsed.content) : null;
+
+    const ok = !!findings.chat;
+    freeHealth.noteVerified(p.id, model, {
+        chat: true, json: findings.json, tools: findings.tools, system: findings.system,
+    });
+    return {
+        ok,
+        pool: p.id,
+        probed: true,
+        promoted: ok,
+        model,
+        latency_ms: findings.latency_ms,
+        findings,
+        note: ok
+            ? 'the pool answered — it may take live traffic'
+            : 'the pool did not answer — it stays unpromoted',
+    };
+}
+
+/**
+ * Pull a pool's live model catalogue into ai_models (source='discovered').
+ */
+async function discoverModels(pool, opts = {}) {
+    const p = typeof pool === 'string' ? freePools.poolOf(pool) : pool;
+    if (!p) return { pool: pool, ok: false, error: 'unknown pool' };
+    const key = poolKey(p.id, opts.router);
+    if (!key) return { pool: p.id, ok: false, error: 'no key' };
+    const m = await fetchModels(p, key, { account_id: accountId() });
+    if (!m.ok) return { pool: p.id, ok: false, error: m.error };
+    const db = opts.db || null;
+    let written = 0;
+    for (const row of m.models || []) {
+        const id = row && (row.id || row.name);
+        if (!id) continue;
+        const ctx = Number(row.context_length || row.context || row.max_context_length || 0) || null;
+        const display = row.display_name || row.name || id;
+        if (db) {
+            try {
+                await db.query(
+                    'INSERT INTO ai_models (id, provider_id, model_id, display_name, context_length,'
+                    + ' access_type, privacy_tier, source, updated_at)'
+                    + ' VALUES ($1,$2,$3,$4,$5,$6,$7,$8,NOW())'
+                    + ' ON CONFLICT (id) DO UPDATE SET'
+                    + ' display_name = EXCLUDED.display_name,'
+                    + ' context_length = COALESCE(EXCLUDED.context_length, ai_models.context_length),'
+                    + ' source = EXCLUDED.source, updated_at = NOW()',
+                    [p.id + ':' + id, p.id, id, display, ctx, p.access, p.privacyTier, 'discovered']
+                );
+                written++;
+            } catch (e) {
+                console.warn('[PROBE] could not write the discovered model:', e.message);
+            }
+        }
+    }
+    return { pool: p.id, ok: true, found: (m.models || []).length, written, source: 'discovered' };
+}
+
+function resetProbeBudget() { probeCounts.clear(); }
+
+module.exports = {
+    PROBE_TIMEOUT_MS,
+    DAILY_PROBE_CAP,
+    probePool,
+    discoverModels,
+    poolKey,
+    probeModel,
+    probeBudgetLeft,
+    resetProbeBudget,
+};

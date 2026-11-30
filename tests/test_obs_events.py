@@ -349,9 +349,16 @@ class MigrationAgreesWithCode(unittest.TestCase):
                       for p in (REPO / "api" / "migrations").glob("*.sql")
                       if p.name.split("_")[0].isdigit())
         self.assertIn(43, nums, "043 must exist")
-        self.assertEqual(nums[-1], 43,
-                         "043 is not the highest migration — a concurrent "
-                         "session may have taken it; renumber before landing")
+        # 043 is no longer the NEWEST migration (HIVV FREE POOLS took 044),
+        # so this test now pins the law that actually matters: the numbers
+        # stay CONTIGUOUS. The contiguity check is the same one
+        # tests/test_location_independence.py makes — a gap means a session
+        # picked a number that was already spoken for.
+        present = set(nums)
+        gaps = [n for n in range(min(present), max(present) + 1) if n not in present]
+        self.assertEqual(gaps, [],
+                         f"migration numbers have gaps: {gaps} — a session "
+                         f"probably picked a number that was already taken")
 
     def test_the_code_and_the_migration_describe_the_same_columns(self):
         mig = MIGRATION.read_text(encoding="utf-8")

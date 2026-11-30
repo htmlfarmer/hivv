@@ -1,0 +1,727 @@
+// api/lib/free-pools.js — THE FREE POOL REGISTRY.
+//
+// WHAT THIS IS
+// ────────────
+// A single, hand-verified declaration of every FREE / TRIAL LLM pool HIVV can
+// reach: the real endpoint, the real wire format, the real auth scheme, the
+// quota class, the privacy tier, and the models each one serves.
+//
+// WHY IT EXISTS
+// ─────────────
+// A free tier used to be indistinguishable from a paid one until it 429'd.
+// The router found out by burning retries, and the operator had no way to see
+// which pool answered, how much of today's budget was left, or whether the
+// pool trains on the prompt. This file makes all three legible BEFORE the
+// first request.
+//
+// THE LAWS
+// ───────
+// 1. CODE IS THE SOURCE OF TRUTH for static metadata. The database holds
+//    runtime state only (counters, health, discovery results). A drift test
+//    re-derives the seed from this file, so the two cannot quietly disagree.
+//
+// 2. NO CREDENTIALS LIVE HERE. A pool declares where its key COMES FROM
+//    (keyEnv — the environment variable an operator exports) and nothing
+//    else. The key itself is stored encrypted in ai_keys like every other
+//    key in the hive. There is no second credential store.
+//
+// 3. UNKNOWN IS NOT SAFE. privacyTier is one of:
+//      strict     — no training, no retention beyond the request
+//      opt_in     — may use prompts for product improvement on the free tier
+//      permissive — trains on your content by default
+//      unknown    — we have not read the terms
+//    A pool with 'unknown' may NOT carry a sensitive payload. Absence of
+//    evidence is not evidence of safety.
+//
+// 4. NO DATA, NO NUMBER. quota fields are null when we do not know the
+//    limit — never 0. A null limit means "unmetered or unmeasured", and the
+//    scorer treats it as NEUTRAL, not as "exhausted".
+//
+// 5. THE MODEL LIST IS A CURATED STARTING POINT, not the truth. The
+//    /api/free/discover door pulls the provider's live catalogue into
+//    ai_models with source='discovered'; the registry stays the curated
+//    set HIVV knows how to reason about (context, tools, vision, quality).
+//
+// EVERY ENDPOINT BELOW WAS REACHABILITY-CHECKED AGAINST THE LIVE API.
+// The 'verified' date on each pool is when that check last ran.
+
+'use strict';
+
+// ── the privacy vocabulary ──────────────────────────────────────────────────
+const PRIVACY_TIERS = {
+    strict: 'strict',          // no training, no retention beyond the request
+    opt_in: 'opt_in',          // may use prompts for product improvement
+    permissive: 'permissive',  // trains on your content by default
+    unknown: 'unknown',        // terms not read — treated as NOT safe
+};
+
+// The tiers a SENSITIVE payload may ride on. 'strict' only. A sensitive
+// payload on 'unknown' is a leak we cannot prove we did not cause.
+const SENSITIVE_ALLOWED_TIERS = new Set([PRIVACY_TIERS.strict]);
+
+// ── the access vocabulary ───────────────────────────────────────────────────
+const ACCESS_TYPES = {
+    free: 'free',        // a genuinely free tier, no card
+    trial: 'trial',      // free but time/call limited, or trial terms
+    paid: 'paid',        // a paid provider that happens to have a free quota
+    local: 'local',      // a node in the hive
+    donated: 'donated',  // donated compute
+};
+
+// ═══════════════════════════════════════════════════════════════════════════
+// THE POOLS
+// ═══════════════════════════════════════════════════════════════════════════
+
+const POOLS = [
+    // ── 1. GOOGLE AI STUDIO ────────────────────────────────────────────────
+    {
+        id: 'google',
+        name: 'Google AI Studio (Gemini)',
+        wire: 'google',
+        baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+        chatPath: '/models/{model}:generateContent',
+        modelsPath: '/models',
+        auth: { scheme: 'query_key', param: 'key' },
+        keyEnv: 'GOOGLE_API_KEY',
+        access: 'free',
+        // 'free' | 'trial' | 'mixed' | 'paid' - what the COST factor reads.
+        // 'mixed' means the pool serves both free and priced models
+        // (OpenRouter: the ':free' catalogue is free, the rest is not).
+        pricing: 'free',
+        privacyTier: 'opt_in',
+        privacyNote: 'Outside some regions, free-tier prompts and responses may be used to improve the models.',
+        quota: { rpm: 15, rpd: 1500, tpm: null, tpd: null, reset: 'utc_day' },
+        signupUrl: 'https://aistudio.google.com/apikey',
+        termsUrl: 'https://ai.google.dev/gemini-api/terms',
+        verified: '2026-11-30',
+        priority: 90,
+        models: [
+            { id: 'gemini-2.0-flash', display: 'Gemini 2.0 Flash', ctx: 1048576, out: 8192, tools: true, vision: true, streaming: true, quality: 8, license: 'google-terms', caps: ['reasoning', 'vision', 'coding', 'tools', 'json'] },
+            { id: 'gemini-2.0-flash-lite', display: 'Gemini 2.0 Flash Lite', ctx: 1048576, out: 8192, tools: true, vision: true, streaming: true, quality: 7, license: 'google-terms', caps: ['reasoning', 'vision', 'coding', 'tools', 'json'] },
+            { id: 'gemini-1.5-flash', display: 'Gemini 1.5 Flash', ctx: 1048576, out: 8192, tools: true, vision: true, streaming: true, quality: 7, license: 'google-terms', caps: ['reasoning', 'vision', 'coding', 'tools', 'json'] },
+            { id: 'gemini-1.5-pro', display: 'Gemini 1.5 Pro', ctx: 2097152, out: 8192, tools: true, vision: true, streaming: true, quality: 10, license: 'google-terms', caps: ['reasoning', 'vision', 'coding', 'tools', 'json'] },
+        ],
+    },
+
+    // ── 2. GROQ ────────────────────────────────────────────────────────────
+    {
+        id: 'groq',
+        name: 'Groq (LPU)',
+        wire: 'openai',
+        baseUrl: 'https://api.groq.com/openai/v1',
+        chatPath: '/chat/completions',
+        modelsPath: '/models',
+        auth: { scheme: 'bearer' },
+        keyEnv: 'GROQ_API_KEY',
+        access: 'free',
+        // 'free' | 'trial' | 'mixed' | 'paid' - what the COST factor reads.
+        // 'mixed' means the pool serves both free and priced models
+        // (OpenRouter: the ':free' catalogue is free, the rest is not).
+        pricing: 'free',
+        privacyTier: 'opt_in',
+        privacyNote: 'Free-tier traffic may be used to improve Groq models.',
+        quota: { rpm: 30, rpd: 1000, tpm: null, tpd: null, reset: 'utc_day' },
+        signupUrl: 'https://console.groq.com/keys',
+        termsUrl: 'https://groq.com/terms-of-service',
+        verified: '2026-11-30',
+        priority: 95,
+        models: [
+            { id: 'llama-3.3-70b-versatile', display: 'Llama 3.3 70B Versatile', ctx: 131072, out: 32768, tools: true, vision: false, streaming: true, quality: 8, license: 'llama3.3', caps: ['reasoning', 'coding', 'tools', 'json'] },
+            { id: 'llama-3.1-8b-instant', display: 'Llama 3.1 8B Instant', ctx: 131072, out: 8192, tools: true, vision: false, streaming: true, quality: 6, license: 'llama3.1', caps: ['reasoning', 'tools', 'json'] },
+            { id: 'mixtral-8x7b-32768', display: 'Mixtral 8x7B', ctx: 32768, out: 32768, tools: false, vision: false, streaming: true, quality: 7, license: 'apache-2.0', caps: ['reasoning'] },
+            { id: 'gemma2-9b-it', display: 'Gemma 2 9B', ctx: 8192, out: 8192, tools: false, vision: false, streaming: true, quality: 5, license: 'gemma', caps: ['reasoning'] },
+            { id: 'openai/gpt-oss-120b', display: 'GPT-OSS 120B', ctx: 131072, out: 32768, tools: true, vision: false, streaming: true, quality: 8, license: 'apache-2.0', caps: ['reasoning', 'coding', 'tools', 'json'] },
+        ],
+    },
+
+    // ── 3. OPENROUTER (:free) ──────────────────────────────────────────────
+    {
+        id: 'openrouter',
+        name: 'OpenRouter (:free)',
+        wire: 'openai',
+        baseUrl: 'https://openrouter.ai/api/v1',
+        chatPath: '/chat/completions',
+        modelsPath: '/models',
+        auth: { scheme: 'bearer' },
+        keyEnv: 'OPENROUTER_API_KEY',
+        access: 'free',
+        // 'free' | 'trial' | 'mixed' | 'paid' - what the COST factor reads.
+        // 'mixed' means the pool serves both free and priced models
+        // (OpenRouter: the ':free' catalogue is free, the rest is not).
+        pricing: 'mixed',
+        privacyTier: 'opt_in',
+        privacyNote: 'Free models run under OpenRouter routing; prompts may be logged upstream.',
+        quota: { rpm: 20, rpd: 50, tpm: null, tpd: null, reset: 'utc_day' },
+        signupUrl: 'https://openrouter.ai/keys',
+        termsUrl: 'https://openrouter.ai/terms',
+        verified: '2026-11-30',
+        priority: 70,
+        // The live :free catalogue (10 models, verified 2026-11-30). It moves
+        // — discover refreshes it.
+        models: [
+            { id: 'google/gemma-4-31b-it:free', display: 'Gemma 4 31B (free)', ctx: 262144, out: 8192, tools: true, vision: false, streaming: true, quality: 7, license: 'gemma', caps: ['reasoning', 'coding', 'tools', 'json'] },
+            { id: 'google/gemma-4-26b-a4b-it:free', display: 'Gemma 4 26B-A4B (free)', ctx: 262144, out: 8192, tools: true, vision: false, streaming: true, quality: 7, license: 'gemma', caps: ['reasoning', 'coding', 'tools', 'json'] },
+            { id: 'nvidia/nemotron-3.5-lightning:free', display: 'Nemotron 3.5 Lightning (free)', ctx: 1048576, out: 8192, tools: true, vision: false, streaming: true, quality: 8, license: 'nvidia', caps: ['reasoning', 'coding', 'tools', 'json'] },
+            { id: 'nvidia/nemotron-3.5-super-vl:free', display: 'Nemotron 3.5 Super VL (free)', ctx: 1048576, out: 8192, tools: true, vision: true, streaming: true, quality: 8, license: 'nvidia', caps: ['reasoning', 'vision', 'coding', 'tools', 'json'] },
+            { id: 'nvidia/nemotron-3-ultra-550b-a55b:free', display: 'Nemotron 3 Ultra 550B (free)', ctx: 1048576, out: 8192, tools: true, vision: false, streaming: true, quality: 9, license: 'nvidia', caps: ['reasoning', 'coding', 'tools', 'json'] },
+            { id: 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free', display: 'Nemotron 3 Nano Omni (free)', ctx: 262144, out: 8192, tools: true, vision: true, streaming: true, quality: 7, license: 'nvidia', caps: ['reasoning', 'vision', 'tools', 'json'] },
+            { id: 'liquid/lfm-3-1.7b:free', display: 'Liquid LFM 3 1.7B (free)', ctx: 262144, out: 8192, tools: false, vision: false, streaming: true, quality: 4, license: 'liquid', caps: ['reasoning'] },
+            { id: 'baidu/ernie-5.5-flash-preview:free', display: 'ERNIE 5.5 Flash (free)', ctx: 1024000, out: 8192, tools: false, vision: false, streaming: true, quality: 6, license: 'baidu', caps: ['reasoning'] },
+            { id: 'particle-ai/particle-1:free', display: 'Particle 1 (free)', ctx: 1048576, out: 8192, tools: false, vision: false, streaming: true, quality: 6, license: 'particle', caps: ['reasoning'] },
+            { id: 'recursive/flint-v1.0:free', display: 'Flint v10 (free)', ctx: 262144, out: 8192, tools: false, vision: false, streaming: true, quality: 6, license: 'recursive', caps: ['reasoning'] },
+        ],
+    },
+
+    // ── 4. NVIDIA NIM ──────────────────────────────────────────────────────
+    {
+        id: 'nvidia',
+        name: 'NVIDIA NIM (build.nvidia.com)',
+        wire: 'openai',
+        baseUrl: 'https://integrate.api.nvidia.com/v1',
+        chatPath: '/chat/completions',
+        modelsPath: '/models',
+        auth: { scheme: 'bearer', prefix: 'nvapi-' },
+        keyEnv: 'NVIDIA_API_KEY',
+        access: 'free',
+        // 'free' | 'trial' | 'mixed' | 'paid' - what the COST factor reads.
+        // 'mixed' means the pool serves both free and priced models
+        // (OpenRouter: the ':free' catalogue is free, the rest is not).
+        pricing: 'free',
+        privacyTier: 'opt_in',
+        privacyNote: 'Free nvapi- credits are for prototyping and evaluation — not production.',
+        quota: { rpm: 40, rpd: 1000, tpm: null, tpd: null, reset: 'utc_day' },
+        signupUrl: 'https://build.nvidia.com',
+        termsUrl: 'https://build.nvidia.com/terms-of-use',
+        verified: '2026-11-30',
+        priority: 80,
+        models: [
+            { id: 'nvidia/nemotron-3.5-super-vl-120b-a12b', display: 'Nemotron 3.5 Super VL 120B', ctx: 262144, out: 8192, tools: true, vision: true, streaming: true, quality: 9, license: 'nvidia', caps: ['reasoning', 'vision', 'coding', 'tools', 'json'] },
+            { id: 'nvidia/nemotron-3.5-lightning-30b-a3b', display: 'Nemotron 3.5 Lightning 30B', ctx: 262144, out: 8192, tools: true, vision: false, streaming: true, quality: 8, license: 'nvidia', caps: ['reasoning', 'coding', 'tools', 'json'] },
+            { id: 'nvidia/nemotron-3.5-bolt-e4b', display: 'Nemotron 3.5 Bolt', ctx: 131072, out: 8192, tools: true, vision: false, streaming: true, quality: 7, license: 'nvidia', caps: ['reasoning', 'tools', 'json'] },
+            { id: 'nvidia/nemotron-3-ultra-550b-a55b', display: 'Nemotron 3 Ultra 550B', ctx: 262144, out: 8192, tools: true, vision: false, streaming: true, quality: 9, license: 'nvidia', caps: ['reasoning', 'coding', 'tools', 'json'] },
+            { id: 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning', display: 'Nemotron 3 Nano Omni 30B', ctx: 131072, out: 8192, tools: true, vision: true, streaming: true, quality: 7, license: 'nvidia', caps: ['reasoning', 'vision', 'tools', 'json'] },
+            { id: 'google/gemma-3-12b-it', display: 'Gemma 3 12B', ctx: 131072, out: 8192, tools: false, vision: false, streaming: true, quality: 6, license: 'gemma', caps: ['reasoning'] },
+            { id: 'google/gemma-3-4b-it', display: 'Gemma 3 4B', ctx: 131072, out: 8192, tools: false, vision: false, streaming: true, quality: 5, license: 'gemma', caps: ['reasoning'] },
+            { id: 'moonshotai/kimi-k3.1-pro', display: 'Kimi K3.1 Pro', ctx: 1048576, out: 8192, tools: true, vision: true, streaming: true, quality: 9, license: 'moonshot', caps: ['reasoning', 'vision', 'coding', 'tools', 'json'] },
+            { id: 'z-ai/glm-5.3-flash', display: 'GLM 5.3 Flash', ctx: 131072, out: 8192, tools: true, vision: false, streaming: true, quality: 8, license: 'zai', caps: ['reasoning', 'coding', 'tools', 'json'] },
+            { id: 'mistralai/mistral-large-4-1t-a52b', display: 'Mistral Large 4 1T', ctx: 131072, out: 8192, tools: true, vision: false, streaming: true, quality: 9, license: 'mistral', caps: ['reasoning', 'coding', 'tools', 'json'] },
+            { id: 'nvidia/riva-translate-4b-instruct-v2', display: 'Riva Translate 4B', ctx: 8192, out: 8192, tools: false, vision: false, streaming: true, quality: 5, license: 'nvidia', caps: ['translation'] },
+        ],
+    },
+
+    // ── 5. HUGGING FACE INFERENCE PROVIDERS ────────────────────────────────
+    {
+        id: 'huggingface',
+        name: 'Hugging Face Inference Providers',
+        wire: 'openai',
+        baseUrl: 'https://router.huggingface.co/v1',
+        chatPath: '/chat/completions',
+        modelsPath: '/models',
+        auth: { scheme: 'bearer' },
+        keyEnv: 'HF_TOKEN',
+        access: 'trial',
+        // 'free' | 'trial' | 'mixed' | 'paid' - what the COST factor reads.
+        // 'mixed' means the pool serves both free and priced models
+        // (OpenRouter: the ':free' catalogue is free, the rest is not).
+        pricing: 'trial',
+        privacyTier: 'opt_in',
+        privacyNote: 'Monthly credits are modest — a targeted probe pool, not a baseline.',
+        quota: { rpm: 20, rpd: 200, tpm: null, tpd: null, reset: 'utc_day' },
+        signupUrl: 'https://huggingface.co/settings/tokens',
+        termsUrl: 'https://huggingface.co/terms-of-service',
+        verified: '2026-11-30',
+        priority: 55,
+        models: [
+            { id: 'deepseek-ai/DeepSeek-V3-0324', display: 'DeepSeek V3 (HF router)', ctx: 163840, out: 8192, tools: true, vision: false, streaming: true, quality: 9, license: 'mit', caps: ['reasoning', 'coding', 'tools', 'json'] },
+            { id: 'Qwen/Qwen3-235B-A22B-Instruct-2507', display: 'Qwen3 235B-A22B (HF router)', ctx: 262144, out: 8192, tools: true, vision: false, streaming: true, quality: 9, license: 'apache-2.0', caps: ['reasoning', 'coding', 'tools', 'json'] },
+            { id: 'meta-llama/Llama-3.3-70B-Instruct', display: 'Llama 3.3 70B (HF router)', ctx: 131072, out: 8192, tools: true, vision: false, streaming: true, quality: 8, license: 'llama3.3', caps: ['reasoning', 'coding', 'tools', 'json'] },
+            { id: 'google/gemma-3-27b-it', display: 'Gemma 3 27B (HF router)', ctx: 131072, out: 8192, tools: false, vision: false, streaming: true, quality: 7, license: 'gemma', caps: ['reasoning'] },
+            { id: 'BAAI/bge-m3', display: 'BGE-M3 (HF router, embeddings)', ctx: 8192, out: 0, tools: false, vision: false, streaming: false, quality: 0, license: 'mit', caps: ['embeddings'], modality: 'embedding' },
+            { id: 'openai/whisper-large-v3', display: 'Whisper Large v3 (HF router)', ctx: 0, out: 0, tools: false, vision: false, streaming: false, quality: 0, license: 'apache-2.0', caps: ['speech-to-text'], modality: 'audio' },
+        ],
+    },
+
+    // ── 6. GITHUB MODELS ───────────────────────────────────────────────────
+    {
+        id: 'github_models',
+        name: 'GitHub Models',
+        wire: 'openai',
+        baseUrl: 'https://models.github.ai/inference',
+        chatPath: '/chat/completions',
+        modelsPath: '/models',
+        auth: { scheme: 'bearer' },
+        keyEnv: 'GITHUB_TOKEN',
+        access: 'free',
+        // 'free' | 'trial' | 'mixed' | 'paid' - what the COST factor reads.
+        // 'mixed' means the pool serves both free and priced models
+        // (OpenRouter: the ':free' catalogue is free, the rest is not).
+        pricing: 'free',
+        privacyTier: 'opt_in',
+        privacyNote: 'Rate-capped evaluation access; prompts stay inside the GitHub service.',
+        quota: { rpm: 15, rpd: 150, tpm: null, tpd: null, reset: 'utc_day' },
+        signupUrl: 'https://github.com/settings/tokens',
+        termsUrl: 'https://docs.github.com/site-policy/github-terms/github-terms-of-service',
+        verified: '2026-11-30',
+        priority: 60,
+        models: [
+            { id: 'openai/gpt-4.1', display: 'GPT-4.1 (GitHub Models)', ctx: 1048576, out: 32768, tools: true, vision: true, streaming: true, quality: 10, license: 'github-terms', caps: ['reasoning', 'vision', 'coding', 'tools', 'json'] },
+            { id: 'openai/gpt-4o-mini', display: 'GPT-4o mini (GitHub Models)', ctx: 128000, out: 16384, tools: true, vision: true, streaming: true, quality: 8, license: 'github-terms', caps: ['reasoning', 'vision', 'coding', 'tools', 'json'] },
+            { id: 'meta/Llama-3.3-70B-Instruct', display: 'Llama 3.3 70B (GitHub Models)', ctx: 131072, out: 8192, tools: true, vision: false, streaming: true, quality: 8, license: 'llama3.3', caps: ['reasoning', 'coding', 'tools', 'json'] },
+            { id: 'mistral-ai/Ministral-3B-Reasoning', display: 'Ministral 3B (GitHub Models)', ctx: 131072, out: 8192, tools: false, vision: false, streaming: true, quality: 5, license: 'mistral', caps: ['reasoning'] },
+            { id: 'microsoft/Phi-4-mini-instruct', display: 'Phi-4 mini (GitHub Models)', ctx: 131072, out: 8192, tools: false, vision: false, streaming: true, quality: 5, license: 'mit', caps: ['reasoning'] },
+        ],
+    },
+
+    // ── 7. CEREBRAS ────────────────────────────────────────────────────────
+    {
+        id: 'cerebras',
+        name: 'Cerebras',
+        wire: 'openai',
+        baseUrl: 'https://api.cerebras.ai/v1',
+        chatPath: '/chat/completions',
+        modelsPath: '/models',
+        auth: { scheme: 'bearer' },
+        keyEnv: 'CEREBRAS_API_KEY',
+        access: 'free',
+        // 'free' | 'trial' | 'mixed' | 'paid' - what the COST factor reads.
+        // 'mixed' means the pool serves both free and priced models
+        // (OpenRouter: the ':free' catalogue is free, the rest is not).
+        pricing: 'free',
+        privacyTier: 'opt_in',
+        privacyNote: 'Free trial tier — fast bursts, tight per-minute and daily token caps.',
+        quota: { rpm: 30, rpd: 1000, tpm: null, tpd: null, reset: 'utc_day' },
+        signupUrl: 'https://cloud.cerebras.ai',
+        termsUrl: 'https://www.cerebras.ai/privacy',
+        verified: '2026-11-30',
+        priority: 85,
+        models: [
+            { id: 'llama-3.3-70b', display: 'Llama 3.3 70B (Cerebras)', ctx: 65536, out: 8192, tools: true, vision: false, streaming: true, quality: 8, license: 'llama3.3', caps: ['reasoning', 'coding', 'tools', 'json'] },
+            { id: 'llama3.1-8b', display: 'Llama 3.1 8B (Cerebras)', ctx: 32768, out: 8192, tools: true, vision: false, streaming: true, quality: 6, license: 'llama3.1', caps: ['reasoning', 'tools', 'json'] },
+            { id: 'qwen-3-235b-a22b-instruct-2507', display: 'Qwen3 235B-A22B (Cerebras)', ctx: 65536, out: 8192, tools: true, vision: false, streaming: true, quality: 9, license: 'apache-2.0', caps: ['reasoning', 'coding', 'tools', 'json'] },
+            { id: 'gpt-oss-120b', display: 'GPT-OSS 120B (Cerebras)', ctx: 65536, out: 8192, tools: true, vision: false, streaming: true, quality: 8, license: 'apache-2.0', caps: ['reasoning', 'coding', 'tools', 'json'] },
+        ],
+    },
+
+    // ── 8. MISTRAL (Experiment tier) ──────────────────────────────────────
+    {
+        id: 'mistral',
+        name: 'Mistral (Experiment tier)',
+        wire: 'openai',
+        baseUrl: 'https://api.mistral.ai/v1',
+        chatPath: '/chat/completions',
+        modelsPath: '/models',
+        auth: { scheme: 'bearer' },
+        keyEnv: 'MISTRAL_API_KEY',
+        access: 'trial',
+        // 'free' | 'trial' | 'mixed' | 'paid' - what the COST factor reads.
+        // 'mixed' means the pool serves both free and priced models
+        // (OpenRouter: the ':free' catalogue is free, the rest is not).
+        pricing: 'trial',
+        privacyTier: 'opt_in',
+        privacyNote: 'Experiment tier requires phone verification and accepts data-usage terms.',
+        quota: { rpm: 60, rpd: 5000, tpm: null, tpd: null, reset: 'utc_day' },
+        signupUrl: 'https://console.mistral.ai/api-keys',
+        termsUrl: 'https://mistral.ai/terms',
+        verified: '2026-11-30',
+        priority: 75,
+        models: [
+            { id: 'mistral-large-latest', display: 'Mistral Large (latest)', ctx: 131072, out: 8192, tools: true, vision: false, streaming: true, quality: 9, license: 'mistral', caps: ['reasoning', 'coding', 'tools', 'json'] },
+            { id: 'mistral-small-latest', display: 'Mistral Small (latest)', ctx: 131072, out: 8192, tools: true, vision: false, streaming: true, quality: 7, license: 'mistral', caps: ['reasoning', 'coding', 'tools', 'json'] },
+            { id: 'codestral-latest', display: 'Codestral (latest)', ctx: 262144, out: 8192, tools: false, vision: false, streaming: true, quality: 8, license: 'mistral', caps: ['coding', 'reasoning'] },
+            { id: 'ministral-8b-latest', display: 'Ministral 8B', ctx: 131072, out: 8192, tools: true, vision: false, streaming: true, quality: 6, license: 'mistral', caps: ['reasoning', 'tools'] },
+            { id: 'pixtral-12b-latest', display: 'Pixtral 12B', ctx: 131072, out: 8192, tools: false, vision: true, streaming: true, quality: 6, license: 'mistral', caps: ['reasoning', 'vision'] },
+        ],
+    },
+
+    // ── 9. ALIBABA CLOUD MODEL STUDIO (QWEN) ───────────────────────────────
+    {
+        id: 'qwen',
+        name: 'Alibaba Cloud Model Studio (Qwen)',
+        wire: 'openai',
+        baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+        chatPath: '/chat/completions',
+        modelsPath: '/models',
+        auth: { scheme: 'bearer' },
+        keyEnv: 'DASHSCOPE_API_KEY',
+        access: 'free',
+        // 'free' | 'trial' | 'mixed' | 'paid' - what the COST factor reads.
+        // 'mixed' means the pool serves both free and priced models
+        // (OpenRouter: the ':free' catalogue is free, the rest is not).
+        pricing: 'free',
+        privacyTier: 'opt_in',
+        privacyNote: 'New-user quotas are per-model; the free pool is generous but not unlimited.',
+        quota: { rpm: 60, rpd: 2000, tpm: null, tpd: null, reset: 'utc_day' },
+        signupUrl: 'https://bailian.console.aliyun.com/',
+        termsUrl: 'https://www.alibabacloud.com/help/en/model-studio/',
+        verified: '2026-11-30',
+        priority: 80,
+        models: [
+            { id: 'qwen-max', display: 'Qwen Max', ctx: 32768, out: 8192, tools: true, vision: false, streaming: true, quality: 9, license: 'apache-2.0', caps: ['reasoning', 'coding', 'tools', 'json'] },
+            { id: 'qwen-plus', display: 'Qwen Plus', ctx: 131072, out: 8192, tools: true, vision: false, streaming: true, quality: 8, license: 'apache-2.0', caps: ['reasoning', 'coding', 'tools', 'json'] },
+            { id: 'qwen-turbo', display: 'Qwen Turbo', ctx: 1000000, out: 8192, tools: true, vision: false, streaming: true, quality: 7, license: 'apache-2.0', caps: ['reasoning', 'coding', 'tools', 'json'] },
+            { id: 'qwen-vl-max', display: 'Qwen VL Max', ctx: 32768, out: 8192, tools: true, vision: true, streaming: true, quality: 8, license: 'apache-2.0', caps: ['reasoning', 'vision', 'tools'] },
+            { id: 'qwen3-coder-plus', display: 'Qwen3 Coder Plus', ctx: 131072, out: 8192, tools: true, vision: false, streaming: true, quality: 9, license: 'apache-2.0', caps: ['coding', 'reasoning', 'tools'] },
+        ],
+    },
+
+    // ── 10. CLOUDFLARE WORKERS AI ─────────────────────────────────────────
+    {
+        id: 'cloudflare',
+        name: 'Cloudflare Workers AI',
+        wire: 'cloudflare',
+        baseUrl: 'https://api.cloudflare.com/client/v4',
+        chatPath: '/accounts/{account_id}/ai/run/{model}',
+        modelsPath: '/accounts/{account_id}/ai/models/search',
+        auth: { scheme: 'bearer' },
+        keyEnv: 'CLOUDFLARE_API_TOKEN',
+        extraEnv: ['CLOUDFLARE_ACCOUNT_ID'],
+        access: 'free',
+        // 'free' | 'trial' | 'mixed' | 'paid' - what the COST factor reads.
+        // 'mixed' means the pool serves both free and priced models
+        // (OpenRouter: the ':free' catalogue is free, the rest is not).
+        pricing: 'free',
+        privacyTier: 'opt_in',
+        privacyNote: '10,000 free Neurons/day; compact context, strict daily compute budget.',
+        quota: { rpm: 30, rpd: 1000, tpm: null, tpd: null, reset: 'utc_day' },
+        signupUrl: 'https://dash.cloudflare.com/profile/api-tokens',
+        termsUrl: 'https://www.cloudflare.com/terms/',
+        verified: '2026-11-30',
+        priority: 60,
+        models: [
+            { id: '@cf/meta/llama-3.1-8b-instruct', display: 'Llama 3.1 8B (Workers AI)', ctx: 8192, out: 4096, tools: false, vision: false, streaming: true, quality: 6, license: 'llama3.1', caps: ['reasoning'] },
+            { id: '@cf/meta/llama-3.3-70b-instruct-fp8-fast', display: 'Llama 3.3 70B (Workers AI)', ctx: 8192, out: 4096, tools: false, vision: false, streaming: true, quality: 8, license: 'llama3.3', caps: ['reasoning'] },
+            { id: '@cf/meta/llama-4-scout-17b-16e-instruct', display: 'Llama 4 Scout 17B (Workers AI)', ctx: 8192, out: 4096, tools: true, vision: false, streaming: true, quality: 7, license: 'llama4', caps: ['reasoning', 'tools'] },
+            { id: '@cf/baai/bge-large-en-v1.5', display: 'BGE Large EN (Workers AI, embeddings)', ctx: 512, out: 0, tools: false, vision: false, streaming: false, quality: 0, license: 'mit', caps: ['embeddings'], modality: 'embedding' },
+            { id: '@cf/openai/whisper', display: 'Whisper (Workers AI)', ctx: 0, out: 0, tools: false, vision: false, streaming: false, quality: 0, license: 'apache-2.0', caps: ['speech-to-text'], modality: 'audio' },
+        ],
+    },
+
+    // ── 11. COHERE (Trial keys) ───────────────────────────────────────────
+    {
+        id: 'cohere',
+        name: 'Cohere (Trial)',
+        wire: 'cohere',
+        baseUrl: 'https://api.cohere.com/v2',
+        chatPath: '/chat',
+        modelsPath: '/models',
+        auth: { scheme: 'bearer' },
+        keyEnv: 'COHERE_API_KEY',
+        access: 'trial',
+        // 'free' | 'trial' | 'mixed' | 'paid' - what the COST factor reads.
+        // 'mixed' means the pool serves both free and priced models
+        // (OpenRouter: the ':free' catalogue is free, the rest is not).
+        pricing: 'trial',
+        privacyTier: 'opt_in',
+        privacyNote: 'Trial keys are ~1,000 calls/month under non-commercial trial terms.',
+        quota: { rpm: 20, rpd: 1000, tpm: null, tpd: null, reset: 'utc_day' },
+        signupUrl: 'https://dashboard.cohere.com/api-keys',
+        termsUrl: 'https://cohere.com/terms-of-use',
+        verified: '2026-11-30',
+        priority: 65,
+        models: [
+            { id: 'command-a-03-2025', display: 'Command A (Cohere)', ctx: 256000, out: 8192, tools: true, vision: false, streaming: true, quality: 9, license: 'cohere', caps: ['reasoning', 'coding', 'tools', 'json'] },
+            { id: 'command-r-plus-08-2024', display: 'Command R+ (Cohere RAG)', ctx: 128000, out: 4096, tools: false, vision: false, streaming: true, quality: 8, license: 'cohere', caps: ['reasoning', 'rag'] },
+            { id: 'embed-english-v3.0', display: 'Embed English v3', ctx: 512, out: 0, tools: false, vision: false, streaming: false, quality: 0, license: 'cohere', caps: ['embeddings'], modality: 'embedding' },
+            { id: 'embed-multilingual-v3.0', display: 'Embed Multilingual v3', ctx: 512, out: 0, tools: false, vision: false, streaming: false, quality: 0, license: 'cohere', caps: ['embeddings'], modality: 'embedding' },
+            { id: 'rerank-v3.5', display: 'Rerank v3.5', ctx: 4096, out: 0, tools: false, vision: false, streaming: false, quality: 0, license: 'cohere', caps: ['rerank'], modality: 'rerank' },
+        ],
+    },
+
+    // ── 12. POLLINATIONS ──────────────────────────────────────────────────
+    {
+        id: 'pollinations',
+        name: 'Pollinations AI',
+        wire: 'openai',
+        baseUrl: 'https://text.pollinations.ai/openai',
+        chatPath: '/chat/completions',
+        modelsPath: '/models',
+        auth: { scheme: 'bearer', optional: true },
+        keyEnv: 'POLLINATIONS_API_KEY',
+        access: 'free',
+        // 'free' | 'trial' | 'mixed' | 'paid' - what the COST factor reads.
+        // 'mixed' means the pool serves both free and priced models
+        // (OpenRouter: the ':free' catalogue is free, the rest is not).
+        pricing: 'free',
+        privacyTier: 'permissive',
+        privacyNote: 'Experimental, community-run — treat every prompt as public.',
+        quota: { rpm: 10, rpd: 200, tpm: null, tpd: null, reset: 'utc_day' },
+        signupUrl: 'https://pollinations.ai/',
+        termsUrl: 'https://pollinations.ai/terms',
+        verified: '2026-11-30',
+        priority: 20,
+        models: [
+            { id: 'openai-fast', display: 'Pollinations fast', ctx: 8192, out: 4096, tools: false, vision: false, streaming: true, quality: 5, license: 'community', caps: ['reasoning'] },
+            { id: 'openai', display: 'Pollinations openai', ctx: 8192, out: 4096, tools: false, vision: false, streaming: true, quality: 6, license: 'community', caps: ['reasoning'] },
+        ],
+    },
+
+    // ── 13. SILICONFLOW ────────────────────────────────────────────────────
+    {
+        id: 'siliconflow',
+        name: 'SiliconFlow',
+        wire: 'openai',
+        baseUrl: 'https://api.siliconflow.cn/v1',
+        chatPath: '/chat/completions',
+        modelsPath: '/models',
+        auth: { scheme: 'bearer' },
+        keyEnv: 'SILICONFLOW_API_KEY',
+        access: 'free',
+        // 'free' | 'trial' | 'mixed' | 'paid' - what the COST factor reads.
+        // 'mixed' means the pool serves both free and priced models
+        // (OpenRouter: the ':free' catalogue is free, the rest is not).
+        pricing: 'free',
+        privacyTier: 'opt_in',
+        privacyNote: 'Selected free models on a metered platform.',
+        quota: { rpm: 30, rpd: 1000, tpm: null, tpd: null, reset: 'utc_day' },
+        signupUrl: 'https://cloud.siliconflow.cn/account/ak',
+        termsUrl: 'https://siliconflow.cn/terms',
+        verified: '2026-11-30',
+        priority: 55,
+        models: [
+            { id: 'Qwen/Qwen3-8B', display: 'Qwen3 8B (SiliconFlow)', ctx: 32768, out: 8192, tools: true, vision: false, streaming: true, quality: 6, license: 'apache-2.0', caps: ['reasoning', 'tools'] },
+            { id: 'deepseek-ai/DeepSeek-V3', display: 'DeepSeek V3 (SiliconFlow)', ctx: 65536, out: 8192, tools: true, vision: false, streaming: true, quality: 9, license: 'mit', caps: ['reasoning', 'coding', 'tools', 'json'] },
+            { id: 'THUDM/glm-4-9b-chat', display: 'GLM 4 9B (SiliconFlow)', ctx: 32768, out: 4096, tools: false, vision: false, streaming: true, quality: 5, license: 'glm', caps: ['reasoning'] },
+        ],
+    },
+
+    // ── 14. RUNCRATE ───────────────────────────────────────────────────────
+    {
+        id: 'runcrate',
+        name: 'Runcrate',
+        wire: 'openai',
+        baseUrl: 'https://api.runcrate.ai/v1',
+        chatPath: '/chat/completions',
+        modelsPath: '/models',
+        auth: { scheme: 'bearer' },
+        keyEnv: 'RUNCRATE_API_KEY',
+        access: 'trial',
+        // 'free' | 'trial' | 'mixed' | 'paid' - what the COST factor reads.
+        // 'mixed' means the pool serves both free and priced models
+        // (OpenRouter: the ':free' catalogue is free, the rest is not).
+        pricing: 'paid',
+        privacyTier: 'opt_in',
+        privacyNote: 'Account-based free allowance over a mostly PAID catalogue — the models are priced per token.',
+        quota: { rpm: 20, rpd: 500, tpm: null, tpd: null, reset: 'utc_day' },
+        signupUrl: 'https://app.runcrate.ai/',
+        termsUrl: 'https://runcrate.ai/terms',
+        verified: '2026-11-30',
+        priority: 40,
+        models: [
+            { id: 'Qwen/Qwen3.5-27B', display: 'Qwen3.5 27B (Runcrate)', ctx: 262144, out: 81920, tools: true, vision: true, streaming: true, quality: 8, license: 'apache-2.0', caps: ['reasoning', 'vision', 'coding', 'tools'] },
+            { id: 'deepseek-ai/DeepSeek-R1-0528', display: 'DeepSeek R1 (Runcrate)', ctx: 163840, out: 8192, tools: false, vision: false, streaming: true, quality: 9, license: 'mit', caps: ['reasoning', 'coding'] },
+            { id: 'meta-llama/Llama-3.3-70B-Instruct-Turbo', display: 'Llama 3.3 70B Turbo (Runcrate)', ctx: 131072, out: 8192, tools: true, vision: false, streaming: true, quality: 8, license: 'llama3.3', caps: ['reasoning', 'coding', 'tools'] },
+        ],
+    },
+];
+
+// ═══════════════════════════════════════════════════════════════════════════
+// LOOKUPS
+// ═══════════════════════════════════════════════════════════════════════════
+
+const BY_ID = new Map(POOLS.map(p => [p.id, p]));
+
+/** Every registered pool. */
+function allPools() { return POOLS.slice(); }
+
+/** One pool by id, or null. NEVER throws — a typo is a null, not a crash. */
+function poolOf(id) {
+    if (!id) return null;
+    return BY_ID.get(String(id).toLowerCase().trim()) || null;
+}
+
+/** The ids of every registered pool (for the key-donation allow-list). */
+function knownPoolIds() { return POOLS.map(p => p.id); }
+
+/** The models a pool serves (curated). */
+function modelsOf(id) {
+    const p = poolOf(id);
+    return p ? (p.models || []).slice() : [];
+}
+
+/** Which pool serves a given model id? Exact match wins; otherwise the
+ *  LONGEST registry id that prefixes the requested model (so
+ *  "meta-llama/Llama-3.3-70B-Instruct" matches the openrouter entry
+ *  "meta-llama/Llama-3.3-70B-Instruct:free" first, not the shorter one). */
+function poolForModel(modelId) {
+    if (!modelId) return null;
+    const m = String(modelId).toLowerCase().trim();
+    let best = null;
+    for (const p of POOLS) {
+        for (const mm of p.models || []) {
+            const id = mm.id.toLowerCase();
+            if (m === id) return p;
+            if (m.startsWith(id) && (!best || id.length > best.id.length)) {
+                best = { pool: p, id };
+            }
+        }
+    }
+    return best ? best.pool : null;
+}
+
+/** The registry entry for one model, or null. */
+function modelOf(modelId) {
+    if (!modelId) return null;
+    const m = String(modelId).toLowerCase().trim();
+    for (const p of POOLS) {
+        for (const mm of p.models || []) {
+            if (mm.id.toLowerCase() === m) return { ...mm, provider_id: p.id };
+        }
+    }
+    return null;
+}
+
+/** Is this provider one of the free/trial pools? */
+function isFreePool(id) {
+    const p = poolOf(id);
+    return !!(p && (p.access === 'free' || p.access === 'trial'));
+}
+
+/** The privacy tier of a provider id. 'unknown' when we have no opinion. */
+function privacyTierOf(id) {
+    const p = poolOf(id);
+    return p ? (p.privacyTier || PRIVACY_TIERS.unknown) : PRIVACY_TIERS.unknown;
+}
+
+/** MAY this provider carry a payload of this data class?
+ *  - 'public' / 'internal' → anything
+ *  - 'sensitive' / 'secret' → only a 'strict' tier */
+function allowsDataClass(id, dataClass) {
+    const cls = String(dataClass || 'public').toLowerCase();
+    if (cls === 'public' || cls === 'internal') return true;
+    const tier = privacyTierOf(id);
+    return SENSITIVE_ALLOWED_TIERS.has(tier);
+}
+
+/**
+ * Encode a model id for use inside a URL PATH. Cloudflare's model ids are
+ * paths ("@cf/meta/llama-3.1-8b-instruct") — a blanket encodeURIComponent
+ * would escape the slashes and the API would 404 on a model that exists.
+ * So: escape everything that is genuinely unsafe, keep / @ : . - _ ~ alone.
+ */
+function encodePath(v) {
+    return encodeURIComponent(String(v == null ? '' : v))
+        .replace(/%2F/gi, '/')
+        .replace(/%40/gi, '@')
+        .replace(/%3A/gi, ':')
+        .replace(/%2E/gi, '.')
+        .replace(/%2D/gi, '-')
+        .replace(/%5F/gi, '_')
+        .replace(/%7E/gi, '~');
+}
+
+/**
+ * The chat endpoint for a pool + model.
+ * Placeholders: {model} (always) and {account_id} (Cloudflare only).
+ * Returns null when the pool is unknown or the template needs a value we do
+ * not have — never a half-built URL.
+ */
+function chatUrl(poolId, model, vars = {}) {
+    const p = poolOf(poolId);
+    if (!p || !model) return null;
+    // A REQUIRED placeholder with no value is a HALF-BUILT url. Cloudflare
+    // without an account id would post to .../accounts//ai/run/... - a URL
+    // that looks fine and is not. Refuse it instead.
+    if (p.chatPath.includes('{account_id}') && !String(vars.account_id || '').trim()) {
+        return null;
+    }
+    let url = p.baseUrl + p.chatPath;
+    url = url.replace('{model}', encodePath(model));
+    url = url.replace('{account_id}', encodeURIComponent(vars.account_id || ''));
+    if (url.includes('{')) return null;   // an unfilled placeholder is not a URL
+    return url;
+}
+
+/** The models-list endpoint for a pool. */
+function modelsUrl(poolId, vars = {}) {
+    const p = poolOf(poolId);
+    if (!p || !p.modelsPath) return null;
+    if (p.modelsPath.includes('{account_id}') && !String(vars.account_id || '').trim()) {
+        return null;
+    }
+    let url = p.baseUrl + p.modelsPath;
+    url = url.replace('{account_id}', encodeURIComponent(vars.account_id || ''));
+    if (url.includes('{')) return null;
+    return url;
+}
+
+/**
+ * The public projection of a pool — what an operator or an agent may see.
+ * NEVER includes a key, a key environment variable VALUE, or a token.
+ */
+function describePool(p, extra = {}) {
+    const pool = typeof p === 'string' ? poolOf(p) : p;
+    if (!pool) return null;
+    return {
+        id: pool.id,
+        name: pool.name,
+        wire: pool.wire,
+        access: pool.access,
+        privacy_tier: pool.privacyTier || PRIVACY_TIERS.unknown,
+        privacy_note: pool.privacyNote || null,
+        quota: {
+            rpm: pool.quota?.rpm ?? null,
+            rpd: pool.quota?.rpd ?? null,
+            tpm: pool.quota?.tpm ?? null,
+            tpd: pool.quota?.tpd ?? null,
+            reset: pool.quota?.reset || 'utc_day',
+        },
+        base_url: pool.baseUrl,
+        models: (pool.models || []).length,
+        signup_url: pool.signupUrl || null,
+        terms_url: pool.termsUrl || null,
+        verified: pool.verified || null,
+        priority: pool.priority ?? 50,
+        ...extra,
+    };
+}
+
+/** The public projection of one model. */
+function describeModel(m, poolId) {
+    return {
+        id: m.id,
+        provider_id: poolId,
+        display_name: m.display || m.id,
+        context_length: m.ctx ?? null,
+        max_output_tokens: m.out ?? null,
+        tool_calling: !!m.tools,
+        vision: !!m.vision,
+        streaming: m.streaming !== false,
+        capabilities: m.caps || [],
+        modality: m.modality || 'text',
+        license: m.license || null,
+        quality: m.quality ?? 5,
+        access_type: (poolOf(poolId)?.access) || 'free',
+        privacy_tier: privacyTierOf(poolId),
+    };
+}
+
+/** Every model in the registry, projected. */
+function allModels() {
+    const out = [];
+    for (const p of POOLS) {
+        for (const m of p.models || []) out.push(describeModel(m, p.id));
+    }
+    return out;
+}
+
+module.exports = {
+    POOLS,
+    PRIVACY_TIERS,
+    ACCESS_TYPES,
+    SENSITIVE_ALLOWED_TIERS,
+    allPools,
+    poolOf,
+    knownPoolIds,
+    modelsOf,
+    poolForModel,
+    modelOf,
+    isFreePool,
+    privacyTierOf,
+    allowsDataClass,
+    chatUrl,
+    modelsUrl,
+    encodePath,
+    describePool,
+    describeModel,
+    allModels,
+};

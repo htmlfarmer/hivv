@@ -80,13 +80,16 @@ function tmp() {
 
 // ── the factor vector ───────────────────────────────────────────────────────
 
-test('affinity is the LAST factor and unique (13 = 11 + semantic + affinity)', () => {
-  // the vector grew twice: HIVV-MATCH added `semantic`, HIVV-NET added
-  // `affinity` — both advisory-ranked, both NEUTRAL when their data is absent
-  assert.strictEqual(rf.FACTORS.length, 13);
-  assert.strictEqual(rf.FACTORS[12], 'affinity');
+test('affinity is the LAST factor and unique (14 = 11 + semantic + affinity + quota)', () => {
+  // the vector grew three times: HIVV-MATCH added `semantic`, HIVV-NET added
+  // `affinity`, HIVV FREE POOLS added `quota` — all ranked, all NEUTRAL when
+  // their data is absent. `affinity` stays LAST: a new factor joins BEFORE
+  // it, never after (this test is the pin that keeps that true).
+  assert.strictEqual(rf.FACTORS.length, 14);
+  assert.strictEqual(rf.FACTORS[13], 'affinity');
   assert.ok(rf.FACTORS.includes('semantic'), 'HIVV-MATCH semantic factor present');
-  assert.strictEqual(new Set(rf.FACTORS).size, 13);
+  assert.ok(rf.FACTORS.includes('quota'), 'HIVV FREE POOLS quota factor present');
+  assert.strictEqual(new Set(rf.FACTORS).size, 14);
 });
 
 test('default weight of affinity is 0 in EVERY mode', () => {

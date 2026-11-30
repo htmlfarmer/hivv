@@ -4,6 +4,7 @@
    "tests/test_board.py",
    "tests/test_bridge.py",
    "tests/test_file_index.py",
+   "tests/test_free_pools.py",
    "tests/test_mind.py",
    "tests/test_pushlog.py",
    "tests/test_repo_scripts.py"
@@ -22,6 +23,7 @@
    "tests/test_ship_event.py"
   ],
   "api": [
+   "tests/test_free_pools.py",
    "tests/test_leaderboard.py",
    "tests/test_memory.py",
    "tests/test_mind.py",
@@ -82,6 +84,21 @@
    "api/tests/fast-scan.test.js",
    "tests/test_fast_scan_parity.py"
   ],
+  "api/lib/free-health.js": [
+   "api/tests/free-pools.test.js"
+  ],
+  "api/lib/free-pools-adapters.js": [
+   "api/tests/free-pools.test.js"
+  ],
+  "api/lib/free-pools.js": [
+   "api/tests/free-pools.test.js"
+  ],
+  "api/lib/free-probe.js": [
+   "api/tests/free-pools.test.js"
+  ],
+  "api/lib/free-quota.js": [
+   "api/tests/free-pools.test.js"
+  ],
   "api/lib/github-relay.js": [
    "api/tests/github-relay.test.js",
    "api/tests/proposal-funnel.test.js"
@@ -116,6 +133,7 @@
    "tests/test_identity_cli.py"
   ],
   "api/lib/key-donation.js": [
+   "api/tests/free-pools.test.js",
    "api/tests/key-donation.test.js",
    "api/tests/key-isolation.test.js"
   ],
@@ -192,6 +210,7 @@
    "api/tests/proposal.test.js"
   ],
   "api/lib/providers.js": [
+   "api/tests/free-pools.test.js",
    "tests/test_chat_attachments.py"
   ],
   "api/lib/relay.js": [
@@ -202,6 +221,7 @@
    "api/tests/request-provenance.test.js"
   ],
   "api/lib/route-factors.js": [
+   "api/tests/free-pools.test.js",
    "api/tests/hivv-net-factor.test.js",
    "api/tests/route-factors.test.js"
   ],
@@ -262,6 +282,9 @@
   ],
   "api/migrations/043_hivv_events.sql": [
    "tests/test_obs_events.py"
+  ],
+  "api/migrations/044_hivv_free_pools.sql": [
+   "tests/test_free_pools.py"
   ],
   "api/routes/a2a-routes.js": [
    "api/tests/interop.test.js"
@@ -400,6 +423,7 @@
    "tests/test_file_index.py",
    "tests/test_fleet.py",
    "tests/test_fleet_preview.py",
+   "tests/test_free_pools.py",
    "tests/test_git_verbs.py",
    "tests/test_gui_e2e.py",
    "tests/test_gui_setup.py",
@@ -610,6 +634,16 @@
    "api/lib/fast-scan.js"
   ],
   "api/tests/file-permissions.test.js": [],
+  "api/tests/free-pools.test.js": [
+   "api/lib/free-health.js",
+   "api/lib/free-pools-adapters.js",
+   "api/lib/free-pools.js",
+   "api/lib/free-probe.js",
+   "api/lib/free-quota.js",
+   "api/lib/key-donation.js",
+   "api/lib/providers.js",
+   "api/lib/route-factors.js"
+  ],
   "api/tests/github-relay.test.js": [
    "api/lib/github-relay.js",
    "api/lib/policy.js"
@@ -918,6 +952,12 @@
    "scripts/fleet-probe.py"
   ],
   "tests/test_fleet_preview.py": [
+   "public_html/hivv-cli.py"
+  ],
+  "tests/test_free_pools.py": [
+   "AGENTS.md",
+   "api",
+   "api/migrations/044_hivv_free_pools.sql",
    "public_html/hivv-cli.py"
   ],
   "tests/test_git_verbs.py": [

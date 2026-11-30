@@ -37,6 +37,10 @@ const KNOWN_PROVIDERS = new Set([
     'openrouter', 'together', 'qwen', 'fireworks', 'perplexity',
     'ollama', 'llamacpp', 'lmstudio', 'localai', 'vllm', 'textgen',
     'custom',
+    // HIVV FREE POOLS - the registry IS the allow-list for the free and
+    // trial tiers (api/lib/free-pools.js). One list, so a pool cannot be
+    // routable but undonatable, or donatable but unroutable.
+    ...require('./free-pools').knownPoolIds(),
 ]);
 
 // Defaults when the donor does not specify caps. Deliberately modest: a

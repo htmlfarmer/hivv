@@ -1,6 +1,11 @@
 const https = require('https');
 const { mergeToolCalls } = require('./tool-stream');
 const { isVisionModel } = require('./model-kind');
+// HIVV FREE POOLS — the registry, the wire adapters, the quota book.
+// (api/lib/free-pools.js · free-pools-adapters.js · free-quota.js)
+const freePools = require('./free-pools');
+const adapters = require('./free-pools-adapters');
+const freeQuota = require('./free-quota');
 
 // The model a cloud request should ACTUALLY send. Precedence: an explicit
 // model from the caller → the key's configured model → the provider's
@@ -91,6 +96,51 @@ const PROVIDER_DEFAULTS = {
         format: 'openai',
         model: 'meta-llama/Llama-3.3-70B-Instruct',
         vision: false
+    },
+    'nvidia': {
+        url: 'https://integrate.api.nvidia.com/v1/chat/completions',
+        format: 'openai',
+        model: 'nvidia/nemotron-3.5-super-vl-120b-a12b'
+    },
+    'huggingface': {
+        url: 'https://router.huggingface.co/v1/chat/completions',
+        format: 'openai',
+        model: 'deepseek-ai/DeepSeek-V3-0324'
+    },
+    'github_models': {
+        url: 'https://models.github.ai/inference/chat/completions',
+        format: 'openai',
+        model: 'openai/gpt-4.1'
+    },
+    'cerebras': {
+        url: 'https://api.cerebras.ai/v1/chat/completions',
+        format: 'openai',
+        model: 'llama-3.3-70b'
+    },
+    'cloudflare': {
+        url: 'https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/run/{model}',
+        format: 'cloudflare',
+        model: '@cf/meta/llama-3.1-8b-instruct'
+    },
+    'cohere': {
+        url: 'https://api.cohere.com/v2/chat',
+        format: 'cohere',
+        model: 'command-a-03-2025'
+    },
+    'pollinations': {
+        url: 'https://text.pollinations.ai/openai/chat/completions',
+        format: 'openai',
+        model: 'openai-fast'
+    },
+    'siliconflow': {
+        url: 'https://api.siliconflow.cn/v1/chat/completions',
+        format: 'openai',
+        model: 'Qwen/Qwen3-8B'
+    },
+    'runcrate': {
+        url: 'https://api.runcrate.ai/v1/chat/completions',
+        format: 'openai',
+        model: 'Qwen/Qwen3.5-27B'
     },
     'qwen': {
         url: 'https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions',
@@ -326,6 +376,143 @@ class StreamCapture {
     }
 }
 
+/**
+ * The chat endpoint for one request.
+ *
+ *   1. the KEY's own api_endpoint wins — that is the operator's override
+ *   2. otherwise the free-pool REGISTRY's template (it knows {account_id})
+ *   3. otherwise the provider row's default_endpoint (unchanged behaviour)
+ *
+ * {model} is filled with a PATH-SAFE encoding: Cloudflare's model ids are
+ * paths ("@cf/meta/llama-3.1-8b-instruct") and a blanket encodeURIComponent
+ * escapes the slashes, so the API 404s on a model that exists.
+ *
+ * Returns null when a placeholder could not be filled: a half-built URL is
+ * worse than no URL.
+ */
+function resolveChatEndpoint({ providerName, keyEndpoint, providerDefault, pool, model }) {
+    let tmpl = keyEndpoint || null;
+    if (!tmpl && pool) tmpl = pool.baseUrl + pool.chatPath;
+    if (!tmpl) tmpl = providerDefault || null;
+    if (!tmpl) return null;
+    // A REQUIRED placeholder with no value is a HALF-BUILT url: Cloudflare
+    // without an account id would post to .../accounts//ai/run/... — a URL
+    // that looks fine and is not. Refuse it instead.
+    const accountId = process.env.CLOUDFLARE_ACCOUNT_ID || process.env.HIVV_CLOUDFLARE_ACCOUNT_ID || '';
+    if (String(tmpl).includes('{account_id}') && !String(accountId).trim()) return null;
+    let url = String(tmpl).replace('{model}', adapters.encodePath(model));
+    url = url.replace('{account_id}', encodeURIComponent(accountId));
+    if (url.includes('{')) return null;   // an unfilled placeholder is not a URL
+    return url;
+}
+
+// ── THE WIRE TRANSLATOR ─────────────────────────────────────────────────────
+//
+// A client of HIVV speaks ONE dialect: OpenAI. Upstream, a free pool speaks
+// whatever its company chose. This translator is the boundary — it reads the
+// upstream frames and re-emits OpenAI-shaped ones, so the router, the tool
+// interceptor and the client never learn that Cohere wraps its deltas three
+// layers deep.
+//
+// Two upstream shapes exist and BOTH are handled:
+//   · SSE           — "data: {...}" frames separated by a blank line
+//   · ONE JSON BODY — a provider that ignored stream:true answered once
+//
+// The mode is decided by the FIRST non-empty byte: a body starts with '{',
+// a stream starts with "data:". Guessing later would corrupt a pretty-
+// printed JSON body, which is exactly the bug this class exists to prevent.
+//
+// BEFORE THIS EXISTED, a Gemini reply came back EMPTY: Google's frames carry
+// candidates[0].content.parts[0].text, and every reader downstream looks for
+// choices[0].delta.content. The bytes arrived; the words did not.
+class WireTranslator {
+    constructor(format, res) {
+        this.format = format;
+        this.res = res;
+        this.adapter = adapters.adapterFor(format);
+        this.buf = '';
+        this.mode = null;          // null | 'sse' | 'body'
+        this.sentDone = false;
+        this.sentContent = false;
+        this.usage = null;
+        this.model = null;
+        this.toolCalls = [];
+    }
+
+    write(chunk) {
+        const text = chunk.toString();
+        if (this.mode === null) {
+            const t = text.trimStart();
+            if (!t) return;                       // still whitespace — wait
+            this.mode = t.startsWith('data:') ? 'sse' : 'body';
+        }
+        if (this.mode === 'body') { this.buf += text; return; }
+        // SSE mode
+        this.buf += text;
+        const frames = this.buf.split('\n\n');
+        this.buf = frames.pop() || '';            // keep the partial frame
+        for (const f of frames) this._frame(f);
+    }
+
+    _frame(raw) {
+        const line = String(raw || '').trim();
+        if (!line) return;
+        if (line.startsWith('data:')) {
+            const payload = line.slice(5).trim();
+            if (!payload) return;
+            if (payload === '[DONE]') { this._done(); return; }
+            let parsed;
+            try { parsed = JSON.parse(payload); } catch (e) { return; }
+            this._emit(this.adapter.parseStream(parsed));
+            return;
+        }
+        // A bare JSON line (some providers answer one object per line)
+        let parsed;
+        try { parsed = JSON.parse(line); } catch (e) { return; }
+        this._emit(this.adapter.parseBody(parsed));
+    }
+
+    _emit(parsed) {
+        if (!parsed) return;
+        if (parsed.model) this.model = parsed.model;
+        if (parsed.usage) this.usage = parsed.usage;
+        if (parsed.toolCalls && parsed.toolCalls.length) {
+            this.toolCalls.push(...parsed.toolCalls);
+        }
+        const content = parsed.content || '';
+        if (!content) return;
+        this.sentContent = true;
+        this.res.write('data: ' + JSON.stringify({
+            choices: [{ index: 0, delta: { content } }]
+        }) + '\n\n');
+    }
+
+    _done() {
+        if (this.sentDone) return;
+        this.sentDone = true;
+        this.res.write('data: [DONE]\n\n');
+    }
+
+    end() {
+        if (this.mode === 'body') {
+            let parsed = null;
+            try { parsed = JSON.parse(this.buf); } catch (e) { parsed = null; }
+            if (parsed) this._emit(this.adapter.parseBody(parsed));
+        } else if (this.mode === 'sse' && this.buf.trim()) {
+            this._frame(this.buf);
+            this.buf = '';
+        }
+        this._done();
+        this.res.end();
+    }
+}
+
+// Can this provider's dialect be handled by the translator? The OpenAI
+// dialect needs no translation at all — it is already the target shape.
+function needsTranslation(format) {
+    return String(format || 'openai').toLowerCase() !== 'openai';
+}
+
 class ProviderClient {
     constructor(key, provider) {
         this.key = key;
@@ -434,11 +621,8 @@ class ProviderClient {
 
     async makeRequest(model, messages, streamToRes = null, options = {}) {
         const startTime = Date.now();
-        // Resolve 'auto'/null → the model we will ACTUALLY send (caller →
-        // key → provider default). A caller that pinned a text-only model
-        // on an image request is rejected HERE with a clear message rather
-        // than letting the upstream API 400 three times.
-        const effModel = resolveModel(model, this.key.model, PROVIDER_DEFAULTS[String(this.provider.name || '').toLowerCase()]?.model);
+        const providerName = String(this.provider.name || '').toLowerCase();
+        const effModel = resolveModel(model, this.key.model, PROVIDER_DEFAULTS[providerName]?.model);
         if (!effModel) {
             return { ok: false, error: `no model configured for provider '${this.provider.name}' — pass model=<id>`, status: 0 };
         }
@@ -446,27 +630,65 @@ class ProviderClient {
             return { ok: false, visionBlocked: true, status: 400,
                 error: `'${this.provider.name}' cannot view images (its model '${effModel}' is text-only) — detach the image or pick Auto, OpenAI, Anthropic or Google` };
         }
-        const { body, format } = this.buildRequestBody(effModel, messages, !!streamToRes, options.tools || null, options.gen || {}, options.toolChoice ?? null);
-        const endpoint = this.key.api_endpoint || this.provider.defaultEndpoint;
 
+        const wire = String(this.provider.format || 'openai').toLowerCase();
+        const pool = freePools.poolOf(this.provider.name);
+        const adapter = adapters.adapterFor(wire);
+
+        // ── the endpoint ───────────────────────────────────────────────────
+        // A free pool's endpoint comes from the REGISTRY (it knows the
+        // {account_id} placeholder Cloudflare needs, and the {model} slot);
+        // a key's own api_endpoint still wins — that is the operator's
+        // override, and it must keep winning.
+        const endpoint = resolveChatEndpoint({
+            providerName: this.provider.name,
+            keyEndpoint: this.key.api_endpoint,
+            providerDefault: this.provider.defaultEndpoint,
+            pool,
+            model: effModel,
+        });
         if (!endpoint) {
-            return { ok: false, error: 'No endpoint configured', status: 0 };
+            return { ok: false, error: `No endpoint configured for provider '${this.provider.name}'`, status: 0 };
+        }
+
+        // ── the body and the headers ───────────────────────────────────────
+        let body, headers, format = wire;
+        if (wire === 'cohere' || wire === 'cloudflare') {
+            const spec = adapter.buildRequest({
+                url: endpoint,
+                model: effModel,
+                messages,
+                stream: !!streamToRes,
+                tools: options.tools || null,
+                toolChoice: options.toolChoice ?? null,
+                gen: options.gen || {},
+                pool: pool ? { ...pool, account_id: process.env.CLOUDFLARE_ACCOUNT_ID || process.env.HIVV_CLOUDFLARE_ACCOUNT_ID || '' } : null,
+                keyValue: this.key.keyValue,
+            });
+            if (!spec.url) {
+                return { ok: false, status: 0,
+                    error: `could not build a URL for '${this.provider.name}' — a template value is missing (CLOUDFLARE_ACCOUNT_ID?)` };
+            }
+            body = spec.body;
+            headers = spec.headers;
+        } else {
+            const built = this.buildRequestBody(effModel, messages, !!streamToRes, options.tools || null, options.gen || {}, options.toolChoice ?? null);
+            body = built.body;
+            format = built.format;
+            headers = this.buildHeaders(this.key.keyValue, format);
         }
 
         let url;
         try {
             if (format === 'google') {
-                const filled = endpoint.replace('{model}', encodeURIComponent(effModel));
-                url = new URL(`${filled  }?key=${  this.key.keyValue}`);
+                url = new URL(`${endpoint}?key=${this.key.keyValue}`);
             } else {
-                const filled = endpoint.replace('{model}', encodeURIComponent(effModel));
-                url = new URL(filled);
+                url = new URL(endpoint);
             }
         } catch (e) {
-            return { ok: false, error: `Invalid URL: ${  e.message}`, status: 0 };
+            return { ok: false, error: `Invalid URL: ${e.message}`, status: 0 };
         }
 
-        const headers = this.buildHeaders(this.key.keyValue, format);
         const proto = url.protocol === 'https:' ? https : http;
         const timeout = options.timeout || 120000;
 
@@ -479,6 +701,22 @@ class ProviderClient {
                 headers: { ...headers, 'Content-Length': Buffer.byteLength(body) }
             }, (response) => {
                 const latency = Date.now() - startTime;
+
+                // A 429 IS A MEASUREMENT, NOT A FAILURE. The free tiers
+                // throttle hard; the answer is "this pool is out of budget",
+                // and the caller needs the Retry-After to back off correctly.
+                if (response.statusCode === 429) {
+                    let errBody = '';
+                    response.on('data', c => errBody += c);
+                    response.on('end', () => {
+                        const retryAfterMs = freeQuota.parseRetryAfter(response.headers['retry-after']);
+                        resolve({ ok: false, throttled: true, status: 429,
+                            retryAfterMs,
+                            error: `HTTP 429 (rate limited): ${errBody.slice(0, 200)}`,
+                            latency });
+                    });
+                    return;
+                }
 
                 if (response.statusCode !== 200) {
                     let errBody = '';
@@ -498,6 +736,25 @@ class ProviderClient {
                     streamToRes.setHeader('Cache-Control', 'no-cache');
                     streamToRes.setHeader('Connection', 'keep-alive');
 
+                    // A NON-OPENAI DIALECT IS TRANSLATED ON THE WAY OUT, so the
+                    // client (and the tool interceptor, and the capture that
+                    // parses the reply back) only ever sees OpenAI frames.
+                    if (needsTranslation(format)) {
+                        const tr = new WireTranslator(format, streamToRes);
+                        response.on('data', chunk => tr.write(chunk));
+                        response.on('end', () => {
+                            try { tr.end(); } catch (e) { /* the socket is already gone */ }
+                            resolve({ ok: true, latency: Date.now() - startTime,
+                                totalTokens: Math.max(0, Math.round((tr.chars || 0) / 4)),
+                                provider: this.provider.name });
+                        });
+                        response.on('error', e => {
+                            try { tr.end(); } catch (_e) { /* ignore */ }
+                            resolve({ ok: false, error: e.message, latency: Date.now() - startTime });
+                        });
+                        return;
+                    }
+
                     // cheap stream accounting: each non-empty SSE content delta ≈ 1 token
                     let streamTokens = 0;
                     response.on('data', chunk => {
@@ -514,6 +771,38 @@ class ProviderClient {
                     let data = '';
                     response.on('data', c => data += c);
                     response.on('end', () => {
+                        if (needsTranslation(format)) {
+                            // One JSON body in the provider's dialect → the
+                            // OpenAI shape every reader downstream expects.
+                            let parsed = null;
+                            try { parsed = adapter.parseBody(JSON.parse(data)); } catch (e) { parsed = null; }
+                            if (!parsed) {
+                                resolve({ ok: false, error: `could not parse the ${format} response`, latency, data });
+                                return;
+                            }
+                            resolve({
+                                ok: true, latency,
+                                data: {
+                                    model: parsed.model || effModel,
+                                    choices: [{
+                                        index: 0,
+                                        message: {
+                                            role: 'assistant',
+                                            content: parsed.content,
+                                            ...(parsed.toolCalls && parsed.toolCalls.length ? { tool_calls: parsed.toolCalls } : {})
+                                        },
+                                        finish_reason: (parsed.toolCalls && parsed.toolCalls.length) ? 'tool_calls' : 'stop'
+                                    }],
+                                    usage: {
+                                        prompt_tokens: parsed.usage.inputTokens,
+                                        completion_tokens: parsed.usage.outputTokens,
+                                        total_tokens: parsed.usage.inputTokens + parsed.usage.outputTokens
+                                    }
+                                },
+                                usage: parsed.usage
+                            });
+                            return;
+                        }
                         try {
                             const parsed = JSON.parse(data);
                             const usage = parsed.usage || {};
@@ -527,7 +816,7 @@ class ProviderClient {
                                 }
                             });
                         } catch (e) {
-                            resolve({ ok: false, error: `Parse error: ${  e.message}`, latency, data });
+                            resolve({ ok: false, error: `Parse error: ${e.message}`, latency, data });
                         }
                     });
                     response.on('error', e => resolve({ ok: false, error: e.message, latency }));
@@ -541,6 +830,7 @@ class ProviderClient {
             req.end();
         });
     }
+
 }
 
 module.exports = {
@@ -550,5 +840,8 @@ module.exports = {
     StreamCapture,
     PROVIDER_DEFAULTS,
     resolveModel,
-    providerVisionOk
+    providerVisionOk,
+    resolveChatEndpoint,
+    WireTranslator,
+    needsTranslation
 };

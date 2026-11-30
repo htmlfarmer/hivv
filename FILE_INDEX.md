@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**640 files** · **601 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**650 files** · **611 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -56,6 +56,7 @@ _repository root — guides, plans, entry scripts_
 - `HIVV_DASHBOARD_SPEC.md` — HIVV Dashboard — Complete Specification
 - `HIVV_DATA_CATALOG.md` — HIVV_DATA_CATALOG - what the hive recorded, and what it should record next
 - `HIVV_DIRECTION.md` — HIVV.org — Direction Notes
+- `HIVV_FREE_POOLS_PLAN.md` — HIVV FREE POOLS — the plan
 - `HIVV_GUARD_PLAN.md` — HIVV-GUARD — Trust & Anomaly Intelligence
 - `HIVV_MATCH_PLAN.md` — HIVV-MATCH — Capability Discovery (Semantic Intelligence)
 - `HIVV_MEMORY_PLAN.md` — HIVV-MEMORY — Universal Persistent Memory for Humans and Artificial Intelligence
@@ -161,6 +162,11 @@ _the engines — router, policy gate, toolkit, honey, telemetry, task queue, cli
 - `api/lib/fast-scan.js` — api/lib/fast-scan.js — deterministic, AI-free source screening.
 - `api/lib/file-extract.js` — api/lib/file-extract.js — one place that knows how to turn bytes into text.
 - `api/lib/file-store.js` — api/lib/file-store.js — the hub's document store (the upload shelf).
+- `api/lib/free-health.js` — api/lib/free-health.js — THE HEALTH LEDGER.
+- `api/lib/free-pools-adapters.js` — api/lib/free-pools-adapters.js — THE WIRE ADAPTERS.
+- `api/lib/free-pools.js` — api/lib/free-pools.js — THE FREE POOL REGISTRY.
+- `api/lib/free-probe.js` — api/lib/free-probe.js — THE SHADOW PROBE.
+- `api/lib/free-quota.js` — api/lib/free-quota.js — THE QUOTA BOOKKEEPER.
 - `api/lib/github-relay.js` — api/lib/github-relay.js — THE ONLY SECRET-HOLDER.
 - `api/lib/guard.js` — api/lib/guard.js — HIVV-GUARD: trust & anomaly intelligence.
 - `api/lib/hive-clients.js` — api/lib/hive-clients.js — ONE interface for reaching work that lives
@@ -211,7 +217,7 @@ _the engines — router, policy gate, toolkit, honey, telemetry, task queue, cli
 - `api/lib/review-provenance.js` — api/lib/review-provenance.js — rich, privacy-aware review provenance.
 - `api/lib/review-registry.js` — api/lib/review-registry.js — private, operator-side record of who reviewed
 - `api/lib/route-factors.js` — api/lib/route-factors.js — the routing factor vector.
-- `api/lib/router.js` — The scoring vector: every candidate gets the same factors, a mode is a
+- `api/lib/router.js` — HIVV FREE POOLS - the registry, the quota book, the health ledger.
 - `api/lib/salah.js` — api/lib/salah.js — regional prayer times: pure solar math, no deps, no
 - `api/lib/sandbox.js` — api/lib/sandbox.js — isolated execution backend for the `coding.execute`
 - `api/lib/ssrf.js` — api/lib/ssrf.js — guard outbound requests against internal addresses.
@@ -284,6 +290,7 @@ _SQL schema — numbered and idempotent; 007 honey/perf/relay, 008 capabilities/
 - `api/migrations/041_hivv_guard_edges.sql` — Migration 039: HIVV-GUARD Phase 3B — relationship edges + the 8th kind.
 - `api/migrations/042_hivv_memory.sql` — 042_hivv_memory.sql — HIVV-MEMORY: universal persistent memory (HIVV_MEMORY_PLAN.md)
 - `api/migrations/043_hivv_events.sql` — Migration 043: HIVV-OBSERVATORY Phase 1 — the canonical event store.
+- `api/migrations/044_hivv_free_pools.sql` — Migration 044: HIVV FREE POOLS — the registry, the quotas, the health.
 
 ## `api/routes/`
 
@@ -301,6 +308,7 @@ _HTTP route modules — /api/{nodes,models,control,hive,capabilities,policy,rela
 - `api/routes/dog-routes.js` — api/routes/dog-routes.js — the canine node (THE YALLA PROTOCOL).
 - `api/routes/earth-routes.js` — api/routes/earth-routes.js — the earth sensor, first organs.
 - `api/routes/files-routes.js` — api/routes/files-routes.js — file uploads for the /chat UI.
+- `api/routes/free-routes.js` — api/routes/free-routes.js — THE FREE POOL DOORS.
 - `api/routes/github-routes.js` — api/routes/github-routes.js — GitHub, server-side.
 - `api/routes/guard-routes.js` — api/routes/guard-routes.js — HIVV-GUARD's read & dismiss surface.
 - `api/routes/honey-routes.js` — api/routes/honey-routes.js — public read APIs for bee identity (#1),
@@ -350,6 +358,7 @@ _live-gateway test suite (node:test — needs a running gateway)_
 - `api/tests/embed-model.test.js` — An EMBEDDING model is not a chat candidate — hub side.
 - `api/tests/fast-scan.test.js` — api/tests/fast-scan.test.js — deterministic AI-free scanner.
 - `api/tests/file-permissions.test.js` — api/tests/file-permissions.test.js — a page the web server cannot read is
+- `api/tests/free-pools.test.js` — api/tests/free-pools.test.js — the HIVV FREE POOLS laws.
 - `api/tests/github-relay.test.js` — api/tests/github-relay.test.js — the relay's OWN surface.
 - `api/tests/guard.test.js` — api/tests/guard.test.js — HIVV-GUARD: detection, scoring, and THE LAW.
 - `api/tests/hivv-net-factor.test.js` — api/tests/hivv-net-factor.test.js — HIVV-NET's factor + loader contracts.
@@ -896,6 +905,7 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_file_index.py` — Tests for FILE_INDEX.md — the map of every file, and the hivv.zip manifest.
 - `tests/test_fleet.py` — The `hivv fleet` dashboard, and the guidance it gives.
 - `tests/test_fleet_preview.py` — The preview must not touch production.
+- `tests/test_free_pools.py` — tests/test_free_pools.py — HIVV FREE POOLS (HIVV_FREE_POOLS_PLAN.md).
 - `tests/test_git_verbs.py` — The `hivv git` verbs, and the rails they carry.
 - `tests/test_guard_deep.py` — HIVV-GUARD Phase 3A — the ae-deep trainer: end-to-end + Python→JS parity.
 - `tests/test_gui_e2e.py` — End-to-end test: a GUI tool pointed at HIVV actually gets answers.

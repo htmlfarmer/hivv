@@ -50,6 +50,10 @@ const FACTORS = [
   'capability',   // does this candidate satisfy THIS request's requirements?
   'semantic',     // HIVV-MATCH: free-text intent fit (NEUTRAL 0.5 with no intent)
   'trust',        // honey rank (queen-bee … larva) — used by `trusted` mode
+  'quota',        // FREE POOLS (HIVV_FREE_POOLS_PLAN §6): how much of this
+                  // pool's daily/minute budget is left. A free tier is not
+                  // "free" — it is a BUDGET, and a spent budget must demote
+                  // the pool instead of 429-ing the caller.
   'affinity',     // HIVV-NET graph affinity (HIVV_NET_PLAN §6) — LEARNED and
                   // ADVISORY: weight 0 in every mode by default, so it cannot
                   // move a score until an operator gives it one. An absent
@@ -72,38 +76,38 @@ const DEFAULT_WEIGHTS = {
   balanced: {
     speed: 1.0, reliability: 0.9, latency: 0.6, capability: 0.5, queue: 0.4,
     quality: 0.4, capacity: 0.3, cost: 0.3, privacy: 0.25, geography: 0.15,
-    semantic: 0.4, trust: 0, affinity: 0,
+    semantic: 0.4, quota: 0.35, trust: 0, affinity: 0,
   },
   // was: (20000/lat)·rel — first byte is everything.
   fast: {
     latency: 2.0, speed: 0.7, queue: 0.5, reliability: 0.6, geography: 0.3,
     capability: 0.3, capacity: 0.3, quality: 0.2, cost: 0.15, privacy: 0.15,
-    semantic: 0.25, trust: 0, affinity: 0,
+    semantic: 0.25, quota: 0.2, trust: 0, affinity: 0,
   },
   // was: quality*12 + tps*0.15·rel — the model dominates, speed is a tiebreak.
   quality: {
     quality: 6, capability: 1.5, reliability: 1, speed: 0.8, latency: 0.5,
     queue: 0.4, capacity: 0.3, cost: 0.3, privacy: 0.3, geography: 0.2,
-    semantic: 1.0, trust: 0, affinity: 0,
+    semantic: 1.0, quota: 0.25, trust: 0, affinity: 0,
   },
   // was: free(0|100) + tps*0.1·rel — donated compute beats anything priced.
   cost: {
     cost: 4, speed: 0.5, reliability: 0.6, queue: 0.35, latency: 0.3,
     capability: 0.3, capacity: 0.25, quality: 0.2, privacy: 0.2,
-    geography: 0.1, semantic: 0.25, trust: 0, affinity: 0,
+    geography: 0.1, semantic: 0.25, quota: 0.9, trust: 0, affinity: 0,
   },
   // was: trust*20 + tps*0.1·rel — honey rank first, health second.
   trusted: {
     trust: 4, reliability: 0.7, speed: 0.4, capability: 0.4, latency: 0.3,
     queue: 0.3, capacity: 0.2, quality: 0.3, cost: 0.2, privacy: 0.2,
-    geography: 0.1, semantic: 0.35, affinity: 0,
+    geography: 0.1, semantic: 0.35, quota: 0.3, affinity: 0,
   },
   // was: tps·rel + jitter, but only after the privacy HARD gate had already
   // removed anything outside the hive. The factor ranks what survived it.
   private: {
     privacy: 3, reliability: 0.7, speed: 0.5, latency: 0.4, capability: 0.4,
     queue: 0.3, capacity: 0.25, quality: 0.3, cost: 0.2, geography: 0.1,
-    semantic: 0.35, trust: 0.2, affinity: 0,
+    semantic: 0.35, quota: 0, trust: 0.2, affinity: 0,
   },
 };
 
@@ -289,6 +293,37 @@ function affinityFactor(input) {
   return clamp01(Number(v));
 }
 
+// QUOTA — how much of this candidate's budget is left.
+//
+// A free tier is not "free": it is a BUDGET. A pool with 3 of 50 daily
+// requests left must rank BELOW a pool with 47 of 50 left, or the router
+// will spend the scarce one first and 429 for the rest of the day.
+//
+// UNKNOWN IS NEUTRAL. A local bee has no quota (it is donated compute), and
+// a paid endpoint has no free-tier cap — neither declares limits, so both
+// read NEUTRAL and every pre-existing ordering is preserved exactly.
+//
+// The DAILY cap is the scarcer one for free tiers (a 50-RPD pool empties in
+// minutes and stays empty all day), so it carries most of the weight.
+function quotaFactor({ rpdUsed, rpdLimit, rpmUsed, rpmLimit } = {}) {
+    const daily = headroom01(rpdUsed, rpdLimit);
+    const minute = headroom01(rpmUsed, rpmLimit);
+    if (daily == null && minute == null) return NEUTRAL;
+    if (daily == null) return minute;
+    if (minute == null) return daily;
+    return 0.7 * daily + 0.3 * minute;
+}
+
+// remaining / limit, clamped to [0,1]. null when the limit is unknown —
+// "we do not know the cap" is not "the cap is zero".
+function headroom01(used, limit) {
+    const lim = firstFinite(limit);
+    if (lim == null || lim <= 0) return null;
+    const u = firstFinite(used);
+    const usedN = u == null ? 0 : Math.max(0, u);
+    return clamp01(1 - (usedN / lim));
+}
+
 // ── assembly ─────────────────────────────────────────────────────────────────
 
 /**
@@ -310,6 +345,7 @@ function computeFactors(input = {}) {
     capability: capabilityFactor(input),
     semantic: semanticFactor(input),
     trust: trustFactor(input),
+    quota: quotaFactor(input),
     affinity: affinityFactor(input),
   };
   // Belt: a factor that somehow escaped its normalizer must not poison the
@@ -380,6 +416,8 @@ module.exports = {
   capabilityFactor,
   semanticFactor,
   trustFactor,
+  quotaFactor,
+  headroom01,
   affinityFactor,
   computeFactors,
   weightsFor,
