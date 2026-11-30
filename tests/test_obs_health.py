@@ -79,12 +79,24 @@ class TheLaw(unittest.TestCase):
     def test_a_component_with_no_probe_is_unknown_not_healthy(self):
         """The inheritance trap: chat rests on gateway, gateway is healthy,
         chat must STILL be unknown until something measures it."""
+        # The gateway probe is FORCED healthy rather than observed. The real
+        # one rests on 'host', and under the pytest gate the box is genuinely
+        # loaded — probeHost() then reports failed and the dependency cap
+        # correctly downgrades gateway to degraded. Asserting the observed
+        # value made this test a measurement of the machine's load instead of
+        # a measurement of the law: it failed on the deploy box (2139 passed,
+        # this one red) while passing locally. Stubbing gateway isolates the
+        # only thing under test — that a GREEN parent does not paint its
+        # probeless child green.
         out = _run(r"""
         const H = require('./lib/obs-health');
+        const origGw = H.PROBES.gateway;
+        H.PROBES.gateway = () => ({ state: 'healthy', detail: 'forced for this test' });
         (async () => {
           const r = await H.evaluate({});
           const by = Object.fromEntries(r.components.map(c => [c.id, c]));
-          if (by.gateway.state !== 'healthy') throw new Error('gateway: ' + by.gateway.state);
+          if (by.gateway.state !== 'healthy')
+            throw new Error('gateway should be forced healthy, got ' + by.gateway.state);
           for (const id of ['chat','tools','tasks']) {
             const c = by[id];
             if (!c) throw new Error(id + ' missing from the map');
@@ -92,6 +104,7 @@ class TheLaw(unittest.TestCase):
             if (c.state !== 'unknown') throw new Error(id + ' reported ' + c.state);
             if (!/no probe/.test(c.detail)) throw new Error(id + ' does not say why');
           }
+          H.PROBES.gateway = origGw;
           console.log('ok');
         })().catch(e => { console.error(e.message); process.exit(1); });
         """)
