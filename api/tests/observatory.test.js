@@ -1,0 +1,297 @@
+// api/tests/observatory.test.js — HIVV-OBSERVATORY's five capability doors.
+//
+// Boots the REAL router (api/routes/observatory-routes.js) in local-first
+// mode behind a fake keyScopes, exactly like tests/memory.test.js boots the
+// memory router: no gateway, no database, no network.
+//
+// THE SEAM: honey-routes' shared assembly (_buildStats / buildTimeline)
+// resolves its pool with a LAZY `require('../server')`. In production that
+// returns the already-running gateway. In a bare test it would execute
+// server.js — which listens on :3011 and, without the operator's env,
+// calls process.exit. So the module is pre-seeded in require.cache as the
+// local-first gateway it would be: `{ pool: null }`. Node checks the cache
+// before executing, so server.js never runs. This is the same idea as
+// memory.test.js's injected keyScopes: identity and infrastructure are
+// test-controlled, never claimed by the code under test.
+//
+// What is pinned here:
+//   * the manifest names all five capabilities and states the read-only law
+//   * every door answers ok:true WITH a `sources` map (law 9)
+//   * one source THROWING still yields ok:true and a `degraded` entry
+//   * law 8 — the public projection: trust carries no `worst` (node ids),
+//     and the incident query selects aggregates only, never node_id/ip
+//   * law 6 — control is an inventory of LINKS; it declares read_only and
+//     carries no mutating verb
+//   * pending is never -1 (the error sentinel becomes null)
+//   * an unknown door 404s with the real list, so an agent can recover
+//
+// Run: cd api && node --test tests/observatory.test.js
+
+const { test, before, after } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const path = require('path');
+const express = require('express');
+
+const REPO = path.resolve(__dirname, '..', '..');
+const PAGE = path.join(REPO, 'public_html', 'observatory', 'index.html');
+const JS = path.join(REPO, 'public_html', 'js', 'observatory.js');
+
+// ── the local-first seam (see header) ──────────────────────────────────────
+const serverPath = require.resolve('../server');
+require.cache[serverPath] = {
+  id: serverPath,
+  filename: serverPath,
+  loaded: true,
+  exports: { pool: null },
+  children: [],
+  paths: [],
+};
+
+const ObservatoryRoutes = require('../routes/observatory-routes');
+const guard = require('../lib/guard');
+
+let server;
+let baseUrl;
+
+// test-only identity: an absent header = anonymous (scopes = []).
+function fakeKeyScopes(req) {
+  const raw = String(req.headers['x-test-scopes'] || '').trim();
+  if (!raw) return [];
+  return raw.split(',').map((s) => s.trim()).filter(Boolean);
+}
+
+before(async () => {
+  ObservatoryRoutes.inject(
+    { nodes: new Map(), isLive: () => false },   // roster: empty, not a crash
+    null,                                        // no router -> routing: absent
+    fakeKeyScopes);
+  const app = express();
+  app.use('/api/observatory', ObservatoryRoutes);
+  await new Promise((resolve) => { server = app.listen(0, '127.0.0.1', resolve); });
+  baseUrl = 'http://127.0.0.1:' + server.address().port;
+});
+
+after(() => { if (server) server.close(); });
+
+async function call(p) {
+  // the REAL production path — the mount is part of what is under test
+  const r = await fetch(baseUrl + '/api/observatory' + p);
+  let body = null;
+  try { body = await r.json(); } catch (_e) { /* not json */ }
+  return { status: r.status, body };
+}
+
+// ══════════════════════════════════════════════════════════════════════════
+// the manifest — an agent's front door
+// ══════════════════════════════════════════════════════════════════════════
+test('manifest names all five capabilities and the read-only law', async () => {
+  const { status, body } = await call('/manifest');
+  assert.equal(status, 200);
+  assert.equal(body.ok, true);
+  assert.deepEqual(
+    body.capabilities.map((c) => c.id),
+    ['see', 'understand', 'predict', 'improve', 'control'],
+    'the five capabilities, in order');
+  for (const c of body.capabilities) {
+    assert.match(c.door, /^GET \/api\/observatory\//, c.id + ' names its door');
+    assert.ok(c.question, c.id + ' states the question it answers');
+    assert.ok(Number.isFinite(c.interval_s) && c.interval_s > 0,
+      c.id + ' advises a poll interval');
+    assert.ok(Array.isArray(c.sources) && c.sources.length,
+      c.id + ' discloses where its numbers come from');
+  }
+  assert.match(body.law, /read-only/, 'the manifest states it is read-only');
+  assert.match(body.law, /null means no data/, 'and the null law');
+});
+
+// ══════════════════════════════════════════════════════════════════════════
+// law 9 — per-source degradation: partial truth, never a 500
+// ══════════════════════════════════════════════════════════════════════════
+test('every door answers ok:true with a sources map (law 9)', async () => {
+  const doors = [
+    ['/see?hours=24', ['vitals', 'traffic', 'roster']],
+    ['/understand', ['trust', 'memory', 'cards', 'routing']],
+    ['/predict?horizon=24', ['status', 'forecast', 'schedule']],
+    ['/improve', ['proposals', 'slo', 'incidents']],
+    ['/control', ['defaults', 'stats', 'audit']],
+  ];
+  for (const [door, expectKeys] of doors) {
+    const { status, body } = await call(door);
+    assert.equal(status, 200, door + ' must not 500');
+    assert.equal(body.ok, true, door + ' must answer ok');
+    assert.ok(body.sources && typeof body.sources === 'object',
+      door + ' must carry a sources map');
+    for (const k of expectKeys) {
+      assert.ok(k in body.sources, door + ' reports health for ' + k);
+      assert.match(body.sources[k], /^(ok|absent|degraded)$/,
+        door + '.' + k + ' health must be a known state, got ' + body.sources[k]);
+    }
+    assert.equal(body.capability, door.split('?')[0].slice(1),
+      door + ' names its capability');
+  }
+});
+
+test('a source that THROWS still yields ok:true, marked degraded (law 9)', async () => {
+  const original = guard.overview;
+  guard.overview = () => { throw new Error('synthetic guard failure'); };
+  try {
+    const { status, body } = await call('/understand');
+    assert.equal(status, 200, 'one broken source must not take the door down');
+    assert.equal(body.ok, true, 'partial truth still answers');
+    assert.equal(body.sources.trust, 'degraded', 'the broken source is named');
+    assert.ok('knowledge' in body, 'the healthy sources still arrive');
+  } finally {
+    guard.overview = original;      // never leave a stub behind
+  }
+});
+
+test('a source that reports absence is absent, not degraded (law 9)', async () => {
+  const { body } = await call('/understand');
+  // the router is injected as null in this suite, so routing must say so
+  assert.equal(body.sources.routing, 'absent',
+    '"not installed here" must not wear a broken badge');
+  assert.equal(body.routing.ok, false, 'and it says why');
+});
+
+// ══════════════════════════════════════════════════════════════════════════
+// law 8 — a door never leaks more than the public doors it aggregates
+// ══════════════════════════════════════════════════════════════════════════
+test('trust is the PUBLIC projection — no worst, no node ids (law 8)', async () => {
+  const { body } = await call('/understand');
+  const trust = body.trust;
+  if (!trust || trust.ok !== true) {
+    // local-first: guard honestly reports no database. The projection is
+    // still what matters, so assert on the shape the door BUILDS.
+    assert.ok(!('worst' in (trust || {})),
+      'even the absent answer must not carry the node-id field');
+    return;
+  }
+  assert.deepEqual(Object.keys(trust).sort(),
+    ['active_signals', 'bands', 'law', 'ok'].sort(),
+    'the door hands back exactly what ?view=public hands back');
+  assert.ok(!('worst' in trust), 'worst (node ids) must never cross a public door');
+  assert.ok(!JSON.stringify(trust).includes('"node_id"'),
+    'no node id may appear anywhere in trust');
+});
+
+test('incidents are COUNTS ONLY — the query selects aggregates (law 8)', () => {
+  const src = fs.readFileSync(
+    path.join(REPO, 'api', 'routes', 'observatory-routes.js'), 'utf8');
+  const m = src.match(/SELECT incident_type, severity, COUNT\(\*\)[\s\S]{0,160}?FROM hivv_incidents/);
+  assert.ok(m, 'the incident projection must exist');
+  const sql = m[0];
+  for (const forbidden of ['node_id', 'ip', 'lan_ip', 'title', 'detail', 'notes']) {
+    assert.ok(!new RegExp(`\\b${forbidden}\\b`).test(sql),
+      'law 8: the incident query must not select ' + forbidden);
+  }
+  // The door must assemble from LIBS, never by calling its own endpoints —
+  // a loopback request is an operator (proposal-routes.js:169), so a
+  // self-fetching door would silently turn every public read into an admin
+  // read. Asserted as "no fetch at all" rather than "no summary URL", which
+  // a COMMENT mentioning the ip-carrying door would trip.
+  assert.ok(!/\bfetch\s*\(/.test(src),
+    'a door must never HTTP self-fetch — it reads the libs directly');
+});
+
+// ══════════════════════════════════════════════════════════════════════════
+// law 6 — CONTROL is an inventory, never an act
+// ══════════════════════════════════════════════════════════════════════════
+test('control declares read_only and hands back LINKS, not buttons (law 6)', async () => {
+  const { status, body } = await call('/control');
+  assert.equal(status, 200);
+  assert.equal(body.read_only, true, 'the door must declare itself read-only');
+  assert.ok(Array.isArray(body.actions) && body.actions.length >= 5,
+    'an inventory of what a human may do');
+  for (const a of body.actions) {
+    assert.ok(a.href && a.href.startsWith('/'),
+      'each action is a same-origin deep link: ' + JSON.stringify(a));
+    assert.ok(a.label, 'each action says what it is');
+    assert.ok('requires' in a, 'each action says who may take it');
+    assert.ok(!/^(POST|PUT|PATCH|DELETE)$/i.test(a.method || ''),
+      'an action never carries an HTTP verb — it is a link');
+  }
+  assert.match(body.note, /performs nothing/,
+    'the door says out loud that it acts on nothing');
+});
+
+test('pending is never -1 — the error sentinel becomes null (law 9)', async () => {
+  const { body } = await call('/control');
+  assert.ok(body.stats, 'control reports policy stats');
+  if (body.stats.pending !== null) {
+    assert.notEqual(body.stats.pending, -1,
+      '-1 is pendingCount\'s error sentinel; an error is not a measurement');
+    assert.ok(body.stats.pending >= 0, 'a real count is never negative');
+  }
+});
+
+// ══════════════════════════════════════════════════════════════════════════
+// recoverability — an agent that guesses wrong must learn the real doors
+// ══════════════════════════════════════════════════════════════════════════
+test('an unknown door 404s with the list of real ones', async () => {
+  const { status, body } = await call('/nonsense');
+  assert.equal(status, 404);
+  assert.equal(body.ok, false);
+  assert.ok(Array.isArray(body.doors) && body.doors.includes('/manifest'),
+    'the 404 teaches the caller how to ask properly');
+  assert.ok(body.doors.length >= 6, 'manifest plus the five capability doors');
+});
+
+test('the rate limiter refuses a flood with 429, never a crash', async () => {
+  let limited = false;
+  for (let i = 0; i < 80; i++) {
+    const r = await fetch(baseUrl + '/api/observatory/manifest');
+    if (r.status === 429) { limited = true; break; }
+  }
+  assert.ok(limited, '60/min per requester must eventually refuse');
+  const after = await fetch(baseUrl + '/api/observatory/manifest');
+  assert.equal(after.status, 429, 'and it keeps refusing inside the window');
+});
+
+// ══════════════════════════════════════════════════════════════════════════
+// the page — laws 1, 4, 6, 7 as source checks (pytest runs the same set)
+// ══════════════════════════════════════════════════════════════════════════
+test('the page loads only same-origin scripts (law 4)', () => {
+  const html = fs.readFileSync(PAGE, 'utf8');
+  const srcs = [...html.matchAll(/<script[^>]+src="([^"]+)"/g)].map((m) => m[1]);
+  assert.ok(srcs.length >= 4, 'chart lib, live binding, page logic, nav');
+  for (const s of srcs) {
+    assert.ok(s.startsWith('/'), 'off-origin script tag: ' + s);
+    assert.ok(!/https?:/.test(s), 'a CDN tag is a dead chart: ' + s);
+  }
+});
+
+test('observatory.js is GET-only and exported on window (laws 6, 7)', () => {
+  const js = fs.readFileSync(JS, 'utf8');
+  for (const verb of ["method: 'POST'", 'method: "POST"', "method: 'PUT'",
+    "method: 'PATCH'", "method: 'DELETE'"]) {
+    assert.ok(!js.includes(verb), 'law 6: the page must never ' + verb);
+  }
+  assert.ok(!js.includes('.send('), 'law 6: no request body writer');
+  assert.ok(!js.includes('Math.random'), 'law 1: nothing may invent a number');
+  assert.ok(js.includes('global.Observatory = {'), 'the export exists');
+  assert.ok(js.includes('visibilitychange'), 'law 7: polling pauses when hidden');
+  assert.ok(js.includes('BUCKETS'), 'law 7: one tick per interval bucket');
+  // every door the page asks for must be one the router actually serves
+  const routes = fs.readFileSync(
+    path.join(REPO, 'api', 'routes', 'observatory-routes.js'), 'utf8');
+  const asked = [...js.matchAll(/['"](\/api\/observatory\/[a-z]+)/g)].map((m) => m[1]);
+  assert.ok(asked.length >= 5, 'the page asks for the capability doors');
+  for (const u of new Set(asked)) {
+    const handler = u.split('/').pop();
+    assert.ok(routes.includes("router.get('/" + handler + "'"),
+      'the page fetches a door nobody mounts: ' + u);
+  }
+});
+
+test('the page binds its vitals, never types them (law 1)', () => {
+  const html = fs.readFileSync(PAGE, 'utf8');
+  const binds = [...html.matchAll(/data-hivv-stat="([^"]+)"/g)].map((m) => m[1]);
+  assert.ok(binds.length >= 8, 'the vitals row binds the stats endpoint');
+  for (const need of ['bees.online', 'performance.requests_today',
+    'honey.total', 'gateway.uptime_seconds']) {
+    assert.ok(binds.includes(need), need + ' must be declared, never typed');
+  }
+  assert.ok(!html.includes('data-hivv-default="0"'),
+    'no data is an em dash; a 0 fallback invents a measurement');
+});

@@ -4116,6 +4116,17 @@ app.use('/api/memory', MemoryRoutes); // HIVV-MEMORY: remember/search/context/ve
 app.use('/api/prefs', PrefsRoutes);
 app.use('/api/policy', PolicyRoutes);
 app.use('/api/database', DatabaseRoutes);
+// HIVV-OBSERVATORY (HIVV_OBSERVATORY_PLAN.md) — the five capability doors.
+// It assembles from the LIBS directly (never by HTTP self-fetch: a loopback
+// request is an operator, proposal-routes.js:169), so it needs the roster
+// and the router — the two things that are not singletons. Every other
+// source it reads was already init()'d by the routes above.
+const ObservatoryRoutes = require('./routes/observatory-routes');
+// keyScopesOf too: the UNDERSTAND door hands memory and mind the caller's
+// verified scopes, so a signed-in reader sees their own records and a
+// stranger sees none (memory law 2) — the same rule their own doors keep.
+ObservatoryRoutes.inject(orch, router, keyScopesOf);
+app.use('/api/observatory', ObservatoryRoutes);
 // The suggestions door — ONE engine, its own endpoint, never inside the
 // chat stream (the tool contract must stay consistent).
 const SuggestionRoutes = require('./routes/suggestion-routes');

@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta name="description" content="HIVV Observatory — one window on the whole hive: what it knows, is doing, predicts and trusts. Every number measured.">
+  <meta name="description" content="HIVV Observatory — five capabilities over one page: see, understand, predict, improve and control the whole HIVV ecosystem. Every number measured.">
   <title>Observatory — HIVV</title>
   <link rel="stylesheet" href="/css/shared.css">
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
@@ -24,7 +24,25 @@
       border-radius: 999px; padding: 3px 12px; font-size: .8rem; cursor: pointer;
     }
     .obs-hours button.on { border-color: var(--accent); color: var(--accent); }
-    .obs-grid { display: grid; gap: 14px; grid-template-columns: repeat(12, 1fr); }
+
+    /* ── the five capabilities ─────────────────────────────────────────── */
+    .obs-tabs { display: flex; gap: 6px; flex-wrap: wrap; margin: 14px 0 4px; }
+    .obs-tabs button {
+      background: transparent; border: 1px solid var(--line); color: var(--muted);
+      border-radius: 10px; padding: 7px 14px; font: inherit; font-size: .82rem;
+      font-weight: 600; letter-spacing: .04em; cursor: pointer;
+      display: inline-flex; align-items: center; gap: 7px; transition: .18s;
+    }
+    .obs-tabs button:hover { color: var(--text); border-color: rgba(120,140,170,.3); }
+    .obs-tabs button.on { border-color: var(--accent); color: var(--accent); background: rgba(0,255,136,.08); }
+    .obs-tabs button .q { font-weight: 400; font-size: .74rem; color: var(--muted); }
+    .obs-tabs button.on .q { color: rgba(0,255,136,.75); }
+    @media (max-width: 760px) { .obs-tabs button .q { display: none; } }
+
+    .obs-tabpanel { display: none; }
+    .obs-tabpanel.on { display: block; }
+
+    .obs-grid { display: grid; gap: 14px; grid-template-columns: repeat(12, 1fr); margin-top: 14px; }
     .obs-panel {
       background: var(--panel); border: 1px solid var(--line); border-radius: 12px;
       padding: 14px 16px 16px; grid-column: span 12; min-width: 0;
@@ -33,14 +51,20 @@
     .obs-panel h2 {
       font-size: .8rem; letter-spacing: .16em; text-transform: uppercase;
       color: var(--muted); margin: 0 0 10px; display: flex; gap: 10px; align-items: center;
+      flex-wrap: wrap;
     }
     .obs-panel h2 .obs-badge {
       font-size: .68rem; letter-spacing: .04em; text-transform: none;
       border: 1px solid var(--line); border-radius: 999px; padding: 1px 8px; color: var(--muted);
     }
+    .obs-panel[data-degraded] h2::after {
+      content: attr(data-degraded); font-size: .65rem; color: var(--warn);
+      border: 1px dashed var(--warn); border-radius: 999px; padding: 1px 8px;
+      text-transform: none; letter-spacing: 0;
+    }
     .span3 { grid-column: span 3; } .span4 { grid-column: span 4; }
     .span5 { grid-column: span 5; } .span6 { grid-column: span 6; }
-    .span8 { grid-column: span 8; } .span7 { grid-column: span 7; }
+    .span7 { grid-column: span 7; } .span8 { grid-column: span 8; }
     @media (max-width: 940px) {
       .span3, .span4, .span5, .span6, .span7, .span8 { grid-column: span 12; }
     }
@@ -89,6 +113,19 @@
     .obs-total-strip .k { font-size: .66rem; color: var(--muted); text-transform: uppercase; letter-spacing: .07em; }
     .obs-badge-pulse { font-size: .7rem; border: 1px solid var(--line); border-radius: 999px; padding: 2px 10px; color: var(--muted); }
     .obs-badge-pulse[data-live="1"] { border-color: rgba(0,255,136,.5); color: var(--accent); }
+
+    /* CONTROL's action inventory — links, never buttons (law 6) */
+    .obs-action {
+      display: flex; gap: 10px; align-items: baseline; padding: 8px 0;
+      border-bottom: 1px dashed var(--line); font-size: .82rem;
+    }
+    .obs-action:last-child { border-bottom: 0; }
+    .obs-action a { color: var(--accent-2); text-decoration: none; font-weight: 600; white-space: nowrap; }
+    .obs-action a:hover { text-decoration: underline; }
+    .obs-action .why { color: var(--muted); font-size: .76rem; }
+    .obs-action .req { color: var(--accent-3); font-size: .7rem; border: 1px solid rgba(168,85,247,.4); border-radius: 999px; padding: 0 7px; white-space: nowrap; }
+    .obs-action .cli { font-family: ui-monospace, Menlo, monospace; font-size: .7rem; color: #aeb9cd; }
+    .obs-law { font-size: .74rem; color: var(--accent); margin-top: 8px; font-style: italic; }
   </style>
   <!-- local libs only (CSP script-src 'self' — no CDN may appear here) -->
   <script src="/lib/chartjs/chart.umd.min.js"></script>
@@ -98,7 +135,7 @@
 
     <div class="obs-head">
       <h1>🔭 OBSERVATORY</h1>
-      <span class="obs-sub">one window on the whole hive — every number on this page was measured</span>
+      <span class="obs-sub">the nervous system's control room — every number on this page was measured</span>
       <div class="obs-hours" data-obs-hours>
         <button data-hours="6">6h</button>
         <button data-hours="24" class="on">24h</button>
@@ -107,108 +144,186 @@
       </div>
     </div>
 
-    <div class="obs-grid">
+    <!-- the five capabilities — one door each (/api/observatory/<id>) -->
+    <div class="obs-tabs" data-obs-tabs>
+      <button data-tab="see" class="on">👁 SEE <span class="q">what is happening?</span></button>
+      <button data-tab="understand">🧩 UNDERSTAND <span class="q">why, and what does it affect?</span></button>
+      <button data-tab="predict">🔮 PREDICT <span class="q">what is coming?</span></button>
+      <button data-tab="improve">🛠 IMPROVE <span class="q">what should change?</span></button>
+      <button data-tab="control">🎛 CONTROL <span class="q">what may I do?</span></button>
+    </div>
 
-      <!-- A · VITALS — the ONE binding (hivv-live) -->
-      <section class="obs-panel span12" id="obs-vitals" title="source: /api/hivv/stats (via hivv-live)">
-        <h2>A · VITALS <span class="obs-badge">is the hive alive?</span></h2>
-        <div class="obs-tiles">
-          <div class="obs-tile"><div class="v" data-hivv-stat="bees.online" data-hivv-format="int">—</div><div class="k">bees online</div></div>
-          <div class="obs-tile"><div class="v" data-hivv-stat="models.distinct" data-hivv-format="int">—</div><div class="k">models served</div></div>
-          <div class="obs-tile"><div class="v" data-hivv-stat="performance.requests_today" data-hivv-format="compact">—</div><div class="k">requests today</div></div>
-          <div class="obs-tile"><div class="v" data-hivv-stat="performance.tokens_today" data-hivv-format="compact">—</div><div class="k">tokens today</div></div>
-          <div class="obs-tile"><div class="v" data-hivv-stat="performance.avg_ttfb_ms" data-hivv-format="ms">—</div><div class="k">avg time to first token</div></div>
-          <div class="obs-tile"><div class="v" data-hivv-stat="performance.top_tps" data-hivv-format="tps">—</div><div class="k">fastest right now</div></div>
-          <div class="obs-tile"><div class="v" data-hivv-stat="honey.total" data-hivv-format="compact">—</div><div class="k">honey minted</div></div>
-          <div class="obs-tile"><div class="v" data-hivv-stat="gateway.uptime_seconds" data-hivv-format="duration">—</div><div class="k">gateway uptime</div></div>
-        </div>
-      </section>
+    <!-- ══════════════ 1 · SEE ══════════════ -->
+    <div class="obs-tabpanel on" data-panel="see">
+      <div class="obs-grid">
 
-      <!-- B · TRAFFIC -->
-      <section class="obs-panel span8" id="obs-traffic" title="source: /api/hive/timeline">
-        <h2>B · TRAFFIC <span class="obs-badge">what is it doing?</span>
-          <span class="obs-badge" id="obs-window-note"></span></h2>
-        <div class="obs-total-strip">
-          <div><div class="v" id="obs-total-requests">—</div><div class="k">requests</div></div>
-          <div><div class="v" id="obs-total-tokens">—</div><div class="k">tokens</div></div>
-          <div><div class="v" id="obs-total-tps">—</div><div class="k">avg tok/s</div></div>
-          <div><div class="v" id="obs-total-ok">—</div><div class="k">success</div></div>
-        </div>
-        <div class="obs-chart"><canvas id="obs-chart-traffic"></canvas></div>
-        <div class="obs-note">requests (left axis, blue) · tokens (right axis, gold)</div>
-      </section>
+        <!-- A · VITALS — the ONE binding (hivv-live) -->
+        <section class="obs-panel span12" id="obs-vitals" title="source: /api/hivv/stats (via hivv-live) and /api/observatory/see">
+          <h2>A · VITALS <span class="obs-badge">is the hive alive?</span></h2>
+          <div class="obs-tiles">
+            <div class="obs-tile"><div class="v" data-hivv-stat="bees.online" data-hivv-format="int">—</div><div class="k">bees online</div></div>
+            <div class="obs-tile"><div class="v" data-hivv-stat="models.distinct" data-hivv-format="int">—</div><div class="k">models served</div></div>
+            <div class="obs-tile"><div class="v" data-hivv-stat="performance.requests_today" data-hivv-format="compact">—</div><div class="k">requests today</div></div>
+            <div class="obs-tile"><div class="v" data-hivv-stat="performance.tokens_today" data-hivv-format="compact">—</div><div class="k">tokens today</div></div>
+            <div class="obs-tile"><div class="v" data-hivv-stat="performance.avg_ttfb_ms" data-hivv-format="ms">—</div><div class="k">avg time to first token</div></div>
+            <div class="obs-tile"><div class="v" data-hivv-stat="performance.top_tps" data-hivv-format="tps">—</div><div class="k">fastest right now</div></div>
+            <div class="obs-tile"><div class="v" data-hivv-stat="honey.total" data-hivv-format="compact">—</div><div class="k">honey minted</div></div>
+            <div class="obs-tile"><div class="v" data-hivv-stat="gateway.uptime_seconds" data-hivv-format="duration">—</div><div class="k">gateway uptime</div></div>
+          </div>
+        </section>
 
-      <!-- D · TRUST -->
-      <section class="obs-panel span4" id="obs-guard" title="source: /api/guard/overview (public projection)">
-        <h2>D · TRUST <span class="obs-badge">is it healthy?</span></h2>
-        <div class="obs-bands" id="obs-guard-bands"></div>
-        <div class="obs-kv"><span>bees in the roster</span><b id="obs-guard-count">—</b></div>
-        <div class="obs-kv"><span>active incidents</span><b id="obs-incident-count">—</b></div>
-        <div id="obs-guard-signals"></div>
-        <div class="obs-note" id="obs-guard-law"></div>
-        <div style="margin-top:8px" id="obs-incidents" title="source: /api/control/incidents"></div>
-        <div style="margin-top:8px" id="obs-slo" title="source: /api/telemetry/slo"></div>
-      </section>
+        <!-- B · TRAFFIC -->
+        <section class="obs-panel span8" id="obs-traffic" title="source: /api/hive/timeline (via /api/observatory/see)">
+          <h2>B · TRAFFIC <span class="obs-badge">what is it doing?</span>
+            <span class="obs-badge" id="obs-window-note"></span></h2>
+          <div class="obs-total-strip">
+            <div><div class="v" id="obs-total-requests">—</div><div class="k">requests</div></div>
+            <div><div class="v" id="obs-total-tokens">—</div><div class="k">tokens</div></div>
+            <div><div class="v" id="obs-total-tps">—</div><div class="k">avg tok/s</div></div>
+            <div><div class="v" id="obs-total-ok">—</div><div class="k">success</div></div>
+          </div>
+          <div class="obs-chart"><canvas id="obs-chart-traffic"></canvas></div>
+          <div class="obs-note">requests (left axis, blue) · tokens (right axis, gold)</div>
+        </section>
 
-      <!-- C · KNOWLEDGE — what does it know? (HIVV-MEMORY + HIVV-MIND) -->
-      <section class="obs-panel span7" id="obs-knowledge" title="source: /api/memory/stats (scoped to you) + /api/mind/cards">
-        <h2>C · KNOWLEDGE <span class="obs-badge">what does it know?</span></h2>
-        <div class="obs-tiles">
-          <div class="obs-tile"><div class="v" id="obs-k-total">—</div><div class="k">memories</div></div>
-          <div class="obs-tile"><div class="v" id="obs-k-verified">—</div><div class="k">verified or accepted</div></div>
-          <div class="obs-tile"><div class="v" id="obs-k-decisions">—</div><div class="k">decisions recorded</div></div>
-          <div class="obs-tile"><div class="v" id="obs-k-commitments">—</div><div class="k">commitments open</div></div>
-        </div>
-        <div id="obs-knowledge-activity" style="margin-top:10px"></div>
-        <div id="obs-mind-cards" style="margin-top:10px" title="source: /api/mind/cards"></div>
-      </section>
+        <!-- D · TRUST lives under UNDERSTAND; the roster sits here -->
+        <section class="obs-panel span4" id="obs-roster" title="source: /api/observatory/see (coarse roster projection)">
+          <h2>A2 · ROSTER <span class="obs-badge">who is here?</span></h2>
+          <div id="obs-roster-rows"><div class="obs-empty">loading…</div></div>
+          <div class="obs-note">name · liveness · place · models. No addresses, no metrics — a glance, not a probe.</div>
+        </section>
 
-      <section class="obs-panel span5" id="obs-mind-topics" title="source: /api/mind/topics">
-        <h2>C2 · WHAT HOMES ARE ADVERTISING <span class="obs-badge">MIND, last 30 days</span></h2>
-        <div id="obs-mind-topic-list"></div>
-      </section>
+        <!-- F · CONTRIBUTION -->
+        <section class="obs-panel span5" id="obs-leaderboard" title="source: /api/hive/leaderboard (via /api/observatory/see)">
+          <h2>F · CONTRIBUTION <span class="obs-badge">who is carrying it?</span></h2>
+          <div id="obs-events" title="source: /api/hive/events"></div>
+          <div style="margin-top:8px" id="obs-leaderboard-rows"></div>
+          <div class="obs-kv" style="margin-top:10px" title="source: /api/hive/goal">
+            <span>weekly hive goal <span class="obs-note" id="obs-goal-note"></span></span>
+            <b id="obs-goal">—</b>
+          </div>
+          <div class="obs-goal-track"><i id="obs-goal-bar"></i></div>
+        </section>
 
-      <!-- E · PREDICTION -->
-      <section class="obs-panel span7" id="obs-pulse" title="source: /api/pulse/{status,forecast,schedule}">
-        <h2>E · PREDICTION <span class="obs-badge">what is coming?</span>
-          <span class="obs-badge-pulse" id="obs-pulse-badge">…</span></h2>
-        <div class="obs-chart"><canvas id="obs-chart-forecast"></canvas></div>
-        <div class="obs-note" id="obs-forecast-note">expected requests per hour, p10/p50/p90 band</div>
-        <div class="obs-kv" style="margin-top:8px"><span>best window to run big jobs</span><b id="obs-window" style="max-width:65%;text-align:right">—</b></div>
-        <div class="obs-note" id="obs-pulse-note"></div>
-      </section>
+        <!-- B2 · LATENCY -->
+        <section class="obs-panel span7" id="obs-mix" title="source: /api/hive/timeline (via /api/observatory/see)">
+          <h2>B2 · LATENCY BAND <span class="obs-badge">p50 / p95</span></h2>
+          <div class="obs-chart-sm"><canvas id="obs-chart-latency"></canvas></div>
+          <div class="obs-split" style="margin-top:12px">
+            <div class="obs-chart-sm"><canvas id="obs-chart-models"></canvas></div>
+            <div id="obs-endpoints"></div>
+          </div>
+          <div class="obs-note">B3 · model mix (doughnut) and endpoint mix (bars) — who answered, through which door</div>
+        </section>
 
-      <!-- F · CONTRIBUTION -->
-      <section class="obs-panel span5" id="obs-leaderboard" title="source: /api/hive/leaderboard?window=week">
-        <h2>F · CONTRIBUTION <span class="obs-badge">who is carrying it?</span></h2>
-        <div id="obs-events" title="source: /api/hive/events"></div>
-        <div style="margin-top:8px" id="obs-leaderboard-rows"></div>
-        <div class="obs-kv" style="margin-top:10px" title="source: /api/hive/goal">
-          <span>weekly hive goal <span class="obs-note" id="obs-goal-note"></span></span>
-          <b id="obs-goal">—</b>
-        </div>
-        <div class="obs-goal-track"><i id="obs-goal-bar"></i></div>
-      </section>
+      </div>
+    </div>
 
-      <!-- B-extra · LATENCY + MIX -->
-      <section class="obs-panel span6" id="obs-mix" title="source: /api/hive/timeline">
-        <h2>B2 · LATENCY BAND <span class="obs-badge">p50 / p95</span></h2>
-        <div class="obs-chart-sm"><canvas id="obs-chart-latency"></canvas></div>
-      </section>
+    <!-- ══════════════ 2 · UNDERSTAND ══════════════ -->
+    <div class="obs-tabpanel" data-panel="understand">
+      <div class="obs-grid">
 
-      <section class="obs-panel span6" id="obs-models" title="source: /api/hive/timeline (model mix)">
-        <h2>B3 · MODEL &amp; ENDPOINT MIX <span class="obs-badge">who answered, through which door</span></h2>
-        <div class="obs-split">
-          <div class="obs-chart-sm"><canvas id="obs-chart-models"></canvas></div>
-          <div id="obs-endpoints"></div>
-        </div>
-      </section>
+        <section class="obs-panel span5" id="obs-guard" title="source: /api/guard/overview (public projection) via /api/observatory/understand">
+          <h2>D · TRUST <span class="obs-badge">is it healthy, and why?</span></h2>
+          <div class="obs-bands" id="obs-guard-bands"></div>
+          <div class="obs-kv"><span>bees in the roster</span><b id="obs-guard-count">—</b></div>
+          <div id="obs-guard-signals"></div>
+          <div class="obs-note" id="obs-guard-law"></div>
+        </section>
 
+        <!-- C · KNOWLEDGE (plan O3 — HIVV-MEMORY + MIND) -->
+        <section class="obs-panel span7" id="obs-knowledge" title="source: /api/memory/stats and /api/mind/cards via /api/observatory/understand">
+          <h2>C · KNOWLEDGE <span class="obs-badge">what does it know?</span></h2>
+          <div class="obs-tiles">
+            <div class="obs-tile"><div class="v" id="obs-k-total">—</div><div class="k">memories</div></div>
+            <div class="obs-tile"><div class="v" id="obs-k-verified">—</div><div class="k">verified</div></div>
+            <div class="obs-tile"><div class="v" id="obs-k-decisions">—</div><div class="k">decisions</div></div>
+            <div class="obs-tile"><div class="v" id="obs-k-commitments">—</div><div class="k">commitments</div></div>
+          </div>
+          <div style="margin-top:10px" id="obs-knowledge-activity"></div>
+          <div class="obs-note">your own records, when you are signed in — memory law 2: a stranger sees none of it, so the tiles say <b>no data</b> rather than zero</div>
+          <div style="margin-top:10px" id="obs-mind-topic-list"></div>
+          <div style="margin-top:8px" id="obs-card-list"></div>
+          <div class="obs-note">what the hive advertises: cards and topics, public projection only</div>
+        </section>
+
+        <!-- G · ROUTING EXPLAINABILITY (plan O4) -->
+        <section class="obs-panel span12" id="obs-routing" title="source: /api/capabilities/route/dry-run via /api/observatory/understand">
+          <h2>G · WHY THIS BEE <span class="obs-badge">the decision, before it happens</span></h2>
+          <div class="obs-note" id="obs-routing-note">the eleven factors, the weights in force, and the candidates they score</div>
+          <div id="obs-routing-weights" style="margin-top:8px"></div>
+          <div style="margin-top:10px" id="obs-routing-candidates"></div>
+          <div class="obs-law" id="obs-routing-guard"></div>
+        </section>
+
+      </div>
+    </div>
+
+    <!-- ══════════════ 3 · PREDICT ══════════════ -->
+    <div class="obs-tabpanel" data-panel="predict">
+      <div class="obs-grid">
+        <section class="obs-panel span7" id="obs-pulse" title="source: /api/pulse/{status,forecast,schedule} via /api/observatory/predict">
+          <h2>E · PREDICTION <span class="obs-badge">what is coming?</span>
+            <span class="obs-badge-pulse" id="obs-pulse-badge">…</span></h2>
+          <div class="obs-chart"><canvas id="obs-chart-forecast"></canvas></div>
+          <div class="obs-note" id="obs-forecast-note">expected requests per hour, p10/p50/p90 band</div>
+          <div class="obs-kv" style="margin-top:8px"><span>best window to run big jobs</span><b id="obs-window" style="max-width:65%;text-align:right">—</b></div>
+          <div class="obs-note" id="obs-pulse-note"></div>
+        </section>
+
+        <section class="obs-panel span5" id="obs-predict-side" title="source: /api/observatory/predict (sources map)">
+          <h2>E2 · MODEL FRESHNESS <span class="obs-badge">can we trust the forecast?</span></h2>
+          <div id="obs-predict-sources"></div>
+          <div class="obs-note">a dated forecast that has expired refuses honestly instead of guessing — the typical-week profile keeps answering.</div>
+        </section>
+      </div>
+    </div>
+
+    <!-- ══════════════ 4 · IMPROVE ══════════════ -->
+    <div class="obs-tabpanel" data-panel="improve">
+      <div class="obs-grid">
+        <section class="obs-panel span6" id="obs-proposals" title="source: /api/proposals/stats via /api/observatory/improve">
+          <h2>H · CHANGE IN FLIGHT <span class="obs-badge">what is already improving?</span></h2>
+          <div id="obs-proposal-counts"><div class="obs-empty">loading…</div></div>
+          <div style="margin-top:8px" id="obs-proposal-open"></div>
+          <div class="obs-note">hostile-testing rows are recorded but never counted — the public door and this one agree by construction.</div>
+        </section>
+
+        <section class="obs-panel span6" id="obs-attention" title="source: /api/telemetry/slo, /api/guard/overview and incident counts via /api/observatory/improve">
+          <h2>I · ATTENTION <span class="obs-badge">what needs a human?</span></h2>
+          <div id="obs-slo"></div>
+          <div style="margin-top:8px" id="obs-incident-count"></div>
+          <div style="margin-top:8px" id="obs-attention-signals"></div>
+          <div class="obs-note">incident figures are counts by type and severity only — no node is named on this page.</div>
+        </section>
+      </div>
+    </div>
+
+    <!-- ══════════════ 5 · CONTROL ══════════════ -->
+    <div class="obs-tabpanel" data-panel="control">
+      <div class="obs-grid">
+        <section class="obs-panel span7" id="obs-actions" title="source: /api/observatory/control (a static inventory of where actions live)">
+          <h2>J · WHAT MAY I DO? <span class="obs-badge">and where</span></h2>
+          <div id="obs-action-list"><div class="obs-empty">loading…</div></div>
+          <div class="obs-law">this page performs nothing. Every entry is a link to where an authorized person acts.</div>
+        </section>
+
+        <section class="obs-panel span5" id="obs-policy" title="source: /api/policy/ and /api/policy/audit/verify via /api/observatory/control">
+          <h2>K · THE DOOR ITSELF <span class="obs-badge">defaults · pending · audit</span></h2>
+          <div class="obs-kv"><span>grants waiting for a human</span><b id="obs-pending">—</b></div>
+          <div class="obs-kv"><span>allow / ask / deny defaults</span><b id="obs-policy-defaults">—</b></div>
+          <div class="obs-kv"><span>audit chain</span><b id="obs-audit">—</b></div>
+          <div class="obs-note" id="obs-audit-note"></div>
+          <div style="margin-top:8px" id="obs-policy-caps"></div>
+        </section>
+      </div>
     </div>
 
     <div class="obs-foot">
       every number on this page was measured · source of each panel is in its
       <b>header tooltip</b> · null means <b>no data</b>, never 0 ·
+      the machine-readable form of these five doors is
+      <b><a href="/api/observatory/manifest" style="color:var(--accent-2)">/api/observatory/manifest</a></b> ·
       this page is read-only — mutations live in the <a href="/command-center.html" style="color:var(--accent-2)">Command Center</a>
     </div>
   </div>
