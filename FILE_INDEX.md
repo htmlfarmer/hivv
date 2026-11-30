@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**629 files** · **590 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**633 files** · **594 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -180,6 +180,8 @@ _the engines — router, policy gate, toolkit, honey, telemetry, task queue, cli
 - `api/lib/moon.js` — api/lib/moon.js — moon phase for the hive's ritual layer. Pure synodic
 - `api/lib/node-auth.js` — api/lib/node-auth.js — per-node shared secret: bee ↔ hub.
 - `api/lib/node-privacy.js` — api/lib/node-privacy.js — explicit public/private node profiles.
+- `api/lib/obs-event.js` — api/lib/obs-event.js — THE canonical HIVV event schema and the standard
+- `api/lib/obs-store.js` — api/lib/obs-store.js — the SHARED observability service
 - `api/lib/omni-engine.js` — api/lib/omni-engine.js — Universal AI Endpoint Engine
 - `api/lib/oprf.js` — api/lib/oprf.js — OPRF blind fingerprints for MIND dedupe (plan §4.3 v2).
 - `api/lib/orchestrator.js` — api/lib/orchestrator.js — Central orchestration engine
@@ -272,6 +274,7 @@ _SQL schema — numbered and idempotent; 007 honey/perf/relay, 008 capabilities/
 - `api/migrations/040_hivv_pulse.sql` — Migration 040: HIVV-PULSE — the capacity/storage history PULSE trains on
 - `api/migrations/041_hivv_guard_edges.sql` — Migration 039: HIVV-GUARD Phase 3B — relationship edges + the 8th kind.
 - `api/migrations/042_hivv_memory.sql` — 042_hivv_memory.sql — HIVV-MEMORY: universal persistent memory (HIVV_MEMORY_PLAN.md)
+- `api/migrations/043_hivv_events.sql` — Migration 043: HIVV-OBSERVATORY Phase 1 — the canonical event store.
 
 ## `api/routes/`
 
@@ -902,6 +905,7 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_nn_bench.py` — Regression tests for the NN benchmark harness (scripts/nn-bench/bench.py).
 - `tests/test_nodes_offline.py` — `hivv nodes` must survive a DEAD HUB, and the gateway must fail FAST.
 - `tests/test_nodes_table.py` — Tests for the `hivv nodes` table: it must FIT the terminal, and the
+- `tests/test_obs_events.py` — tests/test_obs_events.py — HIVV-OBSERVATORY Phase 1 (plan §8, tasks 1–3).
 - `tests/test_observatory.py` — tests/test_observatory.py — HIVV-OBSERVATORY (HIVV_OBSERVATORY_PLAN.md).
 - `tests/test_panel_update.py` — Tests for the POCKET PANEL (public_html/panel.html) + POST
 - `tests/test_personas.py` — Tests for PERSONAS — named personalities that stay private.
