@@ -993,6 +993,73 @@ async function _sysinfo() {
     };
 }
 
+// 9c ─ mind (HIVV-MIND) ──────────────────────────────────────────────────────
+// DISCOVERY over advertisements across homes: a card is what a home CHOSE
+// to publish (title + declared abstract) — the underlying documents never
+// leave home. READ-ONLY BY DESIGN: there is deliberately no advertise or
+// retract action here — publishing needs verified identity through the CLI
+// or HTTP doors (and the knowledge.advertise ask-gate), so a chat session
+// can never publish on a home's behalf.
+//
+// The gate runs BEFORE this handler on capability: knowledge.discover
+// (read/allow). The handler only enforces VISIBILITY (law 5): ctx.principal
+// present → identified (hive cards visible); absent → public only.
+async function _mind(args, ctx) {
+    const mind = require('./mind');
+    const action = String(args.action || 'search').toLowerCase();
+    const scopes = (ctx && ctx.principal) ? [String(ctx.principal)] : [];
+    const admin = Boolean(ctx && ctx.isAdmin);
+    const limit = Math.max(1, Math.min(Number(args.limit) || 10, 50));
+    switch (action) {
+        case 'search': {
+            const q = String(args.query || '').trim();
+            if (!q) return { ok: false, error: 'query is required for action=search' };
+            const out = await mind.search(q, {
+                topK: limit, scopes, admin, log: false,
+                cardKinds: args.kind ? [String(args.kind)] : null,
+            });
+            return { ok: true, data: {
+                action: 'search', engine: out.engine,
+                query_digest: out.query_digest, concepts: out.concepts,
+                results: out.results, count: out.results.length,
+                identified: Boolean(scopes.length || admin),
+            } };
+        }
+        case 'list': {
+            const out = await mind.list({ kind: args.kind || null, limit, scopes, admin });
+            return { ok: true, data: {
+                action: 'list', count: out.cards.length,
+                identified: out.identified, cards: out.cards,
+            } };
+        }
+        case 'emerging': {
+            const out = await mind.emerging({ limit, scopes, admin });
+            return { ok: true, data: { action: 'emerging', ...out } };
+        }
+        case 'expertise': {
+            const out = await mind.expertise({ concept: args.concept || null, limit, scopes, admin });
+            return { ok: true, data: { action: 'expertise', ...out } };
+        }
+        case 'solutions': {
+            const pid = String(args.card_id || '').trim();
+            if (!pid) {
+                return { ok: false, error: 'card_id is required for action=solutions (a PROBLEM card uuid)' };
+            }
+            const out = await mind.solutionsFor(pid, { topK: limit, scopes, admin });
+            if (out.error) return { ok: false, error: out.error };
+            return { ok: true, data: { action: 'solutions', ...out } };
+        }
+        case 'topics': {
+            const out = await mind.topics({ limit, scopes, admin });
+            return { ok: true, data: { action: 'topics', ...out } };
+        }
+        default:
+            return { ok: false, error: 'unknown mind action ' + JSON.stringify(action)
+                + ' — read-only: search, list, emerging, expertise, solutions, topics'
+                + ' (advertising needs the CLI/HTTP doors with verified identity)' };
+    }
+}
+
 // ── the catalog ─────────────────────────────────────────────────────────────
 
 const TOOLS = [
@@ -1238,6 +1305,36 @@ const TOOLS = [
         runs: ['hub'],
         advertise: () => true,
         handler: _knowledge,
+    },
+    {
+        name: 'mind',
+        schema_description: 'HIVV-MIND: discover knowledge ADVERTISED across homes. action: search, list, emerging, expertise, solutions, topics. READ-ONLY — documents never leave home, advertising is not here.',
+        aliases: ['hivv_mind', 'discover_knowledge'],
+        capability: 'knowledge.discover',
+        description: 'Discover knowledge across homes in the HIVV network (HIVV-MIND). '
+            + 'A card is an ADVERTISEMENT a home chose to publish (title + declared abstract) — '
+            + 'the underlying private documents never leave home. Actions: "search" (find cards '
+            + 'by meaning), "list" (browse by kind), "emerging" (rising concepts across homes + '
+            + 'novelty), "expertise" (who has advertised knowledge of a concept), "solutions" '
+            + '(declared + nearest solutions for a PROBLEM card id), "topics" (what the hive is '
+            + 'advertising about). READ-ONLY by design: it cannot publish or retract — '
+            + 'advertising needs verified identity through the CLI or HTTP doors. Hive-tier '
+            + 'cards appear only when the caller has a verified identity; otherwise public '
+            + 'cards only. An empty hive answers null/insufficient_data — unknown, never zero.',
+        parameters: {
+            type: 'object',
+            properties: {
+                action: { type: 'string', enum: ['search', 'list', 'emerging', 'expertise', 'solutions', 'topics'], description: 'What to do. Default: search.' },
+                query: { type: 'string', description: 'action=search: what to find, in your own words.' },
+                kind: { type: 'string', enum: ['research', 'project', 'problem', 'solution', 'expertise', 'idea'], description: 'action=search/list: narrow to one card kind.' },
+                concept: { type: 'string', description: 'action=expertise: concept id (e.g. geospatial).' },
+                card_id: { type: 'string', description: 'action=solutions: a PROBLEM card uuid.' },
+                limit: { type: 'integer', description: 'Max results (default 10, max 50).' },
+            },
+        },
+        runs: ['hub'],
+        advertise: () => true,
+        handler: _mind,
     },
     {
         name: 'text_parser',

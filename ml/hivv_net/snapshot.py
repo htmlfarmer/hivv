@@ -71,6 +71,8 @@ TOOL_CAPS = {
     "file_search": "data.file.read",
     "memory": "data.memory",
     "knowledge": "memory.discover",  # HIVV-MEMORY tool (hub-only; static default posture)
+    "mind": "knowledge.discover",  # HIVV-MIND discovery tool (read-only by design)
+    "hivv_mind": "knowledge.discover",
     "text_parser": "local.computation",
     "timezone_convert": "local.computation",
     "translate": "translation",
@@ -248,6 +250,11 @@ _QUERIES = {
         FROM hivv_task_queue LIMIT 20000""",
     "memory": """SELECT id, principal, key, tags, updated_at
         FROM hivv_memory LIMIT 20000""",
+    # MIND cards: STRUCTURE ONLY — no title, no abstract in the SELECT
+    # (the query is the first line of the leak law, same as memory's value)
+    "mind_cards": """SELECT id, node_id, kind, concepts, visibility, created_at
+        FROM hivv_mind_cards LIMIT 2000""",
+    "mind_links": "SELECT src, dst, kind FROM hivv_mind_links LIMIT 5000",
     "providers": """SELECT name, is_active, is_cloud, cost_in_per_mtok,
         cost_out_per_mtok, supported_models FROM ai_providers""",
 }
@@ -588,6 +595,43 @@ def build_graph(orch: dict | None = None, db: dict | None = None,
                 # snapshot has no other writer of capability nodes)
                 add_node(g, "capability", tag, {})
                 add_edge(g, k, nid("capability", tag), "tagged")
+
+    # ---------- MIND cards: ADVERTISEMENTS — structure only (MIND §7) -----
+    # WHAT a card is about (concept ids) enters; WHAT IT SAYS never does —
+    # title and abstract are not even selected in _QUERIES above. The
+    # advertises edge is the privacy-bearing one: both-direction
+    # aggregation means a home's structure flows from its advertisements
+    # BY DESIGN — kind/concepts/visibility, never text.
+    card_ids = set()
+    for row in db.get("mind_cards") or []:
+        cid = str(row.get("id") or "").strip()
+        if not cid:
+            continue
+        concepts = ([str(c)[:64] for c in row.get("concepts")][:32]
+                    if isinstance(row.get("concepts"), list) else [])
+        c = add_node(g, "knowledge", f"c{cid}", {
+            "age_days": _age_days(row.get("created_at"), now_ms),
+            "card_kind": str(row.get("kind") or "")[:16],
+            "concepts": concepts,
+            "visibility": str(row.get("visibility") or "")[:8],
+        })
+        card_ids.add(c)
+        home = str(row.get("node_id") or "").strip()
+        if home:
+            add_edge(g, add_node(g, "home", home, {}), c, "advertises")
+
+    # declared relations between advertisements — only card→card structure,
+    # and only when BOTH ends exist (a URL target has no node: skipped)
+    _LINK_EDGE = {"related": "related_to", "cites": "cites",
+                  "solves": "solves", "extends": "extends"}
+    for row in db.get("mind_links") or []:
+        etype = _LINK_EDGE.get(str(row.get("kind") or ""))
+        src_c, dst_c = str(row.get("src") or ""), str(row.get("dst") or "")
+        if not etype:
+            continue
+        s, d = nid("knowledge", f"c{src_c}"), nid("knowledge", f"c{dst_c}")
+        if s in card_ids and d in card_ids:
+            add_edge(g, s, d, etype)
 
     # ---------- cloud providers --------------------------------------------
     for row in db.get("providers") or []:

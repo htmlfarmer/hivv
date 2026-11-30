@@ -41,6 +41,7 @@ const router = express.Router();
 
 const policy = require('../lib/policy');
 const mind = require('../lib/mind');
+const oprf = require('../lib/oprf');
 
 let pool = null;
 let orchestrator = null;
@@ -444,6 +445,37 @@ router.post('/mind/dedupe', express.json({ limit: '64kb' }), async (req, res) =>
   });
   if (out.error) return res.status(400).json(out);
   res.json(out);
+});
+
+// ── POST /api/mind/oprf — blind fingerprint evaluation (PSI, plan §4.3 v2) ──
+// The client blinds (x^r), the hub evaluates (blinded^k), the client
+// unblinds (x^k) — the ONLY thing that travels is the blinded value, so
+// the hub never learns the digest and a leaked database confirms nothing
+// without this installation's key. lib/oprf.js carries the honest threat
+// model: third parties are blind; the key holder retains an offline check.
+router.post('/mind/oprf', express.json({ limit: '8kb' }), async (req, res) => {
+  const rl = _limit('mr:' + req.ip, READ_MAX);
+  if (!rl.allowed) {
+    res.set('Retry-After', '60');
+    return res.status(429).json({ error: 'mind read rate limit — 30/min' });
+  }
+  const g = await _gate(req, res, 'knowledge.discover', 'mind.oprf');
+  if (!g.ok) return;
+  const blinded = String((req.body || {}).blinded || '').toLowerCase();
+  if (!/^[0-9a-f]{1,514}$/.test(blinded)) {
+    return res.status(400).json({ error: 'blinded must be a hex integer (<=514 chars)' });
+  }
+  const key = oprf.getKey();
+  if (!key) {
+    return res.status(503).json({
+      error: 'oprf key unavailable — no durable $HIVV_DATA_DIR (a per-boot key would invalidate every stored fingerprint)',
+    });
+  }
+  try {
+    res.json({ evaluated: oprf.evaluate(blinded, key), algo: oprf.ALGO });
+  } catch (e) {
+    res.status(e.status || 400).json({ error: e.message || 'evaluation failed' });
+  }
 });
 
 // ── GET /api/mind/topics — what the hive is advertising about ──────────────

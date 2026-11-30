@@ -99,6 +99,34 @@ def main():
     check("the preview removes its worktree on stop",
           '"worktree", "remove"' in src and '"worktree", "prune"' in src)
 
+    # The sharpest version of what this file exists to prevent. A symlink
+    # to production's node_modules looks like a free win — until something
+    # runs `npm ci` in the checkout. npm ci WIPES node_modules before it
+    # installs, so it wipes the TARGET, which is the production tree. That
+    # is not hypothetical: it happened on 2026-11-29. Production's
+    # node_modules was emptied through exactly such a link, the gateway
+    # crash-looped on "Cannot find module 'express'", and deploy.sh's
+    # rollback could NOT restore health — a ten-minute outage.
+    #
+    # The fix is a HARD-LINK COPY (copy_function=os.link): no extra space,
+    # deletion-safe (rm -rf unlinks the copy; the originals survive), and
+    # it still saves the minutes of a real install this line exists for.
+    # If hard links are refused (EXDEV — another filesystem) the preview
+    # installs its own copy instead. A slow preview is a cost; a wiped
+    # production tree is an outage.
+    # Comments may SAY the word "symlink" — this file is full of them, and
+    # the first draft of this check failed on its own explanation. Only
+    # executable lines can commit the crime.
+    code_lines = [ln for ln in src.splitlines()
+                  if not ln.strip().startswith("#")]
+    symlink_lines = [ln.strip() for ln in code_lines
+                     if "node_modules" in ln and "symlink" in ln.lower()]
+    check("the preview NEVER symlinks node_modules",
+          not symlink_lines, str(symlink_lines[:1]))
+    check("the preview reuses node_modules via HARD LINKS",
+          "copy_function=os.link" in src,
+          "hard links cost nothing and survive rm -rf")
+
     print("")
     print("  %d passed, %d failed" % (PASS, FAIL))
     return 1 if FAIL else 0

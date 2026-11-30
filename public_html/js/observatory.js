@@ -1,27 +1,31 @@
 /**
- * HIVV Observatory — ONE window on the whole hive (HIVV_OBSERVATORY_PLAN.md).
+ * HIVV Observatory — the five capability doors (HIVV_OBSERVATORY_PLAN.md).
  *
- * The read-only observatory next to the operator cockpit: vitals, traffic,
- * trust, prediction and contribution — every panel fed by an EXISTING
- * endpoint, every number traceable (each panel header carries
- * title="source: /api/..." — law 5).
+ * ONE page, FIVE capabilities: SEE · UNDERSTAND · PREDICT · IMPROVE ·
+ * CONTROL. Each tab is fed by exactly one door under /api/observatory/, and
+ * those doors are the SAME assembly code an AI agent reads — so a human and
+ * an agent can never be told two different things about one hive.
  *
  * THE LAWS this file keeps:
- *   1  Measured only — block-A numbers come from hivv-live (data-hivv-stat);
- *      everything else renders from its fetch payload through num(), where
- *      null/undefined/NaN → an em dash, NEVER 0 (no "|| 0" anywhere a
- *      measurement flows).
- *   3  Public-first — a 401/403 retries once with ?view=public and marks
- *      the panel "public view" (the hivv-guard-panel idiom). Never an
- *      error wall; a dead endpoint colours ONE tile.
- *   6  Read-only — GETs only. Nothing here can mutate anything.
- *   7  Cheap — one shared tick per interval BUCKET (30s/60s/120s/300s),
- *      paused while the tab is hidden (visibilitychange).
+ *   1  Measured only — the vitals row comes from hivv-live (data-hivv-stat);
+ *      everything else renders from its door payload through num(), where
+ *      null/undefined/NaN → an em dash, NEVER 0.
+ *   3  Public-first — every panel reads a /api/observatory/* door, and those
+ *      doors ONLY ever assemble public projections (plan §0 law 8), so a 401
+ *      cannot happen and no fallback machinery exists. Never an error wall;
+ *      a dead door colours ONE panel.
+ *   6  Read-only — GETs only. CONTROL hands back deep links and performs
+ *      nothing itself.
+ *   7  Cheap — one shared tick per interval bucket, paused while the tab is
+ *      hidden (visibilitychange).
+ *   9  Per-source degradation — a door answers ok:true with a `sources`
+ *      map; a source marked absent/degraded colours its panel without
+ *      blanking the panel that still has truth.
  *
  * Usage:  <script src="/js/observatory.js"></script>
  *         <script>Observatory.start();</script>
- * The IIFE exports window.Observatory on purpose — inline onclick handlers
- * cannot see closure locals (the hivv-dashboard Refresh-Graph lesson).
+ * The IIFE exports window.Observatory on purpose — inline handlers cannot
+ * see closure locals (the hivv-dashboard Refresh-Graph lesson).
  */
 (function (global) {
   'use strict';
@@ -64,8 +68,7 @@
 
   // one honest failure state per panel — a BANNER inside the panel, never a
   // content wipe: replacing innerHTML would delete the chart canvases, and a
-  // canvas that is gone can never be redrawn (the panel would stay dead even
-  // after the source recovered).
+  // canvas that is gone can never be redrawn.
   function panelError(id, what) {
     const n = el(id);
     if (!n) return;
@@ -85,8 +88,19 @@
     if (e) e.remove();
   }
 
+  // law 9 — a door's `sources` map colours the panel without blanking it.
+  // Anything other than "ok" earns the panel a small badge naming what is
+  // missing, so a local-first box says "absent", not "broken".
+  function markSources(id, sources) {
+    const n = el(id);
+    if (!n || !sources) return;
+    const bad = Object.entries(sources).filter(([, v]) => v !== 'ok');
+    if (!bad.length) { n.removeAttribute('data-degraded'); return; }
+    n.setAttribute('data-degraded', bad.map(([k, v]) => k + ': ' + v).join(' · '));
+  }
+
   // ── the fetch registry (law 7: one tick per interval bucket) ────────────
-  const REG = [];          // {url, bucket, render, target}
+  const REG = [];          // {url, bucket, render, degraded}
   const BUCKETS = { 30000: [], 60000: [], 120000: [], 300000: [] };
   let timers = [];
 
@@ -107,6 +121,7 @@
       url, render,
       error: (msg, e) => panelError(e.target, e.url),
       target: null,
+      name: null,
     }, opts || {});
     entry.target = entry.target || url;
     REG.push(entry);
@@ -126,11 +141,9 @@
   }
 
   // ══════════════════════════════════════════════════════════════════════
-  // B — TRAFFIC (/api/hive/timeline) — the charts
+  // charts
   // ══════════════════════════════════════════════════════════════════════
-  let hours = 24;
   const charts = {};
-
   function chart(id, cfg) {
     if (charts[id]) { try { charts[id].destroy(); } catch (_e) { /* gone */ } delete charts[id]; }
     if (!cfg) return;                    // caller is clearing an unavailable chart
@@ -140,15 +153,32 @@
     charts[id] = new global.Chart(node.getContext('2d'), cfg);
   }
 
-  function renderTimeline(d) {
-    if (!d || !Array.isArray(d.timeline)) { panelError('obs-traffic', '/api/hive/timeline'); return; }
+  // ══════════════════════════════════════════════════════════════════════
+  // 1 · SEE — /api/observatory/see
+  // ══════════════════════════════════════════════════════════════════════
+  function renderSee(d, entry) {
+    if (!d || d.ok !== true) { panelError('obs-traffic', '/api/observatory/see'); return; }
     clearError('obs-traffic');
-    const pts = d.timeline;
+    markSources('obs-traffic', d.sources);
+    markSources('obs-roster', d.sources);
+    markSources('obs-leaderboard', d.sources);
+
+    renderTraffic(d.traffic);
+    renderRoster(d.roster);
+    renderContribution(d.contribution);
+  }
+
+  function renderTraffic(t) {
+    if (!t || !Array.isArray(t.timeline)) {
+      setHtml('obs-roster-rows', '');
+      return;
+    }
+    const pts = t.timeline;
     const labels = pts.map((p) => {
-      const t = new Date(p.t);
-      return d.unit === 'minute' ? t.getHours() + ':' + String(t.getMinutes()).padStart(2, '0')
-        : d.unit === 'hour' ? t.getHours() + 'h'
-        : (t.getMonth() + 1) + '/' + t.getDate();
+      const dt = new Date(p.t);
+      return t.unit === 'minute' ? dt.getHours() + ':' + String(dt.getMinutes()).padStart(2, '0')
+        : t.unit === 'hour' ? dt.getHours() + 'h'
+        : (dt.getMonth() + 1) + '/' + dt.getDate();
     });
     chart('obs-chart-traffic', {
       type: 'line',
@@ -191,8 +221,7 @@
         },
       },
     });
-    // model mix — doughnut (top 8 by n)
-    const models = (d.models || []).filter((m) => m.n > 0);
+    const models = (t.models || []).filter((m) => m.n > 0);
     chart('obs-chart-models', {
       type: 'doughnut',
       data: {
@@ -207,99 +236,269 @@
         cutout: '58%',
       },
     });
-    // endpoint mix — honest HTML bars (the numbers ARE the chart)
-    const eps = d.endpoints || [];
+    const eps = t.endpoints || [];
     const maxN = Math.max(1, ...eps.map((e) => e.n));
     setHtml('obs-endpoints', eps.length ? eps.map((e) =>
       '<div class="obs-bar-row"><span class="obs-bar-label">' + esc(e.endpoint)
       + '</span><span class="obs-bar"><i style="width:' + Math.round(100 * e.n / maxN)
       + '%"></i></span><span class="obs-bar-num">' + num(e.n) + '</span></div>').join('')
       : '<div class="obs-empty">no traffic in this window</div>');
-    // totals strip
-    const t = d.totals || {};
-    setText('obs-total-requests', num(t.requests));
-    setText('obs-total-tokens', compact(t.tokens));
-    setText('obs-total-tps', num(t.avg_tps));
-    setText('obs-total-ok', pct(t.success_pct));
-    setText('obs-window-note', d.timeline.length + ' points · bucket: ' + d.unit + ' · ' + d.hours + 'h');
+    const tot = t.totals || {};
+    setText('obs-total-requests', num(tot.requests));
+    setText('obs-total-tokens', compact(Number(tot.tokens)));
+    setText('obs-total-tps', num(tot.avg_tps));
+    setText('obs-total-ok', tot.success_pct == null ? '—' : pct(Number(tot.success_pct)));
+    setText('obs-window-note', t.timeline.length + ' points · bucket: ' + t.unit + ' · ' + t.hours + 'h');
   }
 
-  function renderTrafficErr(msg, e) { panelError('obs-traffic', e.url); }
+  function renderRoster(rows) {
+    if (!Array.isArray(rows)) { setHtml('obs-roster-rows', '<div class="obs-empty">roster unavailable</div>'); return; }
+    if (!rows.length) { setHtml('obs-roster-rows', '<div class="obs-empty">no bees registered</div>'); return; }
+    const online = rows.filter((r) => r.status === 'online').length;
+    setHtml('obs-roster-rows',
+      '<div class="obs-kv"><span>online of registered</span><b>' + num(online) + ' / ' + num(rows.length) + '</b></div>'
+      + rows.slice(0, 12).map((r) =>
+        '<div class="obs-bar-row"><span class="obs-bar-label" title="' + esc(r.node_id) + '">'
+        + (r.status === 'online' ? '🐝 ' : '💤 ') + esc(String(r.name || r.node_id || '').slice(0, 16))
+        + '</span><span class="obs-bar-num" style="width:auto;flex:1;text-align:left;color:var(--muted)">'
+        + esc([r.city, r.country_code].filter(Boolean).join(', ') || '—')
+        + '</span><span class="obs-bar-num">' + num(r.models) + ' model' + (r.models === 1 ? '' : 's')
+        + '</span></div>').join(''));
+  }
+
+  function renderContribution(c) {
+    if (!c) return;
+    const lb = c.leaderboard;
+    if (lb && Array.isArray(lb.bees)) {
+      const bees = lb.bees.slice(0, 10);
+      const maxH = Math.max(1, ...bees.map((b) => b.honey || 0));
+      setHtml('obs-leaderboard-rows', bees.length ? bees.map((b, i) =>
+        '<div class="obs-bar-row"><span class="obs-rank">' + (i + 1) + '</span>'
+        + '<span class="obs-bar-label" title="' + esc(b.node_id) + '">' + esc(String(b.node_id || '').slice(0, 16)) + '</span>'
+        + '<span class="obs-bar"><i style="width:' + Math.round(100 * (b.honey || 0) / maxH) + '%"></i></span>'
+        + '<span class="obs-bar-num">' + compact(b.honey) + '</span>'
+        + '<span class="obs-rank-note">' + esc(b.bee_rank || '') + (b.streak_days ? ' · ' + num(b.streak_days) + 'd' : '') + '</span></div>').join('')
+        : '<div class="obs-empty">no honey minted yet</div>');
+    } else if (lb) {
+      setHtml('obs-leaderboard-rows', '<div class="obs-empty">leaderboard unavailable</div>');
+    }
+
+    const g = c.goal;
+    if (g && g.goal) {
+      const goal = g.goal;
+      const have = goal.progress == null ? null : Number(goal.progress);
+      const want = goal.target == null ? null : Number(goal.target);
+      const frac = (have != null && want) ? Math.min(100, Math.round(100 * have / want)) : null;
+      setText('obs-goal', (have != null && want) ? (num(have) + ' / ' + num(want)) : '—');
+      const bar = el('obs-goal-bar');
+      if (bar) bar.style.width = (frac == null ? 0 : frac) + '%';
+      setText('obs-goal-note', (goal.title || '') + (goal.week_start ? ' · week of ' + String(goal.week_start).slice(0, 10) : ''));
+    } else if (g) {
+      setText('obs-goal', '—');
+    }
+
+    const ev = c.events;
+    if (ev && ev.ok !== false) {
+      const act = ev.active_events || [];
+      setHtml('obs-events', act.length ? act.map((e) =>
+        '<div class="obs-event" title="' + esc(e.description || '') + '"><b>'
+        + esc(e.name || e.slug || 'event') + '</b> ×' + num(Number(e.multiplier)) + '</div>').join('')
+        : '<div class="obs-empty">no honey event today'
+        + (ev.today_multiplier && Number(ev.today_multiplier) !== 1 ? ' · today ×' + num(Number(ev.today_multiplier)) : '')
+        + '</div>');
+    } else if (ev) {
+      setHtml('obs-events', '<div class="obs-empty">event calendar unavailable</div>');
+    }
+  }
 
   // ══════════════════════════════════════════════════════════════════════
-  // D — TRUST (guard bands · incidents · SLO)
+  // 2 · UNDERSTAND — /api/observatory/understand
   // ══════════════════════════════════════════════════════════════════════
   const BAND_ORDER = ['excellent', 'good', 'shaky', 'suspect', 'unproven'];
   const BAND_CLASS = { excellent: 'b-exc', good: 'b-good', shaky: 'b-shaky', suspect: 'b-susp', unproven: 'b-unp' };
 
-  function renderGuard(d) {
-    if (!d || d.ok === false) { panelError('obs-guard', '/api/guard/overview'); return; }
+  function renderUnderstand(d, entry) {
+    if (!d || d.ok !== true) { panelError('obs-guard', '/api/observatory/understand'); return; }
     clearError('obs-guard');
-    const bands = d.bands || {};
-    const total = Math.max(1, BAND_ORDER.reduce((s, k) => s + (bands[k] || 0), 0));
+    markSources('obs-guard', d.sources);
+    markSources('obs-knowledge', d.sources);
+    markSources('obs-routing', d.sources);
+
+    renderTrust(d.trust);
+    renderKnowledge(d.knowledge);
+    renderRouting(d.routing);
+  }
+
+  function renderTrust(t) {
+    if (!t || t.ok !== true) {
+      setHtml('obs-guard-bands', '');
+      setText('obs-guard-count', '—');
+      setHtml('obs-guard-signals', '<div class="obs-empty">'
+        + esc((t && (t.reason || t.error)) || 'trust data unavailable') + '</div>');
+      setText('obs-guard-law', '');
+      return;
+    }
+    const bands = t.bands || {};
     setHtml('obs-guard-bands', BAND_ORDER.map((k) => {
       const n = bands[k] || 0;
       if (!n) return '';
       return '<i class="' + BAND_CLASS[k] + '" style="flex:' + n + '" title="' + k + ': ' + n + '"></i>';
     }).join(''));
-    setText('obs-guard-count', BAND_ORDER.reduce((s, k) => s + (bands[k] || 0), 0) + ' bees');
-    const sigs = (d.active_signals || []).slice(0, 6);
+    setText('obs-guard-count', num(BAND_ORDER.reduce((s, k) => s + (bands[k] || 0), 0)) + ' bees');
+    const sigs = (t.active_signals || []).slice(0, 6);
     setHtml('obs-guard-signals', sigs.length ? sigs.map((s) =>
       '<div class="obs-chip sev-' + esc(s.severity) + '">' + esc(s.kind)
       + ' <b>' + num(s.n) + '</b></div>').join('')
       : '<div class="obs-chip ok">no active signals</div>');
-    setText('obs-guard-law', d.law || '');
+    setText('obs-guard-law', t.law || '');
   }
 
-  function renderIncidents(d) {
-    if (!d || !Array.isArray(d.incidents)) { setHtml('obs-incidents', '<div class="obs-chip">—</div>'); return; }
-    const active = d.incidents.filter((i) => i.state !== 'resolved' && i.state !== 'dismissed');
-    setText('obs-incident-count', num(active.length));
-    const sev = {};
-    for (const i of active) sev[i.severity || 'unknown'] = (sev[i.severity || 'unknown'] || 0) + 1;
-    setHtml('obs-incidents', active.length
-      ? Object.entries(sev).map(([k, n]) => '<div class="obs-chip sev-' + esc(k) + '">' + esc(k) + ' <b>' + n + '</b></div>').join('')
-      : '<div class="obs-chip ok">no active incidents</div>');
+  function renderKnowledge(k) {
+    if (!k) return;
+    const m = k.memory;
+    if (m && m.ok === false) {
+      setHtml('obs-knowledge-activity', '<div class="obs-empty">memory store unavailable</div>');
+    } else if (m) {
+      // law 1 + memory law 2: an unidentified caller sees NOTHING of the
+      // record layer. That is no data, so every tile is an em dash — never a
+      // measured-zero lie — and the activity area says so in words.
+      if (!m.identified) {
+        setText('obs-k-total', '—');
+        setText('obs-k-verified', '—');
+        setText('obs-k-decisions', '—');
+        setText('obs-k-commitments', '—');
+        setHtml('obs-knowledge-activity',
+          '<div class="obs-empty">no signed identity — memory is scoped to its owner. Run <b>hivv start</b> or log in to see yours.</div>');
+      } else {
+        const total = m.total || 0;
+        const st = m.by_status || {}, cat = m.by_category || {};
+        const verified = (st.verified || 0) + (st.accepted || 0);
+        setText('obs-k-total', num(total));
+        setText('obs-k-verified', total ? pct(Math.round(1000 * verified / total) / 10) : '—');
+        setText('obs-k-decisions', num(cat.architectural || 0));
+        setText('obs-k-commitments', num(cat.commitment || 0));
+        const recent = (m.recent || []).slice(0, 8);
+        setHtml('obs-knowledge-activity', recent.length
+          ? recent.map((e) => '<div class="obs-bar-row"><span class="obs-rank-note">'
+              + esc(String(e.at || '').slice(11, 16)) + '</span><span class="obs-bar-label">'
+              + esc(e.action) + '</span><span class="obs-note" style="margin:0">'
+              + esc(String(e.detail || '').slice(0, 70)) + '</span></div>').join('')
+          : '<div class="obs-empty">no memory activity yet — the first <b>hivv memory remember</b> starts it</div>');
+      }
+    }
+
+    // MIND — always the public projection (cards are advertisements, and a
+    // hive-private card is never a stranger's to read).
+    const c = k.cards;
+    if (c && Array.isArray(c.cards)) {
+      setHtml('obs-card-list', c.cards.length
+        ? '<div class="obs-note">advertised now</div>' + c.cards.slice(0, 6).map((x) =>
+            '<div class="obs-bar-row"><span class="obs-bar-label" title="' + esc(x.title) + '">' + esc(String(x.title || '').slice(0, 42))
+            + '</span><span class="obs-bar-num" style="width:auto;text-align:left">' + esc(x.kind || '') + '</span></div>').join('')
+        : '<div class="obs-empty">no cards advertised yet</div>');
+    } else if (c) {
+      setHtml('obs-card-list', '');
+    }
+
+    const t = k.topics;
+    if (t && Array.isArray(t.topics)) {
+      const list = t.topics.slice(0, 12);
+      setHtml('obs-mind-topic-list', list.length
+        ? '<div class="obs-note">topics, last ' + num(t.days) + ' days</div>'
+          + list.map((x) => '<div class="obs-chip" title="' + esc(x.cards || '') + ' cards">'
+              + esc(x.concept || x.topic || '') + ' <b>' + num(x.cards || x.n || 0) + '</b></div>').join('')
+        : '<div class="obs-empty">no topics yet</div>');
+    } else if (t) {
+      setHtml('obs-mind-topic-list', '');
+    }
   }
 
-  function renderSlo(d) {
-    if (!d || !Array.isArray(d.slo)) { panelError('obs-slo', '/api/telemetry/slo'); return; }
-    clearError('obs-slo');
-    setHtml('obs-slo', d.slo.length ? d.slo.map((s) => {
-      const cls = s.status === 'ok' ? 'slo-ok' : (s.status === 'breach' ? 'slo-bad' : 'slo-warn');
-      return '<div class="obs-chip ' + cls + '" title="' + esc(s.id) + ' target ' + esc(s.target)
-        + ' actual ' + esc(s.actual) + (s.burn_rate != null ? ' · burn ' + esc(s.burn_rate) : '') + '">'
-        + esc(s.name || s.id) + ' <b>' + esc(s.status || '—') + '</b></div>';
-    }).join('') : '<div class="obs-chip">no SLO samples yet</div>');
-  }
-
-  // ══════════════════════════════════════════════════════════════════════
-  // E — PREDICTION (pulse: status · forecast band · best window)
-  // ══════════════════════════════════════════════════════════════════════
-  function renderPulseStatus(d) {
-    if (!d || d.ok === false || d.state === 'absent') {
-      setText('obs-pulse-badge', 'not trained');
-      setText('obs-pulse-note', (d && d.error) || 'ml/pulse_refresh.py has not run here');
+  function renderRouting(r) {
+    if (!r || r.ok !== true) {
+      setHtml('obs-routing-weights', '');
+      setHtml('obs-routing-candidates', '<div class="obs-empty">'
+        + esc((r && (r.reason || r.error)) || 'router unavailable') + '</div>');
+      setText('obs-routing-guard', '');
       return;
     }
-    const stale = d.forecast_valid === false;
+    const rd = r.routing || {};
+    const weights = rd.weights || {};
+    const entries = Object.entries(weights).sort((a, b) => b[1] - a[1]);
+    const maxW = Math.max(1, ...entries.map(([, w]) => w));
+    setHtml('obs-routing-weights', entries.length
+      ? '<div class="obs-note">weights in force for <b>' + esc(r.mode || 'balanced') + '</b> — score = '
+        + esc(rd.score || '100·Σ(w·f)/Σ(w)') + '</div>'
+        + entries.map(([k, w]) =>
+          '<div class="obs-bar-row"><span class="obs-bar-label">' + esc(k)
+          + '</span><span class="obs-bar"><i style="width:' + Math.round(100 * w / maxW)
+          + '%"></i></span><span class="obs-bar-num">' + (Math.round(w * 100) / 100) + '</span></div>').join('')
+      : '<div class="obs-empty">no weight table</div>');
+
+    const cands = (r.candidates || []).slice(0, 6);
+    setHtml('obs-routing-candidates', cands.length
+      ? '<div class="obs-note">candidates, best first</div>' + cands.map((c, i) => {
+          const f = c.factors || {};
+          const top = Object.entries(f)
+            .filter(([, v]) => typeof v === 'number')
+            .sort((a, b) => Math.abs(b[1] - 0.5) - Math.abs(a[1] - 0.5))
+            .slice(0, 3)
+            .map(([k, v]) => k + ' ' + (Math.round(v * 100) / 100))
+            .join(' · ');
+          return '<div class="obs-bar-row"><span class="obs-rank">' + (i + 1) + '</span>'
+            + '<span class="obs-bar-label" title="' + esc(c.name || c.nodeId || '') + '">'
+            + esc(String(c.name || c.nodeId || c.url || 'candidate').slice(0, 26)) + '</span>'
+            + '<span class="obs-bar-num" style="width:auto;flex:1;text-align:left;color:var(--muted);font-size:.72rem">'
+            + esc(top || 'no factor data') + '</span>'
+            + '<span class="obs-bar-num">' + (c.score != null ? c.score : '—') + '</span></div>';
+        }).join('')
+      : '<div class="obs-empty">no candidates</div>');
+
+    const g = r.guard || {};
+    setText('obs-routing-guard', g.quarantined && g.quarantined.length
+      ? 'quarantined from routing: ' + g.quarantined.join(', ') + ' — ' + (g.note || '')
+      : '');
+  }
+
+  // ══════════════════════════════════════════════════════════════════════
+  // 3 · PREDICT — /api/observatory/predict
+  // ══════════════════════════════════════════════════════════════════════
+  function renderPredict(d, entry) {
+    if (!d || d.ok !== true) { panelError('obs-pulse', '/api/observatory/predict'); return; }
+    clearError('obs-pulse');
+    markSources('obs-pulse', d.sources);
+    markSources('obs-predict-side', d.sources);
+
+    renderPulseStatus(d.status);
+    renderForecast(d.forecast);
+    renderSchedule(d.schedule);
+    renderPredictSources(d.sources, d.status);
+  }
+
+  function renderPulseStatus(s) {
+    if (!s || s.state === 'absent') {
+      setText('obs-pulse-badge', 'not trained');
+      setText('obs-pulse-note', (s && (s.error || s.reason)) || 'ml/pulse_refresh.py has not run here');
+      return;
+    }
+    const stale = s.forecast_valid === false;
     setText('obs-pulse-badge', stale ? 'profile only' : 'forecast live');
-    const age = d.age_days != null ? (Math.round(d.age_days * 10) / 10) : null;
+    const age = s.age_days != null ? (Math.round(s.age_days * 10) / 10) : null;
     setText('obs-pulse-note',
-      (d.model || 'model') + (age != null ? ' · trained ' + age + 'd ago' : '')
+      (s.model || 'model') + (age != null ? ' · trained ' + age + 'd ago' : '')
       + (stale ? ' · dated forecast expired (refuses honestly)' : ''));
   }
 
-  function renderForecast(d) {
-    if (!d || d.ok === false || !d.blocks) {
+  function renderForecast(f) {
+    if (!f || f.ok !== true || !f.blocks) {
       chart('obs-chart-forecast', null);
-      setHtml('obs-forecast-note', '<div class="obs-empty">' + esc((d && (d.refusal || d.error)) || 'forecast unavailable — run ml/pulse_refresh.py') + '</div>');
+      setHtml('obs-forecast-note', '<div class="obs-empty">'
+        + esc((f && (f.refusal || f.error)) || 'forecast unavailable — run ml/pulse_refresh.py') + '</div>');
       return;
     }
-    const blk = d.blocks.demand_requests || {};
+    const blk = f.blocks.demand_requests || {};
     const p10 = blk.p10 || [], p50 = blk.p50 || [], p90 = blk.p90 || [];
-    const labels = (d.hours || []).map((h, i) => {
-      const t = new Date((d.start_ms || Date.now()) + i * 3600000);
+    const labels = p50.map((_v, i) => {
+      const t = new Date((f.start_ms || Date.now()) + i * 3600000);
       return t.getHours() + 'h';
     });
     chart('obs-chart-forecast', {
@@ -322,15 +521,16 @@
       },
     });
     setText('obs-forecast-note', 'expected requests/hour · ' + p50.length + 'h horizon'
-      + (d.valid === false ? ' · EXPIRED' : ''));
+      + (f.valid === false ? ' · EXPIRED' : ''));
   }
 
-  function renderSchedule(d) {
-    if (!d || d.ok === false || !(d.windows || []).length) {
-      setHtml('obs-window', '<div class="obs-empty">' + esc((d && (d.refusal || d.error)) || 'no confident window') + '</div>');
+  function renderSchedule(s) {
+    if (!s || s.ok !== true || !(s.windows || []).length) {
+      setHtml('obs-window', '<div class="obs-empty">'
+        + esc((s && (s.refusal || s.error)) || 'no confident window') + '</div>');
       return;
     }
-    const w = d.windows[0];
+    const w = s.windows[0];
     const t = new Date(w.start_ms || Date.now());
     // real shape: expected_online is a BAND {p50, lo, hi} — never render the
     // object itself, and the scheduler's own words are the Wilson LOWER bound
@@ -342,151 +542,217 @@
       + (w.duration_min ? ' · ' + num(w.duration_min) + ' min' : ''));
   }
 
-  // ══════════════════════════════════════════════════════════════════════
-  // F — CONTRIBUTION (leaderboard · goal · events)
-  // ══════════════════════════════════════════════════════════════════════
-  function renderLeaderboard(d) {
-    // writes into the ROWS div — 'obs-leaderboard' is the whole panel and
-    // wiping it would delete the goal bar and event banner with it
-    if (!d || !Array.isArray(d.bees)) { panelError('obs-leaderboard-rows', '/api/hive/leaderboard'); return; }
-    clearError('obs-leaderboard-rows');
-    const bees = d.bees.slice(0, 10);
-    const maxH = Math.max(1, ...bees.map((b) => b.honey || 0));
-    setHtml('obs-leaderboard-rows', bees.length ? bees.map((b, i) =>
-      '<div class="obs-bar-row"><span class="obs-rank">' + (i + 1) + '</span>'
-      + '<span class="obs-bar-label" title="' + esc(b.node_id) + '">' + esc(String(b.node_id || '').slice(0, 16)) + '</span>'
-      + '<span class="obs-bar"><i style="width:' + Math.round(100 * (b.honey || 0) / maxH) + '%"></i></span>'
-      + '<span class="obs-bar-num">' + compact(b.honey) + '</span>'
-      + '<span class="obs-rank-note">' + esc(b.bee_rank || '') + (b.streak_days ? ' · ' + num(b.streak_days) + 'd' : '') + '</span></div>').join('')
-      : '<div class="obs-empty">no honey minted yet</div>');
-  }
-
-  function renderGoal(d) {
-    // real row shape (hivv_hive_goal): {title, target, progress, week_start}
-    if (!d || !d.goal) { setText('obs-goal', '—'); return; }
-    const g = d.goal;
-    const have = g.progress, want = g.target;
-    const frac = (have != null && want) ? Math.min(100, Math.round(100 * have / want)) : null;
-    setText('obs-goal', (have != null && want) ? (num(have) + ' / ' + num(want)) : '—');
-    const bar = el('obs-goal-bar');
-    if (bar) bar.style.width = (frac == null ? 0 : frac) + '%';
-    setText('obs-goal-note', (g.title || '') + (g.week_start ? ' · week of ' + String(g.week_start).slice(0, 10) : ''));
-  }
-
-  function renderEvents(d) {
-    if (!d) { setHtml('obs-events', ''); return; }
-    const act = d.active_events || [];
-    setHtml('obs-events', act.length ? act.map((e) =>
-      '<div class="obs-event" title="' + esc(e.description || '') + '"><b>'
-      + esc(e.name || e.slug || 'event') + '</b> ×' + num(e.multiplier) + '</div>').join('')
-      : '<div class="obs-empty">no honey event today'
-      + (d.today_multiplier && d.today_multiplier !== 1 ? ' · today ×' + num(d.today_multiplier) : '')
-      + '</div>');
+  function renderPredictSources(sources, status) {
+    if (!sources) return;
+    const rows = Object.entries(sources);
+    const s = status || {};
+    setHtml('obs-predict-sources',
+      rows.map(([k, v]) => '<div class="obs-kv"><span>' + esc(k)
+        + '</span><b style="color:' + (v === 'ok' ? 'var(--accent)' : 'var(--warn)') + '">'
+        + esc(v) + '</b></div>').join('')
+      + '<div class="obs-kv"><span>model</span><b>' + esc(s.model || '—') + '</b></div>'
+      + '<div class="obs-kv"><span>series hash</span><b style="font-size:.72rem">'
+        + esc(String(s.series_hash || '—').slice(0, 12)) + '</b></div>'
+      + '<div class="obs-kv"><span>forecast valid</span><b>'
+        + (s.forecast_valid ? 'yes' : (s.state === 'absent' ? '—' : 'no')) + '</b></div>');
   }
 
   // ══════════════════════════════════════════════════════════════════════
-  // C — KNOWLEDGE (HIVV-MEMORY stats + HIVV-MIND cards/topics)
+  // 4 · IMPROVE — /api/observatory/improve
   // ══════════════════════════════════════════════════════════════════════
-  function renderKnowledge(d, entry) {
-    if (!d || d.ok === false) { panelError('obs-knowledge', '/api/memory/stats'); return; }
-    clearError('obs-knowledge');
-    // law 1: an anonymous caller sees NOTHING (memory law 2) — that is no
-    // data, so the tiles show an em dash, never a measured-zero lie.
-    if (!d.identified) {
-      setText('obs-k-total', '—');
-      setText('obs-k-verified', '—');
-      setText('obs-k-decisions', '—');
-      setText('obs-k-commitments', '—');
-      setHtml('obs-knowledge-activity',
-        '<div class="obs-empty">no signed identity — memory is scoped to its owner. Run <b>hivv start</b> or log in to see yours.</div>');
+  function renderImprove(d, entry) {
+    if (!d || d.ok !== true) { panelError('obs-proposals', '/api/observatory/improve'); return; }
+    clearError('obs-proposals');
+    markSources('obs-proposals', d.sources);
+    markSources('obs-attention', d.sources);
+
+    renderProposals(d.proposals);
+    renderAttention(d.attention);
+  }
+
+  function renderProposals(p) {
+    if (!p || p.ok !== true) {
+      setHtml('obs-proposal-counts', '<div class="obs-empty">'
+        + esc((p && (p.reason || p.error)) || 'proposal funnel unavailable') + '</div>');
+      setHtml('obs-proposal-open', '');
       return;
     }
-    const total = d.total || 0;                       // identified → measured
-    const st = d.by_status || {}, cat = d.by_category || {};
-    const verified = (st.verified || 0) + (st.accepted || 0);
-    setText('obs-k-total', num(total));
-    setText('obs-k-verified', total ? pct(Math.round(1000 * verified / total) / 10) : '—');
-    setText('obs-k-decisions', num(cat.architectural || 0));
-    setText('obs-k-commitments', num(cat.commitment || 0));
-    const recent = (d.recent || []).slice(0, 8);
-    setHtml('obs-knowledge-activity', recent.length
-      ? recent.map((e) => '<div class="obs-bar-row"><span class="obs-rank-note">'
-          + esc(String(e.at || '').slice(11, 16)) + '</span><span class="obs-bar-label">'
-          + esc(e.action) + '</span><span class="obs-note" style="margin:0">'
-          + esc(String(e.detail || '').slice(0, 70)) + '</span></div>').join('')
-      : '<div class="obs-empty">no memory activity yet — the first <b>hivv memory remember</b> starts it</div>');
+    const counts = p.counts || {};
+    const entries = Object.entries(counts).sort((a, b) => b[1] - a[1]);
+    setHtml('obs-proposal-counts',
+      '<div class="obs-kv"><span>proposals the hive is working on</span><b>' + num(p.total) + '</b></div>'
+      + (p.red_team_excluded ? '<div class="obs-note">' + num(p.red_team_excluded)
+          + ' hostile-testing row(s) recorded but not counted</div>' : '')
+      + (entries.length
+        ? entries.map(([k, n]) => '<div class="obs-chip">' + esc(k) + ' <b>' + num(n) + '</b></div>').join('')
+        : '<div class="obs-empty">no proposals yet</div>'));
+
+    const open = (p.open || []).slice(0, 8);
+    setHtml('obs-proposal-open', open.length
+      ? '<div class="obs-note">in flight</div>' + open.map((x) =>
+          '<div class="obs-bar-row"><span class="obs-bar-label" title="' + esc(x.id) + '">'
+          + esc(String(x.title || x.id || '').slice(0, 40)) + '</span>'
+          + '<span class="obs-bar-num" style="width:auto;text-align:left">' + esc(x.state || '') + '</span></div>').join('')
+      : '');
   }
 
-  function renderMindCards(d) {
-    if (!d || !Array.isArray(d.cards)) { panelError('obs-mind-cards', '/api/mind/cards'); return; }
-    clearError('obs-mind-cards');
-    setHtml('obs-mind-cards', d.cards.length
-      ? d.cards.map((c) => '<div class="obs-chip" title="' + esc((c.tags || []).join(', ')) + '">'
-          + esc(c.kind || 'card') + ': ' + esc(String(c.title || '').slice(0, 46)) + '</div>').join('')
-      : '<div class="obs-empty">no home is advertising anything yet</div>');
-  }
+  function renderAttention(a) {
+    if (!a) return;
+    const s = a.slo;
+    if (s && s.ok !== false) {
+      const rows = s.slo || [];
+      setHtml('obs-slo', rows.length ? rows.map((x) => {
+        const cls = x.status === 'ok' ? 'slo-ok' : (x.status === 'breach' ? 'slo-bad' : 'slo-warn');
+        return '<div class="obs-chip ' + cls + '" title="' + esc(x.id) + ' target ' + esc(x.target)
+          + ' actual ' + esc(x.actual) + (x.burn_rate != null ? ' · burn ' + esc(x.burn_rate) : '') + '">'
+          + esc(x.name || x.id) + ' <b>' + esc(x.status || '—') + '</b></div>';
+      }).join('') : '<div class="obs-chip">no SLO samples yet</div>');
+    } else if (s) {
+      setHtml('obs-slo', '<div class="obs-empty">SLO unavailable</div>');
+    }
 
-  function renderMindTopics(d) {
-    if (!d || !Array.isArray(d.topics)) { panelError('obs-mind-topic-list', '/api/mind/topics'); return; }
-    clearError('obs-mind-topic-list');
-    const topics = d.topics.slice(0, 14);
-    setHtml('obs-mind-topic-list', topics.length
-      ? topics.map((t) => '<div class="obs-chip"><b>' + esc(t.concept) + '</b> '
-          + num(t.cards) + ' card(s) · ' + num(t.homes) + ' home(s)</div>').join('')
-      : '<div class="obs-empty">nothing advertised in this window</div>');
+    const inc = a.incidents;
+    if (inc && inc.ok !== false) {
+      const rows = inc.by_type || [];
+      setHtml('obs-incident-count',
+        '<div class="obs-kv"><span>open incidents</span><b>' + num(inc.total) + '</b></div>'
+        + (rows.length
+          ? rows.map((r) => '<div class="obs-chip sev-' + esc(String(r.severity || 'unknown').toLowerCase())
+              + '">' + esc(r.incident_type) + ' <b>' + num(r.n || r.count) + '</b></div>').join('')
+          : '<div class="obs-chip ok">no open incidents</div>'));
+    } else if (inc) {
+      setHtml('obs-incident-count', '<div class="obs-empty">'
+        + esc(inc.reason || 'incident counts unavailable') + '</div>');
+    }
+
+    const sig = a.signals;
+    if (sig && sig.ok !== false) {
+      const list = (sig.active_signals || []).slice(0, 6);
+      setHtml('obs-attention-signals', list.length
+        ? '<div class="obs-note">guard signals needing a look</div>'
+          + list.map((x) => '<div class="obs-chip sev-' + esc(x.severity) + '">'
+              + esc(x.kind) + ' <b>' + num(x.n) + '</b></div>').join('')
+        : '');
+    } else if (sig) {
+      setHtml('obs-attention-signals', '');
+    }
   }
 
   // ══════════════════════════════════════════════════════════════════════
-  // wiring
+  // 5 · CONTROL — /api/observatory/control  (law 6: links, never buttons)
   // ══════════════════════════════════════════════════════════════════════
-  function wireControls() {
-    const group = document.querySelector('[data-obs-hours]');
-    if (!group) return;
-    group.addEventListener('click', (ev) => {
-      const btn = ev.target.closest('button[data-hours]');
-      if (!btn) return;
-      hours = Number(btn.getAttribute('data-hours')) || 24;
-      group.querySelectorAll('button').forEach((b) => b.classList.toggle('on', b === btn));
-      const entry = REG.find((e) => e.name === 'traffic');
-      if (entry) { entry.url = '/api/hive/timeline?hours=' + hours; pull(entry); }
+  function renderControl(d, entry) {
+    if (!d || d.ok !== true) { panelError('obs-actions', '/api/observatory/control'); return; }
+    clearError('obs-actions');
+    markSources('obs-actions', d.sources);
+    markSources('obs-policy', d.sources);
+
+    setHtml('obs-action-list', (d.actions || []).length
+      ? d.actions.map((a) =>
+          '<div class="obs-action">'
+          + '<a href="' + esc(a.href) + '">' + esc(a.label) + '</a>'
+          + '<span class="req">' + esc(a.requires || 'none') + '</span>'
+          + '<span class="why">' + esc(a.why || '') + '</span>'
+          + (a.cli ? '<span class="cli">' + esc(a.cli) + '</span>' : '')
+          + '</div>').join('')
+      : '<div class="obs-empty">no actions registered</div>');
+
+    const st = d.stats;
+    if (st && st.ok !== false) {
+      // null is "no data" — an error sentinel must never render as a count
+      setText('obs-pending', st.pending == null ? '—' : num(st.pending));
+      setText('obs-policy-defaults',
+        num(st.allow) + ' / ' + num(st.ask) + ' / ' + num(st.deny));
+    } else {
+      setText('obs-pending', '—');
+      setText('obs-policy-defaults', '—');
+    }
+
+    const au = d.audit;
+    if (au && au.ok !== undefined) {
+      setText('obs-audit', au.ok ? 'intact' : 'BROKEN');
+      const b = el('obs-audit');
+      if (b) b.style.color = au.ok ? 'var(--accent)' : 'var(--red)';
+      setText('obs-audit-note', au.ok
+        ? num(au.rows_checked) + ' entries verified · head ' + esc(au.head || '')
+        : 'broken at row ' + num(au.broken_at) + ' — ' + esc(au.reason || ''));
+    } else if (au) {
+      setText('obs-audit', '—');
+      setText('obs-audit-note', esc(au.reason || 'audit chain unavailable'));
+    }
+
+    const caps = d.policy && d.policy.capabilities;
+    if (caps && typeof caps === 'object') {
+      const rows = Object.entries(caps).slice(0, 8);
+      setHtml('obs-policy-caps', rows.length
+        ? '<div class="obs-note">defaults, first few</div>' + rows.map(([k, v]) =>
+            '<div class="obs-kv"><span>' + esc(k) + '</span><b>' + esc(String(v)) + '</b></div>').join('')
+        : '');
+    } else {
+      setHtml('obs-policy-caps', '');
+    }
+  }
+
+  // ══════════════════════════════════════════════════════════════════════
+  // wiring — tabs, hour switcher, polling
+  // ══════════════════════════════════════════════════════════════════════
+  let hours = 24;
+  const TAB_DOOR = {
+    see: 'see', understand: 'understand', predict: 'predict',
+    improve: 'improve', control: 'control',
+  };
+
+  function showTab(name) {
+    if (!TAB_DOOR[name]) return;
+    document.querySelectorAll('[data-obs-tabs] button').forEach((b) => {
+      b.classList.toggle('on', b.dataset.tab === name);
     });
+    document.querySelectorAll('.obs-tabpanel').forEach((p) => {
+      p.classList.toggle('on', p.dataset.panel === name);
+    });
+    // A chart built while its panel was display:none sizes to zero. Re-pull
+    // the door so the canvas is recreated while visible.
+    const entry = REG.find((e) => e.name === TAB_DOOR[name]);
+    if (entry) pull(entry);
+    if (global.HIVVLive && typeof global.HIVVLive.start === 'function') {
+      try { global.HIVVLive.start(); } catch (_e) { /* defaults stay */ }
+    }
+  }
+
+  function wireControls() {
+    const tabs = document.querySelector('[data-obs-tabs]');
+    if (tabs) {
+      tabs.addEventListener('click', (ev) => {
+        const btn = ev.target.closest('button[data-tab]');
+        if (btn) showTab(btn.dataset.tab);
+      });
+    }
+    const group = document.querySelector('[data-obs-hours]');
+    if (group) {
+      group.addEventListener('click', (ev) => {
+        const btn = ev.target.closest('button[data-hours]');
+        if (!btn) return;
+        hours = Number(btn.getAttribute('data-hours')) || 24;
+        group.querySelectorAll('button').forEach((b) => b.classList.toggle('on', b === btn));
+        const entry = REG.find((e) => e.name === 'see');
+        if (entry) { entry.url = '/api/observatory/see?hours=' + hours; pull(entry); }
+      });
+    }
   }
 
   function start() {
-    // B traffic (60s)
-    const traffic = add('/api/hive/timeline?hours=' + hours, 60000, renderTimeline,
-      { target: 'obs-traffic', error: renderTrafficErr, name: 'traffic' });
-    // D trust: guard (30s) · incidents (60s) · slo (120s) — the two
-    // operator-gated ones request ?view=public directly (see above)
-    // law 3, shipped form: operator-gated endpoints are requested with the
-    // public projection FROM THE START — a request that always 401s for
-    // non-loopback visitors is a console error on every refresh cycle
-    // (found in the user's console: guard 401 x3, slo 403 x2). There is no
-    // operator credential in a browser here, so there is nothing to upgrade
-    // to, and the panels render the SAME fields either way.
-    add('/api/guard/overview?view=public', 30000, renderGuard,
-      { target: 'obs-guard' });
-    add('/api/control/incidents?state=active&limit=50', 60000, renderIncidents,
-      { target: 'obs-incidents' });
-    add('/api/telemetry/slo?view=public', 120000, renderSlo,
-      { target: 'obs-slo' });
-    // E prediction (300s — predictions do not twitch)
-    add('/api/pulse/status', 300000, renderPulseStatus, { target: 'obs-pulse' });
-    add('/api/pulse/forecast?horizon=24', 300000, renderForecast, { target: 'obs-forecast' });
-    add('/api/pulse/schedule?horizon=48&duration_min=60&top=3', 300000, renderSchedule,
-      { target: 'obs-window' });
-    // F contribution (leaderboard 120s · goal+events 300s)
-    add('/api/hive/leaderboard?window=week&limit=10', 120000, renderLeaderboard,
-      { target: 'obs-leaderboard-rows' });
-    add('/api/hive/goal', 300000, renderGoal, { target: 'obs-goal' });
-    add('/api/hive/events', 300000, renderEvents, { target: 'obs-events' });
-    // C knowledge (60s — memory stats are cheap; mind cards/topics are cached)
-    add('/api/memory/stats', 60000, renderKnowledge,
-      { target: 'obs-knowledge' });
-    add('/api/mind/cards?limit=8', 60000, renderMindCards,
-      { target: 'obs-mind-cards' });
-    add('/api/mind/topics?days=30&limit=14', 60000, renderMindTopics,
-      { target: 'obs-mind-topic-list' });
+    // One door per capability. Intervals follow the manifest's advice:
+    // things that twitch poll fast, predictions do not (law 7).
+    add('/api/observatory/see?hours=' + hours, 60000, renderSee,
+      { target: 'obs-traffic', name: 'see' });
+    add('/api/observatory/understand', 120000, renderUnderstand,
+      { target: 'obs-guard', name: 'understand' });
+    add('/api/observatory/predict?horizon=24', 300000, renderPredict,
+      { target: 'obs-pulse', name: 'predict' });
+    add('/api/observatory/improve', 120000, renderImprove,
+      { target: 'obs-proposals', name: 'improve' });
+    add('/api/observatory/control', 120000, renderControl,
+      { target: 'obs-actions', name: 'control' });
 
     wireControls();
     resume();
@@ -505,6 +771,7 @@
     start,
     pause,
     resume,
+    showTab,
     _reg: REG,
     _helpers: { num, compact, dur, pct, esc },
   };

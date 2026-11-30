@@ -347,6 +347,21 @@ changes → artifacts are a set, never hand-edited).
 The privacy law carries: raw prompts never entered the graph (HIVV-NET law),
 raw abstracts don't either.
 
+**Shipped (P4)**: `_QUERIES` selects card **structure only** (id · node_id ·
+kind · concepts · visibility · created_at — no title, no abstract in the
+SQL itself, the same first line the memory value law uses); build_graph
+turns rows into `knowledge:c<uuid>` nodes carrying `card_kind · concepts ·
+visibility · age_days`, adds `home -[advertises]-> card` for node-backed
+publishers, and wires the four declared link relations (URL targets never
+become nodes — both ends must exist). SPECS knowledge layout extended to
+`[age_days, tags, card_kind, concepts, visibility]` — memory nodes ride it
+as UNK/empty (vectorize's .get guards make missing features safe by
+construction). Pinned by `test_mind_cards_structure_only_in_graph` (planted
+title/abstract in the ROW must never reach the blob) and a torch test that
+fit→vectorize→embed→propagate stays finite with cards present and that
+`advertises` aggregates both ways — the privacy-bearing edge working as
+designed.
+
 ---
 
 ## 8. P3 — emerging ideas (honest by construction)
@@ -413,11 +428,33 @@ expertise` (per-home rollup, law-5 filtered), `card_kinds` on search, CLI
 
 ## 11. Explicitly out of scope for v1 (v2 queue)
 
-- **Private-set-intersection dedupe** (OPRF-based) — the real answer to the
-  membership-oracle exposure of §4.3; research-grade, ship when proven.
+- **Private-set-intersection dedupe** — ✅ **SHIPPED as OPRF blind
+  fingerprints** (`api/lib/oprf.js` + `POST /api/mind/oprf`): the client
+  blinds (x^r), the hub evaluates (blinded^k), the client unblinds → x^k
+  truncated to the top 256 bits (same 64-hex shape as always). A leaked
+  database now confirms NOTHING without the installation's key
+  (`$HIVV_DATA_DIR/.mind-oprf-key`, 0600, durable — losing it fails SAFE:
+  stored fingerprints become opaque junk, never an oracle). Honest residual:
+  the KEY HOLDER (the hub) retains an offline dictionary check — third
+  parties are blind, the key holder is not; strictly better than plain
+  sha256 where EVERY candidate-corpus holder was an attacker. The wire
+  carries only blinded values; plain digests are REFUSED at publish
+  (`fingerprint_algo: 'oprf-v1'` required). Timing: fixed-iteration
+  branchless square-and-multiply — not formally constant-time, honestly
+  documented as raising the bar, not claiming masking. Nets: a length pin
+  (a hallucinated 1536-bit fragment shipped first and only the 512-char
+  assertion caught it — both sides shared the same wrong constant), MR
+  primality of p AND q, python↔node parity on a fixed digest, and a live
+  door check in the deploy gate.
 - pgvector / ANN index (hundreds of 384-dim cards = microseconds; cargo cult).
 - Cross-encoder reranker (needs the neural layer proven first — MATCH v2).
-- MCP `mind` tool + toolkit entry (one catalog entry away, deliberate hold).
-- Dashboard page (Command Center 🧠 pane) — after the API has real cards.
+- MCP `mind` tool + toolkit entry — ✅ SHIPPED (the `mind` toolkit tool:
+  four surfaces from one entry — MCP + chat loop + `hivv call` + invoke).
+- Dashboard page (Command Center 🧠 pane) — **deferred with intent**: the
+  observatory session just rebuilt the panel/nav surface (their own page +
+  `hivv-nav.js`), a MIND pane over zero cards adds nothing, and two
+  sessions editing `command-center.html` in parallel is how panels break.
+  Revisit when the hive has cards worth showing — the API doors are all
+  live for it.
 - Auto-learning tag vocabularies from feedback (the match log already grows
   the data for it).
