@@ -463,33 +463,62 @@ who is carrying it. Nothing on it can mutate anything.
   `public_html/observatory.html` is a **redirect stub** (stubs are never
   listed in the nav, only their target — `REDIRECT_STUBS` in nav.test.js;
   MOVES.md has the entry). The nav lists it under *The Hive*.
-- **Six panels, ZERO new endpoints** (O1–O3 shipped): A Vitals via
-  `hivv-live.js` (the ONE binding) · B Traffic `/api/hive/timeline` with the
-  6h/24h/72h/7d switcher · C Knowledge `/api/memory/stats` + MIND cards/topics
-  (an anonymous caller gets **em dashes, never a measured zero** — memory
-  law 2: a stranger sees nothing) · D Trust guard bands + incidents + SLO ·
-  E Prediction pulse forecast @300s (*predictions do not twitch*) ·
-  F Contribution leaderboard/goal/events. One IIFE
-  (`public_html/js/observatory.js`, exported as `window.Observatory` — the
-  dead-button lesson), one shared tick per interval bucket, paused on
-  `visibilitychange`.
-- **The console law (added in PR #68, reported from the user's browser)**:
-  request the projection you HAVE credentials for —
-  `/api/guard/overview?view=public` and `/api/telemetry/slo?view=public`
-  **from the start**. The retry-then-badge idiom shipped first and produced
-  *guard 401 ×3 · slo 403 ×2* in every non-loopback visitor's console on
-  every refresh cycle: a failing request that serves no purpose is noise,
-  not graceful degradation. There is no operator credential in a browser to
-  upgrade to, and both panels render the same fields either way.
-- **Pinned by `tests/test_observatory.py` (22)**: read-only (no mutating
+- **FIVE capability tabs, fed by SIX new doors** (O1–O5 shipped):
+  **SEE** (vitals · traffic · roster · contribution) · **UNDERSTAND**
+  (trust bands · knowledge · routing explainability) · **PREDICT** (pulse
+  forecast @300s — *predictions do not twitch*) · **IMPROVE** (proposals in
+  flight · attention list) · **CONTROL** (an action inventory — deep links,
+  never buttons). One IIFE (`public_html/js/observatory.js`, exported as
+  `window.Observatory` — the dead-button lesson), one shared tick per
+  interval bucket, paused on `visibilitychange`.
+- **The doors** (`api/routes/observatory-routes.js`, mounted at
+  `/api/observatory/`): `manifest · see · understand · predict · improve ·
+  control`. **The manifest is the agent contract** — an AI lands on it and
+  knows the five capability ids, their doors, their poll intervals and
+  their sources, then reads the *same assembly code* the page does, so a
+  human and an agent can never be told two different things about one hive.
+  Three laws, all pinned by `api/tests/observatory.test.js` (13):
+  **doors assemble from the LIBS, never by HTTP self-fetch** — a loopback
+  request is an operator (`proposal-routes.js:169`), so a self-fetching
+  door would silently turn every public read into an admin read ·
+  **a door never leaks more than the public doors it aggregates** (guard
+  drops `worst`/node ids exactly as `?view=public` does, incidents are
+  counts only, memory/mind run with the caller's *per-request* verified
+  scopes) · **per-source degradation** — one dead source becomes a
+  `sources` map entry and a null field, never a 500.
+- **One assembly, two consumers.** `buildTimeline()`, `buildEvents()`
+  and `buildStatsCached()` were extracted out of `honey-routes.js`'s
+  handlers so `/api/hive/timeline` and `/api/observatory/see` read ONE
+  query — two copies would drift, and a hive reporting two different
+  traffic numbers has lost the right to be called measured.
+- **The console law (PR #68, reported from the user's browser) — now
+  satisfied by construction.** The retry-then-badge idiom shipped first and
+  produced *guard 401 ×3 · slo 403 ×2* in every non-loopback visitor's
+  console on every refresh cycle: a failing request that serves no purpose
+  is noise, not graceful degradation. It was then replaced by requesting
+  `?view=public` **from the start** — and under the door architecture it
+  went further: **the page never fetches guard or slo at all.** It asks
+  `/api/observatory/understand` and `/api/observatory/improve`, which
+  assemble public projections directly, so there is no operator-gated URL
+  in `observatory.js` for a console to complain about (pinned: the test
+  asserts those strings are ABSENT).
+- **Pinned by `tests/test_observatory.py` (23)**: read-only (no mutating
   method anywhere in the JS) · local libs only AND the referenced Chart.js
   file must actually exist · every fetched URL exists in `api/routes/`
-  (both mount styles) · the registry never fetches an operator default ·
+  (both mount styles) · the registry holds ONLY `/api/observatory/*` doors ·
   `num(null)='—'` vs `num(0)='0'` (node-run proof: no data and measured zero
   are different truths) · no `Math.random` anywhere a measurement flows ·
-  every panel header carries `title="source: …"`.
-- **Phases**: O1–O3 shipped; O4 (operator lens behind identity) and any
-  `/api/observatory/*` backend are OPEN — see the plan.
+  every panel header carries `title="source: …"` · the redirect stub exists
+  and the nav lists the TARGET, never the stub · **scopes resolve per
+  request**, never frozen at boot (otherwise a signed-in reader loses their
+  own memories).
+- **Phases**: **O1–O5 shipped** — the panels, the five capability doors,
+  the manifest, the five-tab page and the redirect stub. What is OPEN is
+  the next tier, in `HIVV_OBSERVATORY_PLAN.md` **§8**: a unified event
+  model and observability service (phase 1), then the System / Network /
+  Workflow / Governance / Intelligence centres. The plan §8–§12 carries the
+  nine-phase roadmap, the first ten dev tasks, the change-impact questions
+  and the evidence findings — none of that is built yet.
 
 ### HIVV-TRACK — what every bee is doing (`/track/`)
 
