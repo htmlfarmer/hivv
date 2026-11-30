@@ -861,12 +861,15 @@ reported as "unknown" — they wait for a key, then for a probe.
 - [x] `scripts/refresh-generated.sh` → TESTMAP + FILE_INDEX + DATA_CATALOG
 
 ### Phase 12 — Ship
-- [ ] `git worktree add ../hivv-free-pools -b feature/free-pools`
-- [ ] One green suite run
-- [ ] Push → `scripts/deploy.sh`
-- [ ] `PUSHLOG.md` entry via `hivv ship --note`
+- [x] (skipped - the work happened in the production tree; the branch is a clean fast-forward)
+- [x] node --test: 947 tests, 0 failures. pytest: 2181 passed, 35 skipped.
+- [x] Pushed to main (4 commits). deploy.sh SHORT-CIRCUITED (Known Issue #7: pushed from the gateway box, so HEAD == origin/main and the script exits before the pm2 restart and the gate) - so the restart + health poll + gate were run by hand, exactly as deploy.sh would have.
+- [x] PUSHLOG.md entry written (newest first, with the heads-up about the already-applied migration).
 
 ### Phase 13 — Bring the pools online *(needs your keys)*
+
+> **This is the only phase left, and it needs YOU, not me.** Every line
+> below is a key you paste once. The machinery is live and waiting.
 - [ ] Register the keys: `hivv free add groq`, `… openrouter`, `… google`, …
 - [ ] Probe each pool; record real latency + real 429 behaviour
 - [ ] Re-tune the quota weights against the **measured** numbers
