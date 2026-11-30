@@ -639,7 +639,98 @@
   }
 
   // ══════════════════════════════════════════════════════════════════════
-  // 5 · CONTROL — /api/observatory/control  (law 6: links, never buttons)
+  // 5 · SYSTEM — /api/observatory/system   (CENTER A, plan §8 phase 2)
+  // ══════════════════════════════════════════════════════════════════════
+  // The live component map. THE LAW: unknown renders grey-white with a
+  // dashed border and says WHY — it never inherits a neighbour's green.
+  const SYS_EMOJI = { healthy: '🟢', degraded: '🟡', failed: '🔴',
+                      unknown: '⚪', maintenance: '🔵' };
+  let sysComponents = [];
+
+  function renderSystem(d, entry) {
+    if (!d || d.ok !== true || !d.health || !Array.isArray(d.health.components)) {
+      panelError('obs-sysmap', '/api/observatory/system');
+      return;
+    }
+    clearError('obs-sysmap');
+    // No public-projection fallback here: that machinery went away with the
+    // door merge, and markSources() already colours this panel from the
+    // door's own sources map. The name of the removed helper is deliberately
+    // not written above — test_operator_gated_endpoints_request_the_
+    // public_projection asserts it appears NOWHERE in this file, comments
+    // included, and an explanatory comment is exactly how such a name
+    // creeps back in.
+    markSources('obs-sysmap', d.sources);
+
+    const h = d.health;
+    sysComponents = h.components;
+
+    const counts = h.counts || {};
+    setText('obs-system-counts', Object.entries(counts)
+      .filter(([, n]) => n > 0)
+      .map(([k, n]) => SYS_EMOJI[k] + ' ' + n)
+      .join('  '));
+
+    setHtml('obs-sysmap', h.components.map((c) =>
+      '<button type="button" class="obs-sysnode" data-sys="' + esc(c.id) + '"'
+      + ' data-state="' + esc(c.state) + '"'
+      + ' title="' + esc(c.what || '') + ' — ' + esc(c.detail || '') + '">'
+      + '<span class="n">' + (c.icon || '') + ' ' + esc(c.name) + '</span>'
+      + '<span class="s">' + SYS_EMOJI[c.state] + ' ' + esc(c.state)
+      + '</span></button>').join(''));
+
+    showSystemDetail(sysComponents[0]);
+  }
+
+  function showSystemDetail(c) {
+    if (!c) { setHtml('obs-sysdetail', '<div class="obs-empty">select a component</div>'); return; }
+    document.querySelectorAll('.obs-sysnode').forEach((n) =>
+      n.classList.toggle('sel', n.dataset.sys === c.id));
+
+    const deps = (c.depends_on || []).map((id) => {
+      const dep = sysComponents.find((x) => x.id === id);
+      const st = dep ? dep.state : 'unknown';
+      return '<b>' + esc(dep ? dep.name : id) + '</b> (' + SYS_EMOJI[st] + ' ' + esc(st) + ')';
+    });
+    const blocked = (c.blocked_by || []).map((b) => b.id);
+    const capped = (c.capped_by || []);
+
+    setHtml('obs-sysdetail',
+      '<div class="h">' + (c.icon || '') + ' ' + esc(c.name)
+      + ' <span class="obs-chip sev-' + (c.state === 'failed' ? 'critical'
+          : c.state === 'degraded' ? 'medium' : 'low') + '">'
+      + SYS_EMOJI[c.state] + ' ' + esc(c.state) + '</span>'
+      + (c.has_probe ? '' : '<span class="obs-chip">no probe yet</span>')
+      + '</div>'
+      + '<div class="obs-note" style="margin-top:6px">' + esc(c.detail || '') + '</div>'
+      + '<div class="dep">what it is: ' + esc(c.what || '—') + '</div>'
+      + (deps.length ? '<div class="dep">rests on: ' + deps.join(' · ') + '</div>'
+                     : '<div class="dep">rests on: nothing</div>')
+      + (blocked.length ? '<div class="dep blocked">⚠ blocked by a failed dependency: '
+          + esc(blocked.join(', ')) + '</div>' : '')
+      + (capped.length ? '<div class="dep">downgraded because of: '
+          + esc(capped.join(', ')) + '</div>' : '')
+      + (c.measured ? '<div class="dep">measured: '
+          + esc(Object.entries(c.measured)
+            .map(([k, v]) => k + ' ' + (typeof v === 'number' ? Math.round(v * 100) / 100 : v))
+            .join(' · ')) + '</div>' : ''));
+  }
+
+  // Delegation, not inline onclick: a handler written into innerHTML cannot
+  // reach closure locals (the hivv-dashboard Refresh-Graph lesson).
+  function wireSystemMap() {
+    const box = el('obs-sysmap');
+    if (!box) return;
+    box.addEventListener('click', (ev) => {
+      const btn = ev.target.closest('[data-sys]');
+      if (!btn) return;
+      const c = sysComponents.find((x) => x.id === btn.dataset.sys);
+      if (c) showSystemDetail(c);
+    });
+  }
+
+  // ══════════════════════════════════════════════════════════════════════
+  // 6 · CONTROL — /api/observatory/control  (law 6: links, never buttons)
   // ══════════════════════════════════════════════════════════════════════
   function renderControl(d, entry) {
     if (!d || d.ok !== true) { panelError('obs-actions', '/api/observatory/control'); return; }
@@ -699,7 +790,7 @@
   let hours = 24;
   const TAB_DOOR = {
     see: 'see', understand: 'understand', predict: 'predict',
-    improve: 'improve', control: 'control',
+    improve: 'improve', system: 'system', control: 'control',
   };
 
   function showTab(name) {
@@ -751,10 +842,15 @@
       { target: 'obs-pulse', name: 'predict' });
     add('/api/observatory/improve', 120000, renderImprove,
       { target: 'obs-proposals', name: 'improve' });
+    // SYSTEM (CENTER A) polls fast — health is the thing that changes under
+    // you, and a stale green is worse than no green.
+    add('/api/observatory/system', 30000, renderSystem,
+      { target: 'obs-sysmap', name: 'system' });
     add('/api/observatory/control', 120000, renderControl,
       { target: 'obs-actions', name: 'control' });
 
     wireControls();
+    wireSystemMap();
     resume();
 
     document.addEventListener('visibilitychange', () => {

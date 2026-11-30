@@ -47,11 +47,15 @@ const telemetry = require('../lib/telemetry');
 let orchestrator = null;
 let aiRouter = null;
 let keyScopesOf = null;
+let pool = null;          // for the system-health probes (CENTER A)
+const obsHealth = require('../lib/obs-health');
 // keyScopes is resolved PER REQUEST, never cached: memory law 2 says a
 // caller sees exactly what their verified scopes allow. Freezing scopes at
 // boot would either show one visitor another's records or hide a
 // signed-in user's own from them.
-router.inject = (orch, rt, ks) => { orchestrator = orch; aiRouter = rt; keyScopesOf = ks || null; };
+router.inject = (orch, rt, ks, pgPool) => {
+  orchestrator = orch; aiRouter = rt; keyScopesOf = ks || null; pool = pgPool || null;
+};
 
 // The caller's verified scopes — [] for an anonymous visitor, which is
 // precisely the public projection (never a widening: unverified headers are
@@ -182,6 +186,16 @@ const CAPABILITIES = [
     interval_s: 120,
     answers: ['proposals', 'attention'],
     sources: ['/api/proposals/stats (non-red-team)', '/api/telemetry/slo', '/api/guard/overview?view=public', 'incident counts (aggregate only)'],
+  },
+  {
+    id: 'system', question: 'is HIVV healthy, fast, reliable and functioning correctly?', icon: '🩺',
+    door: 'GET /api/observatory/system',
+    params: {},
+    interval_s: 30,
+    answers: ['health'],
+    sources: ['the component registry + probes (api/lib/obs-health.js)',
+              '/api/health (database)', '/api/health/redis', 'os metrics'],
+    law: 'unknown is never healthy — no signal means no signal, not wellbeing',
   },
   {
     id: 'control', question: 'what may I do, and where?', icon: '🎛',
@@ -448,6 +462,36 @@ router.get('/control', async (req, res) => {
     actions: ACTIONS,
     note: 'this door performs nothing — every action below happens where it is linked, by someone authorized to take it',
     sources, ts: Date.now(),
+  });
+});
+
+// ══════════════════════════════════════════════════════════════════════════
+// 6 · SYSTEM — is HIVV healthy? (CENTER A, plan §8 phase 2)
+// ══════════════════════════════════════════════════════════════════════════
+// The operational heart. Every component of the live map — host, database,
+// redis, gateway, chat/tools/tasks, router/toolkit/queue, orchestrator,
+// bees — with a five-state verdict: healthy · degraded · failed · unknown ·
+// maintenance.
+//
+// THE LAW it exists to keep: **unknown is never presented as healthy.** A
+// component with no probe reports unknown and says why; a component whose
+// probe threw reports unknown; a component resting on a FAILED dependency
+// cannot claim healthy. Absence of a signal is not a signal of wellbeing —
+// the same rule as null ≠ 0, applied to health.
+router.get('/system', async (req, res) => {
+  if (!_readDoor(req, res)) return;
+  const sources = {};
+  const health = await source(sources, 'health', () =>
+    obsHealth.evaluate({ pool, router: aiRouter, orchestrator }));
+
+  res.set('Cache-Control', 'public, max-age=10');
+  res.json({
+    ok: true,
+    capability: 'system',
+    question: 'is HIVV healthy, fast, reliable and functioning correctly?',
+    health,
+    sources,
+    ts: Date.now(),
   });
 });
 

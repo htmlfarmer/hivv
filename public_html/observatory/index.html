@@ -106,6 +106,32 @@
     .obs-degraded { color: var(--warn); }
     .obs-src { opacity: .7; font-style: normal; font-size: .72rem; }
     .obs-note { color: var(--muted); font-size: .74rem; margin-top: 8px; }
+    /* ── CENTER A: the live component map ───────────────────────────── */
+    .obs-sysmap { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; margin-top: 10px; }
+    .obs-sysnode {
+      background: rgba(10, 14, 22, .6); border: 1px solid var(--line);
+      border-left-width: 3px; border-radius: 9px; padding: 9px 11px;
+      cursor: pointer; transition: .15s; text-align: left; font: inherit;
+      color: var(--text);
+    }
+    .obs-sysnode:hover { background: rgba(20, 28, 42, .8); }
+    .obs-sysnode.sel { outline: 1px solid var(--accent-2); }
+    .obs-sysnode .n { display: flex; align-items: center; gap: 6px; font-weight: 600; font-size: .84rem; }
+    .obs-sysnode .s { font-size: .7rem; color: var(--muted); margin-top: 3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    /* the five states, each with its OWN colour — unknown is grey-white,
+       never green, because we do not know */
+    .obs-sysnode[data-state="healthy"]    { border-left-color: #22c55e; }
+    .obs-sysnode[data-state="degraded"]   { border-left-color: #ff9f43; }
+    .obs-sysnode[data-state="failed"]     { border-left-color: #ff4757; }
+    .obs-sysnode[data-state="unknown"]    { border-left-color: #94a3b8; border-style: dashed; }
+    .obs-sysnode[data-state="maintenance"]{ border-left-color: #5ab0ff; }
+    .obs-sysnode[data-state="failed"] .n { color: #ff4757; }
+    .obs-sysnode[data-state="unknown"] .n { color: #cbd5e1; }
+    .obs-sysdetail { margin-top: 12px; border-top: 1px dashed var(--line); padding-top: 10px; font-size: .82rem; min-height: 64px; }
+    .obs-sysdetail .h { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; font-weight: 600; }
+    .obs-sysdetail .dep { color: var(--muted); font-size: .76rem; margin-top: 6px; }
+    .obs-sysdetail .dep b { color: var(--accent-2); font-weight: 600; }
+    .obs-sysdetail .blocked { color: var(--red); }
     .obs-foot { margin-top: 22px; color: var(--muted); font-size: .75rem; text-align: center; }
     .obs-foot b { color: var(--accent); font-weight: 500; }
     .obs-total-strip { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: 12px; }
@@ -150,6 +176,7 @@
       <button data-tab="understand">🧩 UNDERSTAND <span class="q">why, and what does it affect?</span></button>
       <button data-tab="predict">🔮 PREDICT <span class="q">what is coming?</span></button>
       <button data-tab="improve">🛠 IMPROVE <span class="q">what should change?</span></button>
+      <button data-tab="system">🩺 SYSTEM <span class="q">is it healthy?</span></button>
       <button data-tab="control">🎛 CONTROL <span class="q">what may I do?</span></button>
     </div>
 
@@ -299,7 +326,28 @@
       </div>
     </div>
 
-    <!-- ══════════════ 5 · CONTROL ══════════════ -->
+    <!-- ══════════════ 5 · SYSTEM (CENTER A) ══════════════ -->
+    <div class="obs-tabpanel" data-panel="system">
+      <div class="obs-grid">
+        <section class="obs-panel span12" id="obs-system"
+                 title="source: /api/observatory/system (component registry + probes)">
+          <h2>SYSTEM MAP <span class="obs-badge">is HIVV healthy, fast, reliable and functioning correctly?</span>
+            <span class="obs-badge" id="obs-system-counts"></span></h2>
+          <div class="obs-note">
+            every component, five states: 🟢 healthy · 🟡 degraded · 🔴 failed ·
+            <b>⚪ unknown</b> · 🔵 maintenance. <b>Unknown is never healthy</b> —
+            a component we cannot measure says so instead of going green.
+            click one for what it rests on and why it is in that state.
+          </div>
+          <div class="obs-sysmap" id="obs-sysmap"><div class="obs-empty">loading…</div></div>
+          <div class="obs-sysdetail" id="obs-sysdetail">
+            <div class="obs-empty">select a component</div>
+          </div>
+        </section>
+      </div>
+    </div>
+
+    <!-- ══════════════ 6 · CONTROL ══════════════ -->
     <div class="obs-tabpanel" data-panel="control">
       <div class="obs-grid">
         <section class="obs-panel span7" id="obs-actions" title="source: /api/observatory/control (a static inventory of where actions live)">

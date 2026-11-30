@@ -91,8 +91,8 @@ test('manifest names all five capabilities and the read-only law', async () => {
   assert.equal(body.ok, true);
   assert.deepEqual(
     body.capabilities.map((c) => c.id),
-    ['see', 'understand', 'predict', 'improve', 'control'],
-    'the five capabilities, in order');
+    ['see', 'understand', 'predict', 'improve', 'system', 'control'],
+    'the capability set, in order — five original + system (CENTER A)');
   for (const c of body.capabilities) {
     assert.match(c.door, /^GET \/api\/observatory\//, c.id + ' names its door');
     assert.ok(c.question, c.id + ' states the question it answers');
@@ -228,6 +228,65 @@ test('pending is never -1 — the error sentinel becomes null (law 9)', async ()
 // ══════════════════════════════════════════════════════════════════════════
 // recoverability — an agent that guesses wrong must learn the real doors
 // ══════════════════════════════════════════════════════════════════════════
+// ══════════════════════════════════════════════════════════════════════════
+// CENTER A · the SYSTEM door, and THE LAW it exists to keep
+// ══════════════════════════════════════════════════════════════════════════
+test('the system door answers with a five-state verdict per component', async () => {
+  const { status, body } = await call('/system');
+  assert.equal(status, 200);
+  assert.equal(body.ok, true);
+  assert.equal(body.capability, 'system');
+  const h = body.health;
+  assert.ok(h && Array.isArray(h.components) && h.components.length >= 10,
+    'the whole map must be reported');
+  const STATES = ['healthy', 'degraded', 'failed', 'unknown', 'maintenance'];
+  for (const c of h.components) {
+    assert.ok(STATES.includes(c.state),
+      c.id + ' reported an illegal state: ' + c.state);
+    assert.ok(typeof c.emoji === 'string' && c.emoji.length,
+      c.id + ' must carry the colour its state renders as');
+    assert.ok(Array.isArray(c.depends_on), c.id + ' must expose its dependencies');
+    assert.ok(typeof c.detail === 'string' && c.detail.length,
+      c.id + ' must say WHY it is in that state');
+  }
+  // counts must account for every component — an uncounted one is invisible
+  const total = Object.values(h.counts).reduce((a, b) => a + b, 0);
+  assert.equal(total, h.components.length, 'counts must cover every component');
+});
+
+test('THE LAW: unknown is never presented as healthy', async () => {
+  const { body } = await call('/system');
+  const h = body.health;
+  assert.match(h.law, /unknown is never healthy/);
+  for (const c of h.components) {
+    if (c.state === 'healthy' && !c.has_probe) {
+      assert.fail(c.id + ' reports healthy with NO probe — that is a guess '
+        + 'dressed as a measurement');
+    }
+    if (!c.has_probe && c.state !== 'unknown') {
+      assert.fail(c.id + ' has no probe and is not unknown: ' + c.state);
+    }
+  }
+  // the three subsystems that have no probe yet must be honest about it
+  const byId = Object.fromEntries(h.components.map((c) => [c.id, c]));
+  for (const id of ['chat', 'tools', 'tasks']) {
+    assert.ok(byId[id], id + ' must appear on the map');
+    assert.equal(byId[id].state, 'unknown',
+      id + ' has no probe — it must say unknown, not inherit gateway green');
+    assert.match(byId[id].detail, /no probe/);
+  }
+});
+
+test('a component resting on a failed dependency cannot claim healthy', async () => {
+  const { body } = await call('/system');
+  for (const c of body.health.components) {
+    if (c.blocked_by && c.blocked_by.length && c.state === 'healthy') {
+      assert.fail(c.id + ' is healthy while resting on '
+        + c.blocked_by.map((b) => b.id).join(', '));
+    }
+  }
+});
+
 test('an unknown door 404s with the list of real ones', async () => {
   const { status, body } = await call('/nonsense');
   assert.equal(status, 404);

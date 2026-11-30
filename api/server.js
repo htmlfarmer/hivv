@@ -4125,7 +4125,9 @@ const ObservatoryRoutes = require('./routes/observatory-routes');
 // keyScopesOf too: the UNDERSTAND door hands memory and mind the caller's
 // verified scopes, so a signed-in reader sees their own records and a
 // stranger sees none (memory law 2) — the same rule their own doors keep.
-ObservatoryRoutes.inject(orch, router, keyScopesOf);
+// pool too: the SYSTEM door's probes measure the database, and a probe
+// that cannot reach its subject must say "unknown" rather than guess.
+ObservatoryRoutes.inject(orch, router, keyScopesOf, pool);
 app.use('/api/observatory', ObservatoryRoutes);
 // The suggestions door — ONE engine, its own endpoint, never inside the
 // chat stream (the tool contract must stay consistent).
