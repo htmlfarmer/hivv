@@ -41,7 +41,7 @@ const VISIBILITIES = ['public', 'hive'];
 const LINK_KINDS = ['related', 'cites', 'solves', 'extends'];
 const ALLOWED_FIELDS = new Set([
   'title', 'abstract', 'kind', 'tags', 'visibility', 'doc_count', 'url',
-  'fingerprint', 'dedupe',
+  'fingerprint', 'fingerprint_algo', 'dedupe',
 ]);
 const MAX = {
   title: 200, abstract: 1000, tags: 10, tag_len: 40, url: 300,
@@ -141,6 +141,17 @@ function sanitize(body) {
       return {
         error: 'dedupe_opt_in_required', field: 'dedupe',
         hint: 'a fingerprint publishes only with dedupe:true — it is a membership oracle by design',
+      };
+    }
+    // PSI upgrade (v2): plain digests are refused — a raw sha256 is a
+    // membership oracle for EVERYONE; an OPRF output is opaque to everyone
+    // except the key holder (lib/oprf.js documents the residual honestly)
+    if (body.fingerprint_algo !== 'oprf-v1') {
+      return {
+        error: 'invalid', field: 'fingerprint_algo',
+        hint: 'fingerprints must be OPRF outputs: blind → POST /api/mind/oprf → '
+          + 'unblind (hivv mind dedupe/advertise --dedupe does this for you); '
+          + 'a plain digest is a membership oracle and is refused',
       };
     }
     fingerprint = fp;

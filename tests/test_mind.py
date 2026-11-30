@@ -175,6 +175,10 @@ class CliSurface(unittest.TestCase):
         calls = []
         def fake_http(method, path, **kw):
             calls.append((method, path, kw.get("body")))
+            if path == "/api/mind/oprf":
+                # PSI: the FIRST call carries the BLIND, never the digest
+                self.assertRegex(kw["body"]["blinded"], r"^[0-9a-f]{2,514}$")
+                return 200, {"evaluated": "b7" * 64, "algo": "oprf-v1"}
             return 200, {"matches": [], "identified": False}
         self.cli.http = fake_http
         import io
@@ -186,13 +190,14 @@ class CliSurface(unittest.TestCase):
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
             self.cli.cmd_mind(parser.parse_args(["mind", "dedupe", path]))
-        self.assertEqual(len(calls), 1)
-        method, url, body = calls[0]
-        self.assertEqual(url, "/api/mind/dedupe")
-        # exactly one 64-hex digest, and the content is nowhere in the request
+        # two steps: blind → query; content appears in NEITHER
+        self.assertEqual([c[1] for c in calls],
+                         ["/api/mind/oprf", "/api/mind/dedupe"])
+        method, url, body = calls[1]
         self.assertEqual(len(body["sha256s"]), 1)
         self.assertRegex(body["sha256s"][0], r"^[0-9a-f]{64}$")
-        self.assertNotIn("SECRET-DOCUMENT-BODY", json.dumps(body))
+        self.assertNotIn("SECRET-DOCUMENT-BODY", json.dumps(calls))
+        self.assertNotIn("SECRET-DOCUMENT-BODY", buf.getvalue())
 
     def test_advertise_builds_the_declared_body(self):
         calls = []
@@ -306,6 +311,33 @@ class PgPathGuards(unittest.TestCase):
     passed while the Postgres path was a syntax error. Guard both halves —
     the SQL shape statically, and the REAL door live whenever a gateway runs."""
 
+    def test_oprf_door_live(self):
+        """PSI: the blind-evaluation door answers with REAL math on the real
+        key. RED against the not-yet-deployed gateway by design; green in
+        this branch's own deploy gate."""
+        import urllib.request
+        import urllib.error
+        p = int(_js_prime(), 16)
+        x = int(__import__("hashlib").sha256(b"live oprf probe").hexdigest(), 16) + 2
+        r = 2 ** 255 + 13          # odd, well inside the safe-prime range
+        blinded = format(pow(x, r, p), "x")
+        req = urllib.request.Request(
+            self.GATEWAY + "/api/mind/oprf",
+            data=json.dumps({"blinded": blinded}).encode(),
+            headers={"content-type": "application/json"}, method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=8) as resp:
+                code = resp.status
+                payload = json.loads(resp.read().decode())
+        except urllib.error.HTTPError as e:
+            code = e.code
+            payload = {}
+        except Exception as e:
+            self.skipTest(f"no gateway on 127.0.0.1:3011 ({e})")
+        self.assertEqual(code, 200, "POST /api/mind/oprf must evaluate")
+        self.assertRegex(str(payload.get("evaluated", "")), r"^[0-9a-f]{2,514}$")
+        self.assertEqual(payload.get("algo"), "oprf-v1")
+
     def test_p3_emerging_door_live(self):
         """P3: a NEW query against the real DB — the expertise lesson says
         every PG path earns a live check. RED against the not-yet-deployed
@@ -373,6 +405,228 @@ class PgPathGuards(unittest.TestCase):
             self.assertEqual(code, want, f"{path} -> {code}, wanted {want}")
 
     GATEWAY = "http://127.0.0.1:3011"
+
+
+class ToolkitMindTool(unittest.TestCase):
+    """The v2 tool (MCP + chat loop + hivv call + invoke API, one entry):
+    read-only by design, law 5 by context."""
+
+    def test_catalog_is_read_only_and_gated(self):
+        out = _node("""
+        (() => {
+          const tk = require('./lib/toolkit');
+          const caps = require('./lib/capabilities');
+          const t = tk.resolveTool('mind');
+          const acts = t && t.parameters.properties.action.enum;
+          console.log(JSON.stringify({
+            hasTool: !!t,
+            capability: t && t.capability,
+            acts,
+            toolCap: caps.toolToCap('mind'),
+            aliasCap: caps.toolToCap('hivv_mind'),
+            advertised: tk.advertisedTools().some(x => x.name === 'mind'),
+          }));
+        })()""")
+        self.assertTrue(out["hasTool"], "mind must be in the toolkit catalog")
+        self.assertEqual(out["capability"], "knowledge.discover")
+        self.assertEqual(out["toolCap"], "knowledge.discover")
+        self.assertEqual(out["aliasCap"], "knowledge.discover")
+        self.assertTrue(out["advertised"], "allow-tier: MCP must advertise it")
+        for write in ("advertise", "publish", "retract", "write"):
+            self.assertNotIn(write, out["acts"],
+                             f"the tool must stay READ-ONLY — no {write} action")
+
+    def test_tool_visibility_and_read_only_behavior(self):
+        out = _node("""
+        (async () => {
+          const tk = require('./lib/toolkit');
+          const mind = require('./lib/mind');
+          mind._reset(); mind.init(null);
+          await mind.publish(
+            {title: 'Hive mind card', abstract: 'Satellite imagery secrets'},
+            {principal: 'visitor:h'});
+          await mind.publish(
+            {title: 'Public mind card', abstract: 'Satellite imagery work',
+             visibility: 'public'}, {principal: 'visitor:p'});
+          const ctx = (p) => ({principal: p, transport: 'test', reason: 't'});
+          const anon = await tk.execute('mind', {action: 'list'}, ctx(null));
+          const signed = await tk.execute('mind', {action: 'list'}, ctx('visitor:x'));
+          const bad = await tk.execute('mind', {action: 'advertise', title: 'x'},
+                                       ctx('visitor:x'));
+          const search = await tk.execute('mind',
+            {action: 'search', query: 'satellite imagery'}, ctx(null));
+          const titles = (d) => ((d && d.cards) || []).map((c) => c.title);
+          console.log(JSON.stringify({
+            anonTitles: titles(anon.data),
+            signedTitles: titles(signed.data),
+            badOk: bad.ok, badErr: String(bad.error || ''),
+            searchOk: search.ok,
+            anonSearchLeak: ((search.data && search.data.results) || [])
+              .some((r) => r.label === 'Hive mind card'),
+            searchDigestOnly: !!(search.data && search.data.query_digest),
+          }));
+          mind._reset();
+        })()""")
+        self.assertIn("Public mind card", out["anonTitles"])
+        self.assertNotIn("Hive mind card", out["anonTitles"],
+                         "law 5: an anonymous tool call never sees hive cards")
+        self.assertIn("Hive mind card", out["signedTitles"],
+                      "a verified identity sees hive cards")
+        self.assertFalse(out["badOk"], "advertise must be refused: " + out["badErr"])
+        self.assertTrue(out["badErr"], "the refusal must explain itself")
+        self.assertTrue(out["searchOk"])
+        self.assertFalse(out["anonSearchLeak"], "search leaks a hive card")
+        self.assertTrue(out["searchDigestOnly"], "queries stay digest-only")
+
+
+def _js_prime():
+    """The RFC 3526 prime as embedded in api/lib/oprf.js (module level:
+    both OpsiMath and the live-door guard need it)."""
+    src = (API / "lib" / "oprf.js").read_text()
+    m = re.search(r"PRIME_HEX =([\s\S]*?);", src)
+    assert m, "PRIME_HEX missing from oprf.js"
+    return "".join(re.findall(r"'([0-9A-Fa-f]+)'", m.group(1)))
+
+
+class OpsiMath(unittest.TestCase):
+    """The PSI math (api/lib/oprf.js ↔ the CLI's twin constant).
+
+    The prime pin exists because the FIRST draft carried a hallucinated
+    1536-bit fragment that passed every roundtrip test (both sides shared
+    the same wrong constant) and only the length assertion caught it.
+    Structural + primality + cross-language parity: three independent nets."""
+
+    @staticmethod
+    def _cli_prime():
+        src = (CLI).read_text()
+        m = re.search(r"_MIND_OPRF_P = int\(([\s\S]*?), 16\)", src)
+        assert m, "_MIND_OPRF_P missing from hivv-cli.py"
+        return "".join(re.findall(r'"([0-9A-Fa-f]+)"', m.group(1)))
+
+    @staticmethod
+    def _is_probable_prime(n, rounds=40):
+        import random
+        if n < 2:
+            return False
+        d, s = n - 1, 0
+        while d % 2 == 0:
+            d //= 2
+            s += 1
+        rng = random.Random(3526)
+        for _ in range(rounds):
+            a = rng.randrange(2, n - 2)
+            x = pow(a, d, n)
+            if x in (1, n - 1):
+                continue
+            for _ in range(s - 1):
+                x = pow(x, 2, n)
+                if x == n - 1:
+                    break
+            else:
+                return False
+        return True
+
+    def test_prime_is_rfc3526_safe_prime_in_both_languages(self):
+        js = _js_prime()
+        cli = self._cli_prime()
+        self.assertEqual(len(js), 512, "RFC 3526 group 14 is 2048-bit = 512 hex")
+        self.assertEqual(js, cli, "the CLI and hub must share ONE prime")
+        p = int(js, 16)
+        self.assertTrue(self._is_probable_prime(p), "p must be prime")
+        self.assertTrue(self._is_probable_prime((p - 1) // 2),
+                        "q=(p-1)/2 must be prime (safe prime — what makes the blind invertible)")
+        self.assertEqual(p % 4, 3)
+
+    def test_python_and_node_compute_the_same_fingerprint(self):
+        """Cross-language parity: python pow() and node modPow agree on x^k
+        (top 256 bits) for a fixed digest + key."""
+        import hashlib as _h
+        p_hex = _js_prime()
+        p = int(p_hex, 16)
+        digest = _h.sha256(b"hivv mind psi parity").hexdigest()
+        key_hex = "ab" * 32
+        x = int(digest, 16) + 2
+        py_fp = format(pow(x, int(key_hex, 16), p), "x").rjust(512, "0")[:64]
+        node_fp = _node(f"""
+        (() => {{
+          const oprf = require('./lib/oprf');
+          console.log(JSON.stringify(
+            oprf.fingerprintWith('{digest}', '{key_hex}')));
+        }})()""")
+        self.assertEqual(node_fp, py_fp, "python and node must derive x^k identically")
+        self.assertRegex(node_fp, r"^[0-9a-f]{64}$")
+
+
+class OpsiCliFlows(unittest.TestCase):
+    """The CLI sends BLINDED values only — the digest never travels."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.cli = _load_cli()
+
+    def test_dedupe_file_blinds_then_queries(self):
+        calls = []
+        def fake_http(method, path, **kw):
+            calls.append((method, path, kw.get("body")))
+            if path == "/api/mind/oprf":
+                # the hub evaluates a real blinded value with REAL math
+                import importlib.util as _iu
+                spec = _iu.spec_from_file_location(
+                    "oprf_mod", str(API / "lib" / "oprf.js"))
+                # (node side is exercised elsewhere; here just echo a hex
+                #  of the right shape so the CLI can unblind)
+                blinded = kw["body"]["blinded"]
+                self.assertRegex(blinded, r"^[0-9a-f]{2,514}$")
+                return 200, {"evaluated": "f1" * 100, "algo": "oprf-v1"}
+            return 200, {"matches": [], "identified": False}
+        self.cli.http = fake_http
+        import io
+        import contextlib
+        import tempfile
+        parser = self.cli.build_parser()
+        with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False) as f:
+            f.write("SECRET-CONTENT-MUST-NOT-TRAVEL\n")
+            tmp = f.name
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            self.cli.cmd_mind(parser.parse_args(["mind", "dedupe", tmp]))
+        paths = [c[1] for c in calls]
+        self.assertEqual(paths, ["/api/mind/oprf", "/api/mind/dedupe"],
+                         "blind first, then query with the unblinded fingerprint")
+        blob = json.dumps(calls)
+        self.assertNotIn("SECRET-CONTENT-MUST-NOT-TRAVEL", blob,
+                         "content never travels — only hex does")
+        self.assertNotIn("SECRET-CONTENT-MUST-NOT-TRAVEL", buf.getvalue())
+        fp = calls[1][2]["sha256s"][0]
+        self.assertRegex(fp, r"^[0-9a-f]{64}$")
+
+    def test_advertise_dedupe_attaches_the_oprf_fingerprint(self):
+        calls = []
+        def fake_http(method, path, **kw):
+            calls.append((method, path, kw.get("body")))
+            if path == "/api/mind/oprf":
+                return 200, {"evaluated": "a3" * 100, "algo": "oprf-v1"}
+            return 201, {"ok": True, "card_id": "x", "kind": "research",
+                         "visibility": "hive", "concepts": []}
+        self.cli.http = fake_http
+        import io
+        import contextlib
+        import tempfile
+        parser = self.cli.build_parser()
+        with tempfile.NamedTemporaryFile("w", suffix=".pdf", delete=False) as f:
+            f.write("PAPER-BODY-NEVER-TRAVELS\n")
+            tmp = f.name
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            self.cli.cmd_mind(parser.parse_args([
+                "mind", "advertise", "--title", "T", "--abstract", "A",
+                "--dedupe", tmp]))
+        publish = [c for c in calls if c[1] == "/api/mind/cards"][0]
+        body = publish[2]
+        self.assertEqual(body["fingerprint_algo"], "oprf-v1")
+        self.assertIs(body["dedupe"], True)
+        self.assertRegex(body["fingerprint"], r"^[0-9a-f]{64}$")
+        self.assertNotIn("PAPER-BODY-NEVER-TRAVELS", json.dumps(calls))
 
 
 class ServerMount(unittest.TestCase):

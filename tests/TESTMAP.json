@@ -144,6 +144,10 @@
   "api/lib/moon.js": [
    "api/tests/ritual.test.js"
   ],
+  "api/lib/oprf.js": [
+   "api/tests/oprf.test.js",
+   "tests/test_mind.py"
+  ],
   "api/lib/orchestrator.js": [
    "api/tests/quarantine-recovery.test.js",
    "api/tests/traffic-count.test.js",
@@ -647,6 +651,9 @@
    "api/routes/observatory-routes.js",
    "api/server.js"
   ],
+  "api/tests/oprf.test.js": [
+   "api/lib/oprf.js"
+  ],
   "api/tests/place-tz.test.js": [
    "api/lib/place-tz.js",
    "api/lib/toolkit.js"
@@ -939,6 +946,7 @@
   "tests/test_mind.py": [
    "AGENTS.md",
    "api",
+   "api/lib/oprf.js",
    "public_html/hivv-cli.py"
   ],
   "tests/test_muhasabah.py": [

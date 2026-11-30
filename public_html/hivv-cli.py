@@ -9589,6 +9589,9 @@ def _mind_inner_parser(sub: str):
                        help="size of the underlying KB (a number, never its contents)")
         p.add_argument("--file", default=None,
                        help="JSON file with title/abstract/kind/tags (still sanitized at the door)")
+        p.add_argument("--dedupe", default=None, metavar="FILE",
+                       help="opt in to duplicate detection: OPRF-blinds this file locally "
+                            "(only the blind value travels) and attaches the fingerprint")
     elif sub == "link":
         p.add_argument("src", help="YOUR card uuid")
         p.add_argument("--to", required=True, dest="dst",
@@ -9597,8 +9600,9 @@ def _mind_inner_parser(sub: str):
                        choices=["related", "cites", "solves", "extends"])
     elif sub == "dedupe":
         p.add_argument("paths", nargs="*",
-                       help="files — hashed LOCALLY, only the sha256 travels")
-        p.add_argument("--sha256", default=None, help="or pass a hex digest directly")
+                       help="files — OPRF-blinded on THIS box, only the blind value travels")
+        p.add_argument("--sha256", default=None,
+                       help="pass an EXISTING fingerprint directly (raw digests only match pre-PSI data)")
     elif sub == "topics":
         p.add_argument("--days", type=int, default=30)
         p.add_argument("--limit", type=int, default=20)
@@ -9620,6 +9624,45 @@ def _mind_inner_parser(sub: str):
     return p
 
 
+# ── HIVV-MIND OPRF (PSI blind fingerprints — api/lib/oprf.js is the twin) ──
+# RFC 3526 2048-bit MODP Group (a safe prime). The SAME constant lives in
+# api/lib/oprf.js — tests/test_mind.py pins the two equal, and a
+# Miller-Rabin proves primality of p AND q=(p-1)/2 (q is what makes the
+# blind invertible). Client math: blind → hub evaluates → unblind; only the
+# BLINDED value ever travels, so a plain-digest membership oracle is gone.
+_MIND_OPRF_P = int(
+    "FFFFFFFFFFFFFFFFC90FDAA22168C234C4C6628B80DC1CD1"
+    "29024E088A67CC74020BBEA63B139B22514A08798E3404DD"
+    "EF9519B3CD3A431B302B0A6DF25F14374FE1356D6D51C245"
+    "E485B576625E7EC6F44C42E9A637ED6B0BFF5CB6F406B7ED"
+    "EE386BFB5A899FA5AE9F24117C4B1FE649286651ECE45B3D"
+    "C2007CB8A163BF0598DA48361C55D39A69163FA8FD24CF5F"
+    "83655D23DCA3AD961C62F356208552BB9ED529077096966D"
+    "670C354E4ABC9804F1746C08CA18217C32905E462E36CE3B"
+    "E39E772C180E86039B2783A2EC07A28FB5C55DF06F4C52C9"
+    "DE2BCBF6955817183995497CEA956AE515D2261898FA0510"
+    "15728E5A8AACAA68FFFFFFFFFFFFFFFF", 16)
+
+
+def _mind_oprf_fp(http, data: bytes) -> str:
+    """doc bytes → x^k (64 hex) via the hub's OPRF — the digest itself
+    NEVER travels: the hub sees only x^r and returns (x^r)^k."""
+    x = int.from_bytes(hashlib.sha256(data).digest(), "big") + 2
+    r = int.from_bytes(secrets.token_bytes(32), "big") | 3   # odd, ≥3 → invertible
+    rinv = pow(r, -1, _MIND_OPRF_P - 1)
+    blinded = pow(x, r, _MIND_OPRF_P)
+    code, resp = http("POST", "/api/mind/oprf",
+                      body={"blinded": format(blinded, "x")}, timeout=20)
+    if code != 200 or not isinstance(resp, dict):
+        die(f"oprf evaluation failed ({code}): {str(resp)[:160]}")
+    y_hex = str(resp.get("evaluated") or "")
+    if not re.fullmatch(r"[0-9a-f]{1,512}", y_hex):
+        die("oprf evaluation returned a malformed value")
+    y = int(y_hex, 16)
+    fp = format(pow(y, rinv, _MIND_OPRF_P), "x").rjust(512, "0")[:64]
+    return fp
+
+
 def _mind_help() -> None:
     print("\n\033[1mHIVV-MIND\033[0m — discover knowledge across homes (advertisements only)")
     print("  a card is what a home CHOSE to publish — title + declared abstract.")
@@ -9636,7 +9679,8 @@ def _mind_help() -> None:
   hivv mind retract <id>                remove your card (always free)
   hivv mind link <src> --to <dst|url> --as related|cites|solves|extends
   hivv mind dedupe <file…> | --sha256 HEX   does another home hold this?
-             (hashed on THIS box — only the digest travels)
+             (OPRF-blinded on THIS box — only the blind value travels)
+  hivv mind advertise … --dedupe FILE       opt a document into dedupe detection
   hivv mind topics [--days N]           what the hive is advertising about
   hivv mind solved "the problem"        previously solved problems (solution cards)
   hivv mind solutions <problem-id>      declared (solves) + nearest solutions
@@ -9807,6 +9851,16 @@ def cmd_mind(args) -> None:
             body["url"] = ns.url
         if getattr(ns, "doc_count", None) is not None:
             body["doc_count"] = ns.doc_count
+        dedupe_src = getattr(ns, "dedupe", None)
+        if dedupe_src:
+            try:
+                body["fingerprint"] = _mind_oprf_fp(http, Path(dedupe_src).read_bytes())
+                body["fingerprint_algo"] = "oprf-v1"
+                body["dedupe"] = True
+            except SystemExit:
+                raise
+            except Exception as e:
+                die(f"could not OPRF-blind --dedupe {dedupe_src}: {e}")
         if not str(body.get("title") or "").strip() or not str(body.get("abstract") or "").strip():
             die('usage: hivv mind advertise --title T --abstract A  (or --file f.json)')
         code, resp = http("POST", "/api/mind/cards", body=body, timeout=30)
@@ -9856,12 +9910,15 @@ def cmd_mind(args) -> None:
             fps.append(str(direct).strip().lower())
         for pth in (getattr(ns, "paths", None) or []):
             try:
-                fps.append(hashlib.sha256(Path(pth).read_bytes()).hexdigest())
+                # OPRF: the digest NEVER travels — only x^r goes to the hub
+                fps.append(_mind_oprf_fp(http, Path(pth).read_bytes()))
+            except SystemExit:
+                raise
             except Exception as e:
                 die(f"could not read {pth}: {e}")
         if not fps:
             die("usage: hivv mind dedupe <file…> | --sha256 HEX   "
-                "(hashed on THIS box — only the digest travels)")
+                "(OPRF-blinded on THIS box — only the blind value travels)")
         code, resp = http("POST", "/api/mind/dedupe", body={"sha256s": fps}, timeout=30)
         if code != 200 or not isinstance(resp, dict):
             _mind_fail(code, resp, "dedupe")
