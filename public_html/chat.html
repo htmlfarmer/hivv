@@ -731,7 +731,9 @@
   window.autoResize = autoResize;
   window.handleKeyDown = handleKeyDown;
   function sendMessage(text) {
-    const textToSend = (text !== undefined) ? text : input.value.trim();
+    // Only a STRING is a message; anything else (a stray PointerEvent)
+    // means "send what's in the box" — never "[object PointerEvent]".
+    const textToSend = (typeof text === 'string') ? text : input.value.trim();
     if (!textToSend || isGenerating) return;
     input.value = '';
     autoResize(input);
@@ -1014,7 +1016,10 @@
     sendBtn.innerHTML = isGenerating
       ? '<span style="font-size:.7rem">■</span>'
       : '➤';
-    sendBtn.onclick = isGenerating ? stopGeneration : sendMessage;
+    // WRAP in an arrow: the bare function receives the click's PointerEvent
+    // as `text`, and the second send rendered as "[object PointerEvent]"
+    // (live report, mobile, 2026-11-30). Same fix as chat/app.js.
+    sendBtn.onclick = isGenerating ? stopGeneration : () => sendMessage();
     sendBtn.className = isGenerating ? 'stop-btn' : 'send-btn';
   }
 
