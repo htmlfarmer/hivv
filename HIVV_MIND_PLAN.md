@@ -58,7 +58,7 @@ are **private by default** — knowledge that exists only as an advertisement.
 | 3 | **Duplicate documents** | opt-in **fingerprints**: sha256 of normalized content, query-only (never listed), both sides opt in | **P1** |
 | 4 | **Previously solved problems** | `problem`/`solution` card kinds + `solves` links; `hivv mind solved "<problem>"` | **P2 ✅** |
 | 5 | **Related technical expertise** | `expertise` cards + per-home concept profile (what this home's cards are *about*) | **P2 ✅** |
-| 6 | **Emerging ideas** | temporal concept rise across homes (deterministic) + novelty via a linear autoencoder over card vectors (guard.js pattern) | **P3** |
+| 6 | **Emerging ideas** | temporal concept rise across homes (deterministic) + novelty via a linear autoencoder over card vectors (guard.js pattern) | **P3 ✅** |
 
 **Architecture mapping** (the brief's four techniques → where they live):
 
@@ -363,6 +363,16 @@ Two signals, deterministic first:
    as GUARD's AE — it never blocks, never fakes confidence.
 
 `hivv mind emerging` prints both with their evidence.
+
+**Shipped**: `GET /api/mind/emerging` returns `rise` (observed flag;
+concepts **null** when the window is empty — never 0; per-concept `cards ·
+homes · cards_prev · rising · emerging`, where emerging = rising AND
+≥2 distinct homes, visibility-filtered BEFORE the math so a hive home
+never makes an anonymous trend) and `novelty` (top-K=2 power-iteration PCA
+over centered concept multi-hots, deterministic asymmetric init, reconstruction
+error clamped to [0,1]; below `MIN_CARDS=10` or `MIN_DIMS=3` →
+`insufficient_data` with `need` attached — never a fabricated score;
+a conceptless card reports `novelty: null`). CLI: `hivv mind emerging`.
 
 ---
 

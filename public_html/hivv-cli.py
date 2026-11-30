@@ -9330,7 +9330,7 @@ def cmd_match(args) -> None:
 # ── HIVV-MIND ──────────────────────────────────────────────────────────────
 _MIND_SUBS = ("search", "cards", "show", "similar", "advertise",
               "retract", "link", "dedupe", "topics",
-              "solved", "solutions", "expertise", "help")
+              "solved", "solutions", "expertise", "emerging", "help")
 _MIND_KINDS = ("research", "project", "problem", "solution", "expertise", "idea")
 
 
@@ -9393,6 +9393,10 @@ def _mind_inner_parser(sub: str):
         p.add_argument("concept", nargs="?", default=None,
                        help="concept id (omit to list every holder)")
         p.add_argument("--limit", type=int, default=20)
+    elif sub == "emerging":
+        p.add_argument("--days", type=int, default=7,
+                       help="current window in days (prior window matches it)")
+        p.add_argument("--limit", type=int, default=20)
     p.add_argument("--json", dest="json_output", action="store_true")
     return p
 
@@ -9418,6 +9422,7 @@ def _mind_help() -> None:
   hivv mind solved "the problem"        previously solved problems (solution cards)
   hivv mind solutions <problem-id>      declared (solves) + nearest solutions
   hivv mind expertise [concept]         who has advertised knowledge of what
+  hivv mind emerging [--days N]         rising concepts (≥2 homes) + novelty
 """)
 
 
@@ -9755,6 +9760,46 @@ def cmd_mind(args) -> None:
             print(f"  {str(home)[:22]:<22} {row.get('cards'):>2} card(s)  [{kinds}]")
             for t in (row.get("sample") or [])[:2]:
                 print(f"      · {str(t)[:66]}")
+        print()
+        return
+
+    if sub == "emerging":
+        qs = [f"days={int(getattr(ns, 'days', 7) or 7)}",
+              f"limit={int(getattr(ns, 'limit', 20) or 20)}"]
+        code, resp = http("GET", "/api/mind/emerging?" + "&".join(qs), timeout=30)
+        if code != 200 or not isinstance(resp, dict):
+            _mind_fail(code, resp, "mind emerging")
+        if json_out:
+            print(json.dumps(resp, indent=2)); return
+        rise = resp.get("rise") or {}
+        novelty = resp.get("novelty") or {}
+        ident = "signed" if resp.get("identified") else "public tier only"
+        print(f"\n\033[1mHIVV-MIND emerging\033[0m · window {rise.get('window_days')}d "
+              f"vs prior · {ident}")
+        if rise.get("observed") is False:
+            print("  \033[2mrise: no cards in this window — unknown, NOT zero "
+                  "(concepts: null)\033[0m")
+        else:
+            flagged = rise.get("emerging") or []
+            if flagged:
+                print("  \033[1mRISING across homes\033[0m (≥2 homes, up vs prior window):")
+                for r in flagged:
+                    print(f"    {str(r.get('concept')):<22} {r.get('cards'):>3} card(s) "
+                          f"(prev {r.get('cards_prev')}) · {r.get('homes')} home(s)  ↑")
+            else:
+                print("  \033[2mno concept is rising across ≥2 homes in this window\033[0m")
+        if novelty.get("state") == "insufficient_data":
+            need = novelty.get("need") or {}
+            print(f"  \033[2mnovelty: insufficient_data — n={novelty.get('n')} cards, "
+                  f"dims={novelty.get('dims')} (need ≥{need.get('cards')} and "
+                  f"≥{need.get('dims')})\033[0m")
+        else:
+            print("  \033[1mNOVELTY\033[0m (linear AE — top-2 PCA, reconstruction error):")
+            for c in (novelty.get("cards") or [])[:8]:
+                nov = c.get("novelty")
+                shown = "null" if nov is None else f"{nov:.3f}"
+                tag = " · ".join(c.get("concepts") or [])[:44]
+                print(f"    {shown:>5}  {str(c.get('title'))[:46]:<46}  [{tag}]")
         print()
         return
 
@@ -31098,7 +31143,8 @@ def _print_sub_help(cmd: str) -> None:
                      "         advertise --title T --abstract A [--kind K] [--tags a,b] [--public] |\n"
                      "         retract ID | link SRC --to DST|URL --as related|cites|solves|extends |\n"
                      "         dedupe FILE… | --sha256 HEX | topics [--days N] |\n"
-                     "         solved \"problem\" | solutions <problem-id> | expertise [concept]\n"
+                     "         solved \"problem\" | solutions <problem-id> | expertise [concept] |\n"
+                     "         emerging [--days N]\n"
                      "  a card is an ADVERTISEMENT (title + declared abstract), never a document;\n"
                      "  the sanitizer refuses any other field at the door (400 refused_field);\n"
                      "  queries are stored as digests; hive-tier cards need a signed identity\n",

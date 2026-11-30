@@ -163,11 +163,13 @@ class CliSurface(unittest.TestCase):
         parser = self.cli.build_parser()
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
+            # NOT a known sub — words starting with a known verb dispatch
+            # to that verb now (that is the feature), so pick free words
             self.cli.cmd_mind(parser.parse_args(
-                ["mind", "emerging", "graph", "embeddings"]))
+                ["mind", "future", "graph", "embeddings"]))
         self.assertEqual(len(calls), 1)
         self.assertEqual(calls[0][1], "/api/mind/search")
-        self.assertEqual(calls[0][2]["query"], "emerging graph embeddings")
+        self.assertEqual(calls[0][2]["query"], "future graph embeddings")
 
     def test_dedupe_hashes_locally_only_hex_travels(self):
         calls = []
@@ -272,6 +274,19 @@ class P2Doors(unittest.TestCase):
         self.assertIn("HIVV-MIND expertise", out)
         self.assertIn("ashy", out)
 
+    def test_emerging_reads_the_p3_door(self):
+        calls, out = self._run(
+            ["mind", "emerging", "--days", "7", "--limit", "10"],
+            {"rise": {"observed": False, "window_days": 7,
+                      "concepts": None, "emerging": None},
+             "novelty": {"state": "insufficient_data", "cards": None,
+                         "n": 0, "dims": 0},
+             "identified": True})
+        self.assertEqual(calls[0][1], "/api/mind/emerging?days=7&limit=10")
+        self.assertIn("HIVV-MIND emerging", out)
+        self.assertIn("unknown, NOT zero", out, "the null law must be spoken")
+        self.assertIn("insufficient_data", out)
+
     def test_expertise_without_concept_lists_holders(self):
         calls, _ = self._run(
             ["mind", "expertise"], {"expertise": [], "concept": None,
@@ -284,6 +299,80 @@ class P2Doors(unittest.TestCase):
         self.assertEqual(a.words, ["solved", "my", "problem"])
         b = parser.parse_args(["mind", "expertise", "geospatial"])
         self.assertEqual(b.words, ["expertise", "geospatial"])
+
+
+class PgPathGuards(unittest.TestCase):
+    """The expertise 500 (found by the post-deploy smoke): memory-mode units
+    passed while the Postgres path was a syntax error. Guard both halves —
+    the SQL shape statically, and the REAL door live whenever a gateway runs."""
+
+    def test_p3_emerging_door_live(self):
+        """P3: a NEW query against the real DB — the expertise lesson says
+        every PG path earns a live check. RED against the not-yet-deployed
+        gateway by design; green in this deploy's own gate."""
+        import urllib.request
+        import urllib.error
+        try:
+            with urllib.request.urlopen(
+                    self.GATEWAY + "/api/mind/emerging?days=7",
+                    timeout=8) as r:
+                code = r.status
+        except urllib.error.HTTPError as e:
+            code = e.code
+        except Exception as e:
+            self.skipTest(f"no gateway on 127.0.0.1:3011 ({e})")
+        self.assertEqual(code, 200,
+                         "GET /api/mind/emerging must be 200 — the P3 door "
+                         "and its PG window query")
+
+    def test_no_limit_inside_array_agg(self):
+        """array_agg(x ORDER BY y LIMIT n) is invalid Postgres — the limit
+        belongs in JS. A regression here is a 500 only on the DB path."""
+        src = (API / "lib" / "mind.js").read_text()
+        self.assertNotRegex(
+            src, r"array_agg\([^)]*LIMIT",
+            "LIMIT inside array_agg is a Postgres syntax error — slice in JS")
+
+    def test_expertise_door_live_not_500(self):
+        """Hit the REAL gateway (which has a REAL database) — the exact
+        request the memory-mode units can never make. Skips when no
+        gateway is up (clone-and-run CI has none)."""
+        import urllib.request
+        import urllib.error
+        try:
+            with urllib.request.urlopen(
+                    self.GATEWAY + "/api/mind/expertise?limit=5",
+                    timeout=8) as r:
+                code = r.status
+        except urllib.error.HTTPError as e:
+            code = e.code
+        except Exception as e:
+            self.skipTest(f"no gateway on 127.0.0.1:3011 ({e})")
+        self.assertEqual(code, 200,
+                         "GET /api/mind/expertise must be 200 — the PG path "
+                         "syntax-error 500 found by the 2026-11-29 smoke")
+
+    def test_solutions_and_list_doors_live(self):
+        """The other PG paths the smoke proved once — keep them honest."""
+        import urllib.request
+        import urllib.error
+        checks = [
+            ("/api/mind/cards?limit=3", 200),
+            ("/api/mind/topics?days=30", 200),
+            ("/api/mind/solutions/11111111-2222-3333-4444-555555555555", 404),
+        ]
+        for path, want in checks:
+            try:
+                with urllib.request.urlopen(self.GATEWAY + path,
+                                            timeout=8) as r:
+                    code = r.status
+            except urllib.error.HTTPError as e:
+                code = e.code
+            except Exception as e:
+                self.skipTest(f"no gateway on 127.0.0.1:3011 ({e})")
+            self.assertEqual(code, want, f"{path} -> {code}, wanted {want}")
+
+    GATEWAY = "http://127.0.0.1:3011"
 
 
 class ServerMount(unittest.TestCase):
