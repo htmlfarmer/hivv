@@ -513,12 +513,17 @@ who is carrying it. Nothing on it can mutate anything.
   request**, never frozen at boot (otherwise a signed-in reader loses their
   own memories).
 - **Phases**: **O1–O5 shipped** — the panels, the five capability doors,
-  the manifest, the five-tab page and the redirect stub. What is OPEN is
-  the next tier, in `HIVV_OBSERVATORY_PLAN.md` **§8**: a unified event
-  model and observability service (phase 1), then the System / Network /
-  Workflow / Governance / Intelligence centres. The plan §8–§12 carries the
-  nine-phase roadmap, the first ten dev tasks, the change-impact questions
-  and the evidence findings — none of that is built yet.
+  the manifest, the five-tab page and the redirect stub. **Phase 1 of the
+  next tier has shipped too** (tasks 1–3 of plan §8): the canonical event
+  schema `api/lib/obs-event.js` (envelope `hivv.event.v1`, ids that are
+  DESCRIPTIVE of formats subsystems already write — so no migration
+  orphans a row), the shared service `api/lib/obs-store.js` (local-first
+  bounded ring, read-only surface, validate-at-the-door) and migration
+  `043_hivv_events`. What is OPEN is **phase 2 onward**: connect
+  telemetry, provenance and health (System Observatory), then Network /
+  Workflow / Governance / Intelligence. Plan §8–§12 carries the nine-phase
+  roadmap, the first ten dev tasks, the change-impact questions and the
+  evidence findings.
 
 ### HIVV-PULSE — predictive intelligence (`hivv-pulse.js`)
 
