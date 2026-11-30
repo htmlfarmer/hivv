@@ -165,7 +165,7 @@ _the engines — router, policy gate, toolkit, honey, telemetry, task queue, cli
 - `api/lib/free-health.js` — api/lib/free-health.js — THE HEALTH LEDGER.
 - `api/lib/free-pools-adapters.js` — api/lib/free-pools-adapters.js — THE WIRE ADAPTERS.
 - `api/lib/free-pools.js` — api/lib/free-pools.js — THE FREE POOL REGISTRY.
-- `api/lib/free-probe.js` — api/lib/free-probe.js — THE SHADOW PROBE.
+- `api/lib/free-probe.js` — api/lib/free-probe.js — THE SHADOW PROBE + THE BENCHMARK.
 - `api/lib/free-quota.js` — api/lib/free-quota.js — THE QUOTA BOOKKEEPER.
 - `api/lib/github-relay.js` — api/lib/github-relay.js — THE ONLY SECRET-HOLDER.
 - `api/lib/guard.js` — api/lib/guard.js — HIVV-GUARD: trust & anomaly intelligence.

@@ -260,6 +260,17 @@ class ServerMount(unittest.TestCase):
         self.assertNotIn("v1router.get('/models'", src)
         self.assertNotIn("v1router.get('/providers'", src)
 
+    def test_the_benchmark_and_the_observatory_trio_exist(self):
+        """The spec named POST /v1/models/benchmark and the /v1/observatory
+        trio. They live under /api/free and /v1/free — the /v1/models path
+        is already the OpenAI-compatible surface and must not be shadowed."""
+        src = (API / "routes" / "free-routes.js").read_text(encoding="utf-8")
+        self.assertIn("router.post('/benchmark/:id'", src)
+        for path in ("/free/observatory/providers", "/free/observatory/models",
+                     "/free/observatory/usage"):
+            self.assertIn("v1router.get('" + path + "'", src,
+                          path + " must exist")
+
     def test_the_quota_book_is_booted(self):
         self.assertIn("free-quota", self.src)
         self.assertRegex(self.src, r"free-quota'\)\.init\(pool\)|free-quota'\)\.init\(pool\)")

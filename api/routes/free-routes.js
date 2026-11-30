@@ -380,6 +380,32 @@ router.post('/probe/:id', async (req, res) => {
     }
 });
 
+// POST /api/free/benchmark/:id — measure a model (operator only).
+// Reports the two numbers the router's factors read: tokens/sec and latency.
+router.post('/benchmark/:id', async (req, res) => {
+    if (!await _operator(req)) {
+        return res.status(403).json({ error: { message: 'operator only — a benchmark spends real requests against a real quota' } });
+    }
+    let probe;
+    try {
+        probe = require('../lib/free-probe');
+    } catch (e) {
+        return res.status(501).json({ error: { message: 'the probe module is not installed yet' } });
+    }
+    const p = freePools.poolOf(req.params.id);
+    if (!p) return res.status(404).json({ error: { message: 'unknown pool', pool: req.params.id } });
+    const body = req.body || {};
+    try {
+        const out = await probe.benchmarkModel(p, body.model || null, {
+            router: aiRouter,
+            runs: body.runs,
+        });
+        res.json(out);
+    } catch (e) {
+        res.status(502).json({ error: { message: 'benchmark failed: ' + String(e.message || e).slice(0, 200) } });
+    }
+});
+
 // POST /api/free/discover — pull a provider's live catalogue (operator only).
 router.post('/discover', async (req, res) => {
     if (!await _operator(req)) {
@@ -455,6 +481,73 @@ v1router.get('/free/models/:id', async (req, res) => {
     const found = models.find(m => m.id === id || (m.provider_id + ':' + m.id) === id);
     if (!found) return res.status(404).json({ error: { message: 'unknown model', model: id } });
     res.json(found);
+});
+
+
+// ── the observatory trio (the agent-facing performance view) ───────────────
+//
+//   /v1/free/observatory/providers - per-pool performance
+//   /v1/free/observatory/models    - per-model performance
+//   /v1/free/observatory/usage     - quota + usage
+//
+// The same numbers the operator sees at /api/free/observatory and
+// /api/free/status — one assembly, so the agent and the operator can
+// never be told two different things.
+
+v1router.get('/free/observatory/providers', (req, res) => {
+    const pools = freePools.allPools().map(p => {
+        const state = poolState(p.id);
+        return {
+            id: p.id, name: p.name, access: p.access,
+            privacy_tier: p.privacyTier || 'unknown',
+            status: state.health.status,
+            ok_count: state.health.ok_count,
+            fail_count: state.health.fail_count,
+            count_429: state.health.count_429,
+            ewma_latency_ms: state.health.ewma_latency_ms,
+            last_ok_at: state.health.last_ok_at,
+            last_verified_at: state.health.last_verified_at,
+            rpd_remaining: state.quota.rpd.remaining,
+        };
+    });
+    res.set('Cache-Control', 'public, max-age=30');
+    res.json({ object: 'list', total: pools.length, data: pools });
+});
+
+v1router.get('/free/observatory/models', (req, res) => {
+    const rows = freeHealth.all().map(h => ({
+        provider_id: h.provider_id,
+        model_id: h.model_id,
+        status: h.status,
+        ok_count: h.ok_count,
+        fail_count: h.fail_count,
+        count_429: h.count_429,
+        ewma_latency_ms: h.ewma_latency_ms,
+        last_ok_at: h.last_ok_at,
+        last_verified_at: h.last_verified_at,
+    }));
+    res.set('Cache-Control', 'public, max-age=30');
+    res.json({ object: 'list', total: rows.length, data: rows });
+});
+
+v1router.get('/free/observatory/usage', (req, res) => {
+    const pools = freePools.allPools().map(p => {
+        const state = poolState(p.id);
+        return {
+            id: p.id,
+            rpm: state.quota.rpm,
+            rpd: state.quota.rpd,
+            tpm: state.quota.tpm,
+            tpd: state.quota.tpd,
+            throttled_until: state.quota.throttled_until,
+            reset: state.quota.reset,
+        };
+    });
+    res.set('Cache-Control', 'no-store');
+    res.json({
+        object: 'list', total: pools.length, data: pools,
+        note: 'null means we do not know — never zero; unknown status means we have never reached it',
+    });
 });
 
 module.exports = router;

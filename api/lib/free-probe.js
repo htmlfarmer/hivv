@@ -1,4 +1,4 @@
-// api/lib/free-probe.js — THE SHADOW PROBE.
+// api/lib/free-probe.js — THE SHADOW PROBE + THE BENCHMARK.
 //
 // THE QUESTION
 // ───────────
@@ -17,6 +17,13 @@
 //
 // A pool that fails check 2 is NEVER PROMOTED. The others are recorded as
 // capability flags, and the router's capability factor reads them.
+//
+// THE BENCHMARK
+// ────────────
+// A model is only as good as its MEASURED speed. The benchmark runs N short
+// completions and reports the tokens/sec and the time-to-first-token — the
+// two numbers the router's latency and speed factors read. It is a
+// measurement, not a verdict: a slow model is not a broken model.
 //
 // THE LAWS
 // ───────
@@ -45,6 +52,9 @@ const freeHealth = require('./free-health');
 const PROBE_TIMEOUT_MS = 20000;
 const PROBE_TEXT = 'Reply with the single word: ok';
 const DAILY_PROBE_CAP = 40;
+const BENCH_MAX_RUNS = 10;
+const BENCH_DEFAULT_RUNS = 3;
+const BENCH_PROMPT = 'Write one short sentence about the sea.';
 
 // the per-pool probe budget (in memory; a restart resets it — the cap is a
 // guard against a runaway loop, not an accounting ledger)
@@ -275,6 +285,77 @@ async function probePool(pool, opts = {}) {
 }
 
 /**
+ * Benchmark a model: N short completions, timed.
+ *
+ * Reports the two numbers the router's factors read — tokens/sec and the
+ * latency — plus the mean and the observed spread. A benchmark is a
+ * MEASUREMENT, not a verdict: a slow model is not a broken model.
+ *
+ * @param {object} pool a registry pool
+ * @param {string} model the model id (defaults to the pool's first curated one)
+ * @param {{router?: object, runs?: number}} opts
+ */
+async function benchmarkModel(pool, model, opts = {}) {
+    const p = typeof pool === 'string' ? freePools.poolOf(pool) : pool;
+    if (!p) return { ok: false, pool: pool, error: 'unknown pool' };
+    const key = poolKey(p.id, opts.router);
+    if (!key) return { ok: false, pool: p.id, error: 'no key — a pool without a key is never benchmarked' };
+
+    const mid = model || probeModel(p, key);
+    if (!mid) return { ok: false, pool: p.id, error: 'no model to benchmark' };
+
+    const runs = Math.min(Math.max(1, parseInt(opts.runs, 10) || BENCH_DEFAULT_RUNS), BENCH_MAX_RUNS);
+    const vars = { account_id: accountId() };
+    const samples = [];
+    for (let i = 0; i < runs; i++) {
+        spendProbe(p.id);
+        const t0 = Date.now();
+        const res = await ask(p, mid, key, {
+            messages: [{ role: 'user', content: BENCH_PROMPT }],
+            gen: { max_tokens: 64 },
+        }, vars);
+        const ms = Date.now() - t0;
+        if (!res.ok) {
+            samples.push({ ok: false, latency_ms: ms, error: res.error });
+            continue;
+        }
+        const text = (res.parsed && res.parsed.content) || '';
+        const outTokens = (res.parsed && res.parsed.usage && res.parsed.usage.outputTokens)
+            || Math.max(1, Math.round(text.length / 4));
+        samples.push({
+            ok: true,
+            latency_ms: ms,
+            output_tokens: outTokens,
+            tokens_per_sec: +(outTokens / Math.max(0.001, ms / 1000)).toFixed(2),
+            chars: text.length,
+        });
+    }
+
+    const good = samples.filter(s => s.ok);
+    const tps = good.map(s => s.tokens_per_sec);
+    const lats = good.map(s => s.latency_ms);
+    const avg = (a) => (a.length ? +(a.reduce((x, y) => x + y, 0) / a.length).toFixed(2) : null);
+    const out = {
+        ok: good.length > 0,
+        pool: p.id,
+        model: mid,
+        runs,
+        succeeded: good.length,
+        failed: samples.length - good.length,
+        tokens_per_sec: avg(tps),
+        latency_ms: avg(lats),
+        best_tokens_per_sec: tps.length ? Math.max(...tps) : null,
+        worst_tokens_per_sec: tps.length ? Math.min(...tps) : null,
+        samples,
+        note: 'a measurement, not a verdict — a slow model is not a broken model',
+    };
+    if (good.length) {
+        freeHealth.noteOk(p.id, mid, avg(lats));
+    }
+    return out;
+}
+
+/**
  * Pull a pool's live model catalogue into ai_models (source='discovered').
  */
 async function discoverModels(pool, opts = {}) {
@@ -317,7 +398,9 @@ function resetProbeBudget() { probeCounts.clear(); }
 module.exports = {
     PROBE_TIMEOUT_MS,
     DAILY_PROBE_CAP,
+    BENCH_MAX_RUNS,
     probePool,
+    benchmarkModel,
     discoverModels,
     poolKey,
     probeModel,

@@ -635,7 +635,26 @@ An unrecognised value is **refused** (not silently downgraded to `public`).
 
 ---
 
-## §9 — The CLI
+## ### 8.6 The benchmark and the observatory trio
+
+```
+POST /api/free/benchmark/:id          measure a model: tokens/sec and latency
+GET  /v1/free/observatory/providers   per-pool performance
+GET  /v1/free/observatory/models      per-model performance
+GET  /v1/free/observatory/usage       quota + usage, pool by pool
+```
+
+The benchmark runs N short completions (max 10) and reports the two
+numbers the router's factors read: **tokens/sec** and **latency**. It is
+a MEASUREMENT, not a verdict — a slow model is not a broken model. A pool
+with no key is never benchmarked.
+
+The observatory trio is the SAME assembly the operator sees at
+`/api/free/observatory` and `/api/free/status` — one assembly, so the
+agent and the operator can never be told two different things about one
+hive.
+
+§9 — The CLI
 
 ```
 hivv free list                  # every pool: quota class, privacy tier, health, key present?

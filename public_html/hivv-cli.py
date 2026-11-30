@@ -7119,7 +7119,7 @@ def cmd_logs(args) -> None:
 #
 # `hivv pools` is the same command under an unambiguous name.
 
-_FREE_POOL_VERBS = ("list", "status", "models", "keys", "add", "probe", "discover", "policy")
+_FREE_POOL_VERBS = ("list", "status", "models", "keys", "add", "probe", "benchmark", "discover", "policy")
 
 
 def _pools_help() -> None:
@@ -7130,6 +7130,7 @@ def _pools_help() -> None:
     print("  keys                which pools have a key (never the key itself)")
     print("  add <pool>          register a key for a pool (encrypted into the hive)")
     print("  probe [pool]        shadow-probe one pool (or all) — does it really answer?")
+    print("  benchmark <pool>    measure a model: tokens/sec and latency")
     print("  discover <pool>     pull the pool's live model catalogue into the registry")
     print("  policy              the retention gate, explained")
     print("")
@@ -7166,6 +7167,10 @@ def _pools_inner_parser(sub: str):
         p.add_argument("--model", default=None, help="pin this key to one model")
     elif sub == "probe":
         p.add_argument("pool", nargs="?", default=None, help="the pool id (all pools when omitted)")
+    elif sub == "benchmark":
+        p.add_argument("pool", help="the pool id")
+        p.add_argument("--model", default=None, help="the model to measure (the pool default when omitted)")
+        p.add_argument("--runs", type=int, default=3, help="how many completions to time (max 10)")
     elif sub == "discover":
         p.add_argument("pool", help="the pool id")
     p.add_argument("--json", dest="json_output", action="store_true")
@@ -7195,6 +7200,14 @@ def cmd_pools(args) -> None:
     if "--json" in words:
         json_top = True
         words = [w for w in words if w != "--json"]
+    # --hub may come BEFORE the verb (hivv free --hub URL list) because the
+    # top-level parser takes raw words.
+    hub_from_words = None
+    if "--hub" in words:
+        hi = words.index("--hub")
+        if hi + 1 < len(words):
+            hub_from_words = words[hi + 1]
+            words = words[:hi] + words[hi + 2:]
     if not words or str(words[0]).lower() in ("help", "-h", "--help"):
         _pools_help()
         return
@@ -7204,7 +7217,7 @@ def cmd_pools(args) -> None:
     rest = words[1:]
     ns = _pools_inner_parser(sub).parse_args(rest)
     json_out = json_top or bool(getattr(ns, "json_output", False))
-    base = getattr(ns, "hub", None) or None
+    base = getattr(ns, "hub", None) or hub_from_words or None
 
     if sub == "list":
         code, resp = http("GET", "/api/free/providers", timeout=20, sign=False, base_url=base)
@@ -7362,6 +7375,25 @@ def cmd_pools(args) -> None:
             f = r.get("findings") or {}
             print(f"  {pid}: chat={f.get('chat')} json={f.get('json')} tools={f.get('tools')} "
                   f"system={f.get('system')} latency={f.get('latency_ms')}ms")
+        return
+
+    if sub == "benchmark":
+        target = str(getattr(ns, "pool", "") or "").lower()
+        body = {"runs": int(getattr(ns, "runs", 3) or 3)}
+        if getattr(ns, "model", None):
+            body["model"] = str(ns.get("model"))
+        code, resp = http("POST", f"/api/free/benchmark/{urllib.parse.quote(target)}",
+                          body=body, timeout=180, base_url=base)
+        if code != 200 or not isinstance(resp, dict):
+            _pools_fail(code, resp, f"free benchmark {target}")
+        if json_out:
+            print(json.dumps(resp, indent=2))
+            return
+        if not resp.get("ok"):
+            die(f"benchmark failed: {resp.get('error')}")
+        print(f"  {target} / {resp.get('model')}: {resp.get('succeeded')}/{resp.get('runs')} answered")
+        print(f"  {resp.get('tokens_per_sec')} tok/s (best {resp.get('best_tokens_per_sec')}, "
+              f"worst {resp.get('worst_tokens_per_sec')}) - {resp.get('latency_ms')}ms mean")
         return
 
     if sub == "discover":
@@ -26506,9 +26538,11 @@ def build_parser() -> argparse.ArgumentParser:
     sp = sub.add_parser("free",    help="mem + swap + disk + per-process RSS - or: hivv free list (the free pools)")
     sp.add_argument("words", nargs=argparse.REMAINDER,
                     help="<words...> list | status | models | keys | add <pool> | probe [pool] | discover <pool> | policy")
+    sp.add_argument("--hub", default=None, help="hub base URL (default: the public hub)")
     sp = sub.add_parser("pools",   help="HIVV FREE POOLS - the free/trial provider registry (same as `hivv free <verb>`)")
     sp.add_argument("words", nargs=argparse.REMAINDER,
                     help="<words...> list | status | models | keys | add <pool> | probe [pool] | discover <pool> | policy")
+    sp.add_argument("--hub", default=None, help="hub base URL (default: the public hub)")
     sp = sub.add_parser("pct",     help="live CPU%% / MEM%% (use --watch=N to set interval)")
     sp.add_argument("--watch", type=float, default=1.0, help="refresh interval seconds (default 1; 0 = print once)")
 
