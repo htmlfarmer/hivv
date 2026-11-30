@@ -71,6 +71,8 @@ TOOL_CAPS = {
     "file_search": "data.file.read",
     "memory": "data.memory",
     "knowledge": "memory.discover",  # HIVV-MEMORY tool (hub-only; static default posture)
+    "mind": "knowledge.discover",  # HIVV-MIND discovery tool (read-only by design)
+    "hivv_mind": "knowledge.discover",
     "text_parser": "local.computation",
     "timezone_convert": "local.computation",
     "translate": "translation",

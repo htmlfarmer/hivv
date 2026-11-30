@@ -84,6 +84,7 @@
   ],
   "api/lib/guard.js": [
    "api/tests/guard.test.js",
+   "api/tests/observatory.test.js",
    "api/tests/trust.test.js",
    "tests/test_guard_deep.py"
   ],
@@ -146,6 +147,10 @@
   ],
   "api/lib/moon.js": [
    "api/tests/ritual.test.js"
+  ],
+  "api/lib/oprf.js": [
+   "api/tests/oprf.test.js",
+   "tests/test_mind.py"
   ],
   "api/lib/orchestrator.js": [
    "api/tests/quarantine-recovery.test.js",
@@ -258,6 +263,10 @@
   "api/routes/memory-routes.js": [
    "api/tests/memory.test.js"
   ],
+  "api/routes/observatory-routes.js": [
+   "api/tests/observatory.test.js",
+   "tests/test_observatory.py"
+  ],
   "api/routes/party-routes.js": [
    "api/tests/dream-routes.test.js",
    "tests/test_dreams.py"
@@ -272,6 +281,7 @@
    "api/tests/tile.test.js"
   ],
   "api/server.js": [
+   "api/tests/observatory.test.js",
    "tests/test_api_contract.py",
    "tests/test_board.py",
    "tests/test_chat_attachments.py",
@@ -645,6 +655,14 @@
   "api/tests/node-auth.test.js": [],
   "api/tests/node-name-xss.test.js": [],
   "api/tests/node-registration.test.js": [],
+  "api/tests/observatory.test.js": [
+   "api/lib/guard.js",
+   "api/routes/observatory-routes.js",
+   "api/server.js"
+  ],
+  "api/tests/oprf.test.js": [
+   "api/lib/oprf.js"
+  ],
   "api/tests/place-tz.test.js": [
    "api/lib/place-tz.js",
    "api/lib/toolkit.js"
@@ -719,6 +737,7 @@
   "api/tests/tool-profiles.test.js": [
    "api/lib/toolkit.js"
   ],
+  "api/tests/track.test.js": [],
   "api/tests/traffic-count.test.js": [
    "api/lib/orchestrator.js",
    "api/lib/router.js"
@@ -943,6 +962,7 @@
   "tests/test_mind.py": [
    "AGENTS.md",
    "api",
+   "api/lib/oprf.js",
    "public_html/hivv-cli.py"
   ],
   "tests/test_muhasabah.py": [
@@ -961,6 +981,7 @@
    "public_html/hivv-cli.py"
   ],
   "tests/test_observatory.py": [
+   "api/routes/observatory-routes.js",
    "public_html/js/hivv-nav.js",
    "public_html/js/observatory.js",
    "public_html/observatory.html",

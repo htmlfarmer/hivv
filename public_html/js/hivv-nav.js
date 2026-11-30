@@ -36,9 +36,10 @@
       items: [
         { href: '/map/',        icon: '🗺️', label: 'Map',        desc: 'every bee, every connection, on one map' },
         { href: '/nodes.html',  icon: '🐝',      label: 'Nodes',      desc: 'the registered bees and their hardware' },
+        { href: '/track/',      icon: '🛰️',      label: 'Track',      desc: 'every bee, what it is doing right now — one click for the whole story' },
         { href: '/live/',       icon: '📡',      label: 'Live',       desc: 'the hive doing things, this second' },
         { href: '/leaderboard/', icon: '🏆',     label: 'Leaderboard', desc: 'the hive\'s best AIs, ranked nine ways — with the evidence' },
-        { href: '/observatory/', icon: '🔭', label: 'Observatory', desc: 'one window on the whole hive — measured, read-only' },
+        { href: '/observatory/', icon: '🔭', label: 'Observatory', desc: 'see · understand · predict · improve · control — the whole hive, measured' },
         { href: '/logs/',       icon: '📜',      label: 'Logs',       desc: 'the traffic, in the open' },
         { href: '/bugs/',       icon: '🐛',      label: 'Bugs',       desc: 'the open issues, and the bridge failures' },
         { href: '/proposals/',  icon: '📝',      label: 'Proposals',  desc: 'what the hive is asked to change, and the verdict on each' },
