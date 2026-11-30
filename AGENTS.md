@@ -1905,6 +1905,27 @@ hivv explain kubernetes           # also sends to the LLM
 
 7. **`deploy.sh` short-circuits when you push from the gateway box.** After `git push` from this host, `HEAD == origin/main`, so `incoming=0` and the script prints "Already up to date" and exits **before the pm2 restart and the pytest gate** — the documented "branch → push → deploy" flow silently skips its own safety net (found 2026-11-30 shipping /track/; restart + gate completed by hand). The fix belongs in `scripts/deploy.sh` — a PROTECTED path, so it is flagged here rather than changed unilaterally: track the last-deployed SHA (e.g. in the box-local `.hivv-production` marker) and treat "marker ≠ HEAD" as incoming work.
 
+8. **`deploy.sh` SKIPS migrations on this box and still says OK.** When it
+   finds no DB password it prints `no DB password (set HIVV_DB_PASSWORD, or
+   create .db-password) — skipping` and carries straight on to the pm2
+   restart and the pytest gate, ending in `deploy: OK`. So a deploy can be
+   fully green with **zero** migrations applied. Found 2026-11-30 shipping
+   observatory Phase 1: `043` was listed as a new migration, skipped, and
+   the deploy reported success — the table only existed after I ran
+   `psql -f` by hand. Worse than #6 (which at least fails loudly): this one
+   is a *skip with a green result*, and #6's abort never triggers because
+   the migration is never attempted. Root cause is narrower than it looks —
+   `.db-password` does not exist in `api/`, the password lives only in
+   **pm2's env**, and `psql -h localhost -U hivv -d hivv` connects fine on
+   this box with **no password at all** (trust auth), so the guard is the
+   script's own env check rather than Postgres refusing. **The fix belongs
+   in `scripts/deploy.sh` — a PROTECTED path, so it is flagged here rather
+   than changed unilaterally**: either read the password from pm2's env, or
+   drop the requirement where trust auth already works, or at minimum make
+   "migrations skipped" a NON-green line. Until then: **after any deploy
+   that adds a migration, check `pg_indexes` for that table — `deploy: OK`
+   is not evidence it landed.**
+
 ## What's Next
 
 The **open** queue — what has not landed yet. The 53 features that
