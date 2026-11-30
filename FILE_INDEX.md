@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**638 files** · **599 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**640 files** · **601 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -187,6 +187,7 @@ _the engines — router, policy gate, toolkit, honey, telemetry, task queue, cli
 - `api/lib/moon.js` — api/lib/moon.js — moon phase for the hive's ritual layer. Pure synodic
 - `api/lib/node-auth.js` — api/lib/node-auth.js — per-node shared secret: bee ↔ hub.
 - `api/lib/node-privacy.js` — api/lib/node-privacy.js — explicit public/private node profiles.
+- `api/lib/obs-advice.js` — api/lib/obs-advice.js — the RECOMMENDATION engine (plan §8 phase 8 ·
 - `api/lib/obs-event.js` — api/lib/obs-event.js — THE canonical HIVV event schema and the standard
 - `api/lib/obs-health.js` — api/lib/obs-health.js — the SYSTEM health registry and evaluator
 - `api/lib/obs-store.js` — api/lib/obs-store.js — the SHARED observability service
@@ -913,6 +914,7 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_nn_bench.py` — Regression tests for the NN benchmark harness (scripts/nn-bench/bench.py).
 - `tests/test_nodes_offline.py` — `hivv nodes` must survive a DEAD HUB, and the gateway must fail FAST.
 - `tests/test_nodes_table.py` — Tests for the `hivv nodes` table: it must FIT the terminal, and the
+- `tests/test_obs_advice.py` — tests/test_obs_advice.py — CENTER-8: the recommendation engine.
 - `tests/test_obs_events.py` — tests/test_obs_events.py — HIVV-OBSERVATORY Phase 1 (plan §8, tasks 1–3).
 - `tests/test_obs_health.py` — tests/test_obs_health.py — CENTER A: the SYSTEM health registry.
 - `tests/test_observatory.py` — tests/test_observatory.py — HIVV-OBSERVATORY (HIVV_OBSERVATORY_PLAN.md).

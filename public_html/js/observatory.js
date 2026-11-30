@@ -560,6 +560,55 @@
   // ══════════════════════════════════════════════════════════════════════
   // 4 · IMPROVE — /api/observatory/improve
   // ══════════════════════════════════════════════════════════════════════
+  // ── phase 8: the advisory half ────────────────────────────────────────
+  // Each line is evidence + a deep link. The renderer never offers a
+  // button that acts — the law is "routes to a human, does not block", and
+  // a clickable APPROVE here would make the observatory a second Command
+  // Center with half the safeguards.
+  const ADVICE_SEV = { critical: 'sev-critical', warn: 'sev-medium', info: 'sev-low' };
+
+  function renderAdvice(a) {
+    if (!a || a.ok !== true) {
+      setHtml('obs-advice-rows', '<div class="obs-empty">'
+        + esc((a && (a.reason || a.error)) || 'advice unavailable') + '</div>');
+      setText('obs-advice-counts', '');
+      setText('obs-advice-verify', '');
+      return;
+    }
+    const findings = a.findings || [];
+    const c = a.counts || {};
+    setText('obs-advice-counts', findings.length
+      ? '🔴 ' + num(c.critical) + ' · 🟡 ' + num(c.warn) + ' · 🔵 ' + num(c.info)
+      : 'nothing outstanding');
+
+    setHtml('obs-advice-rows', findings.length
+      ? findings.map((f) =>
+          '<div class="obs-bar-row" style="align-items:flex-start;flex-wrap:wrap">'
+          + '<span class="obs-chip ' + (ADVICE_SEV[f.severity] || 'sev-low') + '">'
+          + esc(f.severity) + '</span>'
+          + '<span style="flex:1;min-width:220px">'
+          + '<b>' + esc(f.finding) + '</b>'
+          + '<div class="obs-note" style="margin:2px 0 0">' + esc(f.recommendation) + '</div>'
+          + '<div class="obs-note" style="margin:2px 0 0">evidence: '
+          + esc((f.evidence || []).map((e) => e.source + ' = ' + e.value).join(' · '))
+          + '</div>'
+          + '</span>'
+          + (f.action && f.action.href
+              ? '<a class="obs-bar-num" style="width:auto;text-align:right" href="'
+                + esc(f.action.href) + '">' + esc(f.action.label || 'open') + '</a>'
+              : '')
+          + '</div>').join('')
+      : '<div class="obs-chip ok">no outstanding findings — every source answered and none is in breach</div>');
+
+    // phase-8 item 9: say plainly that a true before/after needs a baseline
+    const v = a.verification;
+    setText('obs-advice-verify', v
+      ? 'verification basis: ' + esc(v.basis || '—')
+        + ' · baseline: ' + (v.baseline == null ? '—' : esc(v.baseline))
+        + ' · ' + esc(v.baseline_note || '')
+      : '');
+  }
+
   function renderImprove(d, entry) {
     if (!d || d.ok !== true) { panelError('obs-proposals', '/api/observatory/improve'); return; }
     clearError('obs-proposals');
@@ -568,6 +617,7 @@
 
     renderProposals(d.proposals);
     renderAttention(d.attention);
+    renderAdvice(d.advice);
   }
 
   function renderProposals(p) {

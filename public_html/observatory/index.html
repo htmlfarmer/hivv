@@ -321,6 +321,18 @@
           <div class="obs-note">hostile-testing rows are recorded but never counted — the public door and this one agree by construction.</div>
         </section>
 
+        <section class="obs-panel span12" id="obs-advice"
+                 title="source: /api/observatory/improve → obs-advice (SLOs, guard, policy, pulse, roster, latency)">
+          <h2>💡 WHAT SHOULD CHANGE <span class="obs-badge">advisory — evidence and a link, never a verdict</span>
+            <span class="obs-badge" id="obs-advice-counts"></span></h2>
+          <div class="obs-note">
+            every line carries the source that produced it and the raw value, so you can argue
+            with it. <b>Nothing here acts.</b> A signal routes to a human; it does not block.
+          </div>
+          <div id="obs-advice-rows"><div class="obs-empty">loading…</div></div>
+          <div class="obs-note" id="obs-advice-verify"></div>
+        </section>
+
         <section class="obs-panel span6" id="obs-attention" title="source: /api/telemetry/slo, /api/guard/overview and incident counts via /api/observatory/improve">
           <h2>I · ATTENTION <span class="obs-badge">what needs a human?</span></h2>
           <div id="obs-slo"></div>

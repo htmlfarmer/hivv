@@ -969,6 +969,14 @@ module.exports = router;
 // The allowance maths, shared with /api/hivv/stats (one computation, two
 // doors) and the peer count for the same reason.
 module.exports.currentAllowance = currentAllowance;
+// The peer pulse is sampled off the request path (one GET per peer per
+// minute) and is what puts "kwaai: 4 nodes online" on our pages. The
+// observatory's NETWORK door needs it too — without it a peer shows as
+// reachable and willing while its ACTUAL fleet is invisible, which is half
+// of the exists/reachable/willing distinction the other way round.
+module.exports.peerPulseSnapshot = function peerPulseSnapshot() {
+    return peerPulse;
+};
 module.exports.peerCount = async function peerCount() {
     if (!pool) return null;
     try {

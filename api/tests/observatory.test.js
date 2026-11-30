@@ -113,7 +113,7 @@ test('manifest names all five capabilities and the read-only law', async () => {
   assert.deepEqual(
     body.capabilities.map((c) => c.id),
     ['see', 'understand', 'predict', 'improve', 'system', 'network', 'code',
-     'workflow', 'governance', 'intelligence', 'control'],
+     'workflow', 'governance', 'intelligence', 'recommendations', 'control'],
     'every phase of the roadmap, in order');
   for (const c of body.capabilities) {
     assert.match(c.door, /^GET \/api\/observatory\//, c.id + ' names its door');
@@ -135,13 +135,14 @@ test('every door answers ok:true with a sources map (law 9)', async () => {
     ['/see?hours=24', ['vitals', 'traffic', 'roster']],
     ['/understand', ['trust', 'memory', 'cards', 'routing']],
     ['/predict?horizon=24', ['status', 'forecast', 'schedule']],
-    ['/improve', ['proposals', 'slo', 'incidents']],
+    ['/improve', ['proposals', 'slo', 'incidents', 'advice']],
     ['/system', ['health']],
     ['/network', ['homes', 'peers', 'edges']],
     ['/code', ['proposals', 'repo', 'file_claims']],
     ['/workflow', ['queue', 'router', 'tools', 'traces']],
     ['/governance', ['policy', 'audit', 'trust', 'delegations']],
     ['/intelligence', ['memory', 'knowledge', 'models']],
+    ['/recommendations', ['advice', 'in_flight']],
     ['/control', ['defaults', 'stats', 'audit']],
   ];
   for (const [door, expectKeys] of doors) {

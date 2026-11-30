@@ -152,6 +152,9 @@
   "api/lib/moon.js": [
    "api/tests/ritual.test.js"
   ],
+  "api/lib/obs-advice.js": [
+   "tests/test_obs_advice.py"
+  ],
   "api/lib/obs-event.js": [
    "tests/test_obs_events.py"
   ],
@@ -282,6 +285,7 @@
   ],
   "api/routes/observatory-routes.js": [
    "api/tests/observatory.test.js",
+   "tests/test_obs_advice.py",
    "tests/test_obs_health.py",
    "tests/test_observatory.py"
   ],
@@ -998,6 +1002,10 @@
   ],
   "tests/test_nodes_table.py": [
    "public_html/hivv-cli.py"
+  ],
+  "tests/test_obs_advice.py": [
+   "api/lib/obs-advice.js",
+   "api/routes/observatory-routes.js"
   ],
   "tests/test_obs_events.py": [
    "api/lib/obs-event.js",

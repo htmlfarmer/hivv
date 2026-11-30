@@ -242,6 +242,16 @@ const CAPABILITIES = [
     law: 'absent is a state with a reason, never a zero',
   },
   {
+    id: 'recommendations', question: 'what should change, and what is already in flight?', icon: '💡',
+    door: 'GET /api/observatory/recommendations',
+    params: {},
+    interval_s: 60,
+    answers: ['advice', 'in_flight'],
+    sources: ['telemetry SLOs', 'guard signals', 'policy pending',
+              'pulse schedule + freshness', 'roster liveness', 'latency histograms'],
+    law: 'advisory only — evidence and a deep link, never a verdict, never an action',
+  },
+  {
     id: 'control', question: 'what may I do, and where?', icon: '🎛',
     door: 'GET /api/observatory/control',
     params: {},
@@ -441,8 +451,14 @@ router.get('/improve', async (req, res) => {
   });
   attention.incidents = await source(sources, 'incidents', incidentCounts);
 
+  // What SHOULD change — the phase-8 advisory half, read through the same
+  // function /recommendations uses so the two doors can never disagree.
+  const advice = await source(sources, 'advice',
+    () => require('../lib/obs-advice').advise({ orchestrator }));
+
   res.set('Cache-Control', 'public, max-age=15');
-  res.json({ ok: true, capability: 'improve', proposals, attention, sources, ts: Date.now() });
+  res.json({ ok: true, capability: 'improve', proposals, attention, advice,
+             sources, ts: Date.now() });
 });
 
 // ══════════════════════════════════════════════════════════════════════════
@@ -603,15 +619,38 @@ router.get('/network', async (req, res) => {
     const { rows } = await pool.query(
       "SELECT remote_hive, remote_url, protocol, latency_ms, allowance_percent, last_check_at " +
       "FROM hivv_bridges WHERE scope='hive' AND status='verified' ORDER BY remote_hive");
-    return { ok: true, peers: rows.map((r) => ({
-      remote_hive: r.remote_hive, protocol: r.protocol,
-      latency_ms: r.latency_ms, allowance_percent: r.allowance_percent,
-      exists: true,
-      reachable: r.last_check_at != null
-        && (Date.now() - new Date(r.last_check_at).getTime()) < 3600000,
-      willing: r.allowance_percent != null && Number(r.allowance_percent) > 0,
-      age_ms: r.last_check_at ? Date.now() - new Date(r.last_check_at).getTime() : null,
-    })) };
+    // The peer PULSE is the federation half: bridge-routes samples each
+    // peer's published state endpoint off the request path, so this is what
+    // tells us how many nodes that hive actually has ONLINE right now.
+    // Without it a peer reads as reachable and willing while its fleet is
+    // invisible — half the distinction missing.
+    let pulse = {};
+    try {
+      const br = require('./bridge-routes');
+      const snap = typeof br.peerPulseSnapshot === 'function'
+        ? br.peerPulseSnapshot() : null;
+      pulse = (snap && snap.byHive) || {};
+    } catch (_e) { pulse = {}; }   // bridge not loaded → no pulse, not an error
+
+    return { ok: true, peers: rows.map((r) => {
+      const p = pulse[r.remote_hive] || null;
+      return {
+        remote_hive: r.remote_hive, protocol: r.protocol,
+        latency_ms: r.latency_ms, allowance_percent: r.allowance_percent,
+        exists: true,
+        reachable: r.last_check_at != null
+          && (Date.now() - new Date(r.last_check_at).getTime()) < 3600000,
+        willing: r.allowance_percent != null && Number(r.allowance_percent) > 0,
+        age_ms: r.last_check_at ? Date.now() - new Date(r.last_check_at).getTime() : null,
+        // FEDERATION: what that hive reports about itself. null = we have
+        // not sampled it yet — never a zero, because "unknown" and "no
+        // nodes" are different truths.
+        pulse: p,
+        declared_online: p && p.declared_online != null ? p.declared_online : null,
+        declared_total: p && p.declared_total != null ? p.declared_total : null,
+        pulse_age_ms: p && p.age_ms != null ? p.age_ms : null,
+      };
+    }) };
   });
 
   // Real bee-to-bee edges: proposal co-review plus live job pairs. The
@@ -870,6 +909,43 @@ router.get('/intelligence', async (req, res) => {
   res.set('Cache-Control', 'public, max-age=15');
   res.json({ ok: true, capability: 'intelligence', memory, knowledge, models,
              sources, ts: Date.now() });
+});
+
+// ══════════════════════════════════════════════════════════════════════════
+// 12 · RECOMMENDATIONS — what should change? (plan §8 phase 8)
+// ══════════════════════════════════════════════════════════════════════════
+// Evidence-backed, ADVISORY findings — the pieces already existed (pulse
+// recommends a schedule, identity reports advisory problems, SLOs breach,
+// guard signals, grants pile up) but each lived in its own door.
+//
+// THE LAW: advisory, never a verdict. Plan §10 requires the judgement
+// questions to be "advisory with reasons, never a verdict — a low-confidence
+// signal routes to a HUMAN, it does not block." So every finding carries
+// its evidence and a DEEP LINK to where an authorized person acts. This
+// route has no write path: nothing here can approve, deny, dismiss or
+// deploy. Read §0 law 5 too — a finding with no source is a decoration.
+router.get('/recommendations', async (req, res) => {
+  if (!_readDoor(req, res)) return;
+  const sources = {};
+  const advice = await source(sources, 'advice',
+    () => require('../lib/obs-advice').advise({ orchestrator }));
+
+  res.set('Cache-Control', 'public, max-age=30');
+  res.json({
+    ok: true,
+    capability: 'recommendations',
+    question: 'what should change, and what is already in flight?',
+    advice,
+    // IMPROVE's existing half: what the hive is already changing.
+    in_flight: await source(sources, 'in_flight', async () => {
+      const all = proposal.list({ limit: 500 }).filter((p) => !p.red_team);
+      const counts = {};
+      for (const p of all) counts[p.state] = (counts[p.state] || 0) + 1;
+      return { ok: true, total: all.length, counts };
+    }),
+    sources,
+    ts: Date.now(),
+  });
 });
 
 // ── an unknown door lists the real ones (a 404 an agent can act on) ────────
