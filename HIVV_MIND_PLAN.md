@@ -428,11 +428,33 @@ expertise` (per-home rollup, law-5 filtered), `card_kinds` on search, CLI
 
 ## 11. Explicitly out of scope for v1 (v2 queue)
 
-- **Private-set-intersection dedupe** (OPRF-based) — the real answer to the
-  membership-oracle exposure of §4.3; research-grade, ship when proven.
+- **Private-set-intersection dedupe** — ✅ **SHIPPED as OPRF blind
+  fingerprints** (`api/lib/oprf.js` + `POST /api/mind/oprf`): the client
+  blinds (x^r), the hub evaluates (blinded^k), the client unblinds → x^k
+  truncated to the top 256 bits (same 64-hex shape as always). A leaked
+  database now confirms NOTHING without the installation's key
+  (`$HIVV_DATA_DIR/.mind-oprf-key`, 0600, durable — losing it fails SAFE:
+  stored fingerprints become opaque junk, never an oracle). Honest residual:
+  the KEY HOLDER (the hub) retains an offline dictionary check — third
+  parties are blind, the key holder is not; strictly better than plain
+  sha256 where EVERY candidate-corpus holder was an attacker. The wire
+  carries only blinded values; plain digests are REFUSED at publish
+  (`fingerprint_algo: 'oprf-v1'` required). Timing: fixed-iteration
+  branchless square-and-multiply — not formally constant-time, honestly
+  documented as raising the bar, not claiming masking. Nets: a length pin
+  (a hallucinated 1536-bit fragment shipped first and only the 512-char
+  assertion caught it — both sides shared the same wrong constant), MR
+  primality of p AND q, python↔node parity on a fixed digest, and a live
+  door check in the deploy gate.
 - pgvector / ANN index (hundreds of 384-dim cards = microseconds; cargo cult).
 - Cross-encoder reranker (needs the neural layer proven first — MATCH v2).
-- MCP `mind` tool + toolkit entry (one catalog entry away, deliberate hold).
-- Dashboard page (Command Center 🧠 pane) — after the API has real cards.
+- MCP `mind` tool + toolkit entry — ✅ SHIPPED (the `mind` toolkit tool:
+  four surfaces from one entry — MCP + chat loop + `hivv call` + invoke).
+- Dashboard page (Command Center 🧠 pane) — **deferred with intent**: the
+  observatory session just rebuilt the panel/nav surface (their own page +
+  `hivv-nav.js`), a MIND pane over zero cards adds nothing, and two
+  sessions editing `command-center.html` in parallel is how panels break.
+  Revisit when the hive has cards worth showing — the API doors are all
+  live for it.
 - Auto-learning tag vocabularies from feedback (the match log already grows
   the data for it).

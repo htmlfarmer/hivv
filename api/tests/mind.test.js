@@ -104,9 +104,28 @@ test('law 6: a fingerprint demands dedupe:true — the oracle is explicit', asyn
     'fingerprint');
 });
 
+test('law 6: a PLAIN digest is refused — fingerprints must be OPRF outputs', async () => {
+  // PSI upgrade (v2): raw sha256 is a membership oracle for everyone;
+  // an OPRF output is opaque to everyone except the key holder
+  const out = await mind.publish(
+    { title: 't', abstract: 'a', fingerprint: 'd'.repeat(64), dedupe: true },
+    { principal: PUB });
+  assert.equal(out.error, 'invalid');
+  assert.equal(out.field, 'fingerprint_algo');
+  assert.match(out.hint, /OPRF/);
+  assert.equal(mind._mem().cards.length, 0, 'the refused body never reaches the store');
+
+  // the sanctioned shape still publishes
+  const ok = await mind.publish(
+    { title: 't2', abstract: 'a', fingerprint: 'e'.repeat(64),
+      dedupe: true, fingerprint_algo: 'oprf-v1' }, { principal: PUB });
+  assert.ok(ok.ok, JSON.stringify(ok));
+});
+
 test('law 6: fingerprints are query-only — never in a card, list or index dump', async () => {
   const fp = 'b'.repeat(64);
-  const card = await pub({ title: 'Paper X', fingerprint: fp, dedupe: true });
+  const card = await pub({ title: 'Paper X', fingerprint: fp,
+    dedupe: true, fingerprint_algo: 'oprf-v1' });
   assert.equal(JSON.stringify(card).includes(fp), false);
 
   const listed = await mind.list({ scopes: [PUB] });
@@ -118,7 +137,8 @@ test('law 6: fingerprints are query-only — never in a card, list or index dump
 
 test('law 6: dedupe — anon gets the COUNT, a signed identity gets HOLDERS', async () => {
   const fp = 'c'.repeat(64);
-  await pub({ title: 'Paper Y', fingerprint: fp, dedupe: true });
+  await pub({ title: 'Paper Y', fingerprint: fp,
+    dedupe: true, fingerprint_algo: 'oprf-v1' });
 
   const anon = await mind.dedupe([fp], { scopes: [] });
   assert.equal(anon.matches[0].count, 1);
