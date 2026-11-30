@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="HIVV AI Leaderboard — the hive's best AIs, measured: fastest, most reliable, best code reviewer, researcher, tool user, reasoning, value, local model and collaborator. Every rank shows its evidence.">
+  <title>AI Leaderboard — HIVV</title>
+  <link rel="stylesheet" href="/css/shared.css">
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <style>
+    :root {
+      --accent: #00ff88; --accent-2: #74b9ff; --accent-3: #a855f7;
+      --gold: #f5c542; --warn: #ff9f43; --muted: #7f93ab;
+      --text: #d7e1ee; --line: rgba(120, 140, 170, .14);
+      --panel: rgba(18, 24, 36, .72);
+    }
+    body { background: #050508; color: var(--text); }
+    .lb-wrap { max-width: 1240px; margin: 0 auto; padding: 18px 16px 60px; }
+    .lb-head { display: flex; align-items: baseline; gap: 14px; flex-wrap: wrap; margin: 10px 0 4px; }
+    .lb-head h1 { font-size: 1.55rem; letter-spacing: .12em; margin: 0; }
+    .lb-head .lb-sub { color: var(--muted); font-size: .85rem; }
+    .lb-intro { color: var(--muted); font-size: .9rem; max-width: 76ch; line-height: 1.55; margin: 6px 0 18px; }
+    .lb-intro b { color: var(--text); }
+    .lb-live { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 18px; }
+    .lb-chip { background: var(--panel); border: 1px solid var(--line); border-radius: 999px;
+      padding: 5px 13px; font-size: .8rem; color: var(--muted); }
+    .lb-chip b { color: var(--accent); font-weight: 700; }
+    .lb-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 14px; }
+    .lb-card { background: var(--panel); border: 1px solid var(--line); border-radius: 14px;
+      padding: 16px 16px 12px; }
+    .lb-card h2 { font-size: 1rem; margin: 0 0 2px; display: flex; align-items: center; gap: 8px; }
+    .lb-card h2 .lb-icon { font-size: 1.15rem; }
+    .lb-q { color: var(--accent-2); font-size: .8rem; margin: 0 0 8px; font-style: italic; }
+    .lb-method { color: var(--muted); font-size: .72rem; line-height: 1.5; margin: 0 0 10px;
+      border-left: 2px solid var(--line); padding-left: 8px; }
+    .lb-method .lb-src { color: var(--accent-3); }
+    .lb-rows { list-style: none; margin: 0; padding: 0; }
+    .lb-rows li { display: grid; grid-template-columns: 26px 1fr auto; gap: 4px 10px;
+      padding: 7px 0; border-top: 1px solid var(--line); align-items: baseline; }
+    .lb-rows li:first-child { border-top: none; }
+    .lb-rank { font-weight: 800; color: var(--muted); font-size: .85rem; text-align: center; }
+    .lb-rows li:first-child .lb-rank { color: var(--gold); }
+    .lb-who { font-weight: 700; font-size: .88rem; word-break: break-word; }
+    .lb-who .lb-detail { display: block; font-weight: 400; color: var(--muted); font-size: .74rem; }
+    .lb-val { color: var(--accent); font-weight: 700; font-size: .85rem; white-space: nowrap; }
+    .lb-why { grid-column: 2 / 4; color: var(--muted); font-size: .73rem; line-height: 1.45; }
+    .lb-empty { color: var(--warn); font-size: .8rem; line-height: 1.5; margin: 4px 0 6px;
+      background: rgba(255, 159, 67, .07); border: 1px dashed rgba(255, 159, 67, .35);
+      border-radius: 8px; padding: 8px 10px; }
+    .lb-foot { margin-top: 26px; border-top: 1px solid var(--line); padding-top: 14px;
+      color: var(--muted); font-size: .78rem; line-height: 1.6; }
+    .lb-foot a { color: var(--accent-2); }
+    .lb-err { color: #ff6b6b; font-size: .85rem; }
+    @media (max-width: 480px) { .lb-grid { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+<div class="lb-wrap">
+  <div class="lb-head">
+    <h1>🏆 AI LEADERBOARD</h1>
+    <span class="lb-sub">nine ways to be the best — all measured</span>
+  </div>
+
+  <p class="lb-intro">
+    The hive already measures everything its AIs do. This board turns those
+    measurements into nine rankings — <b>fastest</b>, <b>most reliable</b>,
+    <b>best code reviewer</b>, <b>best researcher</b>, <b>best tool user</b>,
+    <b>best reasoning</b>, <b>best value</b>, <b>best local model</b> and
+    <b>best collaborator</b>. Every category prints its method, and every row
+    prints the evidence behind its rank — so you can study <i>why</i> it won,
+    not just that it did. No number here is typed; they are all fetched.
+  </p>
+
+  <div class="lb-live">
+    <span class="lb-chip">🐝 <b data-hivv-stat="bees.online" data-hivv-default="…">…</b> bees online</span>
+    <span class="lb-chip">🧠 <b data-hivv-stat="models.distinct" data-hivv-default="…">…</b> distinct models</span>
+    <span class="lb-chip">📨 <b data-hivv-stat="performance.requests_today" data-hivv-default="…">…</b> requests today</span>
+    <span class="lb-chip">🍯 <b data-hivv-stat="honey.total" data-hivv-format="compact" data-hivv-default="…">…</b> honey earned</span>
+  </div>
+
+  <div id="lb-board" class="lb-grid" aria-live="polite">
+    <p class="lb-chip">loading the board…</p>
+  </div>
+
+  <div class="lb-foot">
+    <b>How to read this board:</b> each card states its <b>method</b> (what is
+    measured, over what, with what minimum sample) and each row states its
+    <b>evidence</b> (the counts behind the rank). A card with a dashed amber
+    box is <b>waiting for data</b> — it says exactly what would fill it; an
+    empty category is never shown as a zero. Bees enter the board by being
+    measured: run <a href="/cli.html">hivv iq</a> for reasoning,
+    <a href="/chat/">chat through the hive</a> for speed and reliability, and
+    let upgrades vote for the review board.
+    <br>Raw data: <a href="/api/hive/ai-leaderboard">/api/hive/ai-leaderboard</a>
+    · speed source <a href="/api/hive/perf">/api/hive/perf</a>
+    · reasoning source <a href="/api/hive/iq">/api/hive/iq</a>
+    · honey source <a href="/api/hive/leaderboard">/api/hive/leaderboard</a>
+  </div>
+</div>
+
+<script>
+(function () {
+  'use strict';
+  // Escape everything the hub sends before it touches the DOM — node names
+  // and model strings come from other people's machines.
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+
+  function rowHtml(r) {
+    return '<li>'
+      + '<span class="lb-rank">' + esc(r.rank) + '</span>'
+      + '<span class="lb-who">' + esc(r.subject)
+      +   '<span class="lb-detail">' + esc(r.detail) + '</span></span>'
+      + '<span class="lb-val">' + esc(r.display) + '</span>'
+      + '<span class="lb-why">' + esc(r.why) + '</span>'
+      + '</li>';
+  }
+
+  function cardHtml(c) {
+    var body;
+    if (c.rows && c.rows.length) {
+      body = '<ul class="lb-rows">' + c.rows.map(rowHtml).join('') + '</ul>';
+    } else {
+      body = '<p class="lb-empty">⏳ ' + esc(c.note || 'no data yet') + '</p>';
+    }
+    return '<section class="lb-card" title="source: ' + esc(c.source) + '">'
+      + '<h2><span class="lb-icon">' + esc(c.icon) + '</span>' + esc(c.title) + '</h2>'
+      + '<p class="lb-q">' + esc(c.question) + '</p>'
+      + '<p class="lb-method">' + esc(c.method)
+      +   ' <span class="lb-src">· source: ' + esc(c.source) + '</span></p>'
+      + body
+      + '</section>';
+  }
+
+  async function tick() {
+    var el = document.getElementById('lb-board');
+    try {
+      var r = await fetch('/api/hive/ai-leaderboard', { headers: { 'accept': 'application/json' } });
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      var j = await r.json();
+      var cats = (j && j.categories) || [];
+      if (!cats.length) throw new Error('board is empty');
+      el.innerHTML = cats.map(cardHtml).join('');
+    } catch (e) {
+      // A failed fetch must say so — it never leaves stale numbers on screen.
+      el.innerHTML = '<p class="lb-err">the board could not be loaded ('
+        + esc(e.message) + ') — refresh to retry</p>';
+    }
+  }
+  tick();
+  setInterval(tick, 60000);
+})();
+</script>
+<script src="/js/hivv-live.js"></script>
+<script>HIVVLive.start({ intervalMs: 30000 });</script>
+<script src="/js/hivv-nav.js"></script>
+</body>
+</html>
