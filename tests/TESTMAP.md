@@ -108,7 +108,6 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `public_html/install-tailscale.sh` | `tests/test_tailscale_install.py`, `tests/test_tailscale_ladder.py` |
 | `public_html/js/hivv-nav.js` | `tests/test_chat_attachments.py`, `tests/test_dreams.py`, `tests/test_observatory.py` |
 | `public_html/js/observatory.js` | `tests/test_observatory.py` |
-| `public_html/observatory.html` | `tests/test_observatory.py` |
 | `public_html/openapi.yaml` | `tests/test_api_contract.py` |
 | `public_html/panel.html` | `tests/test_panel_update.py` |
 | `public_html/rescue` | `tests/test_fallback.py`, `tests/test_rescue.py` |

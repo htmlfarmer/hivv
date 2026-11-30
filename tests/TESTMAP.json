@@ -432,9 +432,6 @@
   "public_html/js/observatory.js": [
    "tests/test_observatory.py"
   ],
-  "public_html/observatory.html": [
-   "tests/test_observatory.py"
-  ],
   "public_html/openapi.yaml": [
    "tests/test_api_contract.py"
   ],

@@ -131,6 +131,18 @@ router.get('/goal', async (req, res) => {
 const _statsCache = { data: null, ts: 0 };
 const STATS_CACHE_MS = 10000;
 
+// The CACHED vitals. /api/hivv/stats and /api/observatory/see both read
+// through this, so two doors summarising one hive never build the same
+// numbers twice inside the window — or, worse, disagree because one was
+// built a second after the other.
+async function buildStatsCached() {
+  if (_statsCache.data && Date.now() - _statsCache.ts < STATS_CACHE_MS) return _statsCache.data;
+  const data = await _buildStats();
+  _statsCache.data = data;
+  _statsCache.ts = Date.now();
+  return data;
+}
+
 function _num(v) {
   if (v === null || v === undefined || v === '') return null;
   const n = Number(v);
@@ -307,13 +319,7 @@ async function _buildStats() {
 router.get('/stats', async (req, res) => {
   try {
     res.set('Cache-Control', 'public, max-age=10');
-    if (_statsCache.data && Date.now() - _statsCache.ts < STATS_CACHE_MS) {
-      return res.json(_statsCache.data);
-    }
-    const data = await _buildStats();
-    _statsCache.data = data;
-    _statsCache.ts = Date.now();
-    res.json(data);
+    res.json(await buildStatsCached());
   } catch (e) {
     // A stats endpoint that 500s takes the whole page down with it. Serve
     // what we have (nulls, not zeros) instead.
@@ -750,10 +756,15 @@ router.get('/contributors.svg', async (req, res) => {
   }
 });
 
-router.get('/timeline', async (req, res) => {
-  try {
+// THE timeline assembly, extracted from the handler below so that
+// /api/hive/timeline and /api/observatory/see read ONE query. Two copies of
+// these four statements would drift, and a hive reporting two different
+// traffic numbers has lost the right to be called measured (law 1).
+// `pool` resolves lazily — requiring ../server at module top is a cycle.
+async function buildTimeline(hoursIn) {
+  {
     const { pool } = require('../server');
-    let hours = parseInt(req.query.hours) || 48;
+    let hours = parseInt(hoursIn) || 48;
     hours = Math.max(1, Math.min(hours, 24 * 14)); // 1h … 14d
     // pick a bucket size that keeps ≤ ~120 points
     const unit = hours <= 6 ? 'minute' : hours <= 72 ? 'hour' : 'day';
@@ -787,8 +798,7 @@ router.get('/timeline', async (req, res) => {
               round(100.0 * sum(CASE WHEN status='success' THEN 1 ELSE 0 END) / GREATEST(count(*),1), 1) AS success_pct
          FROM usage_logs
         WHERE created_at > NOW() - make_interval(hours => $1)`, [hours]);
-    res.set('Cache-Control', 'public, max-age=20');
-    res.json({
+    return {
       unit, hours,
       timeline: tl.rows.map(r => ({
         t: r.bucket, requests: r.requests, tokens: Number(r.tokens),
@@ -798,15 +808,27 @@ router.get('/timeline', async (req, res) => {
       models: models.rows.map(r => ({ model: r.model, n: r.n, tokens: Number(r.tokens) })),
       endpoints: endpoints.rows.map(r => ({ endpoint: r.endpoint, n: r.n })),
       totals: totals.rows[0] || {},
-    });
+    };
+  }
+}
+
+// The HTTP door. The assembly lives in buildTimeline() above — one query,
+// two consumers (/api/hive/timeline and /api/observatory/see).
+router.get('/timeline', async (req, res) => {
+  try {
+    res.set('Cache-Control', 'public, max-age=20');
+    res.json(await buildTimeline(req.query.hours));
   } catch (e) {
     res.status(500).json({ error: e.message });
   }
 });
 
 // C2: active honey event calendar with multipliers
-router.get('/events', async (req, res) => {
-  if (!usageTracker) return res.status(503).json({ error: 'not ready' });
+// THE events assembly, extracted so /api/observatory/see can carry
+// Contribution too (HIVV_OBSERVATORY_PLAN §4 puts it under SEE). One query,
+// two consumers — see buildTimeline() above for why this matters.
+async function buildEvents() {
+  if (!usageTracker) return { ok: false, reason: 'not ready' };
   try {
     const active = await usageTracker.pool.query(
       `SELECT slug, name, description, badge, start_date, end_date,
@@ -825,13 +847,22 @@ router.get('/events', async (req, res) => {
        FROM hivv_hive_events
        WHERE active AND CURRENT_DATE BETWEEN start_date AND end_date`);
     const mult = parseFloat(todayMult.rows[0]?.mult || 1.0) || 1.0;
-    res.json({
+    return {
+      ok: true,
       active_events: active.rows,
       upcoming_events: upcoming.rows,
       today_multiplier: mult,
       today_label: mult > 1 ? `${mult}× honey today!` : 'no active multiplier',
-    });
-  } catch (e) { res.status(500).json({ error: e.message }); }
+    };
+  } catch (e) { return { ok: false, error: e.message }; }
+}
+
+// The HTTP door — the assembly lives in buildEvents() above.
+router.get('/events', async (_req, res) => {
+  const out = await buildEvents();
+  if (out && out.ok === false && out.reason) return res.status(503).json({ error: out.reason });
+  if (out && out.ok === false) return res.status(500).json({ error: out.error });
+  res.json(out);
 });
 
 
@@ -893,4 +924,13 @@ router.get('/salah', (req, res) => {
   }
 });
 
+// Shared assembly, exported for /api/observatory/see (HIVV_OBSERVATORY_PLAN
+// §2 "one code, two consumers"). The HTTP doors above are the primary
+// interface; these two functions are what another route calls so the
+// observatory can never publish a number that differs from the endpoint it
+// claims to summarise.
 module.exports = router;
+router._buildStats = _buildStats;
+router.buildStatsCached = buildStatsCached;
+router.buildTimeline = buildTimeline;
+router.buildEvents = buildEvents;

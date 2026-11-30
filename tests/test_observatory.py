@@ -33,13 +33,16 @@ import unittest
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
-PAGE = REPO / "public_html" / "observatory.html"
+# The page lives at public_html/observatory/index.html so the site serves it
+# at /observatory/ (Caddy try_files), matching /map/ and /live/.
+PAGE = REPO / "public_html" / "observatory" / "index.html"
 JS = REPO / "public_html" / "js" / "observatory.js"
 NAV = REPO / "public_html" / "js" / "hivv-nav.js"
+ROUTES = REPO / "api" / "routes" / "observatory-routes.js"
 
 
 def _page() -> str:
-    assert PAGE.exists(), "public_html/observatory.html is missing"
+    assert PAGE.exists(), "public_html/observatory/index.html is missing"
     return PAGE.read_text(encoding="utf-8")
 
 
@@ -177,6 +180,8 @@ class EndpointsExist(unittest.TestCase):
         "guard": "guard-routes.js", "control": "control-routes.js",
         "telemetry": "telemetry-routes.js", "pulse": "pulse-routes.js",
         "memory": "memory-routes.js", "mind": "mind-routes.js",
+        # the five capability doors (HIVV_OBSERVATORY_PLAN §2)
+        "observatory": "observatory-routes.js",
     }
 
     def _extract_urls(self):
@@ -207,15 +212,43 @@ class EndpointsExist(unittest.TestCase):
                 f"{' nor '.join(candidates)}")
 
     def test_knowledge_panel_endpoints_exist(self):
-        """O3: the page also fetches HIVV-MEMORY and HIVV-MIND doors."""
-        urls = self._extract_urls()
-        for url in ("/api/memory/stats", "/api/mind/cards", "/api/mind/topics"):
-            self.assertIn(url, urls, f"the knowledge panel must fetch {url}")
+        """O3: the page is wired to HIVV-MEMORY and HIVV-MIND.
+
+        When O3 shipped, the page fetched /api/memory/stats, /api/mind/cards
+        and /api/mind/topics itself. The five-capability rework routes every
+        panel through ONE door per capability (HIVV_OBSERVATORY_PLAN §2), so
+        the guarantee moves with it: the page asks the UNDERSTAND door, and
+        that door reads the memory and mind LIBS. Checking the old URLs in
+        the page would pin a second copy of the assembly the plan exists to
+        prevent — so what is asserted is the same end-to-end wiring, one hop
+        further along.
+        """
+        js = _js()
+        self.assertIn("/api/observatory/understand", js,
+                      "the page must ask the UNDERSTAND door for knowledge")
+        routes = ROUTES.read_text(encoding="utf-8")
+        self.assertIn("mem.stats(", routes, "the door must read HIVV-MEMORY")
+        self.assertIn("mind.list(", routes, "the door must read MIND cards")
+        self.assertIn("mind.topics(", routes, "the door must read MIND topics")
+        # …and the doors underneath must still exist.
         memory = (REPO / "api" / "routes" / "memory-routes.js").read_text(encoding="utf-8")
         self.assertIn("router.get('/stats'", memory)
         mind = (REPO / "api" / "routes" / "mind-routes.js").read_text(encoding="utf-8")
         self.assertIn("router.get('/mind/cards'", mind)
         self.assertIn("router.get('/mind/topics'", mind)
+
+    def test_understand_door_keeps_memory_identity_law(self):
+        """Memory law 2 rides the door: scopes are resolved PER REQUEST from
+        the caller's verified identity, never frozen at boot — otherwise a
+        signed-in reader would lose their own records, or (worse) a cached
+        scope set could hand one visitor another's."""
+        routes = ROUTES.read_text(encoding="utf-8")
+        self.assertIn("_scopesOf(req)", routes,
+                      "scopes must be resolved per request")
+        self.assertIn("keyScopesOf", routes, "the verified-scope resolver is injected")
+        self.assertIn("mem.stats({ scopes", routes, "memory stats take the caller's scopes")
+        # an anonymous caller must still be able to reach the door at all
+        self.assertIn("return []", routes, "no resolver -> empty scopes, never a widening")
 
     def test_stats_binding_endpoint_is_served(self):
         honey = (REPO / "api" / "routes" / "honey-routes.js").read_text(encoding="utf-8")
@@ -228,7 +261,8 @@ class EndpointsExist(unittest.TestCase):
 class NavInventory(unittest.TestCase):
     def test_inventory_lists_the_page(self):
         src = NAV.read_text(encoding="utf-8")
-        self.assertIn("'/observatory.html'", src)
+        # /observatory/ (directory form) — the same shape as /map/ and /live/
+        self.assertIn("'/observatory/'", src)
         self.assertIn("Observatory", src)
 
     def test_nav_component_is_the_only_nav(self):
