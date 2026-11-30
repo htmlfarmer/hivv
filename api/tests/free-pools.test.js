@@ -341,6 +341,16 @@ test('law 10: with no database the quota book and the health ledger still work',
     assert.equal(freeHealth.poolHealth('groq').status, 'up');
 });
 
+test('law 8: the LIVE headroom and the DECLARED class are two names', () => {
+    // 'quota' is what is left RIGHT NOW; 'quota_class' is what the registry
+    // declares. One name for both truths would let a reader mistake a
+    // declared 1500 for a measured 1500 — and only one of them moves.
+    const src = require('fs').readFileSync(
+        require('path').join(__dirname, '..', 'routes', 'free-routes.js'), 'utf8');
+    assert.ok(src.includes('quota: state.quota'), 'the live headroom is quota');
+    assert.ok(src.includes('quota_class: base.quota'), 'the declared class is quota_class');
+});
+
 test('law 10: the pool projection never carries a credential', () => {
     for (const p of freePools.allPools()) {
         const d = freePools.describePool(p);

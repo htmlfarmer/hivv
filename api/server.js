@@ -4151,7 +4151,8 @@ DatabaseRoutes.inject(pool);
 ToolRoutes.inject(orch, router);
 app.use('/api/capabilities', CapabilityRoutes);
 // HIVV FREE POOLS — the registry, the quota headroom, the observatory.
-// and the agent-facing subset at /v1/providers + /v1/models.
+// The agent-facing subset is at /v1/free/providers + /v1/free/models
+// (NOT /v1/models — that one is already the OpenAI-compatible surface).
 app.use('/api/free', FreeRoutes);
 app.use('/v1', FreeRoutes.v1router);
 FreeRoutes.inject({ pool, router, keyScopes: keyScopesOf });

@@ -250,6 +250,16 @@ class ServerMount(unittest.TestCase):
             self.assertIn(f"'{value}'", self.src,
                           f"the data_class vocabulary must include '{value}'")
 
+    def test_the_agent_facing_subset_is_under_v1_free(self):
+        """'/v1/models' is ALREADY the OpenAI-compatible surface — the
+        provider list every OpenAI client probes on connect. The free-pool
+        registry must NOT shadow it, and must not change its shape."""
+        src = (API / "routes" / "free-routes.js").read_text(encoding="utf-8")
+        self.assertIn("v1router.get('/free/providers'", src)
+        self.assertIn("v1router.get('/free/models'", src)
+        self.assertNotIn("v1router.get('/models'", src)
+        self.assertNotIn("v1router.get('/providers'", src)
+
     def test_the_quota_book_is_booted(self):
         self.assertIn("free-quota", self.src)
         self.assertRegex(self.src, r"free-quota'\)\.init\(pool\)|free-quota'\)\.init\(pool\)")

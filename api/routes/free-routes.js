@@ -123,12 +123,17 @@ function poolState(poolId) {
 /** One pool, projected for the public. */
 function projectPool(p) {
     const state = poolState(p.id);
-    return freePools.describePool(p, {
+    const base = freePools.describePool(p);
+    return {
+        ...base,
         pricing: p.pricing || p.access,
         key_present: keyPresent(p.id),
-        health: state.health,
+        // 'quota' is the LIVE headroom (limit/used/remaining, null when we
+        // do not know); 'quota_class' is the registry's declared class. Two
+        // different truths, two different names - never one name for both.
         quota: state.quota,
-    });
+        quota_class: base.quota,
+    };
 }
 
 // ── the models registry ────────────────────────────────────────────────────
@@ -409,14 +414,18 @@ router.post('/discover', async (req, res) => {
 
 const v1router = express.Router();
 
-v1router.get('/providers', (req, res) => {
+// NOTE: the paths are /free/providers and /free/models (the router is
+// mounted at /v1). '/v1/models' is ALREADY the OpenAI-compatible surface
+// (the provider list every OpenAI client probes) — it must not be shadowed,
+// and it must not change shape for the clients that already read it.
+v1router.get('/free/providers', (req, res) => {
     const pools = freePools.allPools().map(p => ({
         id: p.id,
         name: p.name,
         access: p.access,
         pricing: p.pricing || p.access,
-        privacy_tier: p.privacy_tier,
-        privacy_note: p.privacy_note || null,
+        privacy_tier: p.privacyTier || 'unknown',
+        privacy_note: p.privacyNote || null,
         base_url: p.baseUrl,
         quota: {
             rpm: p.quota?.rpm ?? null,
@@ -433,14 +442,14 @@ v1router.get('/providers', (req, res) => {
     res.json({ object: 'list', total: pools.length, data: pools });
 });
 
-v1router.get('/models', async (req, res) => {
+v1router.get('/free/models', async (req, res) => {
     const models = await allModels();
     const out = filterModels(models, req.query || {});
     res.set('Cache-Control', 'public, max-age=60');
     res.json({ object: 'list', total: out.length, data: out });
 });
 
-v1router.get('/models/:id', async (req, res) => {
+v1router.get('/free/models/:id', async (req, res) => {
     const id = String(req.params.id || '');
     const models = await allModels();
     const found = models.find(m => m.id === id || (m.provider_id + ':' + m.id) === id);

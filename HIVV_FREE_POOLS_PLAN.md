@@ -539,23 +539,29 @@ The existing `/v1/chat/completions` stays **exactly** as it is (OpenAI-compatibl
 
 | Door | Function |
 |---|---|
-| `GET /v1/providers` | the connected providers (the registry + which have a key) |
-| `GET /v1/models` | the unified model registry, with every filter |
-| `GET /v1/models/:id` | one model |
+| `GET /v1/free/providers` | the connected providers (the registry + which have a key) |
+| `GET /v1/free/models` | the unified model registry, with every filter |
+| `GET /v1/free/models/:id` | one model |
 
-### 8.3 The filters (all of them, on `/v1/models` and `/api/free/models`)
+> **Why `/v1/free/*` and not `/v1/models`?** Because `/v1/models` is
+> ALREADY the OpenAI-compatible surface — the provider list every OpenAI
+> client probes on connect. Shadowing it would break those clients, and
+> changing its shape would break them differently. The free-pool registry
+> gets its own prefix; `/v1/models` keeps serving exactly what it served.
+
+### 8.3 The filters (all of them, on `/v1/free/models` and `/api/free/models`)
 
 ```
-GET /v1/models?capability=reasoning
-GET /v1/models?access=free
-GET /v1/models?modality=vision
-GET /v1/models?capability=embeddings
-GET /v1/models?available=true
-GET /v1/models?provider=groq
-GET /v1/models?min_context=32768
-GET /v1/models?streaming=true
-GET /v1/models?tools=true
-GET /v1/models?q=reasoning            # free-text over display name + id
+GET /v1/free/models?capability=reasoning
+GET /v1/free/models?access=free
+GET /v1/free/models?modality=vision
+GET /v1/free/models?capability=embeddings
+GET /v1/free/models?available=true
+GET /v1/free/models?provider=groq
+GET /v1/free/models?min_context=32768
+GET /v1/free/models?streaming=true
+GET /v1/free/models?tools=true
+GET /v1/free/models?q=reasoning            # free-text over display name + id
 ```
 
 So an agent can ask: *"find me an available free model that supports image

@@ -7169,6 +7169,9 @@ def _pools_inner_parser(sub: str):
     elif sub == "discover":
         p.add_argument("pool", help="the pool id")
     p.add_argument("--json", dest="json_output", action="store_true")
+    # --hub: talk to a LOCAL gateway instead of the public one (the same
+    # escape hatch `hivv fast-scan --hub` has).
+    p.add_argument("--hub", default=None, help="hub base URL (default: the public hub)")
     return p
 
 
@@ -7201,9 +7204,10 @@ def cmd_pools(args) -> None:
     rest = words[1:]
     ns = _pools_inner_parser(sub).parse_args(rest)
     json_out = json_top or bool(getattr(ns, "json_output", False))
+    base = getattr(ns, "hub", None) or None
 
     if sub == "list":
-        code, resp = http("GET", "/api/free/providers", timeout=20, sign=False)
+        code, resp = http("GET", "/api/free/providers", timeout=20, sign=False, base_url=base)
         if code != 200 or not isinstance(resp, dict):
             _pools_fail(code, resp, "free list")
         pools = resp.get("pools") or []
@@ -7214,7 +7218,9 @@ def cmd_pools(args) -> None:
         print(f"  {'POOL':<15}{'ACCESS':<9}{'PRIVACY':<13}{'RPM/RPD':<12}{'STATUS':<11}{'KEY':<5}")
         for p in pools:
             q = p.get("quota") or {}
-            rl = f"{q.get('rpm') if q.get('rpm') is not None else '-'}/{q.get('rpd') if q.get('rpd') is not None else '-'}"
+            rpm = (q.get("rpm") or {}).get("limit")
+            rpd = (q.get("rpd") or {}).get("limit")
+            rl = f"{rpm if rpm is not None else '-'}/{rpd if rpd is not None else '-'}"
             st = (p.get("health") or {}).get("status") or "unknown"
             col = "\033[32m" if st == "up" else ("\033[33m" if st == "degraded" else "\033[2m")
             print(f"  {str(p.get('id',''))[:14]:<15}{str(p.get('access',''))[:8]:<9}"
@@ -7225,7 +7231,7 @@ def cmd_pools(args) -> None:
         return
 
     if sub == "status":
-        code, resp = http("GET", "/api/free/status", timeout=20, sign=False)
+        code, resp = http("GET", "/api/free/status", timeout=20, sign=False, base_url=base)
         if code != 200 or not isinstance(resp, dict):
             _pools_fail(code, resp, "free status")
         if json_out:
@@ -7269,7 +7275,7 @@ def cmd_pools(args) -> None:
         url = "/api/free/models"
         if q:
             url += "?" + "&".join(q)
-        code, resp = http("GET", url, timeout=20, sign=False)
+        code, resp = http("GET", url, timeout=20, sign=False, base_url=base)
         if code != 200 or not isinstance(resp, dict):
             _pools_fail(code, resp, "free models")
         if json_out:
@@ -7285,7 +7291,7 @@ def cmd_pools(args) -> None:
         return
 
     if sub == "keys":
-        code, resp = http("GET", "/api/free/providers", timeout=20, sign=False)
+        code, resp = http("GET", "/api/free/providers", timeout=20, sign=False, base_url=base)
         if code != 200 or not isinstance(resp, dict):
             _pools_fail(code, resp, "free keys")
         pools = resp.get("pools") or []
@@ -7318,7 +7324,7 @@ def cmd_pools(args) -> None:
         model = getattr(ns, "model", None)
         if model:
             body["model"] = model
-        code, resp = http("POST", "/api/keys/donate", body=body, timeout=30)
+        code, resp = http("POST", "/api/keys/donate", body=body, timeout=30, base_url=base)
         if code not in (200, 201) or not isinstance(resp, dict):
             _pools_fail(code, resp, f"free add {pool_id}")
         if json_out:
@@ -7331,7 +7337,7 @@ def cmd_pools(args) -> None:
     if sub == "probe":
         target = getattr(ns, "pool", None)
         if target:
-            code, resp = http("POST", f"/api/free/probe/{urllib.parse.quote(str(target))}", body={}, timeout=90)
+            code, resp = http("POST", f"/api/free/probe/{urllib.parse.quote(str(target))}", body={}, timeout=90, base_url=base)
             if code != 200 or not isinstance(resp, dict):
                 _pools_fail(code, resp, f"free probe {target}")
             if json_out:
@@ -7342,14 +7348,14 @@ def cmd_pools(args) -> None:
                   f"system={f.get('system')} latency={f.get('latency_ms')}ms")
             print(f"  \033[2m{resp.get('note') or ''}\033[0m")
             return
-        code, resp = http("GET", "/api/free/providers", timeout=20, sign=False)
+        code, resp = http("GET", "/api/free/providers", timeout=20, sign=False, base_url=base)
         if code != 200 or not isinstance(resp, dict):
             _pools_fail(code, resp, "free probe")
         pools = [p.get("id") for p in (resp.get("pools") or []) if p.get("key_present")]
         if not pools:
             die("no pool has a key — add one first (hivv free add <pool>)")
         for pid in pools:
-            c, r = http("POST", f"/api/free/probe/{urllib.parse.quote(str(pid))}", body={}, timeout=90)
+            c, r = http("POST", f"/api/free/probe/{urllib.parse.quote(str(pid))}", body={}, timeout=90, base_url=base)
             if c != 200 or not isinstance(r, dict):
                 print(f"  {pid}: probe failed ({c})")
                 continue
@@ -7360,7 +7366,7 @@ def cmd_pools(args) -> None:
 
     if sub == "discover":
         target = str(getattr(ns, "pool", "") or "").lower()
-        code, resp = http("POST", "/api/free/discover", body={"provider": target}, timeout=60)
+        code, resp = http("POST", "/api/free/discover", body={"provider": target}, timeout=60, base_url=base)
         if code != 200 or not isinstance(resp, dict):
             _pools_fail(code, resp, f"free discover {target}")
         if json_out:
