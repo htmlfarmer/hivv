@@ -62,8 +62,29 @@ function fakeKeyScopes(req) {
 }
 
 before(async () => {
+  // A roster with ONE volunteer bee, so CENTER B's three-state distinction
+  // has something real to distinguish. isLive says true, so this bee is
+  // exists + reachable + willing — and a second, non-volunteering bee would
+  // be exists + reachable but NOT willing. The nesting assertion below is
+  // what stops those three from ever collapsing into one boolean.
   ObservatoryRoutes.inject(
-    { nodes: new Map(), isLive: () => false },   // roster: empty, not a crash
+    {
+      nodes: new Map([
+        ['volunteer-bee', {
+          node_id: 'volunteer-bee', name: 'volunteer-bee', status: 'online',
+          last_heartbeat: Date.now(), volunteer: true,
+          location: { city: 'Moscow', country_code: 'US' },
+          local_models: [{ model: 'gemma' }],
+        }],
+        ['shy-bee', {
+          node_id: 'shy-bee', name: 'shy-bee', status: 'online',
+          last_heartbeat: Date.now(), volunteer: false,
+          location: { city: 'Karachi', country_code: 'PK' },
+          local_models: [],
+        }],
+      ]),
+      isLive: () => true,
+    },
     null,                                        // no router -> routing: absent
     fakeKeyScopes);
   const app = express();
@@ -91,8 +112,9 @@ test('manifest names all five capabilities and the read-only law', async () => {
   assert.equal(body.ok, true);
   assert.deepEqual(
     body.capabilities.map((c) => c.id),
-    ['see', 'understand', 'predict', 'improve', 'system', 'control'],
-    'the capability set, in order — five original + system (CENTER A)');
+    ['see', 'understand', 'predict', 'improve', 'system', 'network', 'code',
+     'workflow', 'governance', 'intelligence', 'control'],
+    'every phase of the roadmap, in order');
   for (const c of body.capabilities) {
     assert.match(c.door, /^GET \/api\/observatory\//, c.id + ' names its door');
     assert.ok(c.question, c.id + ' states the question it answers');
@@ -114,6 +136,12 @@ test('every door answers ok:true with a sources map (law 9)', async () => {
     ['/understand', ['trust', 'memory', 'cards', 'routing']],
     ['/predict?horizon=24', ['status', 'forecast', 'schedule']],
     ['/improve', ['proposals', 'slo', 'incidents']],
+    ['/system', ['health']],
+    ['/network', ['homes', 'peers', 'edges']],
+    ['/code', ['proposals', 'repo', 'file_claims']],
+    ['/workflow', ['queue', 'router', 'tools', 'traces']],
+    ['/governance', ['policy', 'audit', 'trust', 'delegations']],
+    ['/intelligence', ['memory', 'knowledge', 'models']],
     ['/control', ['defaults', 'stats', 'audit']],
   ];
   for (const [door, expectKeys] of doors) {
@@ -284,6 +312,113 @@ test('a component resting on a failed dependency cannot claim healthy', async ()
       assert.fail(c.id + ' is healthy while resting on '
         + c.blocked_by.map((b) => b.id).join(', '));
     }
+  }
+});
+
+// ══════════════════════════════════════════════════════════════════════════
+// CENTER B · NETWORK — exists ≠ reachable ≠ willing
+// ══════════════════════════════════════════════════════════════════════════
+test('a home reports THREE distinct states, never one green dot (CENTER B)', async () => {
+  const { status, body } = await call('/network');
+  assert.equal(status, 200);
+  const homes = body.homes;
+  assert.ok(homes && homes.ok, 'homes must answer');
+  assert.match(homes.law, /exists.*reachable.*willing/);
+
+  assert.ok(Array.isArray(homes.nodes) && homes.nodes.length >= 2,
+    'the roster must have bees to distinguish');
+  for (const n of homes.nodes) {
+    for (const k of ['exists', 'reachable', 'willing']) {
+      assert.equal(typeof n[k], 'boolean',
+        n.node_id + '.' + k + ' must be its own boolean, got ' + typeof n[k]);
+    }
+    assert.ok(['exists', 'reachable', 'willing'].includes(n.state),
+      n.node_id + ' has an illegal state: ' + n.state);
+    // willing implies reachable implies exists — never collapsed
+    if (n.willing) assert.ok(n.reachable, n.node_id + ' willing but not reachable');
+    if (n.reachable) assert.ok(n.exists, n.node_id + ' reachable but not exists');
+  }
+
+  const c = homes.counts;
+  assert.ok(c.willing <= c.reachable && c.reachable <= c.exists,
+    'states must nest: ' + JSON.stringify(c));
+  // the two bees differ only in volunteering — so their states must differ
+  const states = new Set(homes.nodes.map((n) => n.state));
+  assert.ok(states.size >= 2,
+    'a volunteer and a non-volunteer collapsed into one state: ' + [...states]);
+});
+
+test('network edges come from real events, never the demo table', () => {
+  const src = fs.readFileSync(
+    path.join(REPO, 'api', 'routes', 'observatory-routes.js'), 'utf8');
+  // Only EXECUTABLE lines. The demo table is named in a comment explaining
+  // why it is not read — and this assertion failed on its own explanation
+  // the first time, the third occurrence of the comment-vs-test trap in
+  // this feature. Comments explain; code is what is checked.
+  const code = src.split('\n').filter((l) => !l.trim().startsWith('//')).join('\n');
+  assert.ok(!code.includes('hivv_relationships'),
+    'the demo-only relationship table (13 is_demo rows) must never be read — '
+    + 'it would fake a social graph that does not exist');
+  assert.ok(code.includes('hivv_proposals'),
+    'edges must come from proposal co-review, which is real');
+});
+
+// ══════════════════════════════════════════════════════════════════════════
+// CENTER C · CODE — gates are evidence; null is not zero
+// ══════════════════════════════════════════════════════════════════════════
+test('file claims are null with a reason, never a guessed zero (CENTER C)', async () => {
+  const { status, body } = await call('/code');
+  assert.equal(status, 200);
+  const fc = body.file_claims;
+  assert.ok(fc, 'file_claims must be present');
+  assert.equal(fc.claims, null,
+    'nothing tracks file ownership — reporting 0 would claim a measured zero');
+  assert.ok(fc.reason && fc.reason.length, 'and it must say why');
+  // The invariant is NOT a particular value: this harness runs inside a
+  // worktree, so .git IS found and repo.ok comes back true. What must never
+  // happen is a GUESSED dirty flag — a gateway that does not sample git
+  // reports null with the reason, never a confident "clean".
+  if (body.repo && body.repo.ok) {
+    assert.equal(body.repo.dirty, null,
+      'dirty must be null (not sampled), never a guessed boolean');
+    assert.ok(body.repo.dirty_note, 'and it must say why it was not sampled');
+    assert.ok(body.repo.branch || body.repo.head_ref,
+      'a checkout must report where it is');
+  } else {
+    assert.ok(body.repo && body.repo.reason,
+      'an absent repo must carry a reason');
+  }
+});
+
+test('proposals report their GATES, not a painted-on status', async () => {
+  const { body } = await call('/code');
+  const p = body.proposals;
+  assert.ok(p && p.ok, 'proposals must answer');
+  assert.ok(Array.isArray(p.gates) && p.gates.length >= 5,
+    'the funnel gates are the evidence');
+  assert.ok(Array.isArray(p.in_flight), 'in-flight changes must be listed');
+  for (const x of p.in_flight) {
+    for (const k of ['tests_passed', 'needs_human', 'protected_hit', 'merge_conflict']) {
+      assert.equal(typeof x[k], 'boolean', x.id + '.' + k + ' must be a boolean');
+    }
+  }
+});
+
+// ══════════════════════════════════════════════════════════════════════════
+// PHASE 5 · GOVERNANCE — trust is never authorization, and never node ids
+// ══════════════════════════════════════════════════════════════════════════
+test('governance keeps trust public and the audit chain honest', async () => {
+  const { status, body } = await call('/governance');
+  assert.equal(status, 200);
+  // trust is the PUBLIC projection: bands + counts + law, no node ids
+  if (body.trust && body.trust.ok === true) {
+    assert.ok(!('worst' in body.trust),
+      'governance must not publish node ids through trust');
+  }
+  // pending is null when it cannot be counted — never -1, never 0
+  if (body.policy && 'pending' in body.policy) {
+    assert.notEqual(body.policy.pending, -1,
+      "-1 is pendingCount's error sentinel");
   }
 });
 

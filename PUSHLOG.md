@@ -26,6 +26,13 @@ EVERY push. `git pull` delivers it, exactly like MOVES.
 
 ## Entries (newest first)
 
+### 2026-11-30 — ai-obs-phase1 (obs: closes the roadmap — Network · Code · Workflow · Governance · Intelligence)
+
+- **Shipping:** the rest of plan §8 as five more doors + five tabs, so `/observatory/` now carries all eleven capabilities: **NETWORK** (CENTER B — exists ≠ reachable ≠ willing as three separate booleans per home, plus peer hives and REAL bee↔bee edges from proposal co-review + job pairs), **CODE** (CENTER C — proposal gates as evidence, this checkout's branch read from `.git/HEAD`, file claims honestly `null`), **WORKFLOW** (queue · router · tools · traces), **GOVERNANCE** (policy · audit chain · trust bands · delegations), **INTELLIGENCE** (memory · MIND · HIVV-NET/PULSE state).
+- **Touching:** `api/routes/observatory-routes.js` (+5 doors, manifest 6→11), `public_html/observatory/index.html` (+5 tabs), `public_html/js/observatory.js` (+5 renderers), `api/tests/observatory.test.js` (+5 tests).
+- **Heads-up:** no migration, no new table. The manifest now advertises ELEVEN capabilities — anything asserting "five capabilities" or "six doors" is stale. Production deploy needed for the tabs to render; until then the new doors answer but the page shows six tabs.
+- **Learned:** (1) **A worktree's `.git` is a FILE, not a directory** — my `repo.branch` probe walked up looking for `.git/HEAD` and reported "not a git checkout" in the ONLY layout this repo mandates. Now reads `gitdir:` from the file. If you probe git state, test it in a worktree. (2) The comment-vs-test trap bit me a THIRD time — my own "we deliberately do not read the demo table" comment contained the demo table's name, and the assertion failed on its own explanation. **Write the test against executable lines only; explain in comments freely.** (3) An assertion can also just be *wrong*: I asserted `repo.ok === false` because "the harness has no .git" — it runs in a worktree, which does. Test the INVARIANT (dirty is never guessed), not a value you observed once.
+
 ### 2026-11-30 — ai-obs-phase1 (obs: Phase 2 / CENTER A — the SYSTEM map, and the unknown-never-healthy law)
 
 - **Shipping:** CENTER A of the observatory (plan §8 phase 2): `api/lib/obs-health.js` — the component registry (the HIVV.ORG → gateway → chat/tools/tasks → router/toolkit/queue → orchestrator → bees map, as data) plus a five-state evaluator 🟢🟡🔴⚪🔵. New door `GET /api/observatory/system`, new **SYSTEM** tab on `/observatory/` with click-through to dependencies and why each component is in that state. Also AGENTS.md Known Issue #8 (deploy.sh skips migrations and still says OK).

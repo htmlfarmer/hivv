@@ -730,6 +730,268 @@
   }
 
   // ══════════════════════════════════════════════════════════════════════
+  // ══════════════════════════════════════════════════════════════════════
+  // CENTER B · NETWORK — exists ≠ reachable ≠ willing
+  // ══════════════════════════════════════════════════════════════════════
+  // Three separate booleans rendered as three separate marks. Collapsing
+  // them into one coloured dot is the exact lie this panel exists to avoid.
+  const NET_MARK = { willing: '🟢', reachable: '🟡', exists: '⚪' };
+
+  function renderNetwork(d, entry) {
+    if (!d || d.ok !== true) { panelError('obs-network', '/api/observatory/network'); return; }
+    clearError('obs-network');
+    markSources('obs-network', d.sources);
+    markSources('obs-peers', d.sources);
+
+    const homes = d.homes || {};
+    const c = homes.counts || {};
+    setText('obs-net-counts',
+      'exists ' + num(c.exists) + ' · reachable ' + num(c.reachable)
+      + ' · willing ' + num(c.willing));
+    setText('obs-net-law', homes.law || '');
+
+    const nodes = homes.nodes || [];
+    setHtml('obs-net-rows', nodes.length
+      ? '<div class="obs-bar-row obs-note"><span class="obs-bar-label">home</span>'
+        + '<span style="flex:1">exists · reachable · willing</span></div>'
+        + nodes.slice(0, 14).map((n) =>
+          '<div class="obs-bar-row" title="' + esc(n.node_id) + '">'
+          + '<span class="obs-bar-label">' + (n.willing ? '🟢 ' : n.reachable ? '🟡 ' : '⚪ ')
+          + esc(String(n.name || n.node_id).slice(0, 16)) + '</span>'
+          + '<span style="flex:1;font-size:.78rem;color:var(--muted)">'
+          + (n.exists ? '✅' : '—') + ' · '
+          + (n.reachable ? '✅' : '—') + ' · '
+          + (n.willing ? '✅' : '—')
+          + (n.quarantined ? ' · ⛔ quarantined' : '')
+          + (n.volunteer ? '' : ' · not offering')
+          + '</span>'
+          + '<span class="obs-bar-num">' + num(n.models) + 'm</span>'
+          + '</div>').join('')
+      : '<div class="obs-empty">no homes registered yet</div>');
+
+    const peers = d.peers || {};
+    const plist = (peers && peers.peers) || [];
+    setHtml('obs-peer-rows', plist.length
+      ? '<div class="obs-note">peer hives</div>' + plist.slice(0, 6).map((p) =>
+          '<div class="obs-bar-row"><span class="obs-bar-label" title="'
+          + esc(p.remote_url || '') + '">🔗 ' + esc(String(p.remote_hive || '').slice(0, 20))
+          + '</span><span class="obs-bar-num" style="width:auto;flex:1;text-align:left;color:var(--muted)">'
+          + (p.reachable ? '✅ reachable' : '⚪ stale')
+          + (p.willing ? ' · 🟢 willing' : ' · not offering')
+          + (p.latency_ms != null ? ' · ' + num(p.latency_ms) + 'ms' : '')
+          + '</span></div>').join('')
+      : '<div class="obs-empty">' + esc((peers && peers.reason) || 'no verified bridges yet') + '</div>');
+
+    const edges = d.edges || {};
+    constelist = (edges && edges.edges) || [];
+    setHtml('obs-edge-rows', elist.length
+      ? '<div class="obs-note">bee ↔ bee, from real events</div>' + elist.slice(0, 6).map((e) =>
+          '<div class="obs-bar-row"><span class="obs-bar-label" title="'
+          + esc(e.a + ' ↔ ' + e.b) + '">' + esc(String(e.a).slice(0, 12)) + ' ↔ '
+          + esc(String(e.b).slice(0, 12)) + '</span>'
+          + '<span class="obs-bar-num">' + num(e.votes) + 'v · ' + num(e.jobs) + 'j</span></div>').join('')
+      : '<div class="obs-empty">' + esc(edges.reason || 'no cross-bee work recorded yet') + '</div>');
+  }
+
+  // ══════════════════════════════════════════════════════════════════════
+  // CENTER C · CODE — gates are evidence, null is not zero
+  // ══════════════════════════════════════════════════════════════════════
+  function renderCode(d, entry) {
+    if (!d || d.ok !== true) { panelError('obs-code', '/api/observatory/code'); return; }
+    clearError('obs-code');
+    markSources('obs-code', d.sources);
+    markSources('obs-repo', d.sources);
+
+    const p = d.proposals || {};
+    if (p.ok) {
+      const counts = Object.entries(p.counts || {}).sort((a, b) => b[1] - a[1]);
+      setHtml('obs-code-gates',
+        '<div class="obs-kv"><span>changes the hive is working on</span><b>'
+        + num(p.total) + '</b></div>'
+        + (p.red_team_excluded ? '<div class="obs-note">' + num(p.red_team_excluded)
+            + ' hostile-testing row(s) recorded, not counted</div>' : '')
+        + '<div class="obs-note">gates a change must clear: '
+        + esc((p.gates || []).join(' → ')) + '</div>'
+        + counts.map(([k, n]) => '<div class="obs-chip">' + esc(k)
+            + ' <b>' + num(n) + '</b></div>').join(''));
+
+      const open = (p.in_flight || []).slice(0, 8);
+      setHtml('obs-code-open', open.length
+        ? '<div class="obs-note">in flight — with the evidence, not a badge</div>'
+          + open.map((x) =>
+            '<div class="obs-bar-row"><span class="obs-bar-label" title="' + esc(x.id) + '">'
+            + esc(String(x.title || x.id || '').slice(0, 34)) + '</span>'
+            + '<span class="obs-bar-num" style="width:auto;flex:1;text-align:left;color:var(--muted)">'
+            + esc(x.state || '')
+            + (x.tests_passed ? ' · ✅ tests' : ' · ⬜ tests')
+            + (x.merge_conflict ? ' · ⚠ conflict' : '')
+            + (x.needs_human ? ' · 👤 human' : '')
+            + '</span>'
+            + '<span class="obs-bar-num">' + num(x.votes) + 'v</span></div>').join('')
+        : '<div class="obs-empty">nothing in flight</div>');
+    } else {
+      setHtml('obs-code-gates', '<div class="obs-empty">'
+        + esc(p.reason || 'proposal funnel unavailable') + '</div>');
+    }
+
+    const repo = d.repo || {};
+    setHtml('obs-repo-rows', repo.ok
+      ? '<div class="obs-kv"><span>branch</span><b>' + esc(repo.branch || '—') + '</b></div>'
+        + '<div class="obs-kv"><span>head</span><b style="font-size:.72rem">'
+        + esc(String(repo.head_ref || '').slice(0, 30)) + '</b></div>'
+        + '<div class="obs-kv"><span>dirty</span><b>—</b></div>'
+        + '<div class="obs-note">' + esc(repo.dirty_note || '') + '</div>'
+      : '<div class="obs-empty">' + esc(repo.reason || 'not a git checkout') + '</div>');
+
+    const fc = d.file_claims || {};
+    // null is no data — never a zero, never "clean"
+    setHtml('obs-claims', fc.claims == null
+      ? '<b>file claims:</b> — <span class="obs-note">' + esc(fc.reason || '') + '</span>'
+      : '<b>file claims:</b> ' + num(fc.claims));
+  }
+
+  // ══════════════════════════════════════════════════════════════════════
+  // PHASE 4 · WORKFLOW
+  // ══════════════════════════════════════════════════════════════════════
+  function renderWorkflow(d, entry) {
+    if (!d || d.ok !== true) { panelError('obs-workflow-queue', '/api/observatory/workflow'); return; }
+    clearError('obs-workflow-queue');
+    markSources('obs-workflow-queue', d.sources);
+    markSources('obs-workflow-router', d.sources);
+
+    const q = d.queue || {};
+    if (q.ok) {
+      const rows = Object.entries(q)
+        .filter(([k, v]) => k !== 'ok' && (typeof v === 'number' || typeof v === 'string'))
+        .slice(0, 12);
+      setHtml('obs-wf-queue', rows.length
+        ? rows.map(([k, v]) => '<div class="obs-kv"><span>' + esc(k)
+            + '</span><b>' + esc(String(v)) + '</b></div>').join('')
+        : '<div class="obs-empty">queue reports nothing yet</div>');
+    } else {
+      setHtml('obs-wf-queue', '<div class="obs-empty">'
+        + esc(q.reason || 'queue unavailable') + '</div>');
+    }
+
+    const r = d.router || {};
+    setHtml('obs-wf-router', r.ok
+      ? '<div class="obs-kv"><span>endpoints</span><b>' + num(r.endpoints) + '</b></div>'
+        + '<div class="obs-kv"><span>providers</span><b>' + num(r.providers) + '</b></div>'
+      : '<div class="obs-empty">' + esc(r.reason || 'router unavailable') + '</div>');
+
+    const t = d.tools || {};
+    setHtml('obs-wf-tools', t.ok
+      ? '<div class="obs-note">' + num(t.count) + ' tools in the catalog</div>'
+        + (t.tools || []).slice(0, 8).map((x) =>
+            '<div class="obs-chip" title="' + esc(x.capability || '') + '">'
+            + esc(x.name) + '</div>').join('')
+      : '<div class="obs-empty">' + esc(t.reason || 'catalog unavailable') + '</div>');
+  }
+
+  // ══════════════════════════════════════════════════════════════════════
+  // PHASE 5 · GOVERNANCE
+  // ══════════════════════════════════════════════════════════════════════
+  function renderGovernance(d, entry) {
+    if (!d || d.ok !== true) { panelError('obs-gov-policy', '/api/observatory/governance'); return; }
+    clearError('obs-gov-policy');
+    markSources('obs-gov-policy', d.sources);
+    markSources('obs-gov-audit', d.sources);
+
+    const p = d.policy || {};
+    if (p.ok) {
+      setHtml('obs-gov-policy-rows',
+        // null pending is "no data", never a zero
+        '<div class="obs-kv"><span>grants waiting for a human</span><b>'
+        + (p.pending == null ? '—' : num(p.pending)) + '</b></div>'
+        + '<div class="obs-kv"><span>allow / ask / deny verdicts</span><b>'
+        + num(p.allow) + ' / ' + num(p.ask) + ' / ' + num(p.deny) + '</b></div>'
+        + '<div class="obs-note">defaults, first few</div>'
+        + Object.entries(p.capabilities || {}).slice(0, 8).map(([k, v]) =>
+            '<div class="obs-kv"><span>' + esc(k) + '</span><b>'
+            + esc(String(v)) + '</b></div>').join(''));
+    } else {
+      setHtml('obs-gov-policy-rows', '<div class="obs-empty">'
+        + esc(p.reason || 'policy unavailable') + '</div>');
+    }
+
+    const a = d.audit;
+    if (a && a.ok !== undefined) {
+      setHtml('obs-gov-audit-rows',
+        '<div class="obs-kv"><span>audit chain</span><b style="color:'
+        + (a.ok ? 'var(--accent)' : 'var(--red)') + '">'
+        + (a.ok ? 'intact' : 'BROKEN') + '</b></div>'
+        + '<div class="obs-kv"><span>entries verified</span><b>'
+        + (a.ok ? num(a.rows_checked) : '—') + '</b></div>'
+        + (a.ok ? '' : '<div class="obs-note">broken at row ' + num(a.broken_at)
+            + ' — ' + esc(a.reason || '') + '</div>'));
+    } else {
+      setHtml('obs-gov-audit-rows', '<div class="obs-empty">'
+        + esc((a && a.reason) || 'audit chain unavailable') + '</div>');
+    }
+
+    const t = d.trust;
+    setHtml('obs-gov-trust', t && t.ok
+      ? '<div class="obs-note">trust bands</div>'
+        + Object.entries(t.bands || {}).map(([k, n]) =>
+            '<div class="obs-chip">' + esc(k) + ' <b>' + num(n) + '</b></div>').join('')
+      : '<div class="obs-empty">' + esc((t && (t.reason || t.error)) || 'trust unavailable') + '</div>');
+  }
+
+  // ══════════════════════════════════════════════════════════════════════
+  // PHASE 6 · INTELLIGENCE — absent is a state, never a zero
+  // ══════════════════════════════════════════════════════════════════════
+  function renderIntelligence(d, entry) {
+    if (!d || d.ok !== true) { panelError('obs-intel-memory', '/api/observatory/intelligence'); return; }
+    clearError('obs-intel-memory');
+    markSources('obs-intel-memory', d.sources);
+    markSources('obs-intel-models', d.sources);
+
+    const m = d.memory;
+    if (m && m.ok !== false) {
+      // memory law 2: an unidentified caller sees NONE of it — em dashes,
+      // never a measured zero.
+      const idd = m.identified;
+      setHtml('obs-intel-memory-rows',
+        '<div class="obs-kv"><span>memories</span><b>'
+        + (idd ? num(m.total) : '—') + '</b></div>'
+        + '<div class="obs-kv"><span>by scope</span><b>'
+        + (idd ? esc(Object.entries(m.by_scope || {}).map(([k, v]) => k + ' ' + v).join(' · ') || '—') : '—')
+        + '</b></div>'
+        + (idd ? '' : '<div class="obs-empty">no signed identity — memory is scoped to its owner. Run <b>hivv start</b> or log in.</div>'));
+    } else {
+      setHtml('obs-intel-memory-rows', '<div class="obs-empty">'
+        + esc((m && (m.reason || m.error)) || 'memory unavailable') + '</div>');
+    }
+
+    const k = d.knowledge;
+    setHtml('obs-intel-cards', k && k.ok
+      ? '<div class="obs-note">' + num((k.cards || []).length) + ' cards advertised · '
+        + num((k.topics || []).length) + ' topics</div>'
+        + (k.cards || []).slice(0, 5).map((c) =>
+            '<div class="obs-bar-row"><span class="obs-bar-label" title="' + esc(c.title) + '">'
+            + esc(String(c.title || '').slice(0, 40)) + '</span>'
+            + '<span class="obs-bar-num" style="width:auto;text-align:left">'
+            + esc(c.kind || '') + '</span></div>').join('')
+      : '<div class="obs-empty">' + esc((k && k.reason) || 'no cards advertised yet') + '</div>');
+
+    const mo = d.models || {};
+    const rows = [];
+    const put = (label, s) => {
+      if (!s) { rows.push([label, 'absent', 'no artifact here']); return; }
+      rows.push([label,
+        s.state || (s.model ? 'loaded' : 'present'),
+        s.model ? (s.model + (s.age_days != null ? ' · ' + Math.round(s.age_days) + 'd old' : '')) : '']);
+    };
+    put('HIVV-NET', mo.hivv_net);
+    put('HIVV-PULSE', mo.hivv_pulse);
+    setHtml('obs-intel-model-rows', rows.map((r) =>
+      '<div class="obs-kv"><span>' + esc(r[0]) + '</span><b>'
+      + (r[1] === 'absent' ? '—' : esc(r[1]))
+      + (r[2] ? ' <span class="obs-note">' + esc(r[2]) + '</span>' : '')
+      + '</b></div>').join('')
+      + '<div class="obs-note">absent means no artifact — a state, not a zero.</div>');
+  }
+
   // 6 · CONTROL — /api/observatory/control  (law 6: links, never buttons)
   // ══════════════════════════════════════════════════════════════════════
   function renderControl(d, entry) {
@@ -790,7 +1052,9 @@
   let hours = 24;
   const TAB_DOOR = {
     see: 'see', understand: 'understand', predict: 'predict',
-    improve: 'improve', system: 'system', control: 'control',
+    improve: 'improve', system: 'system', network: 'network', code: 'code',
+    workflow: 'workflow', governance: 'governance',
+    intelligence: 'intelligence', control: 'control',
   };
 
   function showTab(name) {
@@ -848,6 +1112,18 @@
       { target: 'obs-sysmap', name: 'system' });
     add('/api/observatory/control', 120000, renderControl,
       { target: 'obs-actions', name: 'control' });
+    // The roadmap centres. Health and work twitch fastest; intelligence
+    // moves in hours (law 7: predictions do not twitch).
+    add('/api/observatory/network', 30000, renderNetwork,
+      { target: 'obs-network', name: 'network' });
+    add('/api/observatory/code', 60000, renderCode,
+      { target: 'obs-code', name: 'code' });
+    add('/api/observatory/workflow', 30000, renderWorkflow,
+      { target: 'obs-workflow-queue', name: 'workflow' });
+    add('/api/observatory/governance', 60000, renderGovernance,
+      { target: 'obs-gov-policy', name: 'governance' });
+    add('/api/observatory/intelligence', 120000, renderIntelligence,
+      { target: 'obs-intel-memory', name: 'intelligence' });
 
     wireControls();
     wireSystemMap();

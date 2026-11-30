@@ -177,6 +177,11 @@
       <button data-tab="predict">🔮 PREDICT <span class="q">what is coming?</span></button>
       <button data-tab="improve">🛠 IMPROVE <span class="q">what should change?</span></button>
       <button data-tab="system">🩺 SYSTEM <span class="q">is it healthy?</span></button>
+      <button data-tab="network">🌐 NETWORK <span class="q">the homes?</span></button>
+      <button data-tab="code">🧬 CODE <span class="q">what is being built?</span></button>
+      <button data-tab="workflow">⚙️ WORKFLOW <span class="q">how is work moving?</span></button>
+      <button data-tab="governance">⚖️ GOVERNANCE <span class="q">who may do what?</span></button>
+      <button data-tab="intelligence">🧠 INTELLIGENCE <span class="q">what has it learned?</span></button>
       <button data-tab="control">🎛 CONTROL <span class="q">what may I do?</span></button>
     </div>
 
@@ -343,6 +348,91 @@
           <div class="obs-sysdetail" id="obs-sysdetail">
             <div class="obs-empty">select a component</div>
           </div>
+        </section>
+      </div>
+    </div>
+
+    <!-- ══════════════ CENTER B · NETWORK ══════════════ -->
+    <div class="obs-tabpanel" data-panel="network">
+      <div class="obs-grid">
+        <section class="obs-panel span7" id="obs-network" title="source: /api/observatory/network (roster + bridge registry + real edges)">
+          <h2>🌐 HIVV UNIVERSE <span class="obs-badge">the independent homes</span>
+            <span class="obs-badge" id="obs-net-counts"></span></h2>
+          <div class="obs-note">
+            <b>exists ≠ reachable ≠ willing</b> — three separate facts, never one
+            green dot. A home can answer and still be unwilling to take work.
+          </div>
+          <div id="obs-net-rows"><div class="obs-empty">loading…</div></div>
+          <div class="obs-note" id="obs-net-law"></div>
+        </section>
+        <section class="obs-panel span5" id="obs-peers" title="source: /api/observatory/network (peer hives + bee-to-bee edges)">
+          <h2>🔗 PEERS &amp; EDGES <span class="obs-badge">who talks to whom</span></h2>
+          <div id="obs-peer-rows"><div class="obs-empty">loading…</div></div>
+          <div style="margin-top:10px" id="obs-edge-rows"></div>
+          <div class="obs-note">edges are proposal co-review and live job pairs — real events, never the demo table.</div>
+        </section>
+      </div>
+    </div>
+
+    <!-- ══════════════ CENTER C · CODE ══════════════ -->
+    <div class="obs-tabpanel" data-panel="code">
+      <div class="obs-grid">
+        <section class="obs-panel span7" id="obs-code" title="source: /api/observatory/code (proposal funnel gates)">
+          <h2>🧬 WHAT IS BEING BUILT <span class="obs-badge">and is it proven yet?</span></h2>
+          <div id="obs-code-gates"><div class="obs-empty">loading…</div></div>
+          <div style="margin-top:10px" id="obs-code-open"></div>
+        </section>
+        <section class="obs-panel span5" id="obs-repo" title="source: /api/observatory/code (.git/HEAD, read directly — a gateway never spawns git)">
+          <h2>📁 THIS CHECKOUT <span class="obs-badge">branch · worktree</span></h2>
+          <div id="obs-repo-rows"><div class="obs-empty">loading…</div></div>
+          <div class="obs-note" id="obs-claims"></div>
+        </section>
+      </div>
+    </div>
+
+    <!-- ══════════════ PHASE 4 · WORKFLOW ══════════════ -->
+    <div class="obs-tabpanel" data-panel="workflow">
+      <div class="obs-grid">
+        <section class="obs-panel span6" id="obs-workflow-queue" title="source: /api/observatory/workflow (task-queue stats)">
+          <h2>⚙️ QUEUE <span class="obs-badge">work in motion</span></h2>
+          <div id="obs-wf-queue"><div class="obs-empty">loading…</div></div>
+        </section>
+        <section class="obs-panel span6" id="obs-workflow-router" title="source: /api/observatory/workflow (router + toolkit + traces)">
+          <h2>🧭 ROUTER &amp; TOOLS <span class="obs-badge">how answers get made</span></h2>
+          <div id="obs-wf-router"><div class="obs-empty">loading…</div></div>
+          <div style="margin-top:8px" id="obs-wf-tools"></div>
+        </section>
+      </div>
+    </div>
+
+    <!-- ══════════════ PHASE 5 · GOVERNANCE ══════════════ -->
+    <div class="obs-tabpanel" data-panel="governance">
+      <div class="obs-grid">
+        <section class="obs-panel span6" id="obs-gov-policy" title="source: /api/observatory/governance (policy defaults + stats)">
+          <h2>⚖️ POLICY <span class="obs-badge">the door itself</span></h2>
+          <div id="obs-gov-policy-rows"><div class="obs-empty">loading…</div></div>
+        </section>
+        <section class="obs-panel span6" id="obs-gov-audit" title="source: /api/observatory/governance (audit chain verify + guard public projection)">
+          <h2>📜 AUDIT &amp; TRUST <span class="obs-badge">tamper-evident</span></h2>
+          <div id="obs-gov-audit-rows"><div class="obs-empty">loading…</div></div>
+          <div style="margin-top:8px" id="obs-gov-trust"></div>
+          <div class="obs-note">trust is intelligence, never authorization — the policy gate is the only door.</div>
+        </section>
+      </div>
+    </div>
+
+    <!-- ══════════════ PHASE 6 · INTELLIGENCE ══════════════ -->
+    <div class="obs-tabpanel" data-panel="intelligence">
+      <div class="obs-grid">
+        <section class="obs-panel span6" id="obs-intel-memory" title="source: /api/observatory/intelligence (hivv-mem + MIND)">
+          <h2>🧠 WHAT IT KNOWS <span class="obs-badge">memory · cards · topics</span></h2>
+          <div id="obs-intel-memory-rows"><div class="obs-empty">loading…</div></div>
+          <div style="margin-top:8px" id="obs-intel-cards"></div>
+        </section>
+        <section class="obs-panel span6" id="obs-intel-models" title="source: /api/observatory/intelligence (HIVV-NET + HIVV-PULSE state)">
+          <h2>🔬 WHAT IT HAS LEARNED <span class="obs-badge">neural · predictive</span></h2>
+          <div id="obs-intel-model-rows"><div class="obs-empty">loading…</div></div>
+          <div class="obs-note">absent is a state carrying a reason, never a zero.</div>
         </section>
       </div>
     </div>

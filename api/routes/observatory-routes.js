@@ -198,6 +198,50 @@ const CAPABILITIES = [
     law: 'unknown is never healthy — no signal means no signal, not wellbeing',
   },
   {
+    id: 'network', question: 'what is happening across the independent homes?', icon: '🌐',
+    door: 'GET /api/observatory/network',
+    params: {},
+    interval_s: 30,
+    answers: ['homes', 'peers', 'edges'],
+    sources: ['orchestrator roster', 'bridge registry', 'proposal co-review + live job pairs'],
+    law: 'exists != reachable != willing — three states, never one green dot',
+  },
+  {
+    id: 'code', question: 'what is being built, by whom, and is it proven yet?', icon: '🧬',
+    door: 'GET /api/observatory/code',
+    params: {},
+    interval_s: 60,
+    answers: ['proposals', 'repo', 'file_claims'],
+    sources: ['proposal funnel (gates: study/authorize/test/approve/merge)', '.git/HEAD'],
+    law: 'gates are evidence, not a badge — file claims are null, never a guessed zero',
+  },
+  {
+    id: 'workflow', question: 'how is work moving through the system?', icon: '⚙️',
+    door: 'GET /api/observatory/workflow',
+    params: {},
+    interval_s: 30,
+    answers: ['queue', 'router', 'tools', 'traces'],
+    sources: ['task-queue stats', 'router endpoints', 'toolkit catalog', 'telemetry traces'],
+  },
+  {
+    id: 'governance', question: 'who may do what, and what does the audit say?', icon: '⚖️',
+    door: 'GET /api/observatory/governance',
+    params: {},
+    interval_s: 60,
+    answers: ['policy', 'audit', 'trust', 'delegations'],
+    sources: ['policy defaults + stats', 'audit chain verify', 'guard public projection'],
+    law: 'trust is intelligence, never authorization — the policy gate is the only door',
+  },
+  {
+    id: 'intelligence', question: 'what does it know, and what has it learned?', icon: '🧠',
+    door: 'GET /api/observatory/intelligence',
+    params: {},
+    interval_s: 120,
+    answers: ['memory', 'knowledge', 'models'],
+    sources: ['hivv-mem stats', 'MIND cards + topics', 'HIVV-NET + HIVV-PULSE state'],
+    law: 'absent is a state with a reason, never a zero',
+  },
+  {
     id: 'control', question: 'what may I do, and where?', icon: '🎛',
     door: 'GET /api/observatory/control',
     params: {},
@@ -493,6 +537,339 @@ router.get('/system', async (req, res) => {
     sources,
     ts: Date.now(),
   });
+});
+
+
+// ══════════════════════════════════════════════════════════════════════════
+// 7 · NETWORK — what is happening across the independent homes?
+//    (CENTER B, plan §8 phase 3 + phase 9 federation)
+// ══════════════════════════════════════════════════════════════════════════
+//
+// THE THREE STATES THAT MUST NEVER BE CONFLATED:
+//   exists      — it is registered somewhere
+//   reachable   — it is answering right now
+//   willing     — it is ALSO willing AND authorized to take work
+// A home can be online but unavailable for new tasks, or reachable but not
+// trusted for a particular operation. Collapsing these into one green dot
+// is the lie this door exists to prevent: each is its own boolean, and a
+// node counts as "willing" only when ALL THREE hold.
+async function networkStates() {
+  const nodes = (orchestrator && orchestrator.nodes)
+    ? Array.from(orchestrator.nodes.values()) : [];
+  const isLive = (orchestrator && typeof orchestrator.isLive === 'function')
+    ? (n) => orchestrator.isLive(n) : (n) => n.status !== 'offline';
+  return nodes.map((n) => {
+    const exists = true;                                   // it is in the roster
+    const reachable = Boolean(isLive(n));
+    const volunteer = n.volunteer === true || (n.volunteer && n.volunteer.on === true);
+    const quarantined = Boolean(n.quarantined);
+    // willing = alive AND offering AND not isolated. The policy gate still
+    // decides any particular request — this is CAPACITY, never a grant.
+    const willing = reachable && volunteer && !quarantined;
+    return {
+      node_id: n.node_id, name: n.name,
+      exists, reachable, willing,
+      volunteer, quarantined,
+      state: willing ? 'willing' : (reachable ? 'reachable' : 'exists'),
+      city: (n.location && n.location.city) || null,
+      country_code: (n.location && n.location.country_code) || null,
+      models: Array.isArray(n.local_models) ? n.local_models.length : 0,
+      last_heartbeat_age_s: n.last_heartbeat
+        ? Math.round((Date.now() - n.last_heartbeat) / 1000) : null,
+      trust: (n.trust == null ? null : n.trust),
+    };
+  });
+}
+
+router.get('/network', async (req, res) => {
+  if (!_readDoor(req, res)) return;
+  const sources = {};
+
+  const homes = await source(sources, 'homes', async () => {
+    const nodes = await networkStates();
+    const counts = {
+      exists: nodes.length,
+      reachable: nodes.filter((n) => n.reachable).length,
+      willing: nodes.filter((n) => n.willing).length,
+    };
+    return { ok: true, nodes, counts,
+      law: 'exists != reachable != willing — three states, never one green dot' };
+  });
+
+  // Peer hives from the bridge registry. Latency and allowance are the
+  // reachability signal; a bridge checked within the hour counts reachable.
+  const peers = await source(sources, 'peers', async () => {
+    if (!pool) return { ok: false, reason: 'no database' };
+    const { rows } = await pool.query(
+      "SELECT remote_hive, remote_url, protocol, latency_ms, allowance_percent, last_check_at " +
+      "FROM hivv_bridges WHERE scope='hive' AND status='verified' ORDER BY remote_hive");
+    return { ok: true, peers: rows.map((r) => ({
+      remote_hive: r.remote_hive, protocol: r.protocol,
+      latency_ms: r.latency_ms, allowance_percent: r.allowance_percent,
+      exists: true,
+      reachable: r.last_check_at != null
+        && (Date.now() - new Date(r.last_check_at).getTime()) < 3600000,
+      willing: r.allowance_percent != null && Number(r.allowance_percent) > 0,
+      age_ms: r.last_check_at ? Date.now() - new Date(r.last_check_at).getTime() : null,
+    })) };
+  });
+
+  // Real bee-to-bee edges: proposal co-review plus live job pairs. The
+  // demo-only hivv_relationships table is deliberately NOT read — it holds
+  // 13 is_demo rows and would fake a social graph that does not exist.
+  const edges = await source(sources, 'edges', async () => {
+    if (!pool) return { ok: false, reason: 'no database' };
+    const m = new Map();
+    const bump = (a, b, f) => {
+      if (!a || !b || a === b) return;
+      const k = [a, b].sort().join('|');
+      const e = m.get(k) || { votes: 0, jobs: 0 };
+      e[f]++; m.set(k, e);
+    };
+    try {
+      const r = await pool.query(
+        'SELECT node_id, votes FROM hivv_proposals WHERE votes IS NOT NULL ' +
+        'AND jsonb_array_length(votes) > 0 ORDER BY created_at DESC LIMIT 500');
+      for (const row of r.rows) {
+        const ids = new Set();
+        if (row.node_id) ids.add(String(row.node_id));
+        for (const v of (Array.isArray(row.votes) ? row.votes : [])) {
+          if (v && v.node_id) ids.add(String(v.node_id));
+        }
+        const l = [...ids];
+        for (let i = 0; i < l.length; i++) {
+          for (let j = i + 1; j < l.length; j++) bump(l[i], l[j], 'votes');
+        }
+      }
+    } catch (_e) { /* local-first: no db */ }
+    try {
+      const tq = require('../lib/task-queue');
+      if (tq && typeof tq.list === 'function') {
+        for (const t of (tq.list({ limit: 500 }) || [])) {
+          if (t.origin && t.lease_worker) {
+            bump(String(t.origin), String(t.lease_worker), 'jobs');
+          }
+        }
+      }
+    } catch (_e) { /* queue not available */ }
+    const list = [...m.entries()].map(([k, v]) => {
+      const pair = k.split('|');
+      return { a: pair[0], b: pair[1], votes: v.votes, jobs: v.jobs };
+    }).sort((x, y) => (y.votes + y.jobs) - (x.votes + x.jobs)).slice(0, 100);
+    return { ok: true, edges: list, count: list.length };
+  });
+
+  res.set('Cache-Control', 'public, max-age=15');
+  res.json({ ok: true, capability: 'network', homes, peers, edges, sources, ts: Date.now() });
+});
+
+// ══════════════════════════════════════════════════════════════════════════
+// 8 · CODE — what is being built, by whom, and is it proven yet?
+//    (CENTER C)
+// ══════════════════════════════════════════════════════════════════════════
+// The counterpart to NETWORK: that one is the network of machines, this is
+// the network of CHANGES. Reviews, tests and approvals are read as GATES a
+// change has actually cleared in the proposal funnel — evidence, not a
+// status badge someone painted on.
+router.get('/code', async (req, res) => {
+  if (!_readDoor(req, res)) return;
+  const sources = {};
+
+  const proposals = await source(sources, 'proposals', async () => {
+    const wantRedTeam = req.query.red_team === '1';
+    const all = proposal.list({ limit: 500 }).filter((p) => wantRedTeam || !p.red_team);
+    const counts = {};
+    for (const p of all) counts[p.state] = (counts[p.state] || 0) + 1;
+    return {
+      ok: true, total: all.length, counts, gates: proposal.GATE_ORDER || [],
+      red_team_excluded: wantRedTeam ? 0
+        : proposal.list({ limit: 500 }).filter((p) => p.red_team).length,
+      in_flight: all.filter((p) => p.state !== 'merged' && p.state !== 'rejected')
+        .slice(0, 12)
+        .map((p) => ({
+          id: p.id, title: p.title, state: p.state,
+          gates_passed: p.gates_passed,
+          votes: Array.isArray(p.votes) ? p.votes.length : 0,
+          tests_passed: p.tests_passed === true,
+          needs_human: p.needs_human === true,
+          protected_hit: p.protected_hit === true,
+          merge_conflict: p.merge_conflict === true,
+        })),
+    };
+  });
+
+  // The working tree, read from .git DIRECTLY — a gateway spawning git on
+  // every poll is how a dashboard becomes a fork bomb. Dirty state is
+  // deliberately not sampled: null with the reason, never a guess.
+  const repo = await source(sources, 'repo', async () => {
+    try {
+      const path = require('path');
+      const fs2 = require('fs');
+      let dir = process.cwd();
+      let head = null;
+      for (let i = 0; i < 6 && !head; i++) {
+        const dot = path.join(dir, '.git');
+        let headFile = path.join(dot, 'HEAD');
+        // A WORKTREE has .git as a FILE containing "gitdir: <path>", not a
+        // directory — and this repo REQUIRES worktrees (AGENTS.md: never
+        // share a working tree). Without this branch the door reported
+        // "not a git checkout here" in the only layout anyone develops in.
+        if (fs2.existsSync(dot) && fs2.statSync(dot).isFile()) {
+          const gitdir = fs2.readFileSync(dot, 'utf8').trim()
+            .replace(/^gitdir:\s*/, '');
+          headFile = path.resolve(dir, gitdir, 'HEAD');
+        }
+        if (fs2.existsSync(headFile)) {
+          const raw = fs2.readFileSync(headFile, 'utf8').trim();
+          head = raw.startsWith('ref: ') ? raw.slice(5).trim() : raw;
+          break;
+        }
+        const parent = path.dirname(dir);
+        if (parent === dir) break;
+        dir = parent;
+      }
+      if (!head) return { ok: false, reason: 'not a git checkout here' };
+      return { ok: true,
+        branch: head.startsWith('refs/heads/') ? head.slice(11) : null,
+        head_ref: head,
+        dirty: null,
+        dirty_note: 'not sampled — a gateway must not spawn git per poll' };
+    } catch (e) {
+      return { ok: false, reason: String(e.message || e).slice(0, 120) };
+    }
+  });
+
+  // File claims: NOTHING in this repo records which session owns which
+  // file. Reported as null WITH the reason — null means no data, never a
+  // measured zero, and never an invented "0 claims".
+  const fileClaims = await source(sources, 'file_claims', async () => ({
+    ok: false,
+    reason: 'not tracked yet — no subsystem records file ownership between sessions',
+    claims: null,
+  }));
+
+  res.set('Cache-Control', 'public, max-age=15');
+  res.json({ ok: true, capability: 'code', proposals, repo, file_claims: fileClaims,
+             sources, ts: Date.now() });
+});
+
+// ══════════════════════════════════════════════════════════════════════════
+// 9 · WORKFLOW — queue, router, tools, traces (plan §8 phase 4)
+// ══════════════════════════════════════════════════════════════════════════
+router.get('/workflow', async (req, res) => {
+  if (!_readDoor(req, res)) return;
+  const sources = {};
+
+  const queue = await source(sources, 'queue', async () => {
+    const tq = require('../lib/task-queue');
+    if (!tq || typeof tq.stats !== 'function') return { ok: false, reason: 'no queue' };
+    const s = await tq.stats();
+    return (s && typeof s === 'object') ? { ok: true, ...s }
+      : { ok: false, reason: 'no stats' };
+  });
+
+  const routerState = await source(sources, 'router', async () => {
+    if (!aiRouter) return { ok: false, reason: 'router not injected' };
+    const eps = typeof aiRouter.getAllEndpoints === 'function'
+      ? aiRouter.getAllEndpoints() : [];
+    return { ok: true, endpoints: eps.length,
+      providers: aiRouter.providers ? aiRouter.providers.size : null };
+  });
+
+  const tools = await source(sources, 'tools', async () => {
+    const tk = require('../lib/toolkit');
+    const list = typeof tk.catalog === 'function' ? tk.catalog() : null;
+    if (!Array.isArray(list)) return { ok: false, reason: 'no catalog' };
+    return { ok: true, count: list.length,
+      tools: list.map((t) => ({ name: t.name, capability: t.capability })) };
+  });
+
+  const traces = await source(sources, 'traces', async () => {
+    const tel = require('../lib/telemetry');
+    if (typeof tel.recentTraces !== 'function') return { ok: false, reason: 'no telemetry' };
+    const t = tel.recentTraces(25);
+    return { ok: true, traces: Array.isArray(t) ? t : [] };
+  });
+
+  res.set('Cache-Control', 'public, max-age=10');
+  res.json({ ok: true, capability: 'workflow', queue, router: routerState, tools, traces,
+             sources, ts: Date.now() });
+});
+
+// ══════════════════════════════════════════════════════════════════════════
+// 10 · GOVERNANCE — identity, policy, trust, audit (plan §8 phase 5)
+// ══════════════════════════════════════════════════════════════════════════
+router.get('/governance', async (req, res) => {
+  if (!_readDoor(req, res)) return;
+  const sources = {};
+
+  const policyState = await source(sources, 'policy', async () => {
+    const defaults = await policy.defaults();
+    const st = policy.stats() || {};
+    const pending = await policy.pendingCount();
+    return { ok: true, capabilities: defaults,
+      allow: st.allow, ask: st.ask, deny: st.deny,
+      // -1 is pendingCount's error sentinel: an error is not a measurement
+      pending: (pending === -1 || pending == null) ? null : pending };
+  });
+
+  const audit = await source(sources, 'audit', () => policy.verifyChain());
+
+  const trust = await source(sources, 'trust', async () => {
+    const d = await guard.overview();
+    if (!d || d.ok === false) return d || null;
+    // public projection: bands + counts + the law, NO node ids
+    return { ok: true, bands: d.bands, active_signals: d.active_signals, law: d.law };
+  });
+
+  const delegations = await source(sources, 'delegations', async () => {
+    if (typeof policy.listDelegations !== 'function') {
+      return { ok: false, reason: 'no delegation support' };
+    }
+    const d = await policy.listDelegations();
+    return Array.isArray(d)
+      ? { ok: true, count: d.length, delegations: d.slice(0, 20) }
+      : { ok: false, reason: 'unavailable' };
+  });
+
+  res.set('Cache-Control', 'public, max-age=15');
+  res.json({ ok: true, capability: 'governance', policy: policyState, audit, trust,
+             delegations, sources, ts: Date.now() });
+});
+
+// ══════════════════════════════════════════════════════════════════════════
+// 11 · INTELLIGENCE — memory, knowledge, neural, prediction (phase 6)
+// ══════════════════════════════════════════════════════════════════════════
+router.get('/intelligence', async (req, res) => {
+  if (!_readDoor(req, res)) return;
+  const sources = {};
+  const scopes = await _scopesOf(req);
+
+  const memory = await source(sources, 'memory',
+    () => mem.stats({ scopes, admin: false }));
+
+  const knowledge = await source(sources, 'knowledge', async () => {
+    const cards = await mind.list({ scopes, admin: false, limit: 10 });
+    const topics = await mind.topics({ scopes, admin: false, days: 30, limit: 10 });
+    return { ok: true,
+      cards: (cards && cards.cards) || [],
+      identified: cards ? cards.identified : false,
+      topics: (topics && topics.topics) || [] };
+  });
+
+  const models = await source(sources, 'models', async () => {
+    const out = {};
+    try { out.hivv_net = require('../lib/hivv-net').state(); }
+    catch (_e) { out.hivv_net = null; }
+    try { out.hivv_pulse = require('../lib/hivv-pulse').state(); }
+    catch (_e) { out.hivv_pulse = null; }
+    // absent is a STATE carrying a reason, never a zero
+    return { ok: true, ...out };
+  });
+
+  res.set('Cache-Control', 'public, max-age=15');
+  res.json({ ok: true, capability: 'intelligence', memory, knowledge, models,
+             sources, ts: Date.now() });
 });
 
 // ── an unknown door lists the real ones (a 404 an agent can act on) ────────

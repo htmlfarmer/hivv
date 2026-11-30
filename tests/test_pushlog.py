@@ -106,6 +106,26 @@ class TestPushlogFile:
         assert "hivv ship" in text and "--note" in text
         assert "No secrets" in text
 
+    def test_every_heading_is_a_recognised_entry(self):
+        """A heading the date regex does not match is SILENTLY SKIPPED —
+        the entry is never validated, never ordered, and effectively lost,
+        while the suite stays green.
+
+        Found 2026-11-30: an entry I appended came out as
+        `### 026-11-30` (a slice off-by-one stripped the leading digit).
+        `grep -c` for the pattern returned one fewer than the number of
+        `### ` headings, and nothing failed. Count them against each other.
+        """
+        lines = PUSHLOG.read_text(encoding="utf-8").splitlines()
+        headings = [l for l in lines if l.startswith("### ")]
+        assert headings, "at least one entry"
+        recognised = [l for l in headings
+                      if re.match(r"^### \d{4}-\d{2}-\d{2} — ", l)]
+        dropped = [l[:70] for l in headings if l not in recognised]
+        assert not dropped, (
+            f"{len(dropped)} heading(s) do not match the entry pattern and "
+            f"would be silently skipped: {dropped}")
+
     def test_entries_are_newest_first_with_required_fields(self):
         lines = PUSHLOG.read_text(encoding="utf-8").splitlines()
         heads = [(i, l) for i, l in enumerate(lines)
