@@ -272,3 +272,58 @@ class TestMigrations:
     def test_the_bridge_receipts_table_exists(self):
         sql = (API / "migrations" / "028_deeper_telemetry.sql").read_text()
         assert "hivv_bridge_receipts" in sql
+
+
+# ── Phase 3: the task window, attribution, and the public-shape law ────────
+
+
+class TestTaskWindowAndAttribution:
+    """The per-bee tracker (/track/) is only honest if the queue actually
+    measures what the page claims — wait, duration, retry, the task<->cost
+    join, cross-home attribution and policy holds — and the door that serves
+    them projects the SHAPE of work, never its contents (a bridge payload is
+    the peer hive's work verbatim; a principal is an identity)."""
+
+    def test_queue_measures_wait_duration_retry_cost_home_and_holds(self):
+        src = _src("lib/task-queue.js")
+        assert "filter.worker" in src, "list() must filter on the lease worker"
+        for needle in (
+            "wait_ms: _agg(",
+            "duration_ms: _agg(",
+            "retry: { retried, finished",
+            "cost_per_done:",
+            "by_home: byHome",
+            "policy_holds:",
+        ):
+            assert needle in src, f"stats() must report {needle}"
+
+    def test_percentiles_are_exact_or_null_never_a_bucketed_guess(self):
+        src = _src("lib/task-queue.js")
+        # nearest-rank over the sample; n=0 must report null, never 0
+        assert "_pctl" in src and "ceil(q * s.length)" in src
+        assert "if (!vals.length) return null" in src
+
+    def test_the_task_window_door_projects_shape_not_contents(self):
+        src = _src("routes/telemetry-routes.js")
+        at = src.index("router.get('/tasks'")
+        body = src[at:src.index("function overallStatus")]
+        assert "filter.worker" in body, "the door must filter on the lease worker"
+        assert "req.query.worker" in body, "the door must read ?worker= from the query"
+        assert "payload: t." not in body, "payload must never be projected"
+        assert "principal:" not in body, "an identity never rides a public door"
+
+    def test_bridge_stamps_the_peer_hive_for_cross_home_attribution(self):
+        src = _src("routes/bridge-routes.js")
+        assert "home: origin" in src, (
+            "POST /api/bridge/requests must stamp metadata.home = X-Hive-Origin "
+            "or a task from kwaai and a task from localhost are indistinguishable"
+        )
+
+    def test_collaboration_edges_come_from_real_events_not_demo_rows(self):
+        src = _src("server.js")
+        at = src.index("app.get('/api/collaboration/edges'")
+        body = src[at:at + 3000]
+        assert "hivv_proposals" in body, "edges must come from real proposal votes"
+        assert "taskQueueLib.list" in body, "edges must come from live job pairs"
+        # the demo-agent registry must not feed the edges
+        assert "FROM hivv_agents" not in body

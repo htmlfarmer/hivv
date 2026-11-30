@@ -20,7 +20,9 @@
  *   hive     /api/telemetry/overview · /api/policy/stats · /api/policy/audit
  *            /api/hivv/stats (via hivv-live for the KPI strip)
  *   detail   /api/control/nodes/:id · /api/identity/:id · /api/identity/trust/:id
- *            /api/capabilities/node/:id · /api/hive/honey/:id · /api/guard/node/:id (operator)
+ *            /api/capabilities/node/:id · /api/hive/honey/:id
+ *            (the per-bee GUARD door is operator-only and NEVER fetched here —
+ *             see the console law below)
  *            /api/control/incidents?node_id= · /api/provenance/requests?node=&view=public
  *            /api/pulse/node/:id · /api/errors/recent?node= · /api/control/logs?node=
  *            /api/proposals (page-level, for real collaboration edges)
@@ -109,6 +111,7 @@
     var chips = [];
 
     var q = (ov.data && ov.data.queues) || null;
+    if (q) state.queues = q;
     if (q && q.by_state) {
       chips.push(chip('tasks queued', q.by_state.queued, 'task-queue live'));
       chips.push(chip('tasks running', q.by_state.running, 'task-queue live'));
@@ -117,6 +120,27 @@
       chips.push(chip('tasks rejected', q.by_state.rejected, 'task-queue live'));
     } else {
       chips.push(gapChip('task queue', 'unreachable'));
+    }
+    // the Phase-3 attributions, now measured by the queue itself
+    if (q && q.retry && q.retry.finished) {
+      chips.push(chip('retries (of ' + q.retry.finished + ' finished)', Math.round(q.retry.rate * 100) + '%', 'task-queue stats'));
+    }
+    if (q && q.wait_ms && q.wait_ms.n) {
+      chips.push(chip('wait p50/p95', Math.round(q.wait_ms.p50) + '/' + Math.round(q.wait_ms.p95) + ' ms', 'task-queue stats'));
+    }
+    if (q && q.duration_ms && q.duration_ms.n) {
+      chips.push(chip('task duration p95', Math.round(q.duration_ms.p95) + ' ms', 'task-queue stats'));
+    }
+    if (q && q.by_home && Object.keys(q.by_home).length) {
+      var homes = Object.keys(q.by_home);
+      var hdone = 0, htot = 0;
+      homes.forEach(function (h) { hdone += q.by_home[h].done; htot += q.by_home[h].total; });
+      chips.push(chip('cross-home (' + homes.join(', ') + ')', hdone + '/' + htot + ' done', 'metadata.home'));
+    } else {
+      chips.push(gapChip('cross-home tasks', 'none in window'));
+    }
+    if (q && q.policy_holds && q.policy_holds.total) {
+      chips.push(chip('held for a human', q.policy_holds.auth + ' auth · ' + q.policy_holds.other + ' other', 'interrupt()'));
     }
 
     if (ps.data && typeof ps.data.pending === 'number') {
@@ -138,8 +162,9 @@
     el.innerHTML = chips.join('');
   }
   function chip(label, value, src) {
-    return '<span class="tr-chip" title="source: ' + esc(src) + '">' + esc(label) + ': <b>' +
-      (value === null || value === undefined ? '—' : num(value)) + '</b></span>';
+    var v = (value === null || value === undefined) ? '—'
+      : (typeof value === 'string' ? value : num(value));
+    return '<span class="tr-chip" title="source: ' + esc(src) + '">' + esc(label) + ': <b>' + v + '</b></span>';
   }
   function gapChip(label, why) {
     return '<span class="tr-chip gap" title="not yet instrumented">' + esc(label) + ': <b>' + esc(why) + '</b></span>';
@@ -268,12 +293,13 @@
       trust: '/api/identity/trust/' + encodeURIComponent(id),
       caps: '/api/capabilities/node/' + encodeURIComponent(id),
       honey: '/api/hive/honey/' + encodeURIComponent(id),
-      guard: '/api/guard/node/' + encodeURIComponent(id),
       incidents: '/api/control/incidents?node_id=' + encodeURIComponent(id) + '&limit=5',
       prov: '/api/provenance/requests?node=' + encodeURIComponent(id) + '&limit=200&view=public',
       pulse: '/api/pulse/node/' + encodeURIComponent(id),
       errors: '/api/errors/recent?node=' + encodeURIComponent(id) + '&limit=10',
-      logs: '/api/control/logs?node=' + encodeURIComponent(id) + '&limit=20'
+      logs: '/api/control/logs?node=' + encodeURIComponent(id) + '&limit=20',
+      tasks: '/api/telemetry/tasks?worker=' + encodeURIComponent(id) + '&limit=100',
+      edges: '/api/collaboration/edges?node=' + encodeURIComponent(id)
     };
     var keys = Object.keys(urls);
     var results = await Promise.all(keys.map(function (k) { return get(urls[k]); }));
@@ -487,23 +513,13 @@
     } else {
       tRows += kv('identity trust', dash(null));
     }
-    var gd = d.guard.data;
-    if (gd) {
-      tRows += kv('GUARD trust', (gd.unproven ? tag('unproven', 'mut') : '<b>' + num(gd.trust) + '/100</b>') +
-        (gd.worst_kind ? ' <span class="tr-dim">worst: ' + esc(gd.worst_kind) + '</span>' : ''));
-      var sigs = (gd.signals || []).filter(function (s) { return s.state === 'active'; });
-      tRows += kv('active signals', sigs.length
-        ? sigs.map(function (s) {
-            var sev = s.severity === 'high' || s.severity === 'critical' ? 'bad' : 'warn';
-            return tag(s.kind + ' (' + s.severity + ')', sev) + ' <span class="tr-dim">' + esc(s.provenance) + '</span>';
-          }).join('<br>')
-        : tag('none', 'ok'));
-      tRows += kv('law', '<span class="tr-dim">trust is intelligence, never authorization</span>');
-    } else if (d.guard.denied) {
-      tRows += kv('GUARD signals', deniedNote('per-bee anomaly detail'));
-    } else {
-      tRows += kv('GUARD signals', dash(null));
-    }
+    // CONSOLE LAW (the observatory lesson, AGENTS.md): the per-bee GUARD
+    // door is operator-only with NO public view — asking for it from a browser
+    // can only ever produce 401 noise on every refresh, and there is no
+    // credential in a browser to upgrade to. So we never ask; the note says
+    // why. Public trust comes from /api/identity/trust/:id above.
+    tRows += kv('GUARD signals', deniedNote('per-bee anomaly detail'));
+    tRows += kv('law', '<span class="tr-dim">trust is intelligence, never authorization</span>');
     if (rk) tRows += kv('contribution', '<b>' + esc(rk.bee_rank) + '</b> <span class="tr-dim">' + num(rk.honey) + ' honey · streak ' + num(rk.streak_days) + 'd</span>');
     else {
       var honey = d.honey.data;
@@ -549,17 +565,25 @@
 
     // 10 · COLLABORATION — real edges only: proposal votes + human ratings
     var colRows = '';
-    var collab = collaborationFor(id);
-    colRows += kv('proposals authored', collab.authored ? num(collab.authored) : dash(null));
-    colRows += kv('review votes cast', collab.votes ? '<b>' + num(collab.votes) + '</b>' : dash(null));
-    colRows += kv('worked with (bees)', collab.peers.length
-      ? '<div class="tr-chips">' + collab.peers.map(function (p) { return tag(p, 'ok'); }).join('') + '</div>'
-      : dash(null) + ' <span class="tr-dim">no shared reviews yet</span>');
+    var propScan = collaborationFor(id);
+    var ed = d.edges && d.edges.data;
+    var edgeList = ed && Array.isArray(ed.edges) ? ed.edges : null;
+    var peers = edgeList ? edgeList.map(function (e) { return e.a === id ? e.b : e.a; }) : propScan.peers;
+    var votes = edgeList ? edgeList.reduce(function (a, e) { return a + e.votes; }, 0) : propScan.votes;
+    var jobs = edgeList ? edgeList.reduce(function (a, e) { return a + e.jobs; }, 0) : 0;
+    colRows += kv('proposals authored', propScan.authored ? num(propScan.authored) : dash(null));
+    colRows += kv('review votes cast', votes ? '<b>' + num(votes) + '</b>' : dash(null));
+    colRows += kv('job pairs (origin ↔ worker)', jobs ? '<b>' + num(jobs) + '</b>' : dash(null));
+    colRows += kv('worked with (bees)', peers.length
+      ? '<div class="tr-chips">' + peers.map(function (p) { return tag(p, 'ok'); }).join('') + '</div>'
+      : dash(null) + ' <span class="tr-dim">no shared reviews or jobs yet</span>');
     var humans = [];
     if (ratings.length) humans.push(tag(ratings.length + ' human rating' + (ratings.length > 1 ? 's' : ''), 'ok'));
     if (state.pending != null) humans.push(tag('hive approvals pending: ' + state.pending, 'mut'));
     colRows += kv('humans involved', humans.length ? humans.join(' ') : dash(null));
-    colRows += kv('agent↔agent graph', '<span class="tr-dim">hivv_relationships still holds demo rows only — real edges render here from proposals (Phase 3 populates the graph)</span>');
+    colRows += kv('edge source', '<span class="tr-dim">' + (edgeList
+      ? '/api/collaboration/edges — real proposal votes + live job pairs'
+      : 'proposal votes (edges endpoint unreachable)') + ' · hivv_relationships stays demo-only and is never read</span>');
     cats.push(cat('Collaboration', colRows));
 
     $('tr-d-cats').innerHTML = html.join('') + '<div class="tr-cats" style="grid-column:1/-1">' + cats.join('') + '</div>';
@@ -578,6 +602,25 @@
     var durs = rows.map(function (r) { return r.duration_ms; }).filter(function (v) { return typeof v === 'number'; });
     var done = st.tasks_completed, failed = st.tasks_failed;
     var collab = collaborationFor(id);
+    // the LIVE task window leased to this bee — the Phase-3 source for
+    // retry / wait / duration / cost / cross-home, per bee
+    var win = (d.tasks && d.tasks.data && d.tasks.data.tasks) || [];
+    var winFin = win.filter(function (t) { return t.started_at_ms && t.completed_at_ms; });
+    var winDurs = winFin.map(function (t) { return t.completed_at_ms - t.started_at_ms; });
+    var winWaits = win.filter(function (t) { return t.started_at_ms; })
+      .map(function (t) { return t.started_at_ms - t.created_at_ms; });
+    var winRetried = winFin.filter(function (t) { return t.attempts >= 2; }).length;
+    var winCost = win.reduce(function (a, t) { return a + (t.usage ? (Number(t.usage.cost_usd) || 0) : 0); }, 0);
+    var winHomes = [];
+    win.forEach(function (t) {
+      var h = t.metadata && t.metadata.home;
+      if (h && winHomes.indexOf(h) < 0) winHomes.push(h);
+    });
+    var edgeList = (d.edges && d.edges.data && Array.isArray(d.edges.data.edges)) ? d.edges.data.edges : null;
+    var winDurations = winDurs.length ? winDurs : durs;
+    var winDurSrc = winDurs.length
+      ? 'task window · last ' + winDurs.length + ' tasks (exact)'
+      : durs.length ? 'provenance · last ' + durs.length + ' requests (exact)' : 'no tasks or requests measured';
     var cells = [];
 
     function m(k, v, src, gap) {
@@ -594,12 +637,15 @@
     cells.push(m('tasks failed', failed != null ? num(failed) : null, 'node stats'));
     cells.push(m('rejected by policy', hiveMetric('denials'), 'hive-wide · audit chain (policy is principal-scoped)', false));
     cells.push(m('waiting for approval', hiveMetric('pending'), 'hive-wide · pending grants', false));
-    cells.push(m('avg completion time', durs.length ? ms(durs.reduce(function (a, b) { return a + b; }, 0) / durs.length) : null,
-      durs.length ? 'provenance · last ' + durs.length + ' requests (exact)' : 'no requests in ledger window'));
+    cells.push(m('avg completion time', winDurations.length ? ms(winDurations.reduce(function (a, b) { return a + b; }, 0) / winDurations.length) : null, winDurSrc));
     cells.push(m('p50 / p95 / p99 duration',
-      durs.length ? [0.5, 0.95, 0.99].map(function (q) { return ms(pctl(durs, q)); }).join(' / ') : null,
-      durs.length ? 'exact within last ' + durs.length + ' requests' : 'no requests in ledger window'));
-    cells.push(m('retry rate', null, 'task attempts not exposed per bee (Phase 3)', true));
+      winDurations.length ? [0.5, 0.95, 0.99].map(function (q) { return ms(pctl(winDurations, q)); }).join(' / ') : null,
+      winDurations.length ? 'exact within ' + winDurSrc : 'no duration measurements'));
+    var retryV = winFin.length ? Math.round(winRetried / winFin.length * 100) + '% of ' + winFin.length
+      : (state.queues && state.queues.retry && state.queues.retry.finished
+        ? Math.round(state.queues.retry.rate * 100) + '% hive-wide' : null);
+    cells.push(m('retry rate', retryV,
+      winFin.length ? 'task window (this bee)' : (retryV ? 'hive-wide — no finished tasks leased here' : 'no finished tasks measured')));
     cells.push(m('worker availability',
       node.status ? (node.heartbeat_age_s != null ? (node.heartbeat_age_s < 180 ? 'live · ' + node.heartbeat_age_s + 's hb' : 'stale · ' + Math.round(node.heartbeat_age_s / 60) + 'm') : node.status) : null,
       'heartbeat truth + PULSE forecast'));
@@ -607,14 +653,35 @@
       (met.active_jobs != null && met.workers) ? met.active_jobs + '/' + met.workers + ' <span style="font-size:.7em">jobs</span>' : null,
       'live metrics'));
     cells.push(m('token consumption', st.total_tokens_processed != null ? num(st.total_tokens_processed) : null, 'node stats · cumulative'));
-    cells.push(m('cost per completed task',
-      (done > 0 && st.total_cost != null) ? '$' + (st.total_cost / done).toFixed(6) : null,
-      (done > 0) ? 'measured — donated compute is $0' : 'no completed tasks'));
-    cells.push(m('cross-home completion', null, 'per-task hive attribution not instrumented (Phase 3)', true));
-    cells.push(m('successful collaboration',
-      (collab.votes || collab.peers.length) ? num(collab.votes || 0) + ' votes · ' + collab.peers.length + ' peer' + (collab.peers.length === 1 ? '' : 's') : null,
-      'proposal votes (real edges)'));
-    cells.push(m('time waiting on another agent', null, 'queue wait not attributed per peer (Phase 3)', true));
+    var costV, costSrc;
+    if (winCost > 0 && winFin.length) {
+      costV = '$' + (winCost / winFin.length).toFixed(6);
+      costSrc = 'task↔cost join · window usage';
+    } else if (done > 0 && st.total_cost != null) {
+      costV = '$' + (st.total_cost / done).toFixed(6);
+      costSrc = 'node stats — donated compute measures $0';
+    } else {
+      costV = null; costSrc = 'no completed tasks to divide by';
+    }
+    cells.push(m('cost per completed task', costV, costSrc));
+    var crossV = winHomes.length
+      ? winHomes.join(', ')
+      : (state.queues && state.queues.by_home && Object.keys(state.queues.by_home).length
+        ? Object.keys(state.queues.by_home).length + ' hive(s) in queue' : null);
+    cells.push(m('cross-home completion', crossV,
+      winHomes.length ? 'metadata.home on this bee\u2019s tasks' : (crossV ? 'hive-wide by_home' : 'no home-attributed tasks in window')));
+    var collabV = edgeList && edgeList.length
+      ? edgeList.reduce(function (a, e) { return a + e.votes; }, 0) + ' co-reviews · ' +
+        edgeList.reduce(function (a, e) { return a + e.jobs; }, 0) + ' jobs · ' + edgeList.length + ' peer' + (edgeList.length === 1 ? '' : 's')
+      : ((collab.votes || collab.peers.length) ? num(collab.votes || 0) + ' votes · ' + collab.peers.length + ' peer' + (collab.peers.length === 1 ? '' : 's') : null);
+    cells.push(m('successful collaboration', collabV,
+      edgeList && edgeList.length ? '/api/collaboration/edges (real events)' : 'proposal votes (real edges)'));
+    var waitV = winWaits.length
+      ? Math.round(pctl(winWaits, 0.5)) + ' / ' + Math.round(pctl(winWaits, 0.95)) + ' ms p50/p95'
+      : (state.queues && state.queues.wait_ms && state.queues.wait_ms.n
+        ? Math.round(state.queues.wait_ms.p50) + ' / ' + Math.round(state.queues.wait_ms.p95) + ' ms p50/p95 hive-wide' : null);
+    cells.push(m('time waiting on another agent', waitV,
+      winWaits.length ? 'task window (created → first lease)' : (waitV ? 'hive-wide — no tasks leased here' : 'no leased tasks measured')));
 
     return '<div style="grid-column:1/-1"><div class="tr-panel" style="margin:0 0 4px;padding:10px 12px">'
       + '<h2 style="margin:0">📊 THE FIFTEEN METRICS <span class="tr-badge">measured · windowed · honestly gaps-marked</span></h2></div>'
