@@ -306,6 +306,43 @@ test('hour_of_week matches Python hour_of_week byte-for-byte', () => {
 });
 
 
+// ---- the bee tier (plan §5 / P5): GET /api/pulse/gru -----------------------
+
+const GRU_ART = {
+  schema: 'hivv-pulse.gru.v1', hidden: 16, features: 3, horizon: 24,
+  weights: { Wxz: [[0.1]], Wo: [0.1], bo: 0.0 },
+  bands: { p10: [0], p90: [0] },
+  meta: { val_brier: 0.01 },
+};
+
+test('GET /api/pulse/gru: served raw when present, honest refusal when not', async (t) => {
+  const dir = routesDir(t);
+  await withRoutes(t, dir, async (base) => {
+    const r = await fetch(base + '/api/pulse/gru');
+    assert.equal(r.status, 200);              // a state, not a server fault
+    const j = await r.json();
+    assert.equal(j.ok, false);
+    assert.match(j.error, /no GRU artifact yet/);
+  });
+
+  writeArtifacts(dir);
+  fs.writeFileSync(path.join(dir, 'gru.json'), JSON.stringify(GRU_ART));
+  await withRoutes(t, dir, async (base) => {
+    const served = await (await fetch(base + '/api/pulse/gru')).json();
+    assert.equal(served.schema, 'hivv-pulse.gru.v1');
+    assert.equal(served.hidden, 16);
+  });
+
+  // wrong schema is refused with the reason — garbage never serves as a model
+  fs.writeFileSync(path.join(dir, 'gru.json'),
+                   JSON.stringify({ ...GRU_ART, schema: 'v999' }));
+  await withRoutes(t, dir, async (base) => {
+    const bad = await (await fetch(base + '/api/pulse/gru')).json();
+    assert.equal(bad.ok, false);
+    assert.match(bad.error, /wrong gru schema/);
+  });
+});
+
 // ---- the scheduler (plan §6 / P4): the Home A/B acceptance test -------------
 
 const FULL = (pv, lo, hi) => range(168, () => ({ p: pv, lo, hi, n: 9 }));

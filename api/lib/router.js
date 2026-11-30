@@ -9,6 +9,7 @@ const { looksDegenerate } = require('./degenerate');
 const routeFactors = require('./route-factors');
 const matchLib = require('./match');       // HIVV-MATCH: intent → semantic factor
 const hivvNet = require('./hivv-net');   // HIVV-NET graph affinity (HIVV_NET_PLAN §6)
+const hivvPulse = require('./hivv-pulse'); // HIVV-PULSE predictions (HIVV_PULSE_PLAN §6) — state only, never a factor
 // ONE definition of "what kind of model is this" — shared with capabilities,
 // so a bee the router refuses to offer is also one that cannot CLAIM the cap.
 const modelKind = require('./model-kind');
@@ -1157,6 +1158,9 @@ class AIRouter {
         // HIVV-NET state — and, when the caller asked for a TEAM (P6), the
         // combination preview: coverage from graph truth, affinity ranking.
         const hn = hivvNet.state();
+        // HIVV-PULSE state, said out loud (reporting only in v1 — no factor,
+        // no weight; HIVV_PULSE_PLAN §6 prediction ≠ authorization)
+        const hp = hivvPulse.state();
         if (Array.isArray(needs) && needs.length) {
             hn.combo = hivvNet.selectCombo(needs, {
                 minGpu,
@@ -1186,6 +1190,9 @@ class AIRouter {
                 // HIVV-NET, said out loud: which model answered this question
                 // ("absent" is a STATE, not a zero — HIVV_NET_PLAN §6)
                 hivv_net: hn,
+                // HIVV-PULSE: forecast state for the operator (absent is a STATE
+                // with a reason, never a zero — HIVV_PULSE_PLAN §6)
+                hivv_pulse: hp,
                 // 'unknown' → the geography factor is NEUTRAL for everyone right now
                 hub_location: hubLoc ? (hubLoc.city || hubLoc.country_code || 'set') : 'unknown',
                 // modes whose weight table was merged over the defaults

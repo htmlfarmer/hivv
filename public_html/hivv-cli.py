@@ -357,6 +357,43 @@ AUTH_FILE     = CONFIG_DIR  / "auth.json"   # 0600 — per-install bearer token
 KNOWN_GOOD_FILE = STATE_DIR / "known-good.json"
 VISITOR_FILE  = STATE_DIR   / "visitor_id"  # persistent per-install device ID
 APPROVALS_FILE = STATE_DIR  / "approvals.json"  # MAYBE grants pushed to our inbox
+PULSE_RING   = STATE_DIR  / "pulse-ring.json"   # HIVV-PULSE P5: one row/UTC hour
+PULSE_GRU    = STATE_DIR  / "pulse-gru.json"    # cached bee-tier model (offline)
+
+
+def _pulse_ring_tick(st: dict) -> bool:
+    """HIVV-PULSE P5 — one ring row per UTC hour: "this bee was running".
+
+    The bee's OWN history for its offline forecast (plan §5): a missing hour
+    between the first row and now means the bee was DOWN (that is what the
+    local GRU reads as 0); before the first row is unknown. Capped at 90
+    days, atomic write, corrupt file starts fresh. Returns True when st was
+    changed (caller persists) — and it NEVER raises: the heartbeat that calls
+    it matters more than the ring does."""
+    try:
+        hour = int(time.time() // 3600)
+        if int(st.get("pulse_ring_hour") or -1) == hour:
+            return False
+        rows = []
+        try:
+            loaded = json.loads(PULSE_RING.read_text())
+            if isinstance(loaded, list):
+                rows = [r for r in loaded if isinstance(r, dict)
+                        and isinstance(r.get("h"), int)]
+        except Exception:
+            rows = []                      # corrupt → fresh, never a crash
+        rows = [r for r in rows if r["h"] != hour]
+        rows.append({"h": hour, "up": 1})
+        rows.sort(key=lambda r: r["h"])
+        rows = rows[-24 * 90:]             # 90 days
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
+        tmp = STATE_DIR / "pulse-ring.json.tmp"
+        tmp.write_text(json.dumps(rows, separators=(",", ":")))
+        os.replace(tmp, PULSE_RING)
+        st["pulse_ring_hour"] = hour
+        return True
+    except Exception:
+        return False
 
 # ── runtime paths that MUST be writable by the INVOKING user ──────────────
 # THE FAILURE THIS FIXES
@@ -5032,6 +5069,10 @@ def cmd_agent(stop_event) -> None:
                     _rr = dict(_rr)
                     _rr["receipt"] = _rcpt
                     hb_body["repair_report"] = _rr
+            # HIVV-PULSE P5 — one ring row per UTC hour (this bee was
+            # alive). Recorded BEFORE the send: offline ≠ down. Never raises.
+            if _pulse_ring_tick(st):
+                write_state(st)
             code, payload = http("POST", f"/api/nodes/{node_id}/heartbeat",
                                  body=hb_body)
         else:
@@ -8822,6 +8863,161 @@ def cmd_deny(args) -> None:
     for gid in ids:
         _grant_decide(gid, "deny", memo=getattr(args, "memo", None))
 
+def _gru_rollout(art: dict, prev0: float, epoch_ms: int, steps: int = 24):
+    """Pure-stdlib GRU rollout — the OFFLINE half of the parity law (plan §5).
+
+    Runs in this single downloaded file with no torch, no numpy, no hub.
+    The equations are ml/hivv_pulse/gru.py's hand-rolled cell verbatim
+    (gate order z, r, n); tests/test_hivv_pulse.py pins this against the
+    torch reference to < 2e-3 — HIVV-NET's tower-parity law applied to time."""
+    W = art["weights"]
+    H = int(art.get("hidden", 16))
+
+    def _sig(v):
+        return 1.0 / (1.0 + math.exp(-v))
+
+    h = [0.0] * H
+    prev = float(prev0)
+    out = []
+    for k in range(steps):
+        epoch = epoch_ms + k * 3_600_000
+        eh = epoch // 3_600_000
+        how = ((eh // 24 + 4) % 7) * 24 + (eh % 24)      # the calendar law
+        ang = 2 * math.pi * how / 168
+        x = (prev, math.sin(ang), math.cos(ang))
+
+        def _dot(xs, mat):
+            return [sum(xs[i] * mat[i][j] for i in range(len(xs)))
+                    for j in range(len(mat[0]))]
+
+        def _mv(vs, mat):
+            return [sum(vs[i] * mat[i][j] for i in range(len(vs)))
+                    for j in range(len(mat[0]))]
+
+        xz, hz = _dot(x, W["Wxz"]), _mv(h, W["Whz"])
+        xr, hr = _dot(x, W["Wxr"]), _mv(h, W["Whr"])
+        z = [_sig(xz[j] + hz[j] + W["bz"][j]) for j in range(H)]
+        r = [_sig(xr[j] + hr[j] + W["br"][j]) for j in range(H)]
+        rh = [r[j] * h[j] for j in range(H)]
+        xn, hn = _dot(x, W["Wxn"]), _mv(rh, W["Whn"])
+        n = [math.tanh(xn[j] + hn[j] + W["bn"][j]) for j in range(H)]
+        h = [(1.0 - z[j]) * n[j] + z[j] * h[j] for j in range(H)]
+        p = _sig(sum(W["Wo"][j] * h[j] for j in range(H)) + W["bo"])
+        out.append(p)
+        prev = p
+    return out
+
+
+def _pulse_self(args, as_json: bool = False) -> None:
+    """hivv pulse self — THIS bee forecasts itself, from this box (offline).
+
+    The P5 done-when: a bee forecasts its own next-24h availability offline
+    from a <50 KB artifact. Everything needed is LOCAL: the hourly ring the
+    agent writes, and the cached gru.json (fetched from the hub once — then
+    the hub is never consulted again). No cache + unreachable hub → an honest
+    refusal with the exact command to fix it, never a guess."""
+    # ── the ring (local) ────────────────────────────────────────────────
+    rows = []
+    try:
+        loaded = json.loads(PULSE_RING.read_text())
+        if isinstance(loaded, list):
+            rows = [r for r in loaded if isinstance(r, dict)
+                    and isinstance(r.get("h"), int)]
+    except Exception:
+        rows = []
+    if not rows:
+        die(f"ring empty — the agent writes one row per UTC hour "
+            f"({PULSE_RING}); let 'hivv start' run for an hour first")
+    rows.sort(key=lambda r: r["h"])
+    now_h = int(time.time() // 3600)
+    hours_set = {r["h"] for r in rows}
+    expect_from = max(rows[0]["h"], now_h - 168)
+    gaps_7d = sum(1 for hh in range(expect_from, now_h + 1)
+                  if hh not in hours_set)
+
+    # ── the model: cache first, hub only as a fallback/refresh ─────────
+    art = None
+    if not getattr(args, "refresh", False):
+        try:
+            cand = json.loads(PULSE_GRU.read_text())
+            if isinstance(cand, dict) and cand.get("schema") == "hivv-pulse.gru.v1":
+                art = cand
+        except Exception:
+            art = None
+    fetched = False
+    if art is None:
+        cached_before = None
+        try:
+            cached_before = json.loads(PULSE_GRU.read_text())
+        except Exception:
+            pass
+        code, payload = http("GET", "/api/pulse/gru", timeout=15, sign=False)
+        if code == 200 and isinstance(payload, dict) \
+                and payload.get("schema") == "hivv-pulse.gru.v1":
+            art = payload
+            fetched = True
+            try:
+                STATE_DIR.mkdir(parents=True, exist_ok=True)
+                tmp = STATE_DIR / "pulse-gru.json.tmp"
+                tmp.write_text(json.dumps(art, separators=(",", ":")))
+                os.replace(tmp, PULSE_GRU)
+            except Exception:
+                pass                        # a cache-write failure is cosmetic
+        elif isinstance(cached_before, dict) and cached_before.get("weights"):
+            art = cached_before              # --refresh failed → old cache still answers
+            print(f"  \033[33m\u26a0 refresh failed ({code}) — using the cached model\033[0m",
+                  file=sys.stderr)
+        else:
+            die(f"no cached gru.json and the hub did not serve one "
+                f"({code}: {str(payload)[:110]}) — run 'hivv pulse self' once while online")
+
+    # ── the rollout (local math, no hub) ───────────────────────────────
+    last = rows[-1]
+    prev0 = 1.0 if last.get("up") else 0.0
+    start_ms = (now_h + 1) * 3_600_000        # first COMPLETE hour from now
+    ps = _gru_rollout(art, prev0, start_ms)
+    bands = art.get("bands") or {}
+    b10 = bands.get("p10") or [0.0] * len(ps)
+    b90 = bands.get("p90") or [0.0] * len(ps)
+    clamp01 = lambda v: max(0.0, min(1.0, v))
+    p10 = [round(clamp01(p + b10[k]), 3) for k, p in enumerate(ps)]
+    p90 = [round(clamp01(p + b90[k]), 3) for k, p in enumerate(ps)]
+    p50 = [round(p, 3) for p in ps]
+
+    art_bytes = len(json.dumps(art, separators=(",", ":")))
+    out = {
+        "ok": True, "source": "local", "fetched_now": fetched,
+        "timezone": "UTC",
+        "ring": {"hours": len(rows), "first_hour": rows[0]["h"],
+                 "last_hour": last["h"], "gaps_7d": gaps_7d},
+        "gru": {"trained_at_ms": art.get("trained_at_ms"),
+                "bytes": art_bytes,
+                "val_brier": (art.get("meta") or {}).get("val_brier")},
+        "forecast": {"start_ms": start_ms, "hours": len(ps),
+                     "p50": p50, "p10": p10, "p90": p90},
+        "law": "local model + local ring — the hub was not needed for this answer",
+    }
+    if as_json:
+        print(json.dumps(out, indent=2))
+        return
+    print("\n\033[1mhivv pulse self — this bee, from this box (works offline)\033[0m")
+    print(f"  ring: {len(rows)} hours · {gaps_7d} gap hour(s) in the last 7d")
+    age = ""
+    if art.get("trained_at_ms"):
+        age = f"trained {_pulse_day(art['trained_at_ms'])} · "
+    vb = (art.get("meta") or {}).get("val_brier")
+    print(f"  gru: {age}{art_bytes}B"
+          + (" · fetched just now" if fetched else " · cached")
+          + (f" · val brier {vb}" if vb is not None else ""))
+    print("  next 24h availability (THIS bee):")
+    for k in range(len(p50)):
+        t = start_ms + k * 3_600_000
+        print(f"    {_pulse_wday(t)} {_pulse_hm(t)}  {p50[k]:.2f} "
+              f"[{p10[k]:.2f}..{p90[k]:.2f}]")
+    print("  \033[2mlocal model + local ring — the hub was not needed "
+          "(plan §5 P5, advisory only)\033[0m")
+
+
 def cmd_pulse(args) -> None:
     """hivv pulse [status|forecast|node <id>] — HIVV-PULSE predictive intelligence.
 
@@ -8890,6 +9086,10 @@ def cmd_pulse(args) -> None:
                   f"({rf.get('finished_at')})\033[0m")
         elif rf.get("error"):
             print(f"  \033[33m\u26a0 receipt: {rf['error']}\033[0m")
+        return
+
+    if action == "self":
+        _pulse_self(args, as_json=as_json)
         return
 
     if action == "forecast":
@@ -9193,6 +9393,25 @@ def cmd_route(args) -> None:
             else:
                 print(f"  hivv-net: \033[2mabsent — {hn.get('error') or 'no model'}"
                       f" (affinity neutral for every candidate)\033[0m")
+            # ── HIVV-PULSE: forecast state (reporting only in v1 — no factor,
+            # no weight; HIVV_PULSE_PLAN §6 prediction ≠ authorization) ─────
+            hp = rt.get("hivv_pulse") or {}
+            if hp:
+                if hp.get("state") == "loaded":
+                    ok = hp.get("forecast_valid")
+                    col = "\033[32m" if ok else "\033[33m"
+                    fv = "forecast valid" if ok else "forecast EXPIRED (profiles still answer)"
+                    print(f"  hivv-pulse: \033[32m{hp.get('model')}\033[0m · series "
+                          f"{str(hp.get('series_hash') or '')[:12]} · {col}{fv}\033[0m")
+                    prf = hp.get("refresh") or {}
+                    if prf.get("ok") is False:
+                        print(f"  \033[33m\u26a0 hivv-pulse refresh FAILED "
+                              f"{prf.get('finished_at') or '?'}: "
+                              f"{str(prf.get('error') or '')[:90]}\033[0m")
+                else:
+                    print(f"  hivv-pulse: \033[2mabsent — "
+                          f"{hp.get('error') or 'no artifacts'}"
+                          f" (no predictions, never guesses)\033[0m")
             # ── P6: the team (asked for only with --needs / --gpu) ─────────
             if needs_q or min_gpu:
                 combo = hn.get("combo")
@@ -26105,8 +26324,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     sp_pl = sub.add_parser("pulse", help="HIVV-PULSE — what the network will need: status · forecast · node")
     sp_pl.add_argument("action", nargs="?", default="status",
-                       choices=["status", "forecast", "node", "schedule"],
-                       help="status = model state · forecast = dated outlook · schedule = ranked windows for nonurgent work · node <id> = one bee's typical week")
+                       choices=["status", "forecast", "node", "schedule", "self"],
+                       help="status = model state · forecast = dated outlook · schedule = ranked windows for nonurgent work · node <id> = one bee's typical week · self = THIS bee's own offline forecast")
+    sp_pl.add_argument("--refresh", action="store_true",
+                       help="(self) re-fetch the cached GRU from the hub")
     sp_pl.add_argument("target", nargs="?", default=None, help="bee id (for: hivv pulse node <id>)")
     sp_pl.add_argument("--horizon", type=int, default=None,
                        help="hours ahead: 1-168 (default 24 for forecast, 48 for schedule)")

@@ -68,8 +68,14 @@ def _jsonable(v):
     form); bytes become text. None passes through — NULL is data, not 0. """
     if v is None:
         return None
-    if isinstance(v, (datetime, date)):
+    if isinstance(v, datetime):
         return _epoch_ms(v)
+    if isinstance(v, date):
+        # A bare DATE (hivv_pulse_storage.day) stays an ISO string — epoch ms
+        # would feed strptime('%Y-%m-%d') the number 1795910400000 and crash
+        # the storage build the moment the first daily row landed (found live
+        # 2026-11-29, the day the sampler's first row arrived).
+        return v.isoformat()
     if v.__class__.__name__ == "Decimal":        # psycopg2 numeric → float
         return float(v)
     if isinstance(v, (bytes, bytearray)):

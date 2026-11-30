@@ -386,6 +386,21 @@ test('routePreview carries a hivv_net block and per-candidate affinity', async (
   if (withNeeds.routing.hivv_net.state === 'absent') {
     assert.strictEqual(withNeeds.routing.hivv_net.combo, null);
   }
+  // HIVV-PULSE rides the same dry-run as STATE ONLY (plan §6): the block is
+  // present, absent carries a reason — and there is no pulse factor and no
+  // pulse weight anywhere (prediction ≠ authorization; v1 ships reporting).
+  const hp = prev.routing && prev.routing.hivv_pulse;
+  assert.ok(hp, 'routing block must carry hivv_pulse');
+  assert.ok(['loaded', 'absent'].includes(hp.state));
+  if (hp.state === 'absent') {
+    assert.ok(hp.error, 'absent must explain WHY (a reason, not a zero)');
+  } else {
+    assert.strictEqual(hp.model, 'seasonal_baseline');
+    assert.strictEqual(typeof hp.forecast_valid, 'boolean');
+  }
+  assert.ok(!prev.routing.factors.includes('pulse'),
+    'v1 ships no pulse factor — reporting only');
+  assert.strictEqual(prev.routing.weights.pulse, undefined);
   for (const c of prev.transports.direct || []) {
     assert.ok(c.factors && Object.prototype.hasOwnProperty.call(c.factors, 'affinity'),
       'every scored candidate row carries the affinity factor');
