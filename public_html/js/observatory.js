@@ -10,9 +10,10 @@
  *   1  Measured only — the vitals row comes from hivv-live (data-hivv-stat);
  *      everything else renders from its door payload through num(), where
  *      null/undefined/NaN → an em dash, NEVER 0.
- *   3  Public-first — a 401/403 retries once with ?view=public and marks
- *      the panel "public view". Never an error wall; a dead door colours
- *      ONE panel.
+ *   3  Public-first — every panel reads a /api/observatory/* door, and those
+ *      doors ONLY ever assemble public projections (plan §0 law 8), so a 401
+ *      cannot happen and no fallback machinery exists. Never an error wall;
+ *      a dead door colours ONE panel.
  *   6  Read-only — GETs only. CONTROL hands back deep links and performs
  *      nothing itself.
  *   7  Cheap — one shared tick per interval bucket, paused while the tab is
@@ -86,10 +87,6 @@
     const e = n.querySelector('.obs-live-error');
     if (e) e.remove();
   }
-  function panelDegraded(id) {
-    const n = el(id);
-    if (n) n.setAttribute('data-degraded', 'public view');
-  }
 
   // law 9 — a door's `sources` map colours the panel without blanking it.
   // Anything other than "ok" earns the panel a small badge naming what is
@@ -111,11 +108,6 @@
     let url = entry.url, res = null;
     try {
       res = await fetch(url, { cache: 'no-store' });
-      if ((res.status === 401 || res.status === 403) && entry.fallback) {
-        // law 3: retry once with the public projection, then badge it
-        res = await fetch(entry.fallback, { cache: 'no-store' });
-        if (res && res.ok) { entry.degraded = true; }
-      }
       if (!res || !res.ok) throw new Error(res ? ('HTTP ' + res.status) : 'no response');
       const data = await res.json();
       entry.render(data, entry);
@@ -129,8 +121,6 @@
       url, render,
       error: (msg, e) => panelError(e.target, e.url),
       target: null,
-      fallback: null,
-      degraded: false,
       name: null,
     }, opts || {});
     entry.target = entry.target || url;
@@ -169,7 +159,6 @@
   function renderSee(d, entry) {
     if (!d || d.ok !== true) { panelError('obs-traffic', '/api/observatory/see'); return; }
     clearError('obs-traffic');
-    if (entry.degraded) panelDegraded('obs-traffic');
     markSources('obs-traffic', d.sources);
     markSources('obs-roster', d.sources);
     markSources('obs-leaderboard', d.sources);
@@ -331,7 +320,6 @@
   function renderUnderstand(d, entry) {
     if (!d || d.ok !== true) { panelError('obs-guard', '/api/observatory/understand'); return; }
     clearError('obs-guard');
-    if (entry.degraded) panelDegraded('obs-guard');
     markSources('obs-guard', d.sources);
     markSources('obs-knowledge', d.sources);
     markSources('obs-routing', d.sources);
@@ -477,7 +465,6 @@
   function renderPredict(d, entry) {
     if (!d || d.ok !== true) { panelError('obs-pulse', '/api/observatory/predict'); return; }
     clearError('obs-pulse');
-    if (entry.degraded) panelDegraded('obs-pulse');
     markSources('obs-pulse', d.sources);
     markSources('obs-predict-side', d.sources);
 
@@ -576,7 +563,6 @@
   function renderImprove(d, entry) {
     if (!d || d.ok !== true) { panelError('obs-proposals', '/api/observatory/improve'); return; }
     clearError('obs-proposals');
-    if (entry.degraded) panelDegraded('obs-proposals');
     markSources('obs-proposals', d.sources);
     markSources('obs-attention', d.sources);
 
@@ -658,7 +644,6 @@
   function renderControl(d, entry) {
     if (!d || d.ok !== true) { panelError('obs-actions', '/api/observatory/control'); return; }
     clearError('obs-actions');
-    if (entry.degraded) panelDegraded('obs-actions');
     markSources('obs-actions', d.sources);
     markSources('obs-policy', d.sources);
 

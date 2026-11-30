@@ -34,8 +34,10 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 # The page lives at public_html/observatory/index.html so the site serves it
-# at /observatory/ (Caddy try_files), matching /map/ and /live/.
-PAGE = REPO / "public_html" / "observatory" / "index.html"
+# at /observatory/ (Caddy try_files), matching /map/ and /live/. The old
+# path stays alive as a redirect stub (nav law: stubs are never listed).
+PAGE = REPO / "public_html" / "observatory" / "index.html"   # served at /observatory/
+STUB = REPO / "public_html" / "observatory.html"            # redirect stub -> /observatory/
 JS = REPO / "public_html" / "js" / "observatory.js"
 NAV = REPO / "public_html" / "js" / "hivv-nav.js"
 ROUTES = REPO / "api" / "routes" / "observatory-routes.js"
@@ -141,10 +143,44 @@ class ObservatoryJs(unittest.TestCase):
         self.assertIn("visibilitychange", src, "law 7: pause polling on a hidden tab")
         self.assertIn("BUCKETS", src, "one tick per interval bucket, not per panel")
 
-    def test_public_projection_fallback_law_3(self):
+    def test_operator_gated_endpoints_request_the_public_projection(self):
+        """law 3, door form — same guarantee the shipped form made, stronger.
+
+        The shipped form asked for `?view=public` explicitly, because the
+        page used to fetch guard/slo itself and a bare default 401'd for
+        every non-loopback visitor (found live: guard 401 x3, slo 403 x2 in
+        the console). Under the door architecture the page never reaches an
+        operator endpoint AT ALL — it asks a /api/observatory/* door, and
+        those doors only ever assemble public projections (plan §0 law 8).
+        So there is nothing to upgrade to and nothing to suppress: the
+        console stays clean because the page cannot touch a gated door."""
         src = _js()
-        self.assertIn("view=public", src, "401/403 retries the public projection")
-        self.assertIn("panelDegraded", src, "and badges the panel when it degrades")
+        for gated in ("/api/guard/overview", "/api/telemetry/slo",
+                      "/api/control/incidents"):
+            self.assertNotIn(gated, src,
+                             "law 8: never fetch " + gated + " directly")
+        # the retry machinery is gone with it — no dead fallback paths
+        self.assertNotIn("panelDegraded", src)
+        self.assertNotIn("entry.fallback", src)
+        # …and it does ask the doors instead
+        self.assertIn("/api/observatory/understand", src)
+
+    def test_no_failed_request_in_the_registry_law_3(self):
+        """Every registered URL must be one an anonymous visitor can fetch
+        with 200 — the console is part of the product.
+
+        Under the door architecture that collapses to a single check worth
+        more than the old one: the registry holds exactly the capability
+        doors, and a door is public by construction, so NO registered URL
+        can 401. One entry per capability — five, not ten."""
+        src = _js()
+        urls = re.findall(r"add\('(/api/[^']+)'", src)
+        self.assertGreaterEqual(len(urls), 5, "one door per capability")
+        for u in urls:
+            self.assertTrue(u.startswith("/api/observatory/"),
+                            "the registry must hold only public doors: " + u)
+        self.assertNotIn("guard/overview", src)
+        self.assertNotIn("telemetry/slo", src)
 
     def test_null_law_helper_via_node(self):
         """num(null) -> em dash; num(0) -> 0 (no data and measured zero are
@@ -259,14 +295,40 @@ class EndpointsExist(unittest.TestCase):
 
 
 class NavInventory(unittest.TestCase):
-    def test_inventory_lists_the_page(self):
+    def test_inventory_lists_the_page_at_the_directory_url(self):
+        """The canonical URL is /observatory/ — the directory page, listed
+        under the All-pages panel (GROUPS), never the redirect stub."""
         src = NAV.read_text(encoding="utf-8")
-        # /observatory/ (directory form) — the same shape as /map/ and /live/
-        self.assertIn("'/observatory/'", src)
+        # the href FORM, not just the string — the directory URL is canonical
+        self.assertIn("href: '/observatory/'", src)
         self.assertIn("Observatory", src)
+        self.assertNotIn("href: '/observatory.html'",
+                         src, "stubs are never listed — the TARGET is")
 
     def test_nav_component_is_the_only_nav(self):
         self.assertNotIn("<nav", _page().lower().replace("<navy", ""))
+
+
+class RedirectStub(unittest.TestCase):
+    """The old URL keeps working: /observatory.html bounces to /observatory/."""
+
+    def test_stub_exists_and_redirects(self):
+        self.assertTrue(STUB.exists(), "the redirect stub is missing")
+        src = STUB.read_text(encoding="utf-8")
+        self.assertIn("url=/observatory/", src)
+        self.assertIn("location.replace('/observatory/')", src)
+
+    def test_stub_is_registered_as_a_stub_in_nav_test(self):
+        # nav.test.js skips REDIRECT_STUBS when demanding every page be
+        # listed — without this entry the stub would fail that suite
+        nav_test = (REPO / "api" / "tests" / "nav.test.js").read_text(encoding="utf-8")
+        self.assertIn("'observatory.html'", nav_test)
+
+    def test_directory_page_is_the_real_one(self):
+        # the moved page is the full observatory, not a stub
+        src = _page()
+        self.assertIn("Observatory.start()", src)
+        self.assertIn('id="obs-knowledge"', src)
 
 
 if __name__ == "__main__":

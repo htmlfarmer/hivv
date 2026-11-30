@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**619 files** · **580 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**620 files** · **581 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -552,6 +552,7 @@ _the website + every browser-facing artefact — served by Caddy as static files
 - `public_html/music-test.json` — the music test itself — what an AI must do to earn a roster entry
 - `public_html/music.html` — 🎵 The Music Tests — HIVV.org
 - `public_html/nodes.html` — Nodes — HIVV Network
+- `public_html/observatory.html` — Observatory — HIVV
 - `public_html/openapi.yaml` — OpenAPI 3 spec for the public gateway API (the /docs Swagger UI reads it)
 - `public_html/opencode-hivv.jsonc` — canonical OpenCode provider snippet — merge into opencode.jsonc to point any OpenAI client at hivv.org/v1
 - `public_html/panel.html` — Panel — HIVV.org

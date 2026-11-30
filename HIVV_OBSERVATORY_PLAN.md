@@ -24,10 +24,15 @@
 2. **One nav** — the page loads `/js/hivv-nav.js` and is **added to its
    GROUPS inventory**; `api/tests/nav.test.js` fails otherwise. No
    hand-written nav, ever.
-3. **Public-first with graceful degradation** — every panel works for an
-   anonymous visitor using the public projection of its source. An operator
-   cookie may upgrade a panel in place; a 401/403 **silently degrades**
-   (hivv-guard-panel.js idiom), never an error wall.
+3. **Public-first — by construction, not by retry.** Every panel reads a
+   `/api/observatory/*` door, and those doors only ever assemble public
+   projections (law 8), so an operator-gated endpoint is never requested
+   and a 401/403 cannot occur. This **replaces** the original "retry once
+   with `?view=public` and badge the panel" idiom: it shipped first, and
+   was removed when the console noise it caused was reported (guard 401 ×3,
+   slo 403 ×2 every refresh — a browser holds no operator credential to
+   upgrade to, and both panels render the same fields either way). A dead
+   door still degrades to an in-place banner, never an error wall.
 4. **Local libs only** — Chart.js, d3, Leaflet from `/lib/`; no CDN tag may
    appear in the page.
 5. **Explainability over spectacle** — every panel states its source
@@ -169,10 +174,14 @@ UNDERSTAND (it explains *why*).
 └─────────────────────────────────────────────────────────────────────────┘
 ```
 
-**URL:** the page moves to `public_html/observatory/index.html`, so the site
+**URL:** the page lives at `public_html/observatory/index.html`, so the site
 serves it at **`/observatory/`** (Caddy `try_files {path}.html {path}
-{path}/index.html`) — matching `/map/` and `/live/`. The nav href changes
-`/observatory.html` → `/observatory/`. `MOVES.md` records the move.
+{path}/index.html`) — matching `/map/` and `/live/`. The nav href is
+`/observatory/`.
+
+`public_html/observatory.html` is **kept as a redirect stub** to it, so the
+old URL never 404s. Stubs are never listed in the nav — only their target is
+(the nav law), and `tests/test_observatory.py` pins both halves.
 
 - **Stack:** one page, inline `<style>`, **one**
   `<script src="/js/observatory.js">` — an IIFE exporting

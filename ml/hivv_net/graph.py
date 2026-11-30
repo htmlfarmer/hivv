@@ -49,6 +49,17 @@ EDGE_RULES = {
     "offers":         ("provider", "model"),   # cloud provider serves model
     "tagged":         ("knowledge", "capability"),
     "similar":        ("home", "home"),        # kNN — ALWAYS synthetic=True
+    # HIVV-MIND (P4): a home's ADVERTISEMENT + declared relations between
+    # advertisements. "advertises" aggregates BOTH ways (every edge except
+    # "satisfied" does) — by design: a home's embedding is shaped by what
+    # it advertises. ONLY kind/concept-ids/visibility enter the node; title
+    # and abstract never do (MIND plan section 7, pinned by
+    # test_mind_cards_structure_only_in_graph).
+    "advertises":     ("home", "knowledge"),
+    "related_to":     ("knowledge", "knowledge"),
+    "cites":          ("knowledge", "knowledge"),
+    "solves":         ("knowledge", "knowledge"),
+    "extends":        ("knowledge", "knowledge"),
 }
 
 DEMO_FEATURE = "demo"  # a node carrying demo=true is rejected by validate()

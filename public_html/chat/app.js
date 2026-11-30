@@ -298,7 +298,10 @@
 
   // ── SEND ──
   async function sendMessage(text) {
-    const textToSend = text !== undefined ? text : input.value.trim();
+    // Only a STRING is a message. Anything else (a stray PointerEvent from a
+    // bare onclick binding, a DOM node) means "send what's in the box" —
+    // coercion used to ship "[object PointerEvent]" to the model.
+    const textToSend = typeof text === 'string' ? text : input.value.trim();
     if (!textToSend && !pendingFiles.length) return;
     if (isGenerating) return;
     input.value = '';
@@ -1063,7 +1066,12 @@
   }
   function updateSendButton() {
     sendBtn.innerHTML = isGenerating ? '<span style="font-size:.7rem">■</span>' : '➤';
-    sendBtn.onclick = isGenerating ? () => { if (abortController) abortController.abort(); isGenerating = false; updateSendButton(); } : sendMessage;
+    // WRAP in an arrow — binding the bare `sendMessage` hands the browser's
+    // PointerEvent to the first parameter (found live: the SECOND message on
+    // mobile rendered as "[object PointerEvent]"). The inline HTML attribute
+    // has parens (safe); this rebind after the first reply must too. Enter
+    // never hit it because handleKeyDown calls sendMessage() with no args.
+    sendBtn.onclick = isGenerating ? () => { if (abortController) abortController.abort(); isGenerating = false; updateSendButton(); } : () => sendMessage();
     sendBtn.className = isGenerating ? 'stop-btn' : 'send-btn';
   }
   function showToast(msg) {
