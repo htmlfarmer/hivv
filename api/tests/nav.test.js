@@ -130,6 +130,43 @@ test('the inventory points at pages that EXIST (no dead links)', () => {
   assert.equal(broken.length, 0, 'the nav links to pages that do not exist: ' + broken.join(', '));
 });
 
+test('the homepage showcase links resolve — no dead doors', () => {
+  // The homepage carries a curated "Explore the hive" section (between the
+  // EXPLORE markers) that is deliberately NOT the nav's inventory: the nav
+  // is the complete menu, this is a dozen doors worth walking through first.
+  // Two artifacts, but only one of them can be allowed to rot silently —
+  // a dead link ON THE HOMEPAGE is the worst place for one, because a
+  // stranger clicks there before they learn the menu exists.
+  const html = read('index.html');
+  const m = html.match(/<!-- EXPLORE:begin -->([\s\S]*?)<!-- EXPLORE:end -->/);
+  assert.ok(m, 'the homepage must carry the Explore section (EXPLORE markers)');
+
+  const hrefs = [...m[1].matchAll(/href="(\/[^"]*)"/g)].map((x) => x[1]);
+  assert.ok(hrefs.length >= 10,
+    'the showcase should feature the rooms, got ' + hrefs.length);
+
+  const resolves = (h) => {
+    const clean = h.split(/[?#]/)[0].replace(/^\//, '');
+    if (!clean) return true;
+    const direct = path.join(PUBLIC, clean);
+    if (fs.existsSync(direct) && fs.statSync(direct).isFile()) return true;
+    if (fs.existsSync(direct + '.html')) return true;
+    return fs.existsSync(path.join(direct, 'index.html'));
+  };
+  const broken = hrefs.filter((h) => !resolves(h));
+  assert.equal(broken.length, 0,
+    'dead links in the homepage showcase: ' + broken.join(', '));
+
+  // It must stay a showcase, not become a second inventory: no redirect
+  // stubs, and it must feature the tools this repo just shipped.
+  for (const stub of ['/watch.html', '/account.html', '/hivv-page.html']) {
+    assert.ok(!hrefs.includes(stub), 'showcase must not link a stub: ' + stub);
+  }
+  for (const must in { '/observatory/': 1, '/track/': 1, '/map/': 1, '/live/': 1 }) {
+    assert.ok(hrefs.includes(must), 'the showcase must feature ' + must);
+  }
+});
+
 test('the nav does not link to a redirect stub (it links to the target)', () => {
   const src = fs.readFileSync(path.join(PUBLIC, 'js', 'hivv-nav.js'), 'utf8');
   for (const stub of ['/watch.html', '/account.html', '/hivv-page.html', '/observatory.html']) {

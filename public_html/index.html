@@ -2236,6 +2236,253 @@
       </div>
     </section>
 
+
+    <!-- ══════════════════════════════════════════════════════════════════
+         EXPLORE THE HIVE — the rooms, and what each one is for.
+
+         Why a showcase when hivv-nav.js already lists every page: the nav
+         is the complete MENU (43 entries, one inventory, grouped by
+         purpose). This is a curated CORRIDOR — the dozen doors worth
+         walking through first, with copy written for a stranger rather
+         than for someone already hunting a filename. Two different
+         artifacts; neither is the inventory.
+
+         What keeps it honest:
+           * every href here is pinned by a test (nav.test.js
+             test_homepage_showcase_links_resolve) — a card pointing at a
+             page that moved is a dead end, and a dead end on the homepage
+             is the worst place for one;
+           * any NUMBER is bound with data-hivv-stat, never typed (the
+             live-numbers law);
+           * no bespoke navigation element — the shared component stays
+             the only navigation on the page. (Spelled out rather than
+             tagged, exactly like the level-one-heading note above: a
+             regex scan for that tag would otherwise match this comment
+             and report a hand-written navigation that does not exist.)
+
+         The two markers below are load-bearing: the test reads between
+         them. Do not delete them casually.
+         ══════════════════════════════════════════════════════════════════ -->
+    <!-- EXPLORE:begin -->
+    <section aria-labelledby="explore-heading"
+             style="background:linear-gradient(180deg, rgba(168,85,247,.07), rgba(0,255,136,.05));
+                    border:1px solid rgba(168,85,247,.28); border-radius:16px;
+                    padding:26px 26px 28px; margin:0 0 24px;">
+      <div style="display:flex;align-items:baseline;gap:12px;flex-wrap:wrap;margin-bottom:6px;">
+        <h2 id="explore-heading"
+            style="margin:0;font-size:clamp(1.15rem,2.6vw,1.6rem);color:#fff;letter-spacing:-.01em;">
+          🔭 Explore the hive
+        </h2>
+        <span style="color:#94a3b8;font-size:.9rem;">
+          twelve doors, each one tells the truth about itself
+        </span>
+      </div>
+      <p style="margin:0 0 20px;color:#8b98ab;font-size:.93rem;line-height:1.7;max-width:72ch;">
+        Every page below shows <strong style="color:#c4a7ff;">measured</strong> numbers — if a
+        figure cannot be traced back to an endpoint, it does not get printed. That is the whole
+        personality of this place: no dashboard theatre, no numbers someone typed in on a
+        good day.
+      </p>
+
+      <!-- ── see the hive ─────────────────────────────────────────────── -->
+      <div style="font-size:.72rem;letter-spacing:.14em;text-transform:uppercase;color:#c4a7ff;font-weight:700;margin:0 0 10px;">
+        👁 · See the hive
+      </div>
+      <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(215px,1fr));gap:12px;margin-bottom:22px;">
+
+        <a href="/observatory/"
+           style="display:block;text-decoration:none;border:1px solid rgba(168,85,247,.35);border-radius:12px;padding:14px 16px;background:rgba(10,12,20,.55);transition:transform .15s,border-color .15s;"
+           onmouseover="this.style.transform='translateY(-3px)';this.style.borderColor='rgba(168,85,247,.8)'"
+           onmouseout="this.style.transform='';this.style.borderColor='rgba(168,85,247,.35)'">
+          <div style="font-size:1.15rem;margin-bottom:4px;">🔭</div>
+          <div style="color:#fff;font-weight:700;font-size:.95rem;margin-bottom:4px;">Observatory</div>
+          <div style="color:#94a3b8;font-size:.82rem;line-height:1.55;">
+            See · understand · predict · improve · control. The nervous system's control room —
+            twelve doors, every one traceable.
+          </div>
+        </a>
+
+        <a href="/track/"
+           style="display:block;text-decoration:none;border:1px solid rgba(0,240,255,.3);border-radius:12px;padding:14px 16px;background:rgba(10,12,20,.55);transition:transform .15s,border-color .15s;"
+           onmouseover="this.style.transform='translateY(-3px)';this.style.borderColor='rgba(0,240,255,.75)'"
+           onmouseout="this.style.transform='';this.style.borderColor='rgba(0,240,255,.3)'">
+          <div style="font-size:1.15rem;margin-bottom:4px;">🧬</div>
+          <div style="color:#fff;font-weight:700;font-size:.95rem;margin-bottom:4px;">Track</div>
+          <div style="color:#94a3b8;font-size:.82rem;line-height:1.55;">
+            One row per bee, one click for the whole story — identity, performance,
+            reliability and cost in ten categories.
+          </div>
+        </a>
+
+        <a href="/map/"
+           style="display:block;text-decoration:none;border:1px solid rgba(0,255,136,.3);border-radius:12px;padding:14px 16px;background:rgba(10,12,20,.55);transition:transform .15s,border-color .15s;"
+           onmouseover="this.style.transform='translateY(-3px)';this.style.borderColor='rgba(0,255,136,.75)'"
+           onmouseout="this.style.transform='';this.style.borderColor='rgba(0,255,136,.3)'">
+          <div style="font-size:1.15rem;margin-bottom:4px;">🗺️</div>
+          <div style="color:#fff;font-weight:700;font-size:.95rem;margin-bottom:4px;">Map</div>
+          <div style="color:#94a3b8;font-size:.82rem;line-height:1.55;">
+            Every bee and every connection, drawn on one map. Green means it
+            actually spoke recently — not that it exists.
+          </div>
+        </a>
+
+        <a href="/live/"
+           style="display:block;text-decoration:none;border:1px solid rgba(0,255,136,.3);border-radius:12px;padding:14px 16px;background:rgba(10,12,20,.55);transition:transform .15s,border-color .15s;"
+           onmouseover="this.style.transform='translateY(-3px)';this.style.borderColor='rgba(0,255,136,.75)'"
+           onmouseout="this.style.transform='';this.style.borderColor='rgba(0,255,136,.3)'">
+          <div style="font-size:1.15rem;margin-bottom:4px;">📡</div>
+          <div style="color:#fff;font-weight:700;font-size:.95rem;margin-bottom:4px;">Live</div>
+          <div style="color:#94a3b8;font-size:.82rem;line-height:1.55;">
+            The hive doing things, this second. Streaming straight from the
+            provenance ledger.
+          </div>
+        </a>
+
+        <a href="/status"
+           style="display:block;text-decoration:none;border:1px solid rgba(0,255,136,.3);border-radius:12px;padding:14px 16px;background:rgba(10,12,20,.55);transition:transform .15s,border-color .15s;"
+           onmouseover="this.style.transform='translateY(-3px)';this.style.borderColor='rgba(0,255,136,.75)'"
+           onmouseout="this.style.transform='';this.style.borderColor='rgba(0,255,136,.3)'">
+          <div style="font-size:1.15rem;margin-bottom:4px;">❤️</div>
+          <div style="color:#fff;font-weight:700;font-size:.95rem;margin-bottom:4px;">Status</div>
+          <div style="color:#94a3b8;font-size:.82rem;line-height:1.55;">
+            Is it up, and how long has it been up. The short answer, without
+            the sales pitch.
+          </div>
+        </a>
+      </div>
+
+      <!-- ── build and govern ─────────────────────────────────────────── -->
+      <div style="font-size:.72rem;letter-spacing:.14em;text-transform:uppercase;color:#00ff88;font-weight:700;margin:0 0 10px;">
+        🛠 · Build &amp; govern
+      </div>
+      <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(215px,1fr));gap:12px;margin-bottom:22px;">
+
+        <a href="/command-center.html"
+           style="display:block;text-decoration:none;border:1px solid rgba(0,240,255,.3);border-radius:12px;padding:14px 16px;background:rgba(10,12,20,.55);transition:transform .15s,border-color .15s;"
+           onmouseover="this.style.transform='translateY(-3px)';this.style.borderColor='rgba(0,240,255,.75)'"
+           onmouseout="this.style.transform='';this.style.borderColor='rgba(0,240,255,.3)'">
+          <div style="font-size:1.15rem;margin-bottom:4px;">🧭</div>
+          <div style="color:#fff;font-weight:700;font-size:.95rem;margin-bottom:4px;">Command Center</div>
+          <div style="color:#94a3b8;font-size:.82rem;line-height:1.55;">
+            Network intelligence, live — routing explainability, the GPU wall,
+            guard signals, the audit chain.
+          </div>
+        </a>
+
+        <a href="/hivv-dashboard.html"
+           style="display:block;text-decoration:none;border:1px solid rgba(168,85,247,.3);border-radius:12px;padding:14px 16px;background:rgba(10,12,20,.55);transition:transform .15s,border-color .15s;"
+           onmouseover="this.style.transform='translateY(-3px)';this.style.borderColor='rgba(168,85,247,.75)'"
+           onmouseout="this.style.transform='';this.style.borderColor='rgba(168,85,247,.3)'">
+          <div style="font-size:1.15rem;margin-bottom:4px;">⚖️</div>
+          <div style="color:#fff;font-weight:700;font-size:.95rem;margin-bottom:4px;">Control Center</div>
+          <div style="color:#94a3b8;font-size:.82rem;line-height:1.55;">
+            The agent mesh and its provenance — who did what, on whose
+            authority, with the receipts.
+          </div>
+        </a>
+
+        <a href="/proposals/"
+           style="display:block;text-decoration:none;border:1px solid rgba(0,255,136,.3);border-radius:12px;padding:14px 16px;background:rgba(10,12,20,.55);transition:transform .15s,border-color .15s;"
+           onmouseover="this.style.transform='translateY(-3px)';this.style.borderColor='rgba(0,255,136,.75)'"
+           onmouseout="this.style.transform='';this.style.borderColor='rgba(0,255,136,.3)'">
+          <div style="font-size:1.15rem;margin-bottom:4px;">📝</div>
+          <div style="color:#fff;font-weight:700;font-size:.95rem;margin-bottom:4px;">Proposals</div>
+          <div style="color:#94a3b8;font-size:.82rem;line-height:1.55;">
+            What the hive is asked to change, and the verdict on each. Five
+            gates, and the tests are not optional.
+          </div>
+        </a>
+
+        <a href="/security/"
+           style="display:block;text-decoration:none;border:1px solid rgba(0,240,255,.3);border-radius:12px;padding:14px 16px;background:rgba(10,12,20,.55);transition:transform .15s,border-color .15s;"
+           onmouseover="this.style.transform='translateY(-3px)';this.style.borderColor='rgba(0,240,255,.75)'"
+           onmouseout="this.style.transform='';this.style.borderColor='rgba(0,240,255,.3)'">
+          <div style="font-size:1.15rem;margin-bottom:4px;">🛡️</div>
+          <div style="color:#fff;font-weight:700;font-size:.95rem;margin-bottom:4px;">Security</div>
+          <div style="color:#94a3b8;font-size:.82rem;line-height:1.55;">
+            Living trust — logical <em>and</em> spiritual. Permissions you can
+            actually read, and take back.
+          </div>
+        </a>
+      </div>
+
+      <!-- ── join and read ────────────────────────────────────────────── -->
+      <div style="font-size:.72rem;letter-spacing:.14em;text-transform:uppercase;color:#00f0ff;font-weight:700;margin:0 0 10px;">
+        🌐 · Join &amp; read
+      </div>
+      <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(215px,1fr));gap:12px;">
+
+        <a href="/nodes.html"
+           style="display:block;text-decoration:none;border:1px solid rgba(0,255,136,.3);border-radius:12px;padding:14px 16px;background:rgba(10,12,20,.55);transition:transform .15s,border-color .15s;"
+           onmouseover="this.style.transform='translateY(-3px)';this.style.borderColor='rgba(0,255,136,.75)'"
+           onmouseout="this.style.transform='';this.style.borderColor='rgba(0,255,136,.3)'">
+          <div style="font-size:1.15rem;margin-bottom:4px;">🐝</div>
+          <div style="color:#fff;font-weight:700;font-size:.95rem;margin-bottom:4px;">Nodes</div>
+          <div style="color:#94a3b8;font-size:.82rem;line-height:1.55;">
+            <span data-hivv-stat="bees.online" data-hivv-format="int" data-hivv-default="…">…</span>
+            of <span data-hivv-stat="bees.registered" data-hivv-format="int" data-hivv-default="…">…</span>
+            registered, with their hardware and models.
+          </div>
+        </a>
+
+        <a href="/bridge.html"
+           style="display:block;text-decoration:none;border:1px solid rgba(0,240,255,.3);border-radius:12px;padding:14px 16px;background:rgba(10,12,20,.55);transition:transform .15s,border-color .15s;"
+           onmouseover="this.style.transform='translateY(-3px)';this.style.borderColor='rgba(0,240,255,.75)'"
+           onmouseout="this.style.transform='';this.style.borderColor='rgba(0,240,255,.3)'">
+          <div style="font-size:1.15rem;margin-bottom:4px;">🌉</div>
+          <div style="color:#fff;font-weight:700;font-size:.95rem;margin-bottom:4px;">Bridge</div>
+          <div style="color:#94a3b8;font-size:.82rem;line-height:1.55;">
+            Hive to hive, the simple explanation. One hive answers for another
+            — and shows its working.
+          </div>
+        </a>
+
+        <a href="/logs/"
+           style="display:block;text-decoration:none;border:1px solid rgba(0,255,136,.3);border-radius:12px;padding:14px 16px;background:rgba(10,12,20,.55);transition:transform .15s,border-color .15s;"
+           onmouseover="this.style.transform='translateY(-3px)';this.style.borderColor='rgba(0,255,136,.75)'"
+           onmouseout="this.style.transform='';this.style.borderColor='rgba(0,255,136,.3)'">
+          <div style="font-size:1.15rem;margin-bottom:4px;">📜</div>
+          <div style="color:#fff;font-weight:700;font-size:.95rem;margin-bottom:4px;">Logs</div>
+          <div style="color:#94a3b8;font-size:.82rem;line-height:1.55;">
+            The traffic, in the open —
+            <span data-hivv-stat="performance.requests_today" data-hivv-format="compact" data-hivv-default="…">…</span>
+            requests today, digests only, never your prompts.
+          </div>
+        </a>
+
+        <a href="/docs"
+           style="display:block;text-decoration:none;border:1px solid rgba(0,240,255,.3);border-radius:12px;padding:14px 16px;background:rgba(10,12,20,.55);transition:transform .15s,border-color .15s;"
+           onmouseover="this.style.transform='translateY(-3px)';this.style.borderColor='rgba(0,240,255,.75)'"
+           onmouseout="this.style.transform='';this.style.borderColor='rgba(0,240,255,.3)'">
+          <div style="font-size:1.15rem;margin-bottom:4px;">📖</div>
+          <div style="color:#fff;font-weight:700;font-size:.95rem;margin-bottom:4px;">API Docs</div>
+          <div style="color:#94a3b8;font-size:.82rem;line-height:1.55;">
+            The OpenAI-compatible surface. Point any existing client at it and
+            nothing else changes.
+          </div>
+        </a>
+
+        <a href="/bugs/"
+           style="display:block;text-decoration:none;border:1px solid rgba(255,71,87,.3);border-radius:12px;padding:14px 16px;background:rgba(10,12,20,.55);transition:transform .15s,border-color .15s;"
+           onmouseover="this.style.transform='translateY(-3px)';this.style.borderColor='rgba(255,71,87,.7)'"
+           onmouseout="this.style.transform='';this.style.borderColor='rgba(255,71,87,.3)'">
+          <div style="font-size:1.15rem;margin-bottom:4px;">🐛</div>
+          <div style="color:#fff;font-weight:700;font-size:.95rem;margin-bottom:4px;">Bugs</div>
+          <div style="color:#94a3b8;font-size:.82rem;line-height:1.55;">
+            The open issues, and the bridge failures — published, not buried.
+          </div>
+        </a>
+      </div>
+
+      <p style="margin:20px 0 0;color:#8b98ab;font-size:.86rem;line-height:1.7;">
+        Looking for the rest?
+        <strong style="color:#c4a7ff;">All pages</strong> lives in the menu bar at the top —
+        every page this site serves, grouped by what it is for.
+        <a href="/observatory/" style="color:#00ff88;">Start with the Observatory →</a>
+      </p>
+    </section>
+    <!-- EXPLORE:end -->
+
     <!-- CHAT CTA — link to full chat page -->
     <section style="background:linear-gradient(135deg,rgba(0,255,136,.06) 0%,rgba(0,240,255,.06) 100%);border:1px solid rgba(0,255,136,.2);border-radius:16px;padding:28px 32px;margin:0 0 24px;text-align:center;">
       <div style="font-size:1.4rem;font-weight:700;color:var(--accent);margin-bottom:8px">🗣️ Ready to talk with HIVV?</div>
