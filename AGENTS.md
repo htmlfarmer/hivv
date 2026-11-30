@@ -436,6 +436,49 @@ the JS laws via `node -e` because **pytest is the deploy gate**) ·
 with an INJECTED identity seam: receipts, NO_IDENTITY mints no grant, 404s,
 tombstone content-free, share→revoke wall, budget, 429).
 
+### HIVV-OBSERVATORY — one window on the whole hive (`/observatory/`)
+
+Shipped 2026-11-30 — plan: [`HIVV_OBSERVATORY_PLAN.md`](HIVV_OBSERVATORY_PLAN.md). Priority: MEDIUM.
+
+**The public, READ-ONLY corridor between the rooms**: command-center is the
+operator cockpit, hivv-dashboard the governance lens, `/live /map /logs`
+single-aspect feeds — the observatory answers five questions in ten seconds:
+is the hive alive · what is it doing · is it healthy · what is it predicting ·
+who is carrying it. Nothing on it can mutate anything.
+
+- **The page** is `public_html/observatory/index.html` → served at
+  **`/observatory/`** (the directory pattern, same as `/live/`);
+  `public_html/observatory.html` is a **redirect stub** (stubs are never
+  listed in the nav, only their target — `REDIRECT_STUBS` in nav.test.js;
+  MOVES.md has the entry). The nav lists it under *The Hive*.
+- **Six panels, ZERO new endpoints** (O1–O3 shipped): A Vitals via
+  `hivv-live.js` (the ONE binding) · B Traffic `/api/hive/timeline` with the
+  6h/24h/72h/7d switcher · C Knowledge `/api/memory/stats` + MIND cards/topics
+  (an anonymous caller gets **em dashes, never a measured zero** — memory
+  law 2: a stranger sees nothing) · D Trust guard bands + incidents + SLO ·
+  E Prediction pulse forecast @300s (*predictions do not twitch*) ·
+  F Contribution leaderboard/goal/events. One IIFE
+  (`public_html/js/observatory.js`, exported as `window.Observatory` — the
+  dead-button lesson), one shared tick per interval bucket, paused on
+  `visibilitychange`.
+- **The console law (added in PR #68, reported from the user's browser)**:
+  request the projection you HAVE credentials for —
+  `/api/guard/overview?view=public` and `/api/telemetry/slo?view=public`
+  **from the start**. The retry-then-badge idiom shipped first and produced
+  *guard 401 ×3 · slo 403 ×2* in every non-loopback visitor's console on
+  every refresh cycle: a failing request that serves no purpose is noise,
+  not graceful degradation. There is no operator credential in a browser to
+  upgrade to, and both panels render the same fields either way.
+- **Pinned by `tests/test_observatory.py` (22)**: read-only (no mutating
+  method anywhere in the JS) · local libs only AND the referenced Chart.js
+  file must actually exist · every fetched URL exists in `api/routes/`
+  (both mount styles) · the registry never fetches an operator default ·
+  `num(null)='—'` vs `num(0)='0'` (node-run proof: no data and measured zero
+  are different truths) · no `Math.random` anywhere a measurement flows ·
+  every panel header carries `title="source: …"`.
+- **Phases**: O1–O3 shipped; O4 (operator lens behind identity) and any
+  `/api/observatory/*` backend are OPEN — see the plan.
+
 ### HIVV-PULSE — predictive intelligence (`hivv-pulse.js`)
 
 Shipped 2026-11-29 — plan: [`HIVV_PULSE_PLAN.md`](HIVV_PULSE_PLAN.md). Priority: HIGH.
