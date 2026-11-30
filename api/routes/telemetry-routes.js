@@ -149,6 +149,37 @@ router.get('/overview', async (req, res) => {
     });
 });
 
+// ── the live task window ────────────────────────────────────────────────
+// PUBLIC-safe observability door: the SHAPE of work, never its contents.
+// payload and principal are deliberately NOT projected — a bridge payload
+// is the peer hive's work verbatim, and an identity never rides a public
+// door (the audit route masks actors for the same reason). `worker` filters
+// on the lease, which is exactly what "what is this bee doing" means.
+router.get('/tasks', (req, res) => {
+    res.set('Cache-Control', 'public, max-age=5');
+    const filter = { limit: Math.min(parseInt(req.query.limit, 10) || 100, 200) };
+    if (req.query.worker) filter.worker = String(req.query.worker).slice(0, 120);
+    if (req.query.kind) filter.kind = String(req.query.kind).slice(0, 64);
+    if (req.query.state) filter.state = String(req.query.state).slice(0, 32);
+    const rows = taskQueue.list(filter).map((t) => ({
+        id: t.id,
+        kind: t.kind,
+        state: t.state,
+        attempts: t.attempts,
+        max_attempts: t.max_attempts,
+        origin: t.origin,
+        metadata: t.metadata,
+        interrupted: t.interrupted,
+        usage: t.usage,
+        lease_worker: t.lease_worker,
+        duration_ms: t.duration_ms,
+        created_at_ms: t.created_at_ms,
+        started_at_ms: t.started_at_ms,
+        completed_at_ms: t.completed_at_ms,
+    }));
+    res.json({ tasks: rows, total: rows.length, window: 'live (in-memory) — cleared on restart' });
+});
+
 function overallStatus(snap) {
     // A single honest word. Not a score, not a number — a status.
     const sloBreached = (snap.slo || []).some((s) => s.status === 'breach');

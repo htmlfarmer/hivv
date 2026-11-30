@@ -830,7 +830,10 @@ router.post('/requests', async (req, res) => {
         budget: body.budget || null,
         origin,
         context_id: body.context_id || null,
-        metadata: { bridge: true, peer_kind: kind, callback: body.callback || null },
+        // home = the PEER HIVE (X-Hive-Origin): this is the cross-home
+        // attribution key stats() counts under by_home — without it, a task
+        // from kwaai and a task from localhost are indistinguishable.
+        metadata: { bridge: true, peer_kind: kind, callback: body.callback || null, home: origin },
     });
 
     const allowance = allowanceForPeer(origin);

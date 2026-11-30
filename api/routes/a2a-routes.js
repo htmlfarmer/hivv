@@ -527,7 +527,10 @@ router.post('/message:send', A2A_JSON, async (req, res) => {
 });
 
 router.get('/tasks', (req, res) => {
-    const tasks = taskQueue.list({ kind: 'a2a', limit: Math.min(parseInt(req.query.limit, 10) || 50, 200) });
+    const filter = { kind: 'a2a', limit: Math.min(parseInt(req.query.limit, 10) || 50, 200) };
+    if (req.query.worker) filter.worker = String(req.query.worker).slice(0, 120);
+    if (req.query.state) filter.state = String(req.query.state).slice(0, 32);
+    const tasks = taskQueue.list(filter);
     res.json({ tasks: tasks.map((t) => toA2ATask(t)) });
 });
 
