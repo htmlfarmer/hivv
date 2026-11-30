@@ -347,6 +347,21 @@ changes → artifacts are a set, never hand-edited).
 The privacy law carries: raw prompts never entered the graph (HIVV-NET law),
 raw abstracts don't either.
 
+**Shipped (P4)**: `_QUERIES` selects card **structure only** (id · node_id ·
+kind · concepts · visibility · created_at — no title, no abstract in the
+SQL itself, the same first line the memory value law uses); build_graph
+turns rows into `knowledge:c<uuid>` nodes carrying `card_kind · concepts ·
+visibility · age_days`, adds `home -[advertises]-> card` for node-backed
+publishers, and wires the four declared link relations (URL targets never
+become nodes — both ends must exist). SPECS knowledge layout extended to
+`[age_days, tags, card_kind, concepts, visibility]` — memory nodes ride it
+as UNK/empty (vectorize's .get guards make missing features safe by
+construction). Pinned by `test_mind_cards_structure_only_in_graph` (planted
+title/abstract in the ROW must never reach the blob) and a torch test that
+fit→vectorize→embed→propagate stays finite with cards present and that
+`advertises` aggregates both ways — the privacy-bearing edge working as
+designed.
+
 ---
 
 ## 8. P3 — emerging ideas (honest by construction)

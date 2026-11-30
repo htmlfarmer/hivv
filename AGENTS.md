@@ -360,8 +360,20 @@ autoencoder (top-2 PCA by power iteration — the guard.js honest-PCA pattern)
 over centered concept multi-hots; reconstruction error in [0,1]; below 10
 cards or 3 dims → `insufficient_data` with `need` attached — never a
 fabricated score; a conceptless card reports `null`, not 0. CLI
-`hivv mind emerging [--days N]`. **P4 next**: cards join the HIVV-NET
-graph as knowledge nodes (structure only — abstracts never enter the graph).
+`hivv mind emerging [--days N]`.
+**P4 ✅ — the graph brain knows MIND**: cards join HIVV-NET as
+`knowledge:c<uuid>` nodes carrying ONLY structure (`card_kind · concepts ·
+visibility · age_days`) — the SQL itself never selects title or abstract
+(the memory-value law extended to the query), and a planted title in the row
+still never reaches the serialized graph (pinned). Edges: `home -[advertises]-> card`
+(the privacy-bearing one — both-direction aggregation means a home's
+embedding is shaped by what it advertises BY DESIGN) + the four declared
+relations `related_to · cites · solves · extends` (URL targets never become
+nodes). SPECS knowledge layout extended — memory nodes ride the card features
+as UNK/empty (vectorize tolerates missing features by construction), pinned
+by a torch fit→vectorize→embed→propagate finiteness test. Retrain via
+`ml/refresh.py` after deploy (graph_hash moves; old artifacts keep serving
+until the new manifest lands).
 
 ### HIVV-MEMORY — universal persistent memory (`hivv-mem.js`)
 

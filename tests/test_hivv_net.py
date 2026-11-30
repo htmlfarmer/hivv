@@ -246,6 +246,58 @@ def test_knowledge_values_never_enter_the_graph():
     assert any(e["type"] == "tagged" for e in g["edges"])
 
 
+def test_mind_cards_structure_only_in_graph():
+    """P4: MIND cards join the graph as knowledge nodes — kind, concept ids
+    and visibility enter; TITLE and ABSTRACT never do (MIND plan §7).
+    Planted in the ROW to catch a future query change that starts selecting
+    text: build_graph must ignore it even if the SQL hands it over."""
+    planted_title = "MINDTITLE-MUST-NEVER-APPEAR"
+    planted_abs = "MINDABSTRACT-MUST-NEVER-APPEAR"
+    db = {
+        "mind_cards": [
+            {"id": "11111111-2222-3333-4444-555555555555",
+             "node_id": "ashy", "kind": "research",
+             "concepts": ["geospatial", "vision"], "visibility": "public",
+             "created_at": "2026-11-29T00:00:00+00:00",
+             "title": planted_title, "abstract": planted_abs},
+            {"id": "22222222-3333-4444-5555-666666666666",
+             "node_id": None, "kind": "solution",
+             "concepts": ["networking"], "visibility": "hive",
+             "created_at": "2026-11-29T00:00:00+00:00"},
+        ],
+        "mind_links": [
+            {"src": "11111111-2222-3333-4444-555555555555",
+             "dst": "22222222-3333-4444-5555-666666666666",
+             "kind": "solves"},
+            {"src": "11111111-2222-3333-4444-555555555555",
+             "dst": "https://arxiv.org/abs/1234.5678", "kind": "cites"},
+        ],
+    }
+    g = S.build_graph(orch={}, db=db, now_ms=1e12)
+    blob = json.dumps(g)
+    assert planted_title not in blob and planted_abs not in blob, \
+        "law: advertisement TEXT never enters the graph"
+    cards = [n for n in g["nodes"] if n["type"] == "knowledge"
+             and n["id"].startswith("knowledge:c")]
+    assert len(cards) == 2, "both cards become knowledge nodes"
+    by_id = {n["id"]: n for n in cards}
+    c1 = by_id["knowledge:c11111111-2222-3333-4444-555555555555"]
+    assert c1["features"]["card_kind"] == "research"
+    assert c1["features"]["concepts"] == ["geospatial", "vision"]
+    assert c1["features"]["visibility"] == "public"
+    edges = {(e["src"], e["dst"], e["type"]) for e in g["edges"]}
+    # the privacy-bearing owner edge (node-backed cards only)
+    assert ("home:ashy", "knowledge:c11111111-2222-3333-4444-555555555555",
+            "advertises") in edges
+    # declared relation; the URL target never becomes a node or an edge
+    assert ("knowledge:c11111111-2222-3333-4444-555555555555",
+            "knowledge:c22222222-3333-4444-5555-666666666666",
+            "solves") in edges
+    assert not any("arxiv" in n["id"] for n in g["nodes"])
+    errs = G.validate(g)
+    assert not errs, errs
+
+
 @needs_node
 def test_tool_caps_mirror_matches_javascript_exactly():
     """Drift detector: if capabilities.js gains a tool, this goes red."""
@@ -292,6 +344,50 @@ def _labeled_graph():
                       "local_models": [{"model": "m1"}],
                       "tools": ["search"]} for i in range(3)}
     return S.build_graph(orch=orch, db=db, now_ms=1_000_000_000_000)
+
+
+@needs_torch
+def test_cards_fit_and_vectorize_through_the_extended_spec():
+    """P4: card nodes ride the SAME knowledge layout as memory nodes —
+    the spec order IS the vector layout contract, memory nodes stay UNK on
+    the card features, and the full embed→propagate stays finite (card
+    features must not poison the model)."""
+    from hivv_net.model import HIVVNet, fit, vectorize
+    db = {
+        "memory": [{"id": 5, "principal": "user:1", "key": "k",
+                    "tags": ["reasoning"],
+                    "updated_at": "2026-11-29T00:00:00+00:00"}],
+        "mind_cards": [
+            {"id": "11111111-2222-3333-4444-555555555555",
+             "node_id": "ashy", "kind": "research",
+             "concepts": ["geospatial", "vision"], "visibility": "public",
+             "created_at": "2026-11-29T00:00:00+00:00"},
+            {"id": "22222222-3333-4444-5555-666666666666",
+             "node_id": None, "kind": "solution",
+             "concepts": ["networking"], "visibility": "hive",
+             "created_at": "2026-11-29T00:00:00+00:00"},
+        ],
+    }
+    g = S.build_graph(orch={}, db=db, now_ms=1e12)
+    fitted = fit(g)
+    names = [s[0] for s in fitted["knowledge"]["spec"]]
+    assert names == ["age_days", "tags", "card_kind", "concepts", "visibility"], (
+        "SPECS order IS the vector layout contract")
+    # card values fit into the vocab; missing features on memory nodes are
+    # UNK/empty by construction (vectorize's .get guards)
+    assert "research" in fitted["knowledge"]["cats"].get("card_kind", [])
+    assert "public" in fitted["knowledge"]["cats"].get("visibility", [])
+    vec = vectorize(g, fitted)
+    model = HIVVNet(fitted)
+    h0 = model.embed_inputs(vec)
+    h = model.propagate(h0, vec["agg_src"], vec["agg_dst"])
+    assert torch.isfinite(h).all(), "card features must not poison the embed"
+    # the advertises edge aggregates (it is NOT a label edge)
+    pairs = set(zip(vec["agg_src"].tolist(), vec["agg_dst"].tolist()))
+    adv = next(e for e in g["edges"] if e["type"] == "advertises")
+    a, b = vec["index"][adv["src"]], vec["index"][adv["dst"]]
+    assert (a, b) in pairs and (b, a) in pairs, (
+        "advertises must aggregate both ways — that is the P4 design")
 
 
 @needs_torch
