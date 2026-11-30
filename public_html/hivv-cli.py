@@ -29943,14 +29943,33 @@ def _cmd_fleet_preview(args) -> None:
 
     # The preview reuses the production tree node_modules: a fresh
     # `npm ci` per preview is minutes of work for a look.
+    #
+    # NEVER a symlink — a HARD-LINK COPY instead. A symlink here is only
+    # safe if nothing ever runs `npm ci` in the checkout, and `npm ci`
+    # WIPES node_modules before installing: it would wipe the TARGET, which
+    # is the production tree. That is not hypothetical — it happened
+    # (2026-11-29): production's node_modules was emptied through a link
+    # exactly like this one, the gateway crash-looped on
+    # "Cannot find module 'express'", and deploy.sh's rollback could not
+    # restore health. Hard links cost no extra space and are deletion-safe
+    # (`rm -rf` unlinks the copy; the originals survive), so they keep the
+    # minutes this line exists to save. If the checkout is on another
+    # filesystem hard links are refused (EXDEV) — then we link NOTHING and
+    # the preview installs its own copy, which is slow but cannot hurt
+    # production. A slower preview is a cost; a wiped production tree is
+    # an outage.
     api = checkout / "api"
     prod_api = tree / "api"
     if not (api / "node_modules").exists() and (prod_api / "node_modules").exists():
         try:
-            (api / "node_modules").symlink_to(prod_api / "node_modules")
-            print(_git_note("reusing the production tree node_modules"))
-        except Exception as e:
-            print(_warn("could not link node_modules: " + str(e)))
+            shutil.copytree(prod_api / "node_modules", api / "node_modules",
+                            copy_function=os.link, symlinks=True)
+            print(_git_note("reusing the production tree node_modules (hard links)"))
+        except OSError as e:
+            # EXDEV (cross-device), permissions, or a race: fall through to
+            # no node_modules at all. Never fall back to a symlink.
+            print(_warn("could not hard-link node_modules (" + str(e)
+                        + ") — the preview will install its own copy"))
 
     data_dir = _preview_data(branch)
     data_dir.mkdir(parents=True, exist_ok=True)
