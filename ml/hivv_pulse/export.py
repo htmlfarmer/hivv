@@ -333,6 +333,17 @@ def main(argv=None) -> int:
         print(f"[export] REFUSED: {e}", file=sys.stderr)
         return 1
 
+    # the bee tier's artifact travels in the manifest too (sha256 recorded
+    # the moment it exists — GET /api/pulse/gru serves the file itself)
+    gru_path = os.path.join(base, "gru.json")
+    if os.path.exists(gru_path):
+        with open(gru_path, "rb") as f:
+            raw = f.read()
+        manifest["files"]["gru"] = {
+            "sha256": hashlib.sha256(raw).hexdigest(),
+            "bytes": len(raw),
+        }
+
     # profiles FIRST, manifest LAST — the transactionality law
     _atomic_write(os.path.join(base, "profiles.json"), blob)
     _atomic_write(os.path.join(base, "manifest.json"),

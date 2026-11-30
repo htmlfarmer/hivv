@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**617 files** · **578 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**618 files** · **579 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -468,6 +468,7 @@ _brand logo source files_
 - `ml/hivv_pulse/__init__.py` — ml/pulse — HIVV-PULSE: predictive intelligence (plan: HIVV_PULSE_PLAN.md).
 - `ml/hivv_pulse/baselines.py` — ml/pulse/baselines.py — HIVV-PULSE's statistical floor. Stdlib only.
 - `ml/hivv_pulse/export.py` — ml/pulse/export.py — assemble the HIVV-PULSE artifacts the gateway serves.
+- `ml/hivv_pulse/gru.py` — ml/hivv_pulse/gru.py — the lightweight tier: a small GRU a BEE runs itself.
 - `ml/hivv_pulse/refresh.py` — ml/pulse/refresh.py — the HIVV-PULSE refresh loop (plan §5, the P7 law).
 - `ml/hivv_pulse/series.py` — ml/pulse/series.py — build the HIVV-PULSE time series.
 - `ml/hivv_pulse/tcn.py` — ml/pulse/tcn.py — the ceiling: a temporal convolutional network (torch).

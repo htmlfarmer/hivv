@@ -1,6 +1,6 @@
 # HIVV-PULSE — Predictive Intelligence
 
-> **Plan written:** 2026-11-29 · **Status:** ◐ (P1–P4 shipped 2026-11-29 · P5 GRU pending · P6 records pending) · legend: ☐ not started · ◐ in progress · ☑ done
+> **Plan written:** 2026-11-29 · **Status:** ◐ (P1–P4 shipped 2026-11-29 · P5+P6 shipped 2026-11-29 (second pass) · cron installed) · legend: ☐ not started · ◐ in progress · ☑ done
 > **Priority:** HIGH · **Architecture:** seasonal/statistical floor (stdlib) + TCN (torch, optional) + small GRU (lightweight deployments)
 > **Decision record:** hub model = **TCN** (dilated causal convs), chosen over a temporal transformer for
 > data volume (~1,500–2,000 hourly points per node) · v1 ships **scheduling + reporting only** — no
@@ -380,13 +380,39 @@ forecast · bands propagated to the window · `no_confident_window` refusal · e
 **Done when:** on real data the recommender surfaces *"Home A–likely window 18:00–21:00"*-class
 findings, and a wide-band scenario returns the refusal rather than a ranked guess. **Effort: M.**
 
-### P5 — Lightweight GRU (bees that predict themselves) ☐
+### P5 — Lightweight GRU (bees that predict themselves) ☑ (2026-11-29)
+
+**Shipped as planned, with one recorded deviation.** `ml/hivv_pulse/gru.py`
+trains a hand-rolled GRU (gate order z,r,n is OURS so the stdlib port runs
+literally the same equations; node-agnostic — every bee feeds its own lags)
+into **`gru.json`** (real size ~12 KB, hard-refused above 50 KB), with
+per-horizon p10/p90 rollout bands baked into the artifact so the bee's
+OFFLINE answer still has a band. The agent writes **`pulse-ring.json`** —
+one row per UTC hour, recorded BEFORE the heartbeat send (offline ≠ down),
+corrupt-tolerant, 90-day cap. **`hivv pulse self`** answers from local ring
++ cached model with the hub unreachable (the done-when, pinned by a
+subprocess test with `HIVV_HUB` on a dead port); no cache + no hub → an
+honest refusal naming the exact command. Served by `GET /api/pulse/gru`
+so a bee caches it once.
+
+**Deviation (recorded):** the plan's JS port in `hivv-pulse.js` was NOT
+built — the hub has no consumer (it serves materialized floor/TCN paths and
+never rolls a GRU forward), and parity against the torch reference is the
+harder direction anyway: **Python-stdlib ↔ torch pinned < 2e-3**, exactly
+HIVV-NET's tower-parity law applied to time.
 Bee-side hourly ring · `ml/hivv_pulse/gru.py` train → `gru.json` · stdlib inference in `hivv-cli.py`
 and `hivv-pulse.js` · Python↔torch parity < 2e-3 · works with the hub unreachable.
 **Done when:** a bee forecasts its own next-24h availability offline from a < 50 KB artifact.
 **Effort: M.**
 
-### P6 — Wiring & records ☐
+### P6 — Wiring & records ☑ (2026-11-29)
+
+`routing.hivv_pulse` rides `routePreview` as **state only** (loaded/absent +
+reason; `hivv route` prints it, amber on a failed refresh) — asserted with
+*"no pulse factor and no pulse weight anywhere"* in
+`api/tests/hivv-net-factor.test.js`. Records: AGENTS section, SHIPPED entry,
+plan marks. **Cron INSTALLED** (the operator step the plan kept as intent):
+`23 */6 * * *` → `logs/hivv-pulse-refresh.log`.
 `routing.hivv_pulse` state block in routePreview + `hivv route` printout (state only) ·
 cron line documented · AGENTS.md section · `docs/SHIPPED.md` entry · TESTMAP refresh.
 **Done when:** `hivv route` shows pulse state; `scripts/refresh-generated.sh` is green.

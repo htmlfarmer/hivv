@@ -366,6 +366,7 @@
    "tests/test_git_verbs.py",
    "tests/test_gui_e2e.py",
    "tests/test_gui_setup.py",
+   "tests/test_hivv_pulse.py",
    "tests/test_identity_cli.py",
    "tests/test_installer_ci.py",
    "tests/test_llm_build_tools.py",
@@ -432,6 +433,9 @@
    "tests/test_observatory.py"
   ],
   "public_html/observatory.html": [
+   "tests/test_observatory.py"
+  ],
+  "public_html/observatory/index.html": [
    "tests/test_observatory.py"
   ],
   "public_html/openapi.yaml": [
@@ -883,7 +887,9 @@
   "tests/test_hivv_net.py": [
    "api/lib/capabilities.js"
   ],
-  "tests/test_hivv_pulse.py": [],
+  "tests/test_hivv_pulse.py": [
+   "public_html/hivv-cli.py"
+  ],
   "tests/test_identity_cli.py": [
    "api/lib/attest.js",
    "api/lib/identity.js",
@@ -941,7 +947,8 @@
   "tests/test_observatory.py": [
    "public_html/js/hivv-nav.js",
    "public_html/js/observatory.js",
-   "public_html/observatory.html"
+   "public_html/observatory.html",
+   "public_html/observatory/index.html"
   ],
   "tests/test_panel_update.py": [
    "public_html/panel.html"

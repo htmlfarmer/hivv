@@ -232,7 +232,28 @@ def test_chat_ui_surfaces_server_errors_and_resizes_images():
     assert "Could not persist conversations" in src or "could not persist conversations" in src
 
 
-# ── 5. THE COMPOSER GEOMETRY ────────────────────────────────────────────────
+# ── 5. VOICE REPLIES SOUND SPOKEN, NOT WRITTEN ─────────────────────────────
+
+def test_voice_style_follows_the_audio_state():
+    """The reply is SPOKEN (short, plain, no markdown) whenever it will be
+    HEARD — mic open OR 🔊 sound on (the default, TTS reads every reply).
+    Mute 🔇 AND mic closed → the normal written "reading a book" reply."""
+    src = read("public_html/chat/app.js")
+    assert "SPOKEN_REPLY_PROMPT" in src, "voice style needs its own instruction"
+    # conditioned on BOTH voice states — either one makes it a spoken exchange
+    assert re.search(r"isVoiceMode \|\| !isMuted", src), \
+        "style must follow the mic AND the sound state"
+    # conditional prepend, not an unconditional rewrite of the persona
+    assert re.search(r"\? SPOKEN_REPLY_PROMPT \+", src), \
+        "spoken rules must be prepended only in voice state"
+    # the instruction itself: heard-not-read, short, and no markdown
+    block = src.split("SPOKEN_REPLY_PROMPT =")[1].split("].join")[0]
+    assert "not reading" in block, "must say the user is listening, not reading"
+    assert "sentence" in block, "must cap the length like speech"
+    assert "NO markdown" in block, "markdown must be forbidden while speaking"
+
+
+# ── 6. THE COMPOSER GEOMETRY ────────────────────────────────────────────────
 
 def test_nav_publishes_its_height():
     src = read("public_html/js/hivv-nav.js")
@@ -254,3 +275,26 @@ def test_chat_index_loads_the_nav_and_the_styles():
     html = read("public_html/chat/index.html")
     assert "/js/hivv-nav.js" in html, "the chat page must load the nav (the var source)"
     assert 'href="styles.css"' in html
+
+
+# ── 7. THE SEND BUTTON PASSES A MESSAGE, NEVER AN EVENT ─────────────────────
+
+def test_send_button_never_passes_the_click_event():
+    """Live report (mobile, 2026-11-30): the FIRST send worked, then
+    updateSendButton() rebound the button to the BARE sendMessage after the
+    first reply — so the second tap handed it the click's PointerEvent and
+    the bubble rendered "[object PointerEvent]" (escHtml stringifies it).
+    Desktop never tripped it: Enter goes through handleKeyDown ->
+    sendMessage() with no args. Both chat surfaces must wrap, and the
+    handler itself must refuse anything that is not a string."""
+    for rel in ("public_html/chat/app.js", "public_html/chat.html"):
+        src = read(rel)
+        assert re.search(r":\s*\(\)\s*=>\s*sendMessage\(\)", src), \
+            f"{rel}: the send-button rebind must be an arrow, not the bare function"
+        assert ": sendMessage;" not in src, \
+            f"{rel}: bare 'sendMessage' binding still present - it receives the PointerEvent"
+        assert "typeof text === 'string'" in src, \
+            f"{rel}: sendMessage must accept only strings (event objects mean 'send the box')"
+    # the inline attribute was always safe (parenthesized) and must stay so
+    html = read("public_html/chat/index.html")
+    assert 'onclick="sendMessage()"' in html, "inline handler must keep its parentheses"

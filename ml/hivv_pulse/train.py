@@ -212,6 +212,29 @@ def _tcn_gate(fit: dict, y: list, start_ms: int, out_dir: str | None,
     return rec
 
 
+def _gru_train(series: dict, out_dir: str | None) -> dict:
+    """The lightweight tier (plan §5 P5): the shared GRU a bee runs offline.
+    Torch-gated and never-raising — every outcome is a recorded dict, and
+    without torch the bee tier simply does not ship (the floor + TCN are
+    hub-side and unaffected)."""
+    if not out_dir:
+        return {"skipped": "no output dir for gru.json"}
+    try:
+        from hivv_pulse import gru as GRU
+    except Exception as e:  # noqa: BLE001
+        return {"skipped": f"gru import failed: {type(e).__name__}: {e}"}
+    if not GRU.HAS_TORCH:
+        return {"skipped": "torch absent (the bee tier ships without it)"}
+    try:
+        rec = GRU.train_gru(series,
+                            out_path=os.path.join(out_dir, "gru.json"))
+    except Exception as e:  # noqa: BLE001
+        return {"skipped": f"gru train failed: {type(e).__name__}: {e}"}
+    if rec is None:
+        return {"skipped": "not enough masked samples to learn from"}
+    return rec
+
+
 def train(series: dict, now_ms: int | None = None,
           out_dir: str | None = None) -> dict:
     """Pure: series dict → train_report dict. Raises TrainRefused only when
@@ -299,6 +322,7 @@ def train(series: dict, now_ms: int | None = None,
                    "nodes": len(series["nodes"])},
         "forecast": forecast,
         "tcn": tcn_records,
+        "gru": _gru_train(series, out_dir),
         "congestion_scales": scales,
         "storage": storage,
         "profiles": {
@@ -366,6 +390,12 @@ def main(argv=None) -> int:
     print(f"[train] forecast: " + " · ".join(f"{k}={v}" for k, v in ok.items()))
     st = report["storage"]
     print(f"[train] storage: " + ("ok" if "error" not in st else f"refused: {st['error']}"))
+    g = report.get("gru") or {}
+    if g.get("trained"):
+        print(f"[train] gru: trained {g['bytes']}B · val brier {g['val_brier']} "
+              f"· {g['samples']} samples (bee tier)")
+    else:
+        print(f"[train] gru: skipped — {g.get('skipped')}")
     for k, t in (report.get("tcn") or {}).items():
         if t.get("passed"):
             print(f"[train] tcn {k}: PASSED gate "
