@@ -152,6 +152,12 @@
   "api/lib/moon.js": [
    "api/tests/ritual.test.js"
   ],
+  "api/lib/obs-event.js": [
+   "tests/test_obs_events.py"
+  ],
+  "api/lib/obs-store.js": [
+   "tests/test_obs_events.py"
+  ],
   "api/lib/oprf.js": [
    "api/tests/oprf.test.js",
    "tests/test_mind.py"
@@ -222,7 +228,8 @@
    "api/tests/task-queue.test.js"
   ],
   "api/lib/telemetry.js": [
-   "api/tests/telemetry.test.js"
+   "api/tests/telemetry.test.js",
+   "tests/test_obs_events.py"
   ],
   "api/lib/toolkit.js": [
    "api/tests/place-tz.test.js",
@@ -246,6 +253,9 @@
   ],
   "api/migrations/042_hivv_memory.sql": [
    "tests/test_memory.py"
+  ],
+  "api/migrations/043_hivv_events.sql": [
+   "tests/test_obs_events.py"
   ],
   "api/routes/a2a-routes.js": [
    "api/tests/interop.test.js"
@@ -984,6 +994,12 @@
   ],
   "tests/test_nodes_table.py": [
    "public_html/hivv-cli.py"
+  ],
+  "tests/test_obs_events.py": [
+   "api/lib/obs-event.js",
+   "api/lib/obs-store.js",
+   "api/lib/telemetry.js",
+   "api/migrations/043_hivv_events.sql"
   ],
   "tests/test_observatory.py": [
    "api/routes/observatory-routes.js",

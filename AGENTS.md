@@ -513,12 +513,55 @@ who is carrying it. Nothing on it can mutate anything.
   request**, never frozen at boot (otherwise a signed-in reader loses their
   own memories).
 - **Phases**: **O1–O5 shipped** — the panels, the five capability doors,
-  the manifest, the five-tab page and the redirect stub. What is OPEN is
-  the next tier, in `HIVV_OBSERVATORY_PLAN.md` **§8**: a unified event
-  model and observability service (phase 1), then the System / Network /
-  Workflow / Governance / Intelligence centres. The plan §8–§12 carries the
-  nine-phase roadmap, the first ten dev tasks, the change-impact questions
-  and the evidence findings — none of that is built yet.
+  the manifest, the five-tab page and the redirect stub. **Phase 1 of the
+  next tier has shipped too** (tasks 1–3 of plan §8): the canonical event
+  schema `api/lib/obs-event.js` (envelope `hivv.event.v1`, ids that are
+  DESCRIPTIVE of formats subsystems already write — so no migration
+  orphans a row), the shared service `api/lib/obs-store.js` (local-first
+  bounded ring, read-only surface, validate-at-the-door) and migration
+  `043_hivv_events`. What is OPEN is **phase 2 onward**: connect
+  telemetry, provenance and health (System Observatory), then Network /
+  Workflow / Governance / Intelligence. Plan §8–§12 carries the nine-phase
+  roadmap, the first ten dev tasks, the change-impact questions and the
+  evidence findings.
+
+### HIVV-TRACK — what every bee is doing (`/track/`)
+
+Shipped 2026-11-30. Priority: MEDIUM.
+
+**One row per bee, one click for the whole story.** The ten categories
+(identity · model · capabilities · performance · quality · reliability ·
+cost · trust · activity · collaboration) and the fifteen metrics, composed
+from endpoints that ALREADY existed — Phase 1 added zero backend.
+
+- **The page** `public_html/track/index.html` → **`/track/`** (the directory
+  pattern), listed in the nav under *The Hive*; composer in
+  `public_html/js/track.js`. Deep link `#bee=<id>`.
+- **Laws**: null → `—` never 0 · operator-gated detail → a NOTE, never an
+  empty box · percentiles exact within the fetched window and labelled so ·
+  polling pauses on `visibilitychange`.
+- **CONSOLE LAW** (inherited from the observatory, PR #68): never fire a
+  request that can only 401 in a browser. The per-bee GUARD door is
+  operator-only with no public view, so `/track/` renders the note WITHOUT
+  asking; a test asserts every `/api/` literal in the composer is on a
+  public allowlist. Public trust comes from `/api/identity/trust/:id`.
+- **Never bind the fabricated trio** (pinned by test): `/api/hivv/agents/
+  {id}/present|past|future` (Math.random()), `/api/hivv/nodes` (demo store),
+  `/api/agents/:id/activity` (stub that shadows the real router).
+- **Phase 3 — the four gaps, measured at last**:
+  - `task-queue.list({worker})` (lease filter) and `stats()` extended in the
+    SAME single pass: `wait_ms · duration_ms · retry · usage.cost_per_done ·
+    by_home · policy_holds` — exact nearest-rank percentiles, null on n=0.
+  - `GET /api/telemetry/tasks?worker=` — public, projects the SHAPE of work:
+    never `payload` (a bridge payload is the peer hive's work verbatim),
+    never `principal` (identities don't ride public doors).
+  - bridge stamps `metadata.home = X-Hive-Origin` at submit → the cross-home
+    key `by_home` counts.
+  - `GET /api/collaboration/edges?node=` — REAL bee↔bee edges from proposal
+    co-review + live job pairs. **`hivv_relationships` is demo-only and never
+    read** (13 rows, all `is_demo` agents; `hivv_tasks`/`hivv_messages` have
+    no writers — verified before binding anything).
+- **Tests**: `api/tests/track.test.js` (13) · `tests/test_telemetry_tasks_a2a.py` (+5 → 39).
 
 ### HIVV-PULSE — predictive intelligence (`hivv-pulse.js`)
 
@@ -1859,6 +1902,8 @@ hivv explain kubernetes           # also sends to the LLM
 4. **<5% test coverage** — no integration tests for API endpoints
 5. ~~**Caddy streaming** — compression middleware may interfere with SSE through Caddy~~ ✅ Verified 2026-09-25: 54 SSE frames live; `flush_interval -1` on all proxy routes; compression skips SSE
 6. ~~**`deploy.sh` WARNS on a migration failure instead of failing** — and a lib's `ensureSchema()` can create the table itself, so the migration's `CREATE TABLE IF NOT EXISTS` becomes a no-op while its `CREATE INDEX` and `INSERT` never run. Found live 2026-11-27: `034_hivv_proposals` had never been applied — `hivv_proposals` existed with 60 rows (self-created by `proposalLib.ensureSchema()`) but was missing 034's three indexes and the `source.modify` capability, while 035's indexes WERE present. The gate degraded *safely* (`caps.resolve()` returns null → tier `side-effect` → verdict `ask`, so it still asked), but the capability was invisible in `hivv cap list` and the rule read `default:unknown`. Applied by hand, idempotently: `source.modify` is now `ask (side-effect)`, all seven indexes present. **The fix belongs in `scripts/deploy.sh` — a PROTECTED path, so it is flagged here rather than changed unilaterally**: a migration that exits non-zero must abort the deploy, not warn. Until then, after any deploy that adds a migration, check `pg_indexes` and `hivv_capabilities`.~~ ✅ Fixed 2026-11-29 (PR #33): a migration that exits non-zero now **ABORTS** the deploy with its log instead of warning, and `rollback()` runs *before* the migrations — the fast-forward has already moved HEAD, so the code has to come back too. Pinned by `test_deploy_aborts_when_a_migration_fails` (a `psql`/`pm2`/`curl` faked on PATH, so the fixture cannot restart a real gateway). Aborting is safe because every migration here is idempotent (`IF NOT EXISTS`, or `DROP CONSTRAINT IF EXISTS` then re-`ADD`) — non-zero means it genuinely did not land. The `ensureSchema()` trap that found this is still worth remembering (self-healing a TABLE is what let `CREATE INDEX`/`INSERT` silently not run), so `pg_indexes` and `hivv_capabilities` are still worth a look after a migration.
+
+7. **`deploy.sh` short-circuits when you push from the gateway box.** After `git push` from this host, `HEAD == origin/main`, so `incoming=0` and the script prints "Already up to date" and exits **before the pm2 restart and the pytest gate** — the documented "branch → push → deploy" flow silently skips its own safety net (found 2026-11-30 shipping /track/; restart + gate completed by hand). The fix belongs in `scripts/deploy.sh` — a PROTECTED path, so it is flagged here rather than changed unilaterally: track the last-deployed SHA (e.g. in the box-local `.hivv-production` marker) and treat "marker ≠ HEAD" as incoming work.
 
 ## What's Next
 

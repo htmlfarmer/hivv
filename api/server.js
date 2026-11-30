@@ -4826,6 +4826,61 @@ app.get('/api/collaboration/feed', (req, res) => {
   res.json({ total: feed.length, items: feed });
 });
 
+// ---- Collaboration edges (REAL bee↔bee: co-review + live job pairs) ----
+// hivv_relationships cannot carry this: its rows key to hivv_agents UUIDs,
+// its 13 rows are all demo seed agents, and no production code inserts into
+// it. So this door computes edges from events that actually happened —
+// two bees that voted on the same proposal, or a task one bee origin'd and
+// another leased — instead of populating a table that would only ever hold
+// fiction. Principals (humans) never appear here: the human↔bee pairing
+// lives in the operator provenance view, not on a public door.
+app.get('/api/collaboration/edges', async (req, res) => {
+  const node = req.query.node ? String(req.query.node).slice(0, 120) : null;
+  const edges = new Map();
+  const bump = (a, b, field) => {
+    if (!a || !b || a === b) return;
+    const key = [a, b].sort().join('\u0000');
+    const e = edges.get(key) || { votes: 0, jobs: 0 };
+    e[field]++;
+    edges.set(key, e);
+  };
+  if (pool) {
+    try {
+      const r = await pool.query(
+        'SELECT node_id, votes FROM hivv_proposals ' +
+        'WHERE votes IS NOT NULL AND jsonb_array_length(votes) > 0 ' +
+        'ORDER BY created_at DESC LIMIT 500');
+      for (const row of r.rows) {
+        const ids = new Set();
+        if (row.node_id) ids.add(String(row.node_id));
+        for (const v of (Array.isArray(row.votes) ? row.votes : [])) {
+          if (v && v.node_id) ids.add(String(v.node_id));
+        }
+        const list = [...ids];
+        for (let i = 0; i < list.length; i++) {
+          for (let j = i + 1; j < list.length; j++) bump(list[i], list[j], 'votes');
+        }
+      }
+    } catch (_) { /* local-first: no db → the live half still answers */ }
+  }
+  try {
+    for (const t of taskQueueLib.list({ limit: 500 })) {
+      if (t.origin && t.lease_worker) bump(String(t.origin), String(t.lease_worker), 'jobs');
+    }
+  } catch (_) { /* queue unavailable → the proposals half still answers */ }
+  let out = [...edges.entries()].map(([k, v]) => {
+    const [a, b] = k.split('\u0000');
+    return { a, b, votes: v.votes, jobs: v.jobs, weight: v.votes + v.jobs };
+  });
+  if (node) out = out.filter((e) => e.a === node || e.b === node);
+  out.sort((x, y) => y.weight - x.weight);
+  res.json({
+    total: out.length,
+    edges: out.slice(0, 200),
+    law: 'bee↔bee only — humans pair in the operator provenance view',
+  });
+});
+
 // POST /api/nodes/:id/tools — announce/update tool availability
 app.post('/api/nodes/:id/tools', (req, res) => {
   const node = orch.nodes.get(req.params.id);

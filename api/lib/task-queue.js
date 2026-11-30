@@ -230,6 +230,7 @@ function list(filter = {}) {
         if (filter.origin && t.origin !== filter.origin) continue;
         if (filter.context_id && t.context_id !== filter.context_id) continue;
         if (filter.principal && t.principal !== filter.principal) continue;
+        if (filter.worker && (t.lease ? t.lease.worker : null) !== filter.worker) continue;
         out.push(t);
     }
     out.sort((a, b) => (b.priority - a.priority) || (a.created_at_ms - b.created_at_ms));
@@ -525,6 +526,27 @@ function sweep() {
 
 // ── stats ───────────────────────────────────────────────────────────────────
 
+// nearest-rank percentile over a sample — EXACT for that sample (the same
+// law as telemetry's reservoir: never present a bucketed guess as a
+// measurement, and n=0 reports null, never 0).
+function _pctl(vals, q) {
+    if (!vals.length) return null;
+    const s = vals.slice().sort((a, b) => a - b);
+    return s[Math.min(s.length - 1, Math.max(0, Math.ceil(q * s.length) - 1))];
+}
+
+function _agg(vals) {
+    if (!vals.length) return { n: 0, avg: null, p50: null, p95: null, p99: null };
+    const sum = vals.reduce((a, b) => a + b, 0);
+    return {
+        n: vals.length,
+        avg: Math.round(sum / vals.length),
+        p50: _pctl(vals, 0.5),
+        p95: _pctl(vals, 0.95),
+        p99: _pctl(vals, 0.99),
+    };
+}
+
 function stats() {
     const now = _now();
     const byState = {};
@@ -532,6 +554,16 @@ function stats() {
     const byKind = {};
     let oldestQueuedMs = null;
     let oldestTaskMs = null;
+    // Phase-3 attributions — collected in the SAME pass as the basics.
+    const waits = [];
+    const durs = [];
+    let retried = 0;
+    let finished = 0;
+    let tokens = 0;
+    let costUsd = 0;
+    const byHome = {};
+    let holdsAuth = 0;
+    let holdsOther = 0;
     for (const t of tasks.values()) {
         byState[t.state] = (byState[t.state] || 0) + 1;
         byKind[t.kind] = (byKind[t.kind] || 0) + 1;
@@ -540,6 +572,32 @@ function stats() {
         if (t.state === 'queued') {
             const q = now - t.created_at_ms;
             if (oldestQueuedMs === null || q > oldestQueuedMs) oldestQueuedMs = q;
+        }
+        // wait = queue → first lease; duration = lease → completion
+        if (t.started_at_ms) waits.push(t.started_at_ms - t.created_at_ms);
+        if (t.started_at_ms && t.completed_at_ms) {
+            durs.push(t.completed_at_ms - t.started_at_ms);
+            finished++;
+            if (t.attempts >= 2) retried++;
+        }
+        // the task↔cost join: usage rides the task, so cost per completed
+        // task is arithmetic instead of a guess
+        if (t.usage) {
+            tokens += Number(t.usage.tokens) || 0;
+            costUsd += Number(t.usage.cost_usd) || 0;
+        }
+        // cross-home attribution: bridge tasks carry metadata.home (the
+        // peer hive, stamped at submit from X-Hive-Origin)
+        if (t.metadata && t.metadata.home) {
+            const h = byHome[t.metadata.home] || (byHome[t.metadata.home] = { total: 0, done: 0 });
+            h.total++;
+            if (TERMINAL.has(t.state)) h.done++;
+        }
+        // interrupted ≠ failed: an auth hold is work waiting on a HUMAN —
+        // the 'tasks waiting for approval' metric, not an error
+        if (t.interrupted) {
+            if (t.interrupted.kind === 'auth') holdsAuth++;
+            else holdsOther++;
         }
     }
     return {
@@ -551,6 +609,16 @@ function stats() {
         terminal: tasks.size - (byState.queued || 0) - (byState.running || 0),
         oldest_queued_age_ms: oldestQueuedMs,
         oldest_task_age_ms: oldestTaskMs,
+        wait_ms: _agg(waits),
+        duration_ms: _agg(durs),
+        retry: { retried, finished, rate: finished ? retried / finished : null },
+        usage: {
+            tokens,
+            cost_usd: costUsd,
+            cost_per_done: byState.done ? costUsd / byState.done : null,
+        },
+        by_home: byHome,
+        policy_holds: { auth: holdsAuth, other: holdsOther, total: holdsAuth + holdsOther },
         database: pool ? 'connected' : 'memory-only',
     };
 }
