@@ -36,6 +36,7 @@
       items: [
         { href: '/map/',        icon: '🗺️', label: 'Map',        desc: 'every bee, every connection, on one map' },
         { href: '/nodes.html',  icon: '🐝',      label: 'Nodes',      desc: 'the registered bees and their hardware' },
+        { href: '/track/',      icon: '🛰️',      label: 'Track',      desc: 'every bee, what it is doing right now — one click for the whole story' },
         { href: '/live/',       icon: '📡',      label: 'Live',       desc: 'the hive doing things, this second' },
         { href: '/observatory/', icon: '🔭', label: 'Observatory', desc: 'one window on the whole hive — measured, read-only' },
         { href: '/logs/',       icon: '📜',      label: 'Logs',       desc: 'the traffic, in the open' },

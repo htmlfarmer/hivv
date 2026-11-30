@@ -802,6 +802,7 @@ router.get('/logs', (req, res) => {
   if (req.query.status) options.filter.status = req.query.status;
   if (req.query.type) options.filter = { ...options.filter, type: req.query.type };
   if (req.query.model) options.filter = { ...options.filter, model: req.query.model };
+  if (req.query.node) options.filter = { ...options.filter, node: req.query.node };  // orchestrator supports it; the route just never passed it
   if (req.query.search) options.search = req.query.search;
   if (req.query.limit) options.limit = parseInt(req.query.limit);
   if (req.query.offset) options.offset = parseInt(req.query.offset);
