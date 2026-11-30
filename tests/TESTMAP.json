@@ -5,6 +5,7 @@
    "tests/test_bridge.py",
    "tests/test_file_index.py",
    "tests/test_mind.py",
+   "tests/test_pushlog.py",
    "tests/test_repo_scripts.py"
   ],
   "FILE_INDEX.md": [
@@ -12,6 +13,9 @@
   ],
   "OWNERS.md": [
    "tests/test_board.py"
+  ],
+  "PUSHLOG.md": [
+   "tests/test_pushlog.py"
   ],
   "README.md": [
    "tests/test_repo_scripts.py",
@@ -378,6 +382,7 @@
    "tests/test_prefs_cli.py",
    "tests/test_propose_cli.py",
    "tests/test_propose_funnel_cli.py",
+   "tests/test_pushlog.py",
    "tests/test_release_version.py",
    "tests/test_resume_not_reregister.py",
    "tests/test_rollback.py",
@@ -972,6 +977,13 @@
   ],
   "tests/test_pulse.py": [
    "scripts/pulse/pulse.py"
+  ],
+  "tests/test_pushlog.py": [
+   "AGENTS.md",
+   "PUSHLOG.md",
+   "api/lib/x.js",
+   "github/PULL_REQUEST_TEMPLATE.md",
+   "public_html/hivv-cli.py"
   ],
   "tests/test_release_version.py": [
    "public_html/hivv-cli.py"

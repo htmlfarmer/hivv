@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**618 files** · **579 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**621 files** · **582 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -79,6 +79,7 @@ _repository root — guides, plans, entry scripts_
 - `LICENSE` — the project licence — GNU GPLv3
 - `MOVES.md` — MOVES.md — the ledger of structural changes
 - `OWNERS.md` — OWNERS — hot-file zones and append points
+- `PUSHLOG.md` — PUSHLOG.md — what each push is doing, for the OTHER sessions
 - `README.md` — HIVV — A Distributed AI Network (both at home and global)
 - `coder-test` — nested git repo used by coder-job tests (excluded from the zip) *(not in hivv.zip: not a regular file (nested repo / symlink))*
 - `hivv_init_node.sh` — bootstrap script for a fresh node (installs + starts the agent)
@@ -90,6 +91,12 @@ _repository root — guides, plans, entry scripts_
 - `setup.sh` — HIVV.org AI Gateway v2.0 — Setup Script
 - `status.sh` — prints the dashboard URL + quick status banner
 - `todo.txt` — scratch to-do list
+
+## `.github/`
+
+_CI workflows + issue templates_
+
+- `.github/PULL_REQUEST_TEMPLATE.md` — <!-- ───────────────────────────────────────────────────────────────
 
 ## `.github/ISSUE_TEMPLATE/`
 
@@ -893,6 +900,7 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_propose_cli.py` — The contributor path: `hivv propose` and `hivv contribute`.
 - `tests/test_propose_funnel_cli.py` — Regression tests: `hivv propose` + `hivv proposals` (the proposal funnel).
 - `tests/test_pulse.py` — Regression tests for HIVV-PULSE (scripts/pulse/pulse.py).
+- `tests/test_pushlog.py` — tests/test_pushlog.py — the cross-session push channel.
 - `tests/test_release_version.py` — tests/test_release_version.py — a tagged release must report its tag.
 - `tests/test_repo_scripts.py` — Repo workflow scripts: deploy.sh · sync-mirrors.sh · MOVES.md.
 - `tests/test_rescue.py` — Tests for public_html/rescue — the ONE emergency command.

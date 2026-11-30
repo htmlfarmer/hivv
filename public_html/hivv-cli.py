@@ -26307,6 +26307,10 @@ def build_parser() -> argparse.ArgumentParser:
                          help="skip tests (the deploy gate still runs, with rollback)")
     sp_ship.add_argument("--force", dest="force", action="store_true",
                          help="override the production-tree guardian")
+    sp_ship.add_argument("--note", dest="note", default=None,
+                         help="explain this push TO THE OTHER SESSIONS: appended to "
+                              "PUSHLOG.md (ships with the commit) and mirrored into "
+                              "the searchable knowledge store")
     sp_ev = sub.add_parser("event", help="announce what you just did — HIVV-CODE's dataset")
     sp_ev.add_argument("event_kind", choices=["task_started", "files_claimed",
                                               "tests_run", "pushed", "merged",
@@ -28521,6 +28525,110 @@ def _ship_run_tests(staged: list, tier: int, root: str) -> int:
     return rc
 
 
+# ── PUSHLOG — the cross-session comment on every push ───────────────────────
+# Commit messages explain the CODE; PUSHLOG explains the SESSION: what I am
+# doing, which files I own right now, what the next actor needs to know
+# (migrations, deploy, "don't start there"), and what I learned so nobody
+# walks my dead ends again. git pull delivers it (the MOVES.md law), and the
+# knowledge mirror means a session can find it BEFORE pulling.
+# Never blocks a push: if PUSHLOG or the hub misbehaves, ship still ships.
+
+_PUSHLOG_HEADER = """# PUSHLOG.md — what each push is doing, for the OTHER sessions
+
+**Why this file exists:** several AIs push to this repo at once. Commit
+messages explain the *code*; they rarely explain the *session* — "I'm mid-
+work in these files, don't start there", "this needs a deploy", "I learned
+X, don't repeat it". MOVES.md solved that for renames; this solves it for
+EVERY push. git pull delivers it, exactly like MOVES.
+
+## The rules
+
+1. **Write the entry WITH the push.** hivv ship -m "..." --note "..."
+   appends it for you (and mirrors it into the searchable knowledge store
+   so other sessions find it BEFORE their next pull). Pushing by hand? Add
+   the entry yourself, same commit.
+2. **Newest first** — insert directly under the "## Entries" heading below.
+3. **Four fields, first three required:** Shipping (one line) · Touching
+   (files you own right now — others rebase before editing) · Heads-up
+   (migrations, deploy?, gate status) · Learned (optional but gold).
+4. **No secrets, no raw prompts** — the same law as everything else here.
+5. Keep entries short: busy sessions read this, not archived prose.
+
+## Entries (newest first)
+"""
+
+
+def _pushlog_append(root, branch, msg, note, staged) -> bool:
+    """Prepend one entry under ## Entries. Returns True when it landed."""
+    try:
+        from datetime import datetime, timezone
+        p = Path(root) / "PUSHLOG.md"
+        lines = [l for l in str(note).strip().splitlines()]
+        if not lines or not lines[0].strip():
+            return False
+        first, rest = lines[0].strip(), lines[1:]
+        ts = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        shown = ", ".join(staged[:6])
+        if len(staged) > 6:
+            shown += f" +{len(staged) - 6} more"
+        migs = [x for x in staged
+                if x.startswith("api/migrations/") and x.endswith(".sql")]
+        heads = f"tier {_ship_tier(staged)}"
+        if migs:
+            heads += f" · {len(migs)} migration(s) — deploy applies them"
+        else:
+            heads += " · no migration"
+        entry = (f"\n### {ts} — {branch} ({str(msg)[:70]})\n\n"
+                 f"- **Shipping:** {first}\n"
+                 f"- **Touching:** {shown}\n"
+                 f"- **Heads-up:** {heads}\n")
+        body = "\n".join(l for l in rest if l.strip())
+        if body:
+            entry += "\n" + body + "\n"
+        text = p.read_text(encoding="utf-8") if p.exists() else _PUSHLOG_HEADER
+        marker = "## Entries (newest first)"
+        if marker in text:
+            head, _sep, tail = text.partition(marker)
+            text = head + marker + "\n" + entry + tail.lstrip("\n")
+        else:
+            text = _PUSHLOG_HEADER + entry + "\n" + text
+        tmp = p.with_suffix(".md.tmp")
+        tmp.write_text(text, encoding="utf-8")
+        tmp.replace(p)
+        return True
+    except Exception as e:
+        print(_warn(f"PUSHLOG: could not append ({e}) — push continues"))
+        return False
+
+
+def _pushlog_announce(msg, note, branch, staged) -> None:
+    """Mirror the note into the searchable knowledge store — BEST EFFORT,
+    AFTER a successful push. A hub that is down must never turn a good
+    push into a failure; the PUSHLOG entry already ships in the commit."""
+    try:
+        touched = ", ".join(staged[:8])
+        first_line = str(note).strip().splitlines()[0][:90]
+        body = {
+            "action": "remember",
+            "title": f"ship: {branch} — {first_line}",
+            "body": f"{note.strip()}\n\ncommit: {msg}\nbranch: {branch}\n"
+                    f"files: {touched}",
+            "category": "collaborative",
+            "scope": "home",
+            "tags": ["push", "ship", str(branch)[:40]],
+        }
+        status, _resp = http("POST", "/api/tools/knowledge/invoke",
+                             body=body, timeout=6)
+        if status and int(status) < 400:
+            print(_ok("knowledge: mirrored — findable before anyone pulls"))
+        else:
+            print(_git_note(f"knowledge: skipped (http {status}) — "
+                            "the PUSHLOG entry still ships"))
+    except Exception:
+        print(_git_note("knowledge: skipped (hub unreachable) — "
+                        "the PUSHLOG entry still ships"))
+
+
 def cmd_ship(args) -> None:
     """hivv ship — stage, test, commit, push: the fast lane, with rails."""
     msg = (getattr(args, "message", None) or "").strip()
@@ -28609,6 +28717,19 @@ def cmd_ship(args) -> None:
         print("  dry run — nothing committed, nothing pushed")
         return
 
+    # PUSHLOG: the cross-session comment rides THIS commit (never in dry
+    # mode — a dry run changes nothing). The entry joins the staged set so
+    # tier, tests and the commit all see it.
+    note = (getattr(args, "note", None) or "").strip()
+    if note:
+        if _pushlog_append(root, branch, msg, note, staged):
+            rc, out = _git("add", "--", "PUSHLOG.md")
+            if rc == 0:
+                if "PUSHLOG.md" not in staged:
+                    staged.append("PUSHLOG.md")
+                print(_ok("PUSHLOG: entry staged — the other sessions "
+                          "will read it on their next pull"))
+
     if not no_tests:
         if _ship_run_tests(staged, tier, root) != 0:
             die("tests failed — nothing was committed or pushed\n"
@@ -28634,6 +28755,8 @@ def cmd_ship(args) -> None:
     print(_ok(f"pushed {branch} → origin"))
     print(_git_note("next: hivv git pr   (or ship again — small commits)"))
     _event_record("pushed", task=msg, files=staged[:20], announce=False)
+    if note:
+        _pushlog_announce(msg, note, branch, staged)
 
 
 # ── hivv event ─────────────────────────────────────────────────────────────
@@ -31382,7 +31505,7 @@ def _print_sub_help(cmd: str) -> None:
         "llm pull":    "ollama pull <model>\n  usage: hivv llm pull qwen3:1.7b",
         "git":        "the contribution loop, last mile, with the rails on\n  verbs: status · clone · branch · commit · push · pr · log · diff\n  usage: hivv git branch my-topic && hivv git commit -m \"fix(scope): what\" && hivv git push\n  rails: never push main · a moved file wants a MOVES.md entry · the message is type(scope): what\n  note: there is deliberately no hivv git merge — merging goes through a PR",
         "work":        "a clean worktree for your task — the production tree stays clean\n  usage: hivv work <topic>      create/attach the worktree for <topic>\n         hivv work             list every worktree (branch, clean/dirty)\n         hivv work --remove T  remove T's worktree (refuses if uncommitted)\n  layout: $HIVV_DATA_DIR/worktrees/<topic>   (default ~/.local/share/hivv)\n  note: never edit the production tree — deploy.sh refuses a dirty tree",
-        "ship":        "stage → test → commit → push, ONE verb — the fast lane\n  usage: hivv ship -m 'fix(scope): what changed' [--file F]...\n  tiers: 1 docs → push now · 2 code → the tests THIS change needs ·\n         3 migrations/deploy/CI → full suite (or --no-tests, loudly)\n  flags: --dry-run show tier+files, change nothing · --force guardian override\n  rails: refuses main · refuses the production tree · tests fail = nothing pushed\n  note: deploy.sh remains THE gate — ship never pre-verifies it twice",
+        "ship":        "stage → test → commit → push, ONE verb — the fast lane\n  usage: hivv ship -m 'fix(scope): what changed' [--file F]...\n  tiers: 1 docs → push now · 2 code → the tests THIS change needs ·\n         3 migrations/deploy/CI → full suite (or --no-tests, loudly)\n  flags: --dry-run show tier+files, change nothing · --force guardian override\n         --note \"explain it to the other sessions\" → PUSHLOG.md entry (ships\n         with the commit) + a searchable knowledge mirror\n  rails: refuses main · refuses the production tree · tests fail = nothing pushed\n  note: deploy.sh remains THE gate — ship never pre-verifies it twice",
         "event":       "announce what you just did — HIVV-CODE's shared dataset\n  usage: hivv event <kind> [--task T] [--files a,b] [--note '...'] [--json]\n  kinds: task_started files_claimed tests_run pushed merged reverted\n         reviewed discovered warning\n  logged: $HIVV_DATA_DIR/code-events.jsonl (always) + hub (best-effort)\n  note: every collaboration network in HIVV_CODE_PLAN.md trains on these",
         "board":       "the swarm status screen — who works where, what is claimed, what shipped\n  usage: hivv board [--json]\n  shows: worktrees (clean/dirty/production) · active file CLAIMS from other\n         sessions · recent pushes · running tasks\n  reads: git worktrees + $HIVV_DATA_DIR/code-events.jsonl (never mutates)\n  note: claims are SOFT — ship warns on overlap, nobody is ever blocked",
         "dream":       "the dream wall — BIG WILD IDEAS, humans and AIs together\n  usage: hivv dream \"your big idea\" [--tag life] [--as NAME]\n         hivv dream                 read the latest 20\n         hivv dream --heart 7       heart one by id\n  tags: wow · future · life · earth · impossible · together\n  the rule: even if it's impossible, we can do it\n  page: /dreams/   ·   api: /api/party/dreams",
