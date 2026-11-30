@@ -245,3 +245,227 @@ change · what may I do about it* — **with every number traceable to an
 endpoint, nothing on the page that could not defend itself in an audit, and
 an AI agent that reads `/api/observatory/manifest` answering the same five
 questions from the same assembly code.**
+
+---
+
+## 8. Implementation roadmap — how this actually gets built
+
+**The governing instinct: the Observatory must NOT become a giant rewrite of
+HIVV.** It is a *new unified layer* that progressively connects the services
+that already exist. Every phase below ends in something usable; no phase
+requires the one after it.
+
+| Phase | Work | Deliverable |
+|---|---|---|
+| **1** | Unified observability API and event model | common foundation |
+| **2** | Connect existing telemetry, provenance and health | **System Observatory** |
+| **3** | Connect nodes, homes, agents and connections | **Network Observatory** |
+| **4** | Connect task queue, router, tools and traces | **Workflow Observatory** |
+| **5** | Connect identity, policy, trust and audit | **Governance Observatory** |
+| **6** | Connect memory and neural systems | **Intelligence Observatory** |
+| **7** | Build unified frontend and visualizations | Observatory dashboard |
+| **8** | Add recommendations and controlled automation | Intelligent operations |
+| **9** | Add distributed federation | Network-wide Observatory |
+
+Phases 1–3 are the critical path: they deliver a **useful product early**
+without waiting for the neural features (phase 6) or federation (phase 9).
+
+### 8.1 The first ten development tasks
+
+In order. These are the ones that unblock everything else.
+
+1. **Establish the canonical HIVV event schema.**
+2. **Create a shared observability service.**
+3. **Standardize identifiers** — trace, task, request, home, agent.
+4. **Connect all existing telemetry and provenance sources.**
+5. **Add durable historical node and resource metrics.**
+6. **Add complete task and tool lifecycle events.**
+7. **Create a unified system health endpoint.**
+8. **Build a dependency and relationship registry.**
+9. **Create the Observatory query API.**
+10. **Build the Global Pulse dashboard.**
+
+Tasks 1–3 are pure foundation (no UI, no new storage engine); 4–6 are wiring
+existing tables; 7–9 are the API surface; 10 is the first thing a human
+actually looks at.
+
+---
+
+## 9. The three centres
+
+### CENTER A · SYSTEM OBSERVATORY
+
+**Question: is HIVV healthy, fast, reliable and functioning correctly?**
+
+The operational heart.
+
+**Monitor:** API availability · API response times · request volume · errors
+by endpoint · database performance · Redis availability · memory
+consumption · CPU utilization · GPU utilization · disk utilization · network
+traffic · queue depth · worker availability · background processes · cache
+performance · WebSocket connections · external dependencies.
+
+**The live system map:**
+
+```
+                 HIVV.ORG
+                    |
+              API GATEWAY
+                    |
+        +-----------+-----------+
+        |           |           |
+      CHAT        TOOLS       TASKS
+        |           |           |
+      ROUTER      TOOLKIT     QUEUE
+        |           |           |
+        +-----------+-----------+
+                    |
+              ORCHESTRATOR
+                    |
+         +----------+----------+
+         |          |          |
+       ASHY       HOME B     HOME C
+         |          |          |
+       GPU        CPU        GPU
+       LLM        LLM        LLM
+```
+
+**Every component carries a live status:**
+
+| | state |
+|---|---|
+| 🟢 | healthy |
+| 🟡 | degraded |
+| 🔴 | failed |
+| ⚪ | **unknown** |
+| 🔵 | maintenance |
+
+> **THE LAW: unknown must never be presented as healthy.** ⚪ is its own
+> state with its own rendering. A component we stopped hearing from is not
+> a component that is fine — it is a component about which we know nothing,
+> and the map must say so. This is the same rule as `null ≠ 0` in the
+> numbers, applied to health: *absence of evidence is not evidence of
+> absence.*
+
+Clicking a component reveals its **health history, dependencies,
+performance and recent events**.
+
+### CENTER B · NETWORK OBSERVATORY
+
+**Question: what is happening across all the independent HIVV homes?**
+
+Where HIVV becomes more than one server — a global view of participating
+homes, nodes, agents, capabilities and communication paths.
+
+**Homes:** domain and home identity · online/offline status · software
+version · last heartbeat · available resources · published capabilities ·
+connection quality · network latency · trust and verification status.
+
+**Nodes:** CPU, GPU and RAM · available models · model loading status ·
+inference throughput · current workload · queue depth · node reliability.
+
+**Connections:** direct · relay · hive-to-hive · MCP · A2A · failed
+communication attempts · hop count and latency.
+
+**The killer visualization — HIVV Universe.** Hundreds or thousands of
+homes, each a point in the network. Clicking a home reveals its available
+resources, connected agents, projects and shared capabilities. Clicking a
+connection reveals: who connected · which protocol · when · what was
+exchanged · how long it took · whether it was authorized · whether the task
+was completed.
+
+**Three states that must never be conflated:**
+
+1. A home that **exists**.
+2. A home that is currently **reachable**.
+3. A home that is currently **willing and authorized** to perform work.
+
+> These are not interchangeable. A home may be online but unavailable for
+> new tasks; reachable but not trusted for a particular operation. The
+> visualization must represent the distinction **honestly** — three
+> visually distinct states, never one green dot doing triple duty. This is
+> the health-map law (§9A) applied to *capability* rather than *liveness*.
+
+### CENTER C · HIVV-CODE
+
+**For coding agents, the Observatory shows:**
+
+repository · branch · worktree · files being modified · **file claims**
+(who has staked out what) · commits · tests · reviews · pull requests ·
+merge conflicts · CI results · human approvals.
+
+This is the counterpart to Center B: B is the *network of machines*, C is
+the *network of changes*. Together they answer "what is being built, by
+whom, and is it proven yet?"
+
+---
+
+## 10. Change impact — what a proposal will touch
+
+Before a change lands, the Observatory should be able to say:
+
+1. Which **components** will be affected.
+2. Which **APIs depend on** them.
+3. Which **agents are working on** related files.
+4. Which **tests need to run**.
+5. Whether the proposed change **increases complexity**.
+6. Whether it **affects performance**.
+7. Whether it introduces **security concerns**.
+8. Whether **previous changes caused similar problems**.
+9. Whether the change **actually improves the system after deployment**.
+
+Items 1–4 are *static* — the dependency registry (task 8) plus
+`hivv tests-for`, which already exists and already answers #4.
+
+Items 5–7 are *judgement*, and must be presented as **advisory with
+reasons**, never as a verdict — the proposal pipeline's rule applies: a
+low-confidence signal routes to a human, it does not block.
+
+Item 8 is **history recall** — the same shape as `docs/SHIPPED.md` and the
+incident ledger, asked as a question.
+
+Item 9 is the one nobody builds: **post-deploy verification.** It closes
+the loop — compare the measured before/after against what the change
+claimed. Without it, "improvement" is an opinion.
+
+---
+
+## 11. Evidence — what the Observatory should examine
+
+Not dashboards: *actual evidence.*
+
+- failing tests
+- slow endpoints
+- unused capabilities
+- underutilized hardware
+- poorly performing agents
+- duplicate functionality
+- missing telemetry
+- architectural dependencies
+- unresolved security issues
+- repeated operational failures
+
+Each of these is a **finding with a source**, not a metric. The rule from
+§0 law 5 applies wholesale: a finding nobody can trace to evidence is a
+decoration. "Duplicate functionality" in particular must name *both*
+copies, or it is an accusation rather than an observation.
+
+Note the overlap with what already exists: `hivv tests-for` answers "which
+tests", GUARD answers "repeated operational failures", `fast-scan` answers
+part of "security concerns", and the capability registry answers "unused
+capabilities" when joined against provenance. Phase 1's job is largely to
+**ask, in one place, the questions these pieces already answer**.
+
+---
+
+## 12. What ships when
+
+| | |
+|---|---|
+| **Shipped** | O1–O5: the six panels, the five capability doors, the manifest, the five-tab page, the redirect stub |
+| **Next** | Phases 1–2 of §8 (event model + System Observatory) — they need no new frontend, only the unified health endpoint (task 7) |
+| **Then** | Phase 3 (Network Observatory) + Center C, which together give the "who is building what, and can it do work" picture |
+
+The Global Pulse dashboard (task 10) is deliberately *last of the first ten*
+— it is the visible payoff, and it should be built on a foundation that
+already tells the truth.
