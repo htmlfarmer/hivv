@@ -142,8 +142,9 @@ __p = loadTables();
 def run_page():
     """Execute database.html's own script against a stub DOM; return its report."""
     js = HARNESS + inline_script() + POSTAMBLE
-    with tempfile.NamedTemporaryFile("w", suffix=".js", dir="/tmp/opencode",
-                                     delete=False) as fh:
+    # the SYSTEM temp dir, not a harness-private one: this file also runs on
+    # the GitHub runners, where /tmp/opencode does not exist.
+    with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False) as fh:
         fh.write(js)
         path = fh.name
     out = subprocess.run(["node", path], cwd=REPO, capture_output=True,
