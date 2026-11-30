@@ -317,7 +317,7 @@ class PgPathGuards(unittest.TestCase):
         this branch's own deploy gate."""
         import urllib.request
         import urllib.error
-        p = int(self._js_prime(), 16)
+        p = int(_js_prime(), 16)
         x = int(__import__("hashlib").sha256(b"live oprf probe").hexdigest(), 16) + 2
         r = 2 ** 255 + 13          # odd, well inside the safe-prime range
         blinded = format(pow(x, r, p), "x")
@@ -479,6 +479,15 @@ class ToolkitMindTool(unittest.TestCase):
         self.assertTrue(out["searchDigestOnly"], "queries stay digest-only")
 
 
+def _js_prime():
+    """The RFC 3526 prime as embedded in api/lib/oprf.js (module level:
+    both OpsiMath and the live-door guard need it)."""
+    src = (API / "lib" / "oprf.js").read_text()
+    m = re.search(r"PRIME_HEX =([\s\S]*?);", src)
+    assert m, "PRIME_HEX missing from oprf.js"
+    return "".join(re.findall(r"'([0-9A-Fa-f]+)'", m.group(1)))
+
+
 class OpsiMath(unittest.TestCase):
     """The PSI math (api/lib/oprf.js ↔ the CLI's twin constant).
 
@@ -486,13 +495,6 @@ class OpsiMath(unittest.TestCase):
     1536-bit fragment that passed every roundtrip test (both sides shared
     the same wrong constant) and only the length assertion caught it.
     Structural + primality + cross-language parity: three independent nets."""
-
-    @staticmethod
-    def _js_prime():
-        src = (API / "lib" / "oprf.js").read_text()
-        m = re.search(r"PRIME_HEX =([\s\S]*?);", src)
-        assert m, "PRIME_HEX missing from oprf.js"
-        return "".join(re.findall(r"'([0-9A-Fa-f]+)'", m.group(1)))
 
     @staticmethod
     def _cli_prime():
@@ -525,7 +527,7 @@ class OpsiMath(unittest.TestCase):
         return True
 
     def test_prime_is_rfc3526_safe_prime_in_both_languages(self):
-        js = self._js_prime()
+        js = _js_prime()
         cli = self._cli_prime()
         self.assertEqual(len(js), 512, "RFC 3526 group 14 is 2048-bit = 512 hex")
         self.assertEqual(js, cli, "the CLI and hub must share ONE prime")
@@ -539,7 +541,7 @@ class OpsiMath(unittest.TestCase):
         """Cross-language parity: python pow() and node modPow agree on x^k
         (top 256 bits) for a fixed digest + key."""
         import hashlib as _h
-        p_hex = self._js_prime()
+        p_hex = _js_prime()
         p = int(p_hex, 16)
         digest = _h.sha256(b"hivv mind psi parity").hexdigest()
         key_hex = "ab" * 32
