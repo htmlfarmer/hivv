@@ -1626,6 +1626,16 @@ MOVES.md entry in the same commit is incomplete.**
    over someone else's branch. **When a human is present and says go, treat
    "minimal problems, we can recover" as the licence it is** — merge, push,
    test, report. Ask once, not five times.
+7. **Announce your push — `PUSHLOG.md` + `hivv ship --note`.** Several
+   sessions push at once; a commit message explains the *code*, not the
+   *session*. Ship with `--note "what I'm shipping · which files I own right
+   now · what the next actor needs (migrations? deploy? don't-start-there) ·
+   what I learned"` — the entry ships WITH the commit (newest first, under
+   `## Entries`) and is mirrored into the searchable `knowledge` store, so
+   another session finds it *before* its next pull. Pushing by hand? append
+   the entry yourself, same commit. Structural moves still owe their
+   `MOVES.md` entry (rule 5). The knowledge mirror is best-effort — a down
+   hub never blocks a push; `PUSHLOG.md` is the source of truth.
 
 ## Running / Restarting
 
