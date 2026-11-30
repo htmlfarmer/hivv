@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**623 files** · **584 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**626 files** · **587 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -382,6 +382,7 @@ _live-gateway test suite (node:test — needs a running gateway)_
 - `api/tests/telemetry.test.js` — api/tests/telemetry.test.js — the DEEPER TELEMETRY core.
 - `api/tests/tile.test.js` — api/tests/tile.test.js — pins the keyless map:
 - `api/tests/tool-profiles.test.js` — api/tests/tool-profiles.test.js — the speed/context-window lever.
+- `api/tests/track.test.js` — api/tests/track.test.js — /track/ : the per-bee tracker, and the honesty
 - `api/tests/traffic-count.test.js` — api/tests/traffic-count.test.js — pins the SERVED-TRAFFIC accounting.
 - `api/tests/trust.test.js` — api/tests/trust.test.js — pins Phase 5: MEASURED trust for the router.
 - `api/tests/version-date.test.js` — WHEN was each CLI version built? — sha8 → 'YYYY-MM-DD HH:MM' from git.
@@ -627,6 +628,7 @@ _shared page components — the ONE nav, the ONE live-stats binding, suggestion 
 - `public_html/js/hivv-suggest.js` — suggestion-chip component shared by every chat surface
 - `public_html/js/observatory.js` — HIVV Observatory — the five capability doors (HIVV_OBSERVATORY_PLAN.md).
 - `public_html/js/shared.js` — HIVV.org Shared Utilities
+- `public_html/js/track.js` — HIVV Track — what every bee is doing.
 
 ## `public_html/lib/chartjs/`
 
@@ -741,6 +743,10 @@ _the live bee map pages_
 
 - `public_html/tests/test_llm_tiers.py` — Unit tests for hivv-cli's llm tier logic.
 - `public_html/tests/test_update_rollback.py` — Unit tests for hivv-cli's atomic-update-with-rollback helper.
+
+## `public_html/track/`
+
+- `public_html/track/index.html` — Track — HIVV
 
 ## `public_html/veil/`
 

@@ -1479,11 +1479,17 @@ async function refreshCosts() {
 async function refreshFeed() {
   const data = await fetchJSON('/api/public/activity');
   const el = document.getElementById('activity-feed');
-  if (!data?.activities?.length) { el.innerHTML = '<div style="padding:16px;text-align:center;color:var(--text-dim)">no recent activity</div>'; return; }
-  el.innerHTML = data.activities.slice(0, 20).map(a => {
-    const time = new Date(a.timestamp || a.created_at).toLocaleTimeString();
-    const tag = a.type === 'node' ? 'node' : a.type === 'error' ? 'error' : 'chat';
-    return `<div class="feed-item"><span class="feed-time">${time}</span><span class="feed-tag ${tag}">${tag}</span><span class="feed-msg">${a.message || a.action || JSON.stringify(a).slice(0,80)}</span></div>`;
+  // The API returns `activity` (not `activities`), and each row carries
+  // {provider, model, tokens, latency_ms, status, ts} — a field-name mismatch
+  // is what kept this panel on "no recent activity" forever.
+  const rows = data?.activity || data?.activities || [];
+  if (!rows.length) { el.innerHTML = '<div style="padding:16px;text-align:center;color:var(--text-dim)">no recent activity</div>'; return; }
+  el.innerHTML = rows.slice(0, 20).map(a => {
+    const time = new Date(a.ts || a.timestamp || a.created_at).toLocaleTimeString();
+    const tag = a.status && String(a.status).toLowerCase() !== 'success' && String(a.status).toLowerCase() !== 'ok' ? 'error' : 'chat';
+    const msg = a.message || a.action
+      || [a.provider, a.model, a.tokens != null ? a.tokens + ' tok' : null, a.latency_ms != null ? a.latency_ms + 'ms' : null, a.status].filter(Boolean).join(' · ');
+    return `<div class="feed-item"><span class="feed-time">${time}</span><span class="feed-tag ${tag}">${tag}</span><span class="feed-msg">${msg}</span></div>`;
   }).join('');
 }
 

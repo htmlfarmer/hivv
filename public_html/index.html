@@ -2680,20 +2680,13 @@ curl https://hivv.org/v1/chat/completions \
 
     const allNodes = [...providers, ...agents];
 
-    // Create edges - connections
-    const edges = [
-      { source: 'hardware', target: 'agent-1', strength: 0.9 },
-      { source: 'hardware', target: 'agent-2', strength: 0.8 },
-      { source: 'hardware', target: 'agent-4', strength: 0.7 },
-      { source: 'anthropic', target: 'agent-3', strength: 0.6 },
-      { source: 'anthropic', target: 'agent-7', strength: 0.5 },
-      { source: 'openai', target: 'agent-5', strength: 0.4 },
-      { source: 'google', target: 'agent-6', strength: 0.6 },
-      { source: 'groq', target: 'agent-8', strength: 0.8 },
-      { source: 'agent-1', target: 'agent-2', strength: 0.3 },
-      { source: 'agent-4', target: 'agent-6', strength: 0.4 },
-      { source: 'agent-3', target: 'agent-7', strength: 0.3 },
-    ];
+    // Edges must be REAL or absent. The old hardcoded list pointed at
+    // hardware/anthropic/agent-1…8 — nodes that do not exist in the real
+    // roster (leftover from the removed fake-agent fiction), so d3 silently
+    // dropped them and the graph drew nothing. Until real relationship data
+    // lands (hivv_relationships still holds demo rows only), the graph shows
+    // the bees themselves — an honest empty edge set beats a fictional one.
+    const edges = [];
 
     // Color scales
     const stateColors = { yes: '#00ff88', maybe: '#ffd93d', no: '#ff6b6b' };

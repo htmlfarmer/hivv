@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="HIVV Track — what every bee is doing: identity, model, capabilities, performance, quality, reliability, cost, trust, activity and collaboration, one row per bee.">
+  <title>Track — HIVV</title>
+  <link rel="stylesheet" href="/css/shared.css">
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <style>
+    :root {
+      --accent: #00ff88; --accent-2: #74b9ff; --accent-3: #a855f7;
+      --warn: #ff9f43; --red: #ff4757; --panel: rgba(18, 24, 36, .72);
+      --line: rgba(120, 140, 170, .14); --muted: #7f93ab; --text: #d7e1ee;
+    }
+    body { background: #050508; color: var(--text); }
+    .tr-wrap { max-width: 1280px; margin: 0 auto; padding: 18px 16px 60px; }
+    .tr-head { display: flex; align-items: baseline; gap: 14px; flex-wrap: wrap; margin: 10px 0 4px; }
+    .tr-head h1 { font-size: 1.55rem; letter-spacing: .14em; margin: 0; }
+    .tr-head .tr-sub { color: var(--muted); font-size: .85rem; }
+    .tr-live { margin-left: auto; font-size: .72rem; border: 1px solid var(--line); border-radius: 999px; padding: 2px 10px; color: var(--muted); }
+    .tr-live[data-live="1"] { border-color: rgba(0,255,136,.5); color: var(--accent); }
+
+    /* KPI strip — bound to /api/hivv/stats via hivv-live (null → —, never 0) */
+    .tr-kpis { display: grid; grid-template-columns: repeat(6, 1fr); gap: 10px; margin: 14px 0; }
+    @media (max-width: 940px) { .tr-kpis { grid-template-columns: repeat(3, 1fr); } }
+    @media (max-width: 560px) { .tr-kpis { grid-template-columns: repeat(2, 1fr); } }
+    .tr-kpi { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }
+    .tr-kpi .v { font-size: 1.25rem; font-weight: 600; color: var(--accent-2); }
+    .tr-kpi .k { font-size: .66rem; color: var(--muted); letter-spacing: .08em; text-transform: uppercase; margin-top: 2px; }
+
+    /* hive task scoreboard (the 15 metrics, hive-wide half) */
+    .tr-strip { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
+    .tr-chip { font-size: .76rem; border: 1px solid var(--line); border-radius: 999px; padding: 3px 11px; color: var(--text); background: rgba(10,14,22,.6); white-space: nowrap; }
+    .tr-chip b { color: var(--accent-2); font-weight: 600; }
+    .tr-chip.gap { border-style: dashed; color: var(--muted); }
+    .tr-chip.gap b { color: var(--warn); }
+
+    .tr-panel { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px 16px; margin-bottom: 14px; min-width: 0; }
+    .tr-panel h2 { font-size: .8rem; letter-spacing: .16em; text-transform: uppercase; color: var(--muted); margin: 0 0 10px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+    .tr-panel h2 .tr-badge { font-size: .68rem; letter-spacing: .04em; text-transform: none; border: 1px solid var(--line); border-radius: 999px; padding: 1px 8px; color: var(--muted); }
+
+    /* roster table */
+    .tr-table-scroll { overflow-x: auto; }
+    table.tr-table { width: 100%; border-collapse: collapse; font-size: .82rem; }
+    .tr-table th { text-align: left; font-size: .68rem; letter-spacing: .1em; text-transform: uppercase; color: var(--muted); padding: 7px 10px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+    .tr-table td { padding: 8px 10px; border-bottom: 1px dashed var(--line); vertical-align: top; }
+    .tr-table tr.tr-row { cursor: pointer; transition: background .15s; }
+    .tr-table tr.tr-row:hover { background: rgba(116,185,255,.06); }
+    .tr-table tr.tr-row.open { background: rgba(0,255,136,.07); }
+    .tr-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; vertical-align: baseline; }
+    .tr-dot.online { background: var(--accent); }
+    .tr-dot.offline { background: #5c6b80; }
+    .tr-dot.stressed { background: var(--warn); }
+    .tr-mono { font-family: ui-monospace, monospace; font-size: .78rem; color: var(--accent-2); }
+    .tr-dim { color: var(--muted); }
+    .tr-now { max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: inline-block; }
+    .tr-num { text-align: right; font-variant-numeric: tabular-nums; }
+
+    /* detail */
+    .tr-detail { display: none; }
+    .tr-detail.show { display: block; }
+    .tr-detail-head { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; margin-bottom: 6px; }
+    .tr-detail-head .name { font-size: 1.15rem; font-weight: 700; color: var(--accent); }
+    .tr-close { margin-left: auto; background: transparent; border: 1px solid var(--line); color: var(--muted); border-radius: 8px; padding: 3px 12px; cursor: pointer; font-size: .78rem; }
+    .tr-close:hover { color: #fff; border-color: var(--accent); }
+    .tr-cats { display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px; }
+    @media (max-width: 940px) { .tr-cats { grid-template-columns: 1fr; } }
+    .tr-cat { background: rgba(10,14,22,.55); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; min-width: 0; }
+    .tr-cat h3 { font-size: .7rem; letter-spacing: .14em; text-transform: uppercase; color: var(--accent-3); margin: 0 0 8px; }
+    .tr-kv { display: flex; justify-content: space-between; gap: 12px; font-size: .8rem; padding: 3px 0; border-bottom: 1px dashed var(--line); }
+    .tr-kv:last-child { border-bottom: 0; }
+    .tr-kv .k { color: var(--muted); white-space: nowrap; }
+    .tr-kv .v { text-align: right; word-break: break-word; min-width: 0; }
+    .tr-kv .v b { color: var(--accent-2); font-weight: 600; }
+    .tr-note { font-size: .72rem; color: var(--muted); font-style: italic; margin-top: 6px; }
+    .tr-note.warn { color: var(--warn); font-style: normal; }
+    .tr-chips { display: flex; flex-wrap: wrap; gap: 4px; justify-content: flex-end; }
+    .tr-tag { font-size: .7rem; border: 1px solid var(--line); border-radius: 999px; padding: 1px 8px; color: var(--text); }
+    .tr-tag.ok { border-color: rgba(0,255,136,.4); color: var(--accent); }
+    .tr-tag.bad { border-color: rgba(255,71,87,.5); color: var(--red); }
+    .tr-tag.warn { border-color: rgba(255,159,67,.5); color: var(--warn); }
+    .tr-tag.mut { color: var(--muted); }
+
+    /* the 15-metric scoreboard */
+    .tr-score { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+    @media (max-width: 940px) { .tr-score { grid-template-columns: repeat(2, 1fr); } }
+    @media (max-width: 560px) { .tr-score { grid-template-columns: 1fr; } }
+    .tr-m { background: rgba(10,14,22,.55); border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; }
+    .tr-m .k { font-size: .64rem; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+    .tr-m .v { font-size: 1.02rem; font-weight: 600; color: var(--accent-2); margin-top: 2px; }
+    .tr-m .v.none { color: var(--muted); font-weight: 400; }
+    .tr-m .s { font-size: .66rem; color: var(--muted); margin-top: 2px; }
+    .tr-m .s.gap { color: var(--warn); }
+
+    /* small tables inside detail (perf, incidents, requests, collaborators) */
+    .tr-mini { width: 100%; border-collapse: collapse; font-size: .76rem; margin-top: 6px; }
+    .tr-mini th { text-align: left; font-size: .62rem; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); padding: 4px 6px; border-bottom: 1px solid var(--line); }
+    .tr-mini td { padding: 4px 6px; border-bottom: 1px dashed var(--line); }
+    .tr-empty, .tr-degraded { color: var(--muted); font-size: .78rem; font-style: italic; padding: 4px 0; }
+    .tr-degraded { color: var(--warn); font-style: normal; }
+    .tr-foot { margin-top: 18px; color: var(--muted); font-size: .74rem; text-align: center; line-height: 1.6; }
+    .tr-foot b { color: var(--accent); font-weight: 500; }
+  </style>
+</head>
+<body>
+  <div class="tr-wrap">
+
+    <div class="tr-head">
+      <h1>🛰️ TRACK</h1>
+      <span class="tr-sub">what every bee is doing — one row per bee, one click for the whole story</span>
+      <span class="tr-live" id="tr-live" data-live="0">connecting…</span>
+    </div>
+
+    <!-- KPIs: the ONE binding (hivv-live) — a failed fetch shows —, never a stale 0 -->
+    <div class="tr-kpis">
+      <div class="tr-kpi"><div class="v" data-hivv-stat="bees.online" data-hivv-default="—">—</div><div class="k">bees online</div></div>
+      <div class="tr-kpi"><div class="v" data-hivv-stat="performance.requests_today" data-hivv-default="—">—</div><div class="k">requests today</div></div>
+      <div class="tr-kpi"><div class="v" data-hivv-stat="performance.tokens_today" data-hivv-format="compact" data-hivv-default="—">—</div><div class="k">tokens today</div></div>
+      <div class="tr-kpi"><div class="v" data-hivv-stat="performance.avg_ttfb_ms" data-hivv-format="ms" data-hivv-default="—">—</div><div class="k">avg TTFT</div></div>
+      <div class="tr-kpi"><div class="v" data-hivv-stat="performance.success_rate" data-hivv-append="%" data-hivv-default="—">—</div><div class="k">success rate</div></div>
+      <div class="tr-kpi"><div class="v" data-hivv-stat="performance.cost_today" data-hivv-prefix="$" data-hivv-default="—">—</div><div class="k">cost today</div></div>
+    </div>
+
+    <!-- hive-wide half of the 15 metrics: task states + approvals + availability -->
+    <div class="tr-strip" id="tr-hive-strip"><span class="tr-chip tr-dim">loading hive task scoreboard…</span></div>
+
+    <!-- ROSTER -->
+    <div class="tr-panel">
+      <h2>🐝 THE FLEET <span class="tr-badge" id="tr-roster-count"></span> <span class="tr-badge">click a bee for its full story</span></h2>
+      <div class="tr-table-scroll">
+        <table class="tr-table" id="tr-roster">
+          <thead>
+            <tr>
+              <th>Bee</th><th>Home</th><th>Models</th><th>Now</th>
+              <th class="tr-num">t/s</th><th class="tr-num">TTFT</th>
+              <th class="tr-num">ok/err</th><th class="tr-num">util</th><th>Rank</th>
+            </tr>
+          </thead>
+          <tbody><tr><td colspan="9" class="tr-empty">loading…</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- DETAIL: the 10 categories + the 15-metric scoreboard -->
+    <div class="tr-panel tr-detail" id="tr-detail">
+      <div class="tr-detail-head">
+        <span class="name" id="tr-d-name">—</span>
+        <span class="tr-dim" id="tr-d-sub"></span>
+        <button class="tr-close" id="tr-d-close">✕ close</button>
+      </div>
+      <div class="tr-strip" id="tr-d-strip"></div>
+      <div class="tr-cats" id="tr-d-cats"></div>
+    </div>
+
+    <div class="tr-foot">
+      every number on this page was measured — <b>null means no data, never 0</b> ·
+      trust is intelligence, never authorization · percentiles are exact within the shown window ·
+      operator-only detail degrades to a note, never to an empty box
+    </div>
+  </div>
+
+  <!-- local libs only (CSP script-src 'self' — no CDN may appear here) -->
+  <script src="/js/hivv-live.js"></script>
+  <script src="/js/track.js"></script>
+  <script src="/js/hivv-nav.js"></script>
+</body>
+</html>

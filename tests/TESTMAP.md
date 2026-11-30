@@ -201,6 +201,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/tests/telemetry.test.js` | `api/lib/telemetry.js` |
 | `api/tests/tile.test.js` | `api/routes/tile-routes.js` |
 | `api/tests/tool-profiles.test.js` | `api/lib/toolkit.js` |
+| `api/tests/track.test.js` | *(no static source reference — part of the full suite)* |
 | `api/tests/traffic-count.test.js` | `api/lib/orchestrator.js`, `api/lib/router.js` |
 | `api/tests/trust.test.js` | `api/lib/attest.js`, `api/lib/guard.js`, `api/lib/identity.js`, `api/lib/trust.js` |
 | `api/tests/version-date.test.js` | `api/lib/version-date.js` |
@@ -401,6 +402,7 @@ Editing one of these has no dedicated test — the full suite is your gate.
 - `public_html/js/hivv-sign.js`
 - `public_html/js/hivv-suggest.js`
 - `public_html/js/shared.js`
+- `public_html/js/track.js`
 - `public_html/lib/leaflet/leaflet.js`
 - `public_html/lib/swaggerui/swagger-ui-bundle.js`
 - `public_html/tests/test_llm_tiers.py`
