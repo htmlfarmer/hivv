@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**620 files** · **581 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**621 files** · **582 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -77,6 +77,7 @@ _repository root — guides, plans, entry scripts_
 - `HIVV_TEN_RECOMMENDATIONS.md` — The Ten Recommendations — Research, Evidence, and What Shipped
 - `HIVV_TOOLKIT_PLAN.md` — HIVV Toolkit Plan — twelve tools for every bee, every AI
 - `LICENSE` — the project licence — GNU GPLv3
+- `MERGE-NOTICE-OBSERVATORY.md` — MERGE NOTICE — Observatory, from the `ai-observatory` session
 - `MOVES.md` — MOVES.md — the ledger of structural changes
 - `OWNERS.md` — OWNERS — hot-file zones and append points
 - `README.md` — HIVV — A Distributed AI Network (both at home and global)
