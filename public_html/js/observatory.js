@@ -398,6 +398,59 @@
   }
 
   // ══════════════════════════════════════════════════════════════════════
+  // C — KNOWLEDGE (HIVV-MEMORY stats + HIVV-MIND cards/topics)
+  // ══════════════════════════════════════════════════════════════════════
+  function renderKnowledge(d, entry) {
+    if (!d || d.ok === false) { panelError('obs-knowledge', '/api/memory/stats'); return; }
+    clearError('obs-knowledge');
+    if (entry.degraded) panelDegraded('obs-knowledge');
+    // law 1: an anonymous caller sees NOTHING (memory law 2) — that is no
+    // data, so the tiles show an em dash, never a measured-zero lie.
+    if (!d.identified) {
+      setText('obs-k-total', '—');
+      setText('obs-k-verified', '—');
+      setText('obs-k-decisions', '—');
+      setText('obs-k-commitments', '—');
+      setHtml('obs-knowledge-activity',
+        '<div class="obs-empty">no signed identity — memory is scoped to its owner. Run <b>hivv start</b> or log in to see yours.</div>');
+      return;
+    }
+    const total = d.total || 0;                       // identified → measured
+    const st = d.by_status || {}, cat = d.by_category || {};
+    const verified = (st.verified || 0) + (st.accepted || 0);
+    setText('obs-k-total', num(total));
+    setText('obs-k-verified', total ? pct(Math.round(1000 * verified / total) / 10) : '—');
+    setText('obs-k-decisions', num(cat.architectural || 0));
+    setText('obs-k-commitments', num(cat.commitment || 0));
+    const recent = (d.recent || []).slice(0, 8);
+    setHtml('obs-knowledge-activity', recent.length
+      ? recent.map((e) => '<div class="obs-bar-row"><span class="obs-rank-note">'
+          + esc(String(e.at || '').slice(11, 16)) + '</span><span class="obs-bar-label">'
+          + esc(e.action) + '</span><span class="obs-note" style="margin:0">'
+          + esc(String(e.detail || '').slice(0, 70)) + '</span></div>').join('')
+      : '<div class="obs-empty">no memory activity yet — the first <b>hivv memory remember</b> starts it</div>');
+  }
+
+  function renderMindCards(d) {
+    if (!d || !Array.isArray(d.cards)) { panelError('obs-mind-cards', '/api/mind/cards'); return; }
+    clearError('obs-mind-cards');
+    setHtml('obs-mind-cards', d.cards.length
+      ? d.cards.map((c) => '<div class="obs-chip" title="' + esc((c.tags || []).join(', ')) + '">'
+          + esc(c.kind || 'card') + ': ' + esc(String(c.title || '').slice(0, 46)) + '</div>').join('')
+      : '<div class="obs-empty">no home is advertising anything yet</div>');
+  }
+
+  function renderMindTopics(d) {
+    if (!d || !Array.isArray(d.topics)) { panelError('obs-mind-topic-list', '/api/mind/topics'); return; }
+    clearError('obs-mind-topic-list');
+    const topics = d.topics.slice(0, 14);
+    setHtml('obs-mind-topic-list', topics.length
+      ? topics.map((t) => '<div class="obs-chip"><b>' + esc(t.concept) + '</b> '
+          + num(t.cards) + ' card(s) · ' + num(t.homes) + ' home(s)</div>').join('')
+      : '<div class="obs-empty">nothing advertised in this window</div>');
+  }
+
+  // ══════════════════════════════════════════════════════════════════════
   // wiring
   // ══════════════════════════════════════════════════════════════════════
   function wireControls() {
@@ -434,6 +487,13 @@
       { target: 'obs-leaderboard-rows' });
     add('/api/hive/goal', 300000, renderGoal, { target: 'obs-goal' });
     add('/api/hive/events', 300000, renderEvents, { target: 'obs-events' });
+    // C knowledge (60s — memory stats are cheap; mind cards/topics are cached)
+    add('/api/memory/stats', 60000, renderKnowledge,
+      { target: 'obs-knowledge' });
+    add('/api/mind/cards?limit=8', 60000, renderMindCards,
+      { target: 'obs-mind-cards' });
+    add('/api/mind/topics?days=30&limit=14', 60000, renderMindTopics,
+      { target: 'obs-mind-topic-list' });
 
     wireControls();
     resume();
