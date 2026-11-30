@@ -375,6 +375,78 @@ class PgPathGuards(unittest.TestCase):
     GATEWAY = "http://127.0.0.1:3011"
 
 
+class ToolkitMindTool(unittest.TestCase):
+    """The v2 tool (MCP + chat loop + hivv call + invoke API, one entry):
+    read-only by design, law 5 by context."""
+
+    def test_catalog_is_read_only_and_gated(self):
+        out = _node("""
+        (() => {
+          const tk = require('./lib/toolkit');
+          const caps = require('./lib/capabilities');
+          const t = tk.resolveTool('mind');
+          const acts = t && t.parameters.properties.action.enum;
+          console.log(JSON.stringify({
+            hasTool: !!t,
+            capability: t && t.capability,
+            acts,
+            toolCap: caps.toolToCap('mind'),
+            aliasCap: caps.toolToCap('hivv_mind'),
+            advertised: tk.advertisedTools().some(x => x.name === 'mind'),
+          }));
+        })()""")
+        self.assertTrue(out["hasTool"], "mind must be in the toolkit catalog")
+        self.assertEqual(out["capability"], "knowledge.discover")
+        self.assertEqual(out["toolCap"], "knowledge.discover")
+        self.assertEqual(out["aliasCap"], "knowledge.discover")
+        self.assertTrue(out["advertised"], "allow-tier: MCP must advertise it")
+        for write in ("advertise", "publish", "retract", "write"):
+            self.assertNotIn(write, out["acts"],
+                             f"the tool must stay READ-ONLY — no {write} action")
+
+    def test_tool_visibility_and_read_only_behavior(self):
+        out = _node("""
+        (async () => {
+          const tk = require('./lib/toolkit');
+          const mind = require('./lib/mind');
+          mind._reset(); mind.init(null);
+          await mind.publish(
+            {title: 'Hive mind card', abstract: 'Satellite imagery secrets'},
+            {principal: 'visitor:h'});
+          await mind.publish(
+            {title: 'Public mind card', abstract: 'Satellite imagery work',
+             visibility: 'public'}, {principal: 'visitor:p'});
+          const ctx = (p) => ({principal: p, transport: 'test', reason: 't'});
+          const anon = await tk.execute('mind', {action: 'list'}, ctx(null));
+          const signed = await tk.execute('mind', {action: 'list'}, ctx('visitor:x'));
+          const bad = await tk.execute('mind', {action: 'advertise', title: 'x'},
+                                       ctx('visitor:x'));
+          const search = await tk.execute('mind',
+            {action: 'search', query: 'satellite imagery'}, ctx(null));
+          const titles = (d) => ((d && d.cards) || []).map((c) => c.title);
+          console.log(JSON.stringify({
+            anonTitles: titles(anon.data),
+            signedTitles: titles(signed.data),
+            badOk: bad.ok, badErr: String(bad.error || ''),
+            searchOk: search.ok,
+            anonSearchLeak: ((search.data && search.data.results) || [])
+              .some((r) => r.label === 'Hive mind card'),
+            searchDigestOnly: !!(search.data && search.data.query_digest),
+          }));
+          mind._reset();
+        })()""")
+        self.assertIn("Public mind card", out["anonTitles"])
+        self.assertNotIn("Hive mind card", out["anonTitles"],
+                         "law 5: an anonymous tool call never sees hive cards")
+        self.assertIn("Hive mind card", out["signedTitles"],
+                      "a verified identity sees hive cards")
+        self.assertFalse(out["badOk"], "advertise must be refused: " + out["badErr"])
+        self.assertTrue(out["badErr"], "the refusal must explain itself")
+        self.assertTrue(out["searchOk"])
+        self.assertFalse(out["anonSearchLeak"], "search leaks a hive card")
+        self.assertTrue(out["searchDigestOnly"], "queries stay digest-only")
+
+
 class ServerMount(unittest.TestCase):
     """Deleting the mount line would pass EVERY other suite — pin it here."""
 
