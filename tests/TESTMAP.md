@@ -51,6 +51,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/lib/model-kind.js` | `api/tests/embed-model.test.js`, `tests/test_chat_attachments.py` |
 | `api/lib/moon.js` | `api/tests/ritual.test.js` |
 | `api/lib/obs-event.js` | `tests/test_obs_events.py` |
+| `api/lib/obs-health.js` | `tests/test_obs_health.py` |
 | `api/lib/obs-store.js` | `tests/test_obs_events.py` |
 | `api/lib/oprf.js` | `api/tests/oprf.test.js`, `tests/test_mind.py` |
 | `api/lib/orchestrator.js` | `api/tests/quarantine-recovery.test.js`, `api/tests/traffic-count.test.js`, `tests/test_resume_not_reregister.py` |
@@ -84,7 +85,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/routes/honey-routes.js` | `tests/test_failure_diagnostics.py`, `tests/test_leaderboard.py` |
 | `api/routes/mcp-routes.js` | `tests/test_submission.py` |
 | `api/routes/memory-routes.js` | `api/tests/memory.test.js` |
-| `api/routes/observatory-routes.js` | `api/tests/observatory.test.js`, `tests/test_observatory.py` |
+| `api/routes/observatory-routes.js` | `api/tests/observatory.test.js`, `tests/test_obs_health.py`, `tests/test_observatory.py` |
 | `api/routes/party-routes.js` | `api/tests/dream-routes.test.js`, `tests/test_dreams.py` |
 | `api/routes/proposal-routes.js` | `api/tests/proposal-auth.test.js` |
 | `api/routes/pulse-routes.js` | `api/tests/pulse.test.js` |
@@ -263,6 +264,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `tests/test_nodes_offline.py` | `api/server.js`, `public_html/hivv-cli.py`, `scripts/health-watchdog.sh` |
 | `tests/test_nodes_table.py` | `public_html/hivv-cli.py` |
 | `tests/test_obs_events.py` | `api/lib/obs-event.js`, `api/lib/obs-store.js`, `api/lib/telemetry.js`, `api/migrations/043_hivv_events.sql` |
+| `tests/test_obs_health.py` | `api/lib/obs-health.js`, `api/routes/observatory-routes.js` |
 | `tests/test_observatory.py` | `api/routes/observatory-routes.js`, `public_html/js/hivv-nav.js`, `public_html/js/observatory.js`, `public_html/observatory.html`, `public_html/observatory/index.html` |
 | `tests/test_panel_update.py` | `public_html/panel.html` |
 | `tests/test_personas.py` | `public_html/chat/app.js`, `public_html/chat/index.html` |

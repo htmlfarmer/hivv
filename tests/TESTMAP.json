@@ -155,6 +155,9 @@
   "api/lib/obs-event.js": [
    "tests/test_obs_events.py"
   ],
+  "api/lib/obs-health.js": [
+   "tests/test_obs_health.py"
+  ],
   "api/lib/obs-store.js": [
    "tests/test_obs_events.py"
   ],
@@ -279,6 +282,7 @@
   ],
   "api/routes/observatory-routes.js": [
    "api/tests/observatory.test.js",
+   "tests/test_obs_health.py",
    "tests/test_observatory.py"
   ],
   "api/routes/party-routes.js": [
@@ -1000,6 +1004,10 @@
    "api/lib/obs-store.js",
    "api/lib/telemetry.js",
    "api/migrations/043_hivv_events.sql"
+  ],
+  "tests/test_obs_health.py": [
+   "api/lib/obs-health.js",
+   "api/routes/observatory-routes.js"
   ],
   "tests/test_observatory.py": [
    "api/routes/observatory-routes.js",
