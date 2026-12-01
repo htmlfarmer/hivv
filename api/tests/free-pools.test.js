@@ -282,6 +282,89 @@ test('law 9: a Google answer becomes an OpenAI frame', () => {
     assert.equal(parsed.usage.inputTokens, 4);
 });
 
+test('law: the router reads the CLASS fields, not the DB columns', () => {
+    // AIProvider exposes isCloud; AIKey exposes apiEndpoint. The router read
+    // provider.is_cloud and key.api_endpoint - both undefined on the class -
+    // so every cloud key was filed as a LOCAL key and a key's own endpoint
+    // was ignored. The only symptom was a 401 from every cloud provider,
+    // and no test noticed for months.
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const routerSrc = fs.readFileSync(path.join(__dirname, '..', 'lib', 'router.js'), 'utf8');
+    const providersSrc = fs.readFileSync(path.join(__dirname, '..', 'lib', 'providers.js'), 'utf8');
+
+    assert.ok(!/provider\.is_cloud/.test(routerSrc),
+        'AIProvider exposes isCloud - reading provider.is_cloud found undefined');
+    assert.ok(!/key\.api_endpoint/.test(routerSrc),
+        'AIKey exposes apiEndpoint - reading key.api_endpoint found undefined');
+    assert.ok(!/this\.key\.api_endpoint/.test(providersSrc),
+        'AIKey exposes apiEndpoint - reading this.key.api_endpoint found undefined');
+
+    // and the class fields exist under those names
+    const { AIProvider, AIKey } = require('../lib/providers');
+    assert.strictEqual(new AIProvider({ is_cloud: true }).isCloud, true);
+    assert.strictEqual(new AIProvider({ is_cloud: false }).isCloud, false);
+    assert.strictEqual(new AIKey({ api_endpoint: 'https://x.test/v1' }).apiEndpoint, 'https://x.test/v1');
+});
+
+test('law 5: a 402 with a retry hint is a THROTTLE, not a failure', async () => {
+    // Pollinations does not send 429. It answers 402 with a body that says
+    // "Free limit reached: 1 reply every 45 seconds per IP. Retry after 16s".
+    // Treating that as a plain failure would burn three retries against a
+    // pool that just said "come back in 16 seconds".
+    const http = require('node:http');
+    const { ProviderClient, AIProvider, AIKey } = require('../lib/providers');
+    const freePools = require('../lib/free-pools');
+
+    const server = http.createServer((req, res) => {
+        let body = '';
+        req.on('data', (c) => { body += c; });
+        req.on('end', () => {
+            res.writeHead(402, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({
+                status: 402, success: false,
+                error: {
+                    code: 'FREE_LIMIT',
+                    message: 'Free limit reached: 1 reply every 45 seconds per IP. Retry after 16s, or get unlimited replies with a Pollinations API key',
+                },
+            }));
+        });
+    });
+    await new Promise((r) => server.listen(0, '127.0.0.1', r));
+    const port = server.address().port;
+
+    try {
+        const pool = freePools.poolOf('pollinations');
+        const prov = new AIProvider({
+            id: 1, name: 'pollinations', api_format: 'openai',
+            default_endpoint: 'http://127.0.0.1:' + port + '/chat/completions',
+            is_cloud: true,
+        });
+        // the KEY's own api_endpoint wins over the registry's - that is how
+        // the fake upstream is reached at all
+        const key = new AIKey({
+            id: 1, key_value: '', model: 'openai-fast', priority: 50, weight: 1,
+            api_endpoint: 'http://127.0.0.1:' + port + '/chat/completions',
+        });
+        const client = new ProviderClient(key, prov);
+
+        const res = await client.makeRequest('openai-fast', [{ role: 'user', content: 'hi' }], null, { timeout: 10000 });
+        assert.equal(res.ok, false);
+        assert.equal(res.throttled, true, 'a 402 rate-limit body must be a THROTTLE');
+        assert.equal(res.status, 402);
+        assert.equal(res.retryAfterMs, 16000,
+            'the retry hint in the body must be honoured: ' + JSON.stringify(res));
+
+        // and the quota book must honour it
+        freeQuota.reset();
+        freeQuota.note429('pollinations', 'openai-fast', res.retryAfterMs);
+        assert.equal(freeQuota.isThrottled('pollinations', 'openai-fast'), true);
+        assert.equal(freeQuota.isThrottled('pollinations', 'other-model'), false);
+    } finally {
+        server.close();
+    }
+});
+
 test('law 9: the translator emits OpenAI frames for a non-OpenAI dialect', () => {
     const { WireTranslator } = require('../lib/providers');
     const chunks = [];

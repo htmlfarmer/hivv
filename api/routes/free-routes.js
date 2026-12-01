@@ -128,11 +128,13 @@ function projectPool(p) {
         ...base,
         pricing: p.pricing || p.access,
         key_present: keyPresent(p.id),
+        health: state.health,
         // 'quota' is the LIVE headroom (limit/used/remaining, null when we
         // do not know); 'quota_class' is the registry's declared class. Two
         // different truths, two different names - never one name for both.
         quota: state.quota,
         quota_class: base.quota,
+        quota_note: p.quotaNote || null,
     };
 }
 
@@ -378,6 +380,83 @@ router.post('/probe/:id', async (req, res) => {
     } catch (e) {
         res.status(502).json({ error: { message: 'probe failed: ' + String(e.message || e).slice(0, 200) } });
     }
+});
+
+// ── ENABLE / DISABLE ───────────────────────────────────────────────────────
+//
+// A pool whose auth is OPTIONAL (the provider genuinely needs no
+// credential) can be switched ON without a key. The opt-in is EXPLICIT:
+// the operator says yes, because a permissive external pool must never
+// start answering the hive's traffic by accident.
+//
+// The opt-in is stored as an ai_keys row with an EMPTY key value - the
+// ONE credential store, and "empty" honestly means "no credential". The
+// row also carries the pool's OWN quota class as the key's spend cap, so
+// the hive can never outrun the provider's real budget even if the
+// registry's numbers are optimistic.
+
+router.post('/enable/:id', async (req, res) => {
+    if (!await _operator(req)) {
+        return res.status(403).json({ error: { message: 'operator only — enabling a pool changes where the hive traffic goes' } });
+    }
+    const p = freePools.poolOf(req.params.id);
+    if (!p) return res.status(404).json({ error: { message: 'unknown pool', pool: req.params.id } });
+    if (!(p.auth && p.auth.optional)) {
+        return res.status(400).json({
+            error: { message: p.id + ' needs a key — use hivv free add ' + p.id },
+            needs_key: true,
+            signup_url: p.signupUrl || null,
+        });
+    }
+    if (!pool) {
+        return res.status(503).json({ error: { message: 'no database — a keyless pool cannot be registered' } });
+    }
+    const prov = await pool.query('SELECT id FROM ai_providers WHERE name = $1', [p.id]);
+    if (!prov.rows.length) {
+        return res.status(503).json({ error: { message: 'the provider row is missing — is migration 044 applied?' } });
+    }
+    const rpm = (p.quota && p.quota.rpm) || 60;
+    const rpd = (p.quota && p.quota.rpd) || 500;
+    const cap = await pool.query(
+        'SELECT id FROM ai_keys WHERE provider_id = $1 AND key_name = $2',
+        [prov.rows[0].id, 'keyless']);
+    if (cap.rows.length) {
+        await pool.query(
+            'UPDATE ai_keys SET is_active = TRUE, model = $1, max_requests_per_hour = $2,'
+            + ' max_tokens_per_day = $3, notes = $4 WHERE id = $5',
+            ['*', rpm, rpd * 500, 'keyless - this provider does not require a key', cap.rows[0].id]);
+    } else {
+        await pool.query(
+            'INSERT INTO ai_keys (provider_id, key_name, key_value, model, is_active, is_shared,'
+            + ' max_requests_per_hour, max_tokens_per_day, notes)'
+            + ' VALUES ($1, $2, $3, $4, TRUE, TRUE, $5, $6, $7)',
+            [prov.rows[0].id, 'keyless', '', '*', rpm, rpd * 500,
+             'keyless - this provider does not require a key']);
+    }
+    try { if (aiRouter && aiRouter.loadKeys) await aiRouter.loadKeys(); } catch (e) { /* reload is best-effort */ }
+    res.json({
+        ok: true, pool: p.id, keyless: true, enabled: true,
+        quota_class: { rpm, rpd },
+        note: 'the pool answers non-sensitive traffic only — its privacy tier is ' + p.privacyTier,
+    });
+});
+
+router.post('/disable/:id', async (req, res) => {
+    if (!await _operator(req)) {
+        return res.status(403).json({ error: { message: 'operator only — disabling a pool changes where the hive traffic goes' } });
+    }
+    const p = freePools.poolOf(req.params.id);
+    if (!p) return res.status(404).json({ error: { message: 'unknown pool', pool: req.params.id } });
+    if (!pool) {
+        return res.status(503).json({ error: { message: 'no database' } });
+    }
+    const prov = await pool.query('SELECT id FROM ai_providers WHERE name = $1', [p.id]);
+    if (!prov.rows.length) return res.json({ ok: true, pool: p.id, enabled: false });
+    const r = await pool.query(
+        'UPDATE ai_keys SET is_active = FALSE WHERE provider_id = $1 AND key_name = $2',
+        [prov.rows[0].id, 'keyless']);
+    try { if (aiRouter && aiRouter.loadKeys) await aiRouter.loadKeys(); } catch (e) { /* reload is best-effort */ }
+    res.json({ ok: true, pool: p.id, enabled: false, deactivated: r.rowCount });
 });
 
 // POST /api/free/benchmark/:id — measure a model (operator only).

@@ -444,7 +444,13 @@ const POOLS = [
         pricing: 'free',
         privacyTier: 'permissive',
         privacyNote: 'Experimental, community-run — treat every prompt as public.',
-        quota: { rpm: 10, rpd: 200, tpm: null, tpd: null, reset: 'utc_day' },
+        // MEASURED, not guessed: the keyless tier answers ONE reply every
+        // 45 seconds per IP and says so in a 402 body ("Free limit reached:
+        // 1 reply every 45 seconds per IP"). It publishes NO daily cap,
+        // so rpd is null - unknown is not zero. A Pollinations API key removes
+        // the per-IP limit.
+        quota: { rpm: 1, rpd: null, tpm: null, tpd: null, reset: 'utc_day' },
+        quotaNote: 'keyless: one reply every 45 seconds per IP (the provider says so in a 402 body). No daily cap is published - an API key removes the per-IP limit.',
         signupUrl: 'https://pollinations.ai/',
         termsUrl: 'https://pollinations.ai/terms',
         verified: '2026-11-30',

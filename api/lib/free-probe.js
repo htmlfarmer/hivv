@@ -87,10 +87,17 @@ function poolKey(poolId, aiRouter) {
         const keys = aiRouter.keysByProvider && aiRouter.keysByProvider.get(prov.id);
         if (!keys || !keys.length) return null;
         const k = keys[0];
-        if (!k || !k.key || !k.key.keyValue) return null;
+        if (!k || !k.key) return null;
+        // An EMPTY key value is a KEYLESS pool (the provider needs no
+        // credential). Rejecting it here would make a pool that genuinely
+        // works look exactly like a pool with no key at all.
+        if (!k.key.keyValue) {
+            const pool = freePools.poolOf(poolId);
+            if (!pool || !(pool.auth && pool.auth.optional)) return null;
+        }
         return {
             keyValue: k.key.keyValue,
-            endpoint: k.key.api_endpoint || null,
+            endpoint: k.key.apiEndpoint || null,
             model: k.key.model && k.key.model !== '*' ? k.key.model : null,
         };
     } catch (e) {

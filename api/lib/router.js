@@ -855,7 +855,16 @@ class AIRouter {
                 this._hubGeo = { lat: Number(j.lat), lon: Number(j.lon),
                                  country_code: j.countryCode || '', city: j.city || '' };
             }
-        } catch (_e) { /* offline / blocked → geography stays neutral */ }
+        } catch (e) {
+            // It used to be silent. A silent catch on a lookup that decides
+            // whether the maps can place the hive is a blind spot: the box
+            // was publishing "unknown" for days and nobody could tell whether
+            // the service was down, the DNS was slow, or the code was wrong.
+            console.warn('[GEO] hub location lookup failed:', e && e.message ? e.message : e);
+            // A FAILED lookup must not burn the hourly TTL — otherwise one
+            // boot-time failure hides the location for an hour.
+            this._hubGeoAt = Date.now() - 300000;   // retry in ~55 min
+        }
         return this._hubGeo || null;
     }
 
@@ -1351,7 +1360,18 @@ class AIRouter {
                 });
 
                 const providerDef = PROVIDER_DEFAULTS[provider.name];
-                const isLocalProvider = providerDef?.isLocal || !provider.is_cloud;
+                // AIProvider exposes the flag as isCloud (camelCase). This line
+                // read provider.is_cloud, which is UNDEFINED on every
+                // AIProvider - so "!undefined" was TRUE and EVERY cloud key
+                // was filed as a LOCAL provider key.
+                //
+                // The consequence was silent and total: keysByProvider was
+                // ALWAYS EMPTY, so selectKey() (the cloud path) never found a
+                // key, and the fallback that did find them
+                // (tryLocalProviderKeys) sends NO Authorization header - so
+                // every cloud provider answered 401. No cloud key has ever
+                // actually worked on this hive.
+                const isLocalProvider = providerDef?.isLocal || !provider.isCloud;
 
                 if (isLocalProvider) {
                     if (!this.localProviderKeys.has(key.providerId)) {

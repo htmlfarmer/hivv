@@ -269,6 +269,44 @@ function parseRetryAfter(headerValue, now = Date.now()) {
     return delta > 0 ? delta : 0;
 }
 
+/**
+ * Parse a retry hint out of a provider's ERROR BODY.
+ *
+ * Some free tiers do not send a Retry-After header at all - they say it in
+ * the message: "Free limit reached: 1 reply every 45 seconds per IP. Retry
+ * after 16s, or get unlimited replies with an API key". Honouring that is
+ * the difference between backing off and hammering.
+ *
+ * @returns {number|null} milliseconds, or null when there is no hint
+ */
+function parseRetryHint(bodyText) {
+    if (!bodyText) return null;
+    const text = String(bodyText);
+    // "retry after 16s" / "retry after 16 seconds" / "retry in 16s"
+    let m = text.match(/retry(?:\s|_)?(?:after|in)\s*~?\s*(\d{1,5})\s*(ms|milliseconds?|s|secs?|seconds?|m|mins?|minutes?)/i);
+    if (m) {
+        const n = parseInt(m[1], 10);
+        if (Number.isFinite(n)) {
+            const unit = m[2].toLowerCase();
+            if (unit.startsWith('ms')) return n;
+            if (unit.startsWith('m')) return n * 60000;
+            return n * 1000;
+        }
+    }
+    // "1 reply every 45 seconds" -> the period IS the wait
+    m = text.match(/every\s+(\d{1,5})\s*(ms|milliseconds?|s|secs?|seconds?|m|mins?|minutes?)/i);
+    if (m) {
+        const n = parseInt(m[1], 10);
+        if (Number.isFinite(n)) {
+            const unit = m[2].toLowerCase();
+            if (unit.startsWith('ms')) return n;
+            if (unit.startsWith('m')) return n * 60000;
+            return n * 1000;
+        }
+    }
+    return null;
+}
+
 // ── the database mirror (optional) ──────────────────────────────────────────
 
 const FLUSH_SQL = 'INSERT INTO ai_provider_quotas '
@@ -375,6 +413,7 @@ module.exports = {
     poolHeadroom,
     backoffMs,
     parseRetryAfter,
+    parseRetryHint,
     flush,
     seed,
     reset,

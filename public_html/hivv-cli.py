@@ -7119,7 +7119,7 @@ def cmd_logs(args) -> None:
 #
 # `hivv pools` is the same command under an unambiguous name.
 
-_FREE_POOL_VERBS = ("list", "status", "models", "keys", "add", "probe", "benchmark", "discover", "policy")
+_FREE_POOL_VERBS = ("list", "status", "models", "keys", "add", "enable", "disable", "probe", "benchmark", "discover", "policy")
 
 
 def _pools_help() -> None:
@@ -7165,8 +7165,12 @@ def _pools_inner_parser(sub: str):
         p.add_argument("--key", default=None,
                        help="the API key (prompted for when omitted)")
         p.add_argument("--model", default=None, help="pin this key to one model")
+        p.add_argument("--personal", dest="personal", action="store_true",
+                       help="bind the key to YOUR identity only (default: a hive-shared pool key)")
     elif sub == "probe":
         p.add_argument("pool", nargs="?", default=None, help="the pool id (all pools when omitted)")
+    elif sub in ("enable", "disable"):
+        p.add_argument("pool", help="the pool id")
     elif sub == "benchmark":
         p.add_argument("pool", help="the pool id")
         p.add_argument("--model", default=None, help="the model to measure (the pool default when omitted)")
@@ -7178,6 +7182,29 @@ def _pools_inner_parser(sub: str):
     # escape hatch `hivv fast-scan --hub` has).
     p.add_argument("--hub", default=None, help="hub base URL (default: the public hub)")
     return p
+
+
+def _pool_quota_class(pool_id: str, base=None):
+    """The pool's declared quota class (rpm, rpd) — or None when unknown.
+
+    Read from the hub so the CLI never carries its own copy of the
+    registry: one truth, and the hub is where the truth lives."""
+    try:
+        code, resp = http("GET", "/api/free/providers", timeout=15, sign=False, base_url=base)
+        if code != 200 or not isinstance(resp, dict):
+            return None
+        for p in (resp.get("pools") or []):
+            if str(p.get("id", "")).lower() != pool_id:
+                continue
+            q = p.get("quota_class") or p.get("quota") or {}
+            rpm = (q.get("rpm") if isinstance(q.get("rpm"), dict) else q.get("rpm"))
+            rpd = (q.get("rpd") if isinstance(q.get("rpd"), dict) else q.get("rpd"))
+            if rpm is None and rpd is None:
+                return None
+            return {"rpm": rpm or 60, "rpd": rpd or 500}
+    except Exception:
+        return None
+    return None
 
 
 def _pools_fail(code, resp, what: str) -> None:
@@ -7333,10 +7360,18 @@ def cmd_pools(args) -> None:
         key = str(key).strip()
         if not key:
             die("no key given")
-        body = {"provider": pool_id, "api_key": key, "personal": True}
+        body = {"provider": pool_id, "api_key": key,
+                "personal": bool(getattr(ns, "personal", False))}
         model = getattr(ns, "model", None)
         if model:
             body["model"] = model
+        # The pool's OWN quota class becomes the key's spend cap, so the hive
+        # can never outrun the provider's real budget even if the registry's
+        # numbers are optimistic.
+        caps = _pool_quota_class(pool_id, base)
+        if caps:
+            body["max_requests_per_hour"] = caps["rpm"]
+            body["max_tokens_per_day"] = caps["rpd"] * 500
         code, resp = http("POST", "/api/keys/donate", body=body, timeout=30, base_url=base)
         if code not in (200, 201) or not isinstance(resp, dict):
             _pools_fail(code, resp, f"free add {pool_id}")
@@ -7357,6 +7392,8 @@ def cmd_pools(args) -> None:
                 print(json.dumps(resp, indent=2))
                 return
             f = resp.get("findings") or {}
+            if not resp.get("ok"):
+                die(f"probe failed: {resp.get('error') or resp.get('findings', {}).get('error') or 'unknown'}")
             print(f"  {target}: chat={f.get('chat')} json={f.get('json')} tools={f.get('tools')} "
                   f"system={f.get('system')} latency={f.get('latency_ms')}ms")
             print(f"  \033[2m{resp.get('note') or ''}\033[0m")
@@ -7377,6 +7414,22 @@ def cmd_pools(args) -> None:
                   f"system={f.get('system')} latency={f.get('latency_ms')}ms")
         return
 
+    if sub in ("enable", "disable"):
+        target = str(getattr(ns, "pool", "") or "").lower()
+        code, resp = http("POST", f"/api/free/{sub}/{urllib.parse.quote(target)}",
+                          body={}, timeout=30, base_url=base)
+        if code != 200 or not isinstance(resp, dict):
+            _pools_fail(code, resp, f"free {sub} {target}")
+        if json_out:
+            print(json.dumps(resp, indent=2))
+            return
+        if sub == "enable":
+            print(f"  [32mok[0m  {target} is on (keyless - the provider needs no credential)")
+            print(f"  [2m{resp.get('note') or ''}[0m")
+        else:
+            print(f"  [2m{target} is off.[0m")
+        return
+
     if sub == "benchmark":
         target = str(getattr(ns, "pool", "") or "").lower()
         body = {"runs": int(getattr(ns, "runs", 3) or 3)}
@@ -7390,7 +7443,13 @@ def cmd_pools(args) -> None:
             print(json.dumps(resp, indent=2))
             return
         if not resp.get("ok"):
-            die(f"benchmark failed: {resp.get('error')}")
+            _samples = resp.get("samples") or []
+            _why = resp.get("error") or ""
+            for _s in _samples:
+                if not _s.get("ok") and _s.get("error"):
+                    _why = _s.get("error")
+                    break
+            die(f"benchmark failed: {_why or 'every run failed'}")
         print(f"  {target} / {resp.get('model')}: {resp.get('succeeded')}/{resp.get('runs')} answered")
         print(f"  {resp.get('tokens_per_sec')} tok/s (best {resp.get('best_tokens_per_sec')}, "
               f"worst {resp.get('worst_tokens_per_sec')}) - {resp.get('latency_ms')}ms mean")

@@ -209,7 +209,11 @@ const PROVIDER_DEFAULTS = {
 };
 
 function decryptKeyValue(encryptedData) {
-    if (!encryptedData) {return null;}
+    // An EMPTY key value is a KEYLESS provider (the registry knows which
+    // pools need no credential). It must stay empty - returning null made
+    // the header read "Bearer null".
+    if (encryptedData === undefined || encryptedData === null) {return null;}
+    if (encryptedData === '') {return '';}
     if (!encryptedData.includes(':')) {return encryptedData;}
 
     try {
@@ -642,7 +646,12 @@ class ProviderClient {
         // override, and it must keep winning.
         const endpoint = resolveChatEndpoint({
             providerName: this.provider.name,
-            keyEndpoint: this.key.api_endpoint,
+            // AIKey exposes it as apiEndpoint (camelCase). Reading
+            // api_endpoint found undefined, so a key's OWN endpoint was
+            // ignored and every request went to the provider row's default -
+            // which is exactly what the donation route promises it will NOT
+            // do ("the endpoint lives on the KEY").
+            keyEndpoint: this.key.apiEndpoint,
             providerDefault: this.provider.defaultEndpoint,
             pool,
             model: effModel,
@@ -702,17 +711,26 @@ class ProviderClient {
             }, (response) => {
                 const latency = Date.now() - startTime;
 
-                // A 429 IS A MEASUREMENT, NOT A FAILURE. The free tiers
+                // A THROTTLE IS A MEASUREMENT, NOT A FAILURE. The free tiers
                 // throttle hard; the answer is "this pool is out of budget",
-                // and the caller needs the Retry-After to back off correctly.
-                if (response.statusCode === 429) {
+                // and the caller needs to back off correctly.
+                //
+                // NOT EVERY FREE TIER SAYS 429. Pollinations answers 402 with
+                // {"error":{"code":"FREE_LIMIT","message":"Free limit reached:
+                // 1 reply every 45 seconds per IP. Retry after 16s"}}. Treating
+                // that as a plain failure would burn three retries against a
+                // pool that just said "come back in 16 seconds" - which is
+                // exactly the hammering loop the quota book exists to prevent.
+                const THROTTLE_STATUSES = new Set([402, 429]);
+                if (THROTTLE_STATUSES.has(response.statusCode)) {
                     let errBody = '';
                     response.on('data', c => errBody += c);
                     response.on('end', () => {
-                        const retryAfterMs = freeQuota.parseRetryAfter(response.headers['retry-after']);
-                        resolve({ ok: false, throttled: true, status: 429,
+                        let retryAfterMs = freeQuota.parseRetryAfter(response.headers['retry-after']);
+                        if (retryAfterMs == null) retryAfterMs = freeQuota.parseRetryHint(errBody);
+                        resolve({ ok: false, throttled: true, status: response.statusCode,
                             retryAfterMs,
-                            error: `HTTP 429 (rate limited): ${errBody.slice(0, 200)}`,
+                            error: `HTTP ${response.statusCode} (rate limited): ${errBody.slice(0, 200)}`,
                             latency });
                     });
                     return;
