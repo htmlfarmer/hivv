@@ -57,7 +57,9 @@ const mem = new Map();
 
 function _key(nodeId, model, via) { return `${nodeId}::${model || 'unknown'}::${via || 'direct'}`; }
 
-function record({ node, model, tps = 0, latencyMs = 0, ok = true, via = 'direct', promptTps = 0, ttfbMs = 0, timeout = false }) {
+function record({ node, model, tps = 0, latencyMs = 0, ok = true, via = 'direct',
+                  promptTps = 0, ttfbMs = 0, timeout = false,
+                  promptTokens = 0, cachedTokens = 0, probe = false }) {
   if (!node) return;
   const k = _key(node, model, via);
   let s = mem.get(k);
@@ -66,20 +68,53 @@ function record({ node, model, tps = 0, latencyMs = 0, ok = true, via = 'direct'
   // and would go backwards, and a negative delta in an ADDITIVE upsert would
   // quietly un-count history in the ledger.
   if (!s) {
-    s = { tps: 0, lat: 0, ptps: 0, ttfb: 0, samples: 0, ok: 0, err: 0, to: 0,
+    // cacheHit starts NULL, not 0: 0 means "measured as nothing cached" and
+    // must not be confused with "never measured", because a NULL seeds the
+    // first real sample directly while a 0 would EWMA up from nothing and
+    // report a third of the truth for the first several requests.
+    s = { tps: 0, lat: 0, ptps: 0, ttfb: 0, cacheHit: null, samples: 0, ok: 0, err: 0, to: 0,
           lastAt: Date.now(), dbOk: 0, dbErr: 0, dbTo: 0,
           dirty: 0, fSamples: 0, fOk: 0, fErr: 0, fTo: 0 };
     mem.set(k, s);
   }
   _age(s, Date.now());
+
+  // ── PREFIX measurements — shared by real answers and warm-up probes ────────
+  // Both measure the same hardware and the same cache; splitting them would
+  // mean the adaptive timeout only ever learns about warmth from traffic that
+  // is already warm.
+  if (promptTokens > 0) {
+    const hit = Math.min(1, Math.max(0, (Number(cachedTokens) || 0) / promptTokens));
+    s.cacheHit = (s.cacheHit == null) ? hit : (1 - ALPHA) * s.cacheHit + ALPHA * hit;
+  }
+  // prompt_tps is a rate over the tokens llama.cpp ACTUALLY PROCESSED, so it
+  // is comparable warm and cold — but only when it processed enough of them
+  // for the ratio to mean anything (2 tokens in 76ms is noise, and it would
+  // drag the budget's rate estimate around for no reason).
+  // The size guard applies only when the caller TOLD us the size: an unknown
+  // promptTokens means "trust the rate I am handing you", while a llama.cpp
+  // response that processed 2 uncached tokens does not get to move the budget.
+  const processed = promptTokens > 0 ? (promptTokens - (Number(cachedTokens) || 0)) : 32;
+  if (promptTps > 0 && processed >= 32) {
+    s.ptps = s.ptps > 0 ? (1 - ALPHA) * s.ptps + ALPHA * promptTps : promptTps;
+  }
+
+  if (probe) {
+    // A warm-up is an OBSERVATION, not a delivery. It updates the prefix
+    // measurements above and ages whatever evidence is already there — and
+    // touches nothing else. Feeding ok/err would let a bee that answers
+    // probes but fails real prompts look reliable; feeding latency would
+    // price a 4-token generation against a real one.
+    s.samples++;
+    s.dirty++;
+    return;
+  }
+
   if (ok) {
     // seed on first SUCCESS (s.ok===0), not first sample — an earlier error
     // must not drag the EWMA toward 0 (0 tps / 0 ms would poison fast-mode routing)
     if (tps > 0) s.tps = s.ok === 0 ? tps : (1 - ALPHA) * s.tps + ALPHA * tps;
     s.lat = s.ok === 0 ? latencyMs : (1 - ALPHA) * s.lat + ALPHA * latencyMs;
-    // prompt-processing speed (tokens/s) — THE latency term for big cold
-    // prompts (OpenCode ships ~5k-token system prompts on every request)
-    if (promptTps > 0) s.ptps = s.ok === 0 ? promptTps : (1 - ALPHA) * s.ptps + ALPHA * promptTps;
     // TTFT (time to first token) — what the user actually waits on. latencyMs
     // is the WHOLE completion, so it always overstates the wait; routing's
     // latency factor prefers this whenever it exists.
@@ -125,6 +160,8 @@ function record({ node, model, tps = 0, latencyMs = 0, ok = true, via = 'direct'
 // which one worked, so the hive pays the probe once instead of on every flush.
 // A missing column degrades the SCHEMA, never the measurements (the 030 law).
 const COL_TIERS = [
+  // 048 — cache hit ratio (what makes a warm prompt cheap and a cold one not)
+  'node_id, model, via, ewma_tps, ewma_latency_ms, ewma_ttfb_ms, ewma_prompt_tps, timeout_count, ewma_cache_hit, samples, ok_count, err_count, updated_at',
   // 047 — prompt throughput (the adaptive timeout's input) + our own timeouts
   'node_id, model, via, ewma_tps, ewma_latency_ms, ewma_ttfb_ms, ewma_prompt_tps, timeout_count, samples, ok_count, err_count, updated_at',
   // 030 — TTFT
@@ -139,17 +176,25 @@ let tier = 0;
 // (an unrelated failure must be reported once, not retried into a loop).
 function _degrade(msg) {
   const m = String(msg || '');
-  if (/ewma_prompt_tps|timeout_count/.test(m)) {
+  if (/ewma_cache_hit/.test(m)) {
     if (tier < 1) {
       tier = 1;
+      console.warn('[PERF] migration 048 not applied — run 048_hivv_model_perf_cache_hit.sql (warm/cold split stays in-memory)');
+      return true;
+    }
+    return false;
+  }
+  if (/ewma_prompt_tps|timeout_count/.test(m)) {
+    if (tier < 2) {
+      tier = 2;
       console.warn('[PERF] migration 047 not applied — run 047_hivv_model_perf_prompt_tps.sql (prompt tps + timeout counts stay in-memory)');
       return true;
     }
     return false;
   }
   if (/ewma_ttfb_ms/.test(m)) {
-    if (tier < 2) {
-      tier = 2;
+    if (tier < 3) {
+      tier = 3;
       console.warn('[PERF] ewma_ttfb_ms column missing — run migration 030_perf_ttfb.sql (TTFT stays in-memory until then)');
       return true;
     }
@@ -169,14 +214,16 @@ function _insertSql() {
   if (tier === 0) {
     return `INSERT INTO hivv_model_perf
        (node_id, model, via, ewma_tps, ewma_latency_ms, ewma_ttfb_ms,
-        ewma_prompt_tps, timeout_count, samples, ok_count, err_count, updated_at)
-     VALUES ($1, $2, $3, $4, $5, $9, $10, $11, $6, $7, $8, NOW())
+        ewma_prompt_tps, timeout_count, ewma_cache_hit,
+        samples, ok_count, err_count, updated_at)
+     VALUES ($1, $2, $3, $4, $5, $9, $10, $11, $12, $6, $7, $8, NOW())
      ON CONFLICT (node_id, model, via) DO UPDATE SET
            ewma_tps = EXCLUDED.ewma_tps,
            ewma_latency_ms = EXCLUDED.ewma_latency_ms,
            ewma_ttfb_ms = EXCLUDED.ewma_ttfb_ms,
            ewma_prompt_tps = EXCLUDED.ewma_prompt_tps,
            timeout_count = hivv_model_perf.timeout_count + $11,
+           ewma_cache_hit = EXCLUDED.ewma_cache_hit,
            samples = hivv_model_perf.samples + $6,${ledger}`;
   }
   if (tier === 1) {
@@ -222,7 +269,7 @@ async function flush() {
     //   $1 node · $2 model · $3 via · $4 tps · $5 lat · $6 samples · $7 ok
     //   $8 err · $9 ttfb · $10 prompt tps · $11 timeouts
     const params = [node, model, via, s.tps, s.lat, dSamples, dOk, dErr,
-                    s.ttfb || 0, s.ptps || 0, dTo];
+                    s.ttfb || 0, s.ptps || 0, dTo, s.cacheHit || 0];
     // A missing column must degrade the SCHEMA, never the measurements, and
     // never take the flush down with it — that is the 030 lesson, now applied
     // to 047 as well. _degrade() steps the tier down and says so once.
@@ -259,6 +306,10 @@ function ranking(modelFragment = '') {
       const [node, model, via] = k.split('::');
       return { node, model, via: via || 'direct', tps: Math.round(s.tps), latency_ms: Math.round(s.lat),
                prompt_tps: Math.round(s.ptps || 0),
+               // how much of the NEXT prompt this pair will not have to
+               // process — 0 reads as "price the whole prompt", which is the
+               // conservative answer and also the never-measured one.
+               cache_hit: Number((s.cacheHit || 0).toFixed(3)),
                // TTFT: null (not 0) when never measured — 'no data' and
                // 'measured instant' are different truths.
                ttfb_ms: s.ttfb > 0 ? Math.round(s.ttfb) : null,
@@ -324,6 +375,10 @@ async function seed(pgPool = pool, limit = 2000) {
       // timeout, and losing it on every restart silently reverted the whole
       // hive to the flat cap that caused this bug in the first place.
       ptps: Number(r.ewma_prompt_tps) || 0,
+      // 0 in the column is the documented "never measured" (see048), so it
+      // rehydrates as NULL and the first real sample seeds it rather than
+      // dragging a true reading up from zero.
+      cacheHit: (tier === 0 && Number(r.ewma_cache_hit) > 0) ? Number(r.ewma_cache_hit) : null,
       ttfb: Number(r.ttfb_ms ?? r.ewma_ttfb_ms) || 0,
       samples: Number(r.samples) || 0,
       ok: Number(r.ok_count) || 0,

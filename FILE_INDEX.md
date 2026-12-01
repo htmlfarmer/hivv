@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**691 files** · **652 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**696 files** · **657 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -179,6 +179,7 @@ _the engines — router, policy gate, toolkit, honey, telemetry, task queue, cli
 - `api/lib/hivv-pulse.js` — api/lib/hivv-pulse.js — HIVV-PULSE's hot-path loader (plan §5, §6).
 - `api/lib/honey.js` — api/lib/honey.js — bee identity: honey accrual, ranks, streaks, hive goals.
 - `api/lib/horizon.js` — api/lib/horizon.js — the physical horizon warning.
+- `api/lib/hub-prompt.js` — api/lib/hub-prompt.js — the hub's OWN contribution to every prompt, in one
 - `api/lib/identity.js` — api/lib/identity.js — persistent Ed25519 identities for bees.
 - `api/lib/key-donation.js` — api/lib/key-donation.js — guard rails for donated cloud keys and endpoints.
 - `api/lib/kokoro-tts.js` — api/lib/kokoro-tts.js — Kokoro TTS wrapper with caching + voice management
@@ -237,6 +238,7 @@ _the engines — router, policy gate, toolkit, honey, telemetry, task queue, cli
 - `api/lib/trust.js` — api/lib/trust.js — MEASURED trust for a bee (Phase 5 of the identity layer).
 - `api/lib/usage-tracker.js` — token usage logging + per-model char→token estimates
 - `api/lib/version-date.js` — api/lib/version-date.js — WHEN was each CLI version built?
+- `api/lib/warmer.js` — api/lib/warmer.js — keep the prefix cache warm, so a slow bee is not slow.
 
 ## `api/lib/routes/`
 
@@ -300,6 +302,7 @@ _SQL schema — numbered and idempotent; 007 honey/perf/relay, 008 capabilities/
 - `api/migrations/045_hivv_free_pools_wave2.sql` — Migration 045: HIVV FREE POOLS, wave two - the providers that have no
 - `api/migrations/046_system_load_history_grants.sql` — 046_system_load_history_grants.sql — the app role must be able to PRUNE
 - `api/migrations/047_hivv_model_perf_prompt_tps.sql` — 047_hivv_model_perf_prompt_tps.sql — persist what a bee's PROMPT costs,
+- `api/migrations/048_hivv_model_perf_cache_hit.sql` — 048_hivv_model_perf_cache_hit.sql — remember how much of the prompt a bee
 
 ## `api/routes/`
 
@@ -426,6 +429,7 @@ _live-gateway test suite (node:test — needs a running gateway)_
 - `api/tests/traffic-count.test.js` — api/tests/traffic-count.test.js — pins the SERVED-TRAFFIC accounting.
 - `api/tests/trust.test.js` — api/tests/trust.test.js — pins Phase 5: MEASURED trust for the router.
 - `api/tests/version-date.test.js` — WHEN was each CLI version built? — sha8 → 'YYYY-MM-DD HH:MM' from git.
+- `api/tests/warm-cache.test.js` — api/tests/warm-cache.test.js — warm vs cold, and the warmer that keeps it warm.
 
 ## `backups/`
 
@@ -916,6 +920,7 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/pty_drive.py` — Drive an interactive script through a pty and answer its prompts.
 - `tests/test_add_personal.py` — Tests for `hivv add --personal` + the honest donation messaging (K2).
 - `tests/test_api_contract.py` — openapi.yaml PROMISES these endpoints — this proves they exist.
+- `tests/test_api_url_guard.py` — api_url is an SSRF door — close it without breaking the documented local use.
 - `tests/test_ask_flags.py` — Tests for the `hivv ask` output modes: --json · --quiet · --details.
 - `tests/test_bee_chat.py` — `hivv ask` / `hivv talk` — chat with ONE bee (2026-11-19).
 - `tests/test_binary_contract.py` — tests/test_binary_contract.py — packaging/check_deps.py is the gate that

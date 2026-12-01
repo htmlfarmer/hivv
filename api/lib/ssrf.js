@@ -224,4 +224,37 @@ async function safeFetch(rawUrl, options = {}) {
     return fetch(rawUrl, options);
 }
 
-module.exports = { checkUrl, safeFetch, isPrivateAddress, isPrivateIPv4, isPrivateIPv6 };
+/**
+ * The caller's OWN endpoint — `api_url` on /api/chat and /v1/chat/completions.
+ *
+ * The hub POSTs to whatever this says and hands the response back, so for a
+ * REMOTE caller a private target is a textbook SSRF: the gateway's own admin
+ * API on loopback, the cloud-metadata address, every bee on the LAN. Proved
+ * 2026-12-01 with a loopback listener and one curl — the hub fetched it and
+ * returned the body.
+ *
+ * A private target is legitimate for a caller who IS this box: the documented
+ * `api_url: http://localhost:8080/v1/chat/completions` is exactly that, and
+ * all 3,329 historical api_url calls on this gateway came from 127.0.0.1
+ * (local automation). So the line is drawn at the CALLER, not the target —
+ * scheme and syntax are enforced for everyone, and reaching into private
+ * space is earned by being local. (`trust proxy` is 'loopback', so req.ip is
+ * the real client for anything that arrived through Caddy and loopback only
+ * for a call made on this box; a remote peer's XFF is not trusted.)
+ */
+async function checkCallerUrl(rawUrl, { local = false } = {}) {
+    let parsed;
+    try {
+        parsed = new URL(String(rawUrl));
+    } catch {
+        return { ok: false, reason: 'not a valid URL' };
+    }
+    if (!ALLOWED_SCHEMES.has(parsed.protocol)) {
+        return { ok: false, reason: `scheme ${parsed.protocol} is not allowed` };
+    }
+    if (local) return { ok: true, reason: 'local caller' };
+    return checkUrl(rawUrl);
+}
+
+module.exports = { checkUrl, safeFetch, checkCallerUrl,
+                   isPrivateAddress, isPrivateIPv4, isPrivateIPv6 };
