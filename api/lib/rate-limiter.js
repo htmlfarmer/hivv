@@ -199,6 +199,29 @@ class IPBasedLimiter {
         };
     }
 
+    /**
+     * READ-ONLY window status — how much of the window is left WITHOUT
+     * spending any of it. check() PUSHES a timestamp (it is the gate), so a
+     * door that only wants to DISPLAY the remaining allowance must never
+     * call it: GET /api/quota used to call a method this class never had
+     * (getInMemoryStatus lives on RateLimiter) and answered 500 to every
+     * anonymous caller.
+     *
+     * 'allowed' predicts the NEXT request: with maxRequests=60 and 60
+     * already in the window, check() would deny the 61st.
+     */
+    status(ip) {
+        const now = Date.now();
+        const data = this.requests.get(`ip:${ip}`) || [];
+        const valid = data.filter(t => now - t < this.windowMs);
+        const remaining = Math.max(0, this.maxRequests - valid.length);
+        return {
+            allowed: remaining > 0,
+            remaining,
+            resetAt: valid.length ? valid[0] + this.windowMs : now + this.windowMs
+        };
+    }
+
     cleanup() {
         const now = Date.now();
         for (const [key, times] of this.requests) {
