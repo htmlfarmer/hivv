@@ -50,10 +50,14 @@ function makeRouter(opts) {
   r._hubGeoAt = Date.now();
   r._sticky = new Map();
   r._lastAttempt = new Map();
-  r._routeCfg = Object.assign({
+  // Everything EXCEPT jitter comes from the PRODUCTION defaults, so a fixture
+  // can never pin a value the code has moved on from. That is not
+  // hypothetical: this helper used to hardcode starvation: 30 while the code
+  // shipped 120, and the assertion meant to catch that could not see the real
+  // number.
+  r._routeCfg = Object.assign({}, AIRouter.DEFAULT_ROUTE_CFG, {
     jitter: 0,            // determinism: no epsilon-greedy noise in an intent test
     unknown_tps: 8,
-    starvation: 30,
     quality_weights: {},
   }, opts.cfg || {});
   return r;
@@ -320,8 +324,9 @@ test('C: END-TO-END — the floor is what lifts a starved bee over the leader', 
   r._lastAttempt.set('bee-fast::' + model, Date.now() - 1000);
 
   async function order(cfg) {
-    r._routeCfg = Object.assign({ jitter: 0, unknown_tps: 8, quality_weights: {},
-                                  starvation: 30 }, cfg || {});
+    r._routeCfg = Object.assign({}, AIRouter.DEFAULT_ROUTE_CFG,
+                                { jitter: 0, unknown_tps: 8, quality_weights: {} },
+                                cfg || {});
     const scored = await r._scoreTargets([target('bee-fast', model), target('bee-slow', model)],
                                          'balanced');
     return scored.map(function (s) { return s.dbg.node; });
@@ -401,6 +406,53 @@ test('C: withhold a turn only on a MEASURED rate that cannot fit the cap', () =>
     'a guess that it is too slow must never withhold the turn');
 });
 
+
+// The regression that shipped and then quietly stopped working: a floor sized
+// against yesterday's gap. Scores are bounded 0..100 and sticky adds +45, so
+// the CAP has to clear the worst case or it stops firing the moment the
+// leader gets faster — which is exactly what happened when masjid's prefix
+// cache warmed and its latency fell 825ms -> 233ms.
+test('C: the default cap clears the worst case, not yesterday\'s gap', async () => {
+  const cfg = makeRouter()._routeCfg;
+  assert.ok(cfg.starvation > 100 + 45 + 8,
+    'the cap must exceed a SATURATED leader (100) + sticky (45) + jitter (8)',
+    );
+  assert.ok(cfg.starvation_ramp_ms >= 60 * 60 * 1000,
+    'a cap this large needs a ramp long enough to stay rare');
+
+  const model = 'gemma-4-E2B';
+  // A leader with every factor at the ceiling, and a bee that is genuinely
+  // behind on all of them — the widest natural gap the scorer can produce.
+  const leader = row('bee-best', model, { tps: 300, latency_ms: 10, ttfb_ms: 5,
+                                          prompt_tps: 900, ok: 500, err: 0 });
+  const laggard = row('bee-worst', model, { tps: 1, latency_ms: 9000, ttfb_ms: null,
+                                            prompt_tps: 900, ok: 16, err: 39 });
+  const r = makeRouter({ perfRows: [leader, laggard] });
+  r.orchestrator = { nodes: new Map([
+    ['bee-best', bee('bee-best', Date.now() - 10 * 3600 * 1000)],
+    ['bee-worst', bee('bee-worst', Date.now() - 10 * 3600 * 1000)],
+  ]) };
+  // The leader served a moment ago; the laggard has not been tried at all.
+  r._lastAttempt.set('bee-best::' + model, Date.now() - 1000);
+
+  const order = async function (starvation) {
+    r._routeCfg = Object.assign({ jitter: 0, unknown_tps: 8, quality_weights: {},
+                                  starvation: cfg.starvation,
+                                  starvation_ramp_ms: cfg.starvation_ramp_ms },
+                                 starvation === null ? {} : { starvation: starvation });
+    const scored = await r._scoreTargets([target('bee-best', model),
+                                          target('bee-worst', model)], 'balanced');
+    return scored.map(function (s) { return s.dbg.node + ':' + Math.round(s.score); });
+  };
+
+  const control = await order(0);
+  assert.ok(control[0].indexOf('bee-best') === 0,
+    'control: the saturated leader wins when the floor is off — ' + control.join(' '));
+
+  const live = await order(null);
+  assert.ok(live[0].indexOf('bee-worst') === 0,
+    'the starved bee must take the turn even against a saturated leader — ' + live.join(' '));
+});
 // ═══════════════════════════════════════════════════════════════════════════
 // D — a timeout is a timeout
 // ═══════════════════════════════════════════════════════════════════════════

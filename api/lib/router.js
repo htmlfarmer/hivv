@@ -423,16 +423,11 @@ class AIRouter {
         // lands, and null forever when routing.hub_location says 'off'.
         this._hubGeo = null;
         this._hubGeoAt = 0;
-        this._routeCfg = {
-            jitter: 8, unknown_tps: 8,
-            // Starvation floor: points a pair gains per hour nobody has tried
-            // it, capped at 30. Sized against the measured gap (leader 67–74,
-            // starved mid-tier 46–52) so it can lift a neglected bee over the
-            // leader but never over stickiness (+45) or a hard gate. Set
-            // routing.starvation = 0 in gateway_config to turn it off.
-            starvation: 30,
-            quality_weights: { 'gpt-4': 10, 'o1': 10, 'o3': 10, claude: 10, gemini: 9, llama: 8, qwen: 8, gemma: 7, mistral: 7, phi: 5 },
-        };
+        // One copy of ONE table — see AIRouter.DEFAULT_ROUTE_CFG. The
+        // quality_weights are cloned so loadConfig()'s merge can never mutate
+        // the shared default out from under another instance (or a test).
+        this._routeCfg = { ...AIRouter.DEFAULT_ROUTE_CFG,
+                           quality_weights: { ...AIRouter.DEFAULT_ROUTE_CFG.quality_weights } };
         // pair-key -> last time the failover loop actually TRIED it. Ephemeral
         // routing state: it deliberately does not ride the node record, because
         // "when we last attempted you" is about this process, not about the bee.
@@ -599,6 +594,10 @@ class AIRouter {
             if (s.okRate != null && (out.okRate == null || s.okRate > out.okRate)) out.okRate = s.okRate;
             if (s.timeouts) out.timeouts = (out.timeouts || 0) + s.timeouts;
             if (s.timeoutStreak) out.timeoutStreak = Math.max(out.timeoutStreak || 0, s.timeoutStreak);
+            if (typeof s.cacheHit === 'number') {
+                out.cacheHit = (out.cacheHit == null) ? s.cacheHit
+                    : (s.cacheHit == null ? out.cacheHit : Math.min(out.cacheHit, s.cacheHit));
+            }
         }
         return out;
     }
@@ -614,12 +613,17 @@ class AIRouter {
     // days — because a bee that cannot be tried cannot improve the number that
     // keeps it from being tried).
     //
-    // Budget = measured prompt time + the old 15s (which is really the
-    // GENERATION budget), clamped to [base, 45s]:
-    //   · no measurement → the PROBE LADDER below (base at rung 0, doubling
-    //     with each consecutive timeout). A slow bee must be ABLE to produce
-    //     its first measurement, or the cap that starved yalla survives under
-    //     a new name.
+    // Budget = the prompt this bee will actually PROCESS + the old 15s (which
+    // is really the GENERATION budget), clamped to [base, 45s]:
+    //   · warm/cold first. llama.cpp prices its work in UNCACHED tokens: the
+    //     same 2195-token prompt is 2195 tokens of work cold and 2 warm, at
+    //     the same ~26 t/s (measured). Pricing the whole prompt always prices
+    //     the cold case — which would clamp every warm request and withhold
+    //     the very turns the starvation floor exists to give.
+    //   · no rate yet → the PROBE LADDER below (base at rung 0, doubling with
+    //     each consecutive timeout). A slow bee must be ABLE to produce its
+    //     first measurement, or the cap that starved yalla survives under a
+    //     new name.
     //   · clamped at 45s — failover must stay bounded. A bee that needs a
     //     minute for this prompt is a bee that should not have this prompt;
     //     the latency factor already says so, and the loop must not hold the
@@ -634,10 +638,18 @@ class AIRouter {
         const base = options.timeout || 15000;
         try {
             const promptTokens = Number(options.promptEst) || 0;
-            if (promptTokens < 250) return base;
+            // 0 reads as "cache hit unknown" AND as "genuinely nothing cached"
+            // — deliberately the same answer: price the whole prompt.
+            const hit = st && Number.isFinite(Number(st.cacheHit))
+                ? Math.min(1, Math.max(0, Number(st.cacheHit))) : 0;
+            const uncached = Math.max(0, Math.round(promptTokens * (1 - hit)));
+            // A remainder this small costs milliseconds — the base cap covers
+            // it, and no measurement is needed to say so. This is what lets a
+            // WARM bee take a big prompt on the normal budget.
+            if (uncached < 250) return base;
             const ptps = st && Number(st.ptps) > 0 ? Number(st.ptps) : 0;
             if (ptps) {
-                const need = Math.ceil((promptTokens / ptps) * 1000) + AIRouter.LOCAL_TIMEOUT_GEN_MS;
+                const need = Math.ceil((uncached / ptps) * 1000) + AIRouter.LOCAL_TIMEOUT_GEN_MS;
                 return Math.min(Math.max(base, need), AIRouter.LOCAL_TIMEOUT_MAX_MS);
             }
             // NO PROMPT-THROUGHPUT MEASUREMENT YET.
@@ -682,7 +694,48 @@ class AIRouter {
     //     the difference between exploring and stalling the user for 45s.
     //   · it only ever ADDS to a score. It cannot buy back a gate, and it is
     //     applied after stickiness, so a warm principal still keeps its cache.
-    static STARVATION_RAMP_MS = 60 * 60 * 1000;   // full bonus after 1h idle
+    // Full bonus after this much silence — overridden by
+    // gateway_config.routing.starvation_ramp_ms (see _routeCfg).
+    static STARVATION_RAMP_MS = 4 * 60 * 60 * 1000;
+
+    // THE routing defaults, in ONE place. The constructor copies this (the
+    // quality_weights cloned), gateway_config.routing overlays the copy, and
+    // tests read it — so a fixture can never hardcode a value the production
+    // default has moved on from. That is not hypothetical: a test helper
+    // pinned starvation: 30 while the code had already shipped 120, and the
+    // assertion meant to catch exactly that regression could not see the
+    // real number.
+    static DEFAULT_ROUTE_CFG = {
+        jitter: 8,
+        unknown_tps: 8,
+        // Starvation floor — TWO knobs with two separate jobs, and the first
+        // version got the first one wrong.
+        //
+        //   starvation (the CAP) must clear the worst-case NATURAL gap.
+        //   Scores are bounded 0..100 and sticky adds +45 on top, so a cap of
+        //   30 — sized against the gap as it looked on 2026-12-01 morning
+        //   (leader 72, starved 51) — silently stopped firing the moment the
+        //   leader's prefix cache warmed and its latency fell 825ms → 233ms.
+        //   Measured that evening: yalla at its FULL 30 still scored 80.1
+        //   against masjid's 80.4. A floor that cannot clear the gap it was
+        //   built for is not a floor. It must clear the WORST case a leader
+        //   can reach — 100 (saturated score) + 45 (sticky) + 8 (jitter) =
+        //   153 — with margin for those knobs to move. A cap of 120 looked
+        //   generous against the 21-point gap it was tuned on and still lost
+        //   to a saturated leader; 200 clears 153 with room.
+        //
+        //   starvation_ramp_ms is what makes a cap that big safe: a pair is
+        //   "due" once idle/ramp × cap exceeds the gap it must climb, so a
+        //   NEAR-TIE rotates often (it costs nothing — it is as good as the
+        //   leader) and a POOR pair rotates rarely. Large cap + long ramp =
+        //   guaranteed to fire, yet still only every couple of hours for a
+        //   bee that is genuinely behind.
+        //
+        //   gateway_config.routing.starvation = 0 turns it off.
+        starvation: 200,
+        starvation_ramp_ms: 4 * 60 * 60 * 1000,
+        quality_weights: { 'gpt-4': 10, 'o1': 10, 'o3': 10, claude: 10, gemini: 9, llama: 8, qwen: 8, gemma: 7, mistral: 7, phi: 5 },
+    };
 
     _starvationBoost(t, pairKey, options, st, cfg) {
         const cap = cfg && Number(cfg.starvation);
@@ -1077,7 +1130,8 @@ class AIRouter {
                 if (r.via && r.via !== 'direct') continue; // relay tps includes queue+poll wait — never a direct-speed signal
                 const k = `${r.node}::${r.model}`;
                 let s = stats.get(k);
-                if (!s) { s = { tps: 0, ptps: 0, lat: 0, ttfb: 0, okRate: null, timeouts: 0, timeoutStreak: 0 }; stats.set(k, s); }
+                if (!s) { s = { tps: 0, ptps: 0, lat: 0, ttfb: 0, okRate: null,
+                                timeouts: 0, timeoutStreak: 0, cacheHit: null }; stats.set(k, s); }
                 // Error-only rows (ok=0) are KEPT, deliberately. Skipping them
                 // made the exact pair absent, so the candidate fell back to the
                 // host prefix and inherited a HEALTHY sibling's tps/TTFT — a
@@ -1107,6 +1161,11 @@ class AIRouter {
                 // this boot has seen.
                 if (r.timeouts > 0) s.timeouts = (s.timeouts || 0) + r.timeouts;
                 if (r.timeoutStreak > 0) s.timeoutStreak = Math.max(s.timeoutStreak || 0, r.timeoutStreak);
+                // The COLDEST reading wins when siblings are merged: pricing a
+                // prompt on a warmer sibling's cache hit would under-budget it.
+                if (typeof r.cache_hit === 'number') {
+                    s.cacheHit = (s.cacheHit == null) ? r.cache_hit : Math.min(s.cacheHit, r.cache_hit);
+                }
             }
         }
         return stats;
@@ -1239,7 +1298,9 @@ class AIRouter {
             score += Math.random() * cfg.jitter;
             const roundF = {};
             for (const k of routeFactors.FACTORS) roundF[k] = Number(f[k].toFixed(3));
-            return { t, score, dbg: { node: label, model: AIRouter._prettyModel(t.model || 'local'), tps: Math.round(tps), prompt_tps: Math.round(ptps), latency_ms: Math.round(lat), ttfb_ms: ttfb == null ? null : Math.round(ttfb), quality: this._qualityOf(t.model), trust, free: isLocal || isPeer, reliability: Number(rel.toFixed(3)), timeouts: st && st.timeouts ? st.timeouts : 0, local_timeout_ms: this._localTimeoutMs(options, st), factors: roundF } };
+            return { t, score, dbg: { node: label, model: AIRouter._prettyModel(t.model || 'local'), tps: Math.round(tps), prompt_tps: Math.round(ptps), latency_ms: Math.round(lat), ttfb_ms: ttfb == null ? null : Math.round(ttfb), quality: this._qualityOf(t.model), trust, free: isLocal || isPeer, reliability: Number(rel.toFixed(3)), timeouts: st && st.timeouts ? st.timeouts : 0,
+                        cache_hit: st && st.cacheHit != null ? st.cacheHit : null,
+                        local_timeout_ms: this._localTimeoutMs(options, st), factors: roundF } };
         });
         scored.sort((a, b) => b.score - a.score);
         return scored;
@@ -2325,6 +2386,13 @@ class AIRouter {
                 let qualityBuf = '';
                 let backendTps = 0;
                 let promptTps = 0;
+                // How much of the prompt the bee ALREADY had (cache_n) and how
+                // much it actually processed (prompt_n) — llama.cpp reports both
+                // on the timings object, which appears on the streaming and the
+                // non-streaming path alike (usage.prompt_tokens_details does
+                // not). This is the warm/cold split the budget reads.
+                let promptTokensSeen = 0;
+                let cachedTokensSeen = 0;
                 // SSE lines can split across TCP reads — buffer partial lines or the
                 // finish_reason chunk arrives as two broken fragments and strict
                 // clients (OpenCode) see a stream that "ended without finish_reason".
@@ -2366,6 +2434,9 @@ class AIRouter {
                             if (parsed.timings) {
                                 backendTps = parsed.timings.predicted_per_second || 0;
                                 if (parsed.timings.prompt_per_second > 0) promptTps = parsed.timings.prompt_per_second;
+                                const pN = Number(parsed.timings.prompt_n) || 0;
+                                const cN = Number(parsed.timings.cache_n) || 0;
+                                if (pN + cN > 0) { promptTokensSeen = pN + cN; cachedTokensSeen = cN; }
                             }
 
                             // STRIP REASONING: Gemma4 includes "reasoning_content" which explodes VRAM and delays response.
@@ -2423,6 +2494,9 @@ class AIRouter {
                                 // recorded for most of this hive's traffic, and a
                                 // restart then had nothing to rehydrate it from.
                                 if (parsed.timings.prompt_per_second > 0) promptTps = parsed.timings.prompt_per_second;
+                                const pN2 = Number(parsed.timings.prompt_n) || 0;
+                                const cN2 = Number(parsed.timings.cache_n) || 0;
+                                if (pN2 + cN2 > 0) { promptTokensSeen = pN2 + cN2; cachedTokensSeen = cN2; }
                             }
                             // Preserve tool_calls — wrap as SSE frame so parseSSE() can extract them
                             if (parsed.choices?.[0]?.message?.tool_calls) {
@@ -2469,6 +2543,7 @@ class AIRouter {
                     latencyMs: Math.round(elapsed * 1000),
                     ttfbMs: ttftMs,
                     ok: !looksDegenerate(qualityBuf), promptTps,
+                    promptTokens: promptTokensSeen, cachedTokens: cachedTokensSeen,
                 });
 
                 // DEEPER TELEMETRY — the bee-level span. This is the second
