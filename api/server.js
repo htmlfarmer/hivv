@@ -2358,6 +2358,31 @@ function hivvMatchIdOf(req) {
         ? raw : null;
 }
 
+// THE DATA CLASS - how sensitive is this payload?
+//   public    (default) - any pool may answer
+//   internal           - any pool may answer
+//   sensitive          - only a provider whose privacy_tier is 'strict'
+//   secret             - only a provider whose privacy_tier is 'strict'
+//
+// It is the RETENTION GATE's input (api/lib/free-pools.js): a sensitive
+// payload never rides a free tier that may train on it. An UNRECOGNISED
+// value is read as 'sensitive' - fail closed, never silently downgraded to
+// 'public'. A typo must not turn a secret into a public prompt.
+//
+// MODULE SCOPE, on purpose: BOTH chat entry points build an osOpts block —
+// /v1/chat/completions AND /api/chat (the path every CLI and the web chat
+// use). Declared inside one handler's body, the other threw
+// "dataClassOf is not defined" and /api/chat answered 500 to every request.
+const DATA_CLASSES = ['public', 'internal', 'sensitive', 'secret'];
+function dataClassOf(req) {
+    const raw = (req.body && (req.body.data_class || req.body.dataClass))
+        || req.query?.data_class || null;
+    if (raw == null || raw === '') return 'public';
+    const v = String(raw).toLowerCase().trim();
+    if (!DATA_CLASSES.includes(v)) return 'sensitive';
+    return v;
+}
+
 app.post('/v1/chat/completions', async (req, res) => {
     const startTime = Date.now();
     let { model, messages, stream, temperature, top_p, max_tokens, provider, api_url, apiUrl, capability, route, tools, tool_choice, frequency_penalty, presence_penalty, stop, thinking } = req.body || {};
@@ -2446,26 +2471,6 @@ app.post('/v1/chat/completions', async (req, res) => {
     const userId = bearerUserId || session?.userId;
     const ip = req.ip || req.connection.remoteAddress;
     // hivv OS envelope: WHO is asking + HOW they want it routed
-// THE DATA CLASS - how sensitive is this payload?
-//   public    (default) - any pool may answer
-//   internal           - any pool may answer
-//   sensitive          - only a provider whose privacy_tier is 'strict'
-//   secret             - only a provider whose privacy_tier is 'strict'
-//
-// It is the RETENTION GATE's input (api/lib/free-pools.js): a sensitive
-// payload never rides a free tier that may train on it. An UNRECOGNISED
-// value is read as 'sensitive' - fail closed, never silently downgraded to
-// 'public'. A typo must not turn a secret into a public prompt.
-const DATA_CLASSES = ['public', 'internal', 'sensitive', 'secret'];
-function dataClassOf(req) {
-    const raw = (req.body && (req.body.data_class || req.body.dataClass))
-        || req.query?.data_class || null;
-    if (raw == null || raw === '') return 'public';
-    const v = String(raw).toLowerCase().trim();
-    if (!DATA_CLASSES.includes(v)) return 'sensitive';
-    return v;
-}
-
     const osOpts = {
         // THE DATA CLASS - the retention gate reads this (see dataClassOf).
         data_class: dataClassOf(req),
@@ -3143,6 +3148,11 @@ app.post(['/api/chat', '/v1/chat/stream'], async (req, res) => {
             const MAX_TOOL_ROUNDS = 5;
             let msgList = [HIVV_IDENTITY_MSG, ...(toolsAttached ? [toolSystemMessage(effectiveTools), ...timeSystemMessages(messages)] : []), ...messages.slice()];
             let lastData = null;
+            // Hoisted out of the round loop: `const data` is scoped to one
+            // iteration, so the "exceeded max rounds" exit below could not see
+            // it and threw 'data is not defined' — a 500 on exactly the requests
+            // that ran tools long enough to exhaust the rounds.
+            let lastAnsweredBy = null;
             // The provenance ledger has tool_call_count / tool_names columns
             // that the recorder accepted but nobody ever filled — so every
             // request recorded 0 tools and nobody could tell which tools ran
@@ -3155,6 +3165,7 @@ app.post(['/api/chat', '/v1/chat/stream'], async (req, res) => {
                     intent: hivvIntent,   // HIVV-MATCH: semantic ranking
                     traceparent: req.headers.traceparent || null
                 });
+                lastAnsweredBy = data.answeredBy || null;
                 if (!data.ok) {
                     if (data.denied) return res.status(403).json({ verdict: 'NO', policy: data.policy, error: data.error });
                     if (data.asked) return res.status(202).json({ verdict: 'MAYBE', policy: data.policy, grant_id: data.policy?.grant_id, message: `human approval required — hivv approve ${data.policy?.grant_id}` });
@@ -3234,7 +3245,7 @@ app.post(['/api/chat', '/v1/chat/stream'], async (req, res) => {
             // Exceeded max rounds
             _provRecord({ model: model || 'auto', provider: provider || null,
                 tool_call_count: toolCallCount, tool_names: usedToolNames });
-            _sendSigned(lastData, data.answeredBy);
+            _sendSigned(lastData, lastAnsweredBy);
             console.log('[SIGNED-DEBUG] exit3 lastData len=' + JSON.stringify(lastData || {}).length);
             return res.json(lastData);
         }

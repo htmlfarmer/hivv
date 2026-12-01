@@ -554,6 +554,13 @@
 
     const msgEl = addAIMessage('');
 
+    // Hoisted OUT of the try: the catch at the bottom renders `full` when the
+    // request fails, but a let declared inside the try block is not visible
+    // there - so the handler threw 'full is not defined' and HID the real
+    // error (the 500 message) behind a second failure.
+    let full = '';
+    let bubble = null;
+
     try {
       abortController = new AbortController();
       // The dropdown holds PROVIDER names, but the API's model field wants a
@@ -600,8 +607,7 @@
       const reader = stream.body.getReader();
       const decoder = new TextDecoder();
 
-      let full = '';
-      const bubble = msgEl.querySelector('.bubble');
+      bubble = msgEl.querySelector('.bubble');
       let renderDebounce = null;
 
       while (true) {

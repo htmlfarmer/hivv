@@ -241,9 +241,51 @@ class ServerMount(unittest.TestCase):
 
     def test_the_data_class_helper_is_wired_into_both_chat_entry_points(self):
         self.assertIn("function dataClassOf(req)", self.src)
-        # BOTH /v1/chat/completions and /api/chat build an osOpts block
+        # BOTH /v1/chat/completions AND /api/chat build an osOpts block
         self.assertEqual(self.src.count("data_class: dataClassOf(req)"), 2,
                          "both chat entry points must carry the data class")
+
+    def test_the_data_class_helper_is_in_SCOPE_for_both_chat_entry_points(self):
+        """Spelling is not scope. A helper declared INSIDE one handler's body
+        is invisible to the other, and /api/chat answered 500 to every
+        request ('dataClassOf is not defined') while the string assertions
+        above kept passing. The declaration must precede BOTH registrations."""
+        decl = self.src.index("function dataClassOf(req)")
+        for opener in ("app.post('/v1/chat/completions'",
+                       "app.post(['/api/chat'"):
+            at = self.src.index(opener)
+            self.assertLess(
+                decl, at,
+                f"dataClassOf must be declared at MODULE scope, before {opener} "
+                f"({opener} registers at {at}, helper at {decl})")
+
+        # and it must NOT be nested: a declaration indented inside a handler
+        # body is scoped to that handler alone.
+        for line in self.src.splitlines():
+            if "function dataClassOf" in line and line[:1].isspace():
+                self.fail("dataClassOf is indented — it is nested inside a "
+                          "handler and the other chat entry point cannot see it")
+
+    def test_the_tool_loop_exit_never_reads_the_per_round_data_binding(self):
+        """`const data` is declared INSIDE the `for (round…)` body, so the
+        'exceeded max rounds' exit — which runs AFTER the loop — could not see
+        it and threw 'data is not defined', turning exactly the requests that
+        ran tools long enough to exhaust the rounds into a 500. The receipt
+        has to be carried out on a binding declared before the loop."""
+        # the per-round binding must stay inside the loop
+        self.assertIn("const data = await router.chatCompletion(msgList, {", self.src)
+        # and the loop exit must NOT reference it
+        self.assertNotIn("_sendSigned(lastData, data.answeredBy)", self.src,
+                         "`data` is scoped to one round — the post-loop exit "
+                         "cannot read it. Carry the receipt out instead.")
+        self.assertIn("_sendSigned(lastData, lastAnsweredBy)", self.src)
+        # declared before the loop that assigns it
+        decl = self.src.index("let lastAnsweredBy = null;")
+        loop = self.src.index("for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {", decl)
+        self.assertLess(decl, loop,
+                        "lastAnsweredBy must be declared before the round loop")
+        # and it is actually written somewhere inside the loop
+        self.assertIn("lastAnsweredBy = data.answeredBy || null;", self.src)
 
     def test_the_data_class_vocabulary_is_closed(self):
         for value in DATA_CLASSES:

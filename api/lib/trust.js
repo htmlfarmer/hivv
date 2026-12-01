@@ -209,7 +209,7 @@ async function persist(pool, nodeId, result) {
          VALUES ($1, $2, $3, $4::jsonb, $5::jsonb)
          ON CONFLICT (agent_id, dimension) DO UPDATE
          SET score = EXCLUDED.score, evidence = EXCLUDED.evidence,
-             weighted_factors = EXCLUDED.weighted_factors, updated_at = NOW()`,
+             weighted_factors = EXCLUDED.weighted_factors, calculated_at = NOW()`,
         [nodeId, dimension, score,
          JSON.stringify(result.evidence[dimension] || {}),
          JSON.stringify({ source: 'identity-layer', overall: result.overall })]
