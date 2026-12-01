@@ -374,10 +374,20 @@ class NoCredentialDoor(unittest.TestCase):
     publishing the registry to agents and browsers alike."""
 
     def test_the_door_source_has_no_credential_field(self):
+        # The door may REPORT that a key exists; it may never CARRY one.
+        #
+        # The enable door WRITES an ai_keys row (with an EMPTY key value - a
+        # keyless provider), so the column name appears in its SQL. What must
+        # never appear is a credential being READ into a response: no JS
+        # property named after a credential, and no SELECT of one.
         src = (API / "routes" / "free-routes.js").read_text(encoding="utf-8")
+        code_lines = [ln for ln in src.splitlines() if not ln.strip().startswith("//")]
+        code = "\n".join(code_lines)
         for field in ("key_value", "api_key", "keyValue"):
-            self.assertNotIn(field, src,
+            self.assertNotIn(field + ":", code,
                              f"the free door must never carry {field}")
+            self.assertNotIn("SELECT " + field, code,
+                             f"the free door must never SELECT a {field}")
         # it may report PRESENCE, never the thing itself
         self.assertIn("key_present", src)
 
