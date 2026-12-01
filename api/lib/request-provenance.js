@@ -643,7 +643,17 @@ async function stats(days = 30) {
               COALESCE(sum(cost_usd),0)::numeric AS cost_usd,
               COALESCE(sum(resource_cost_usd),0)::numeric AS resource_cost_usd,
               COALESCE(avg(duration_ms),0)::bigint AS avg_duration_ms,
-              COALESCE(avg(ttfb_ms),0)::bigint AS avg_ttfb_ms
+              COALESCE(avg(ttfb_ms),0)::bigint AS avg_ttfb_ms,
+              -- WINDOWED percentiles — the durable half of the latency and
+              -- TTFT measurements. The in-process histograms reset on every
+              -- gateway restart; these rows do not. NO coalesce: an empty
+              -- window must stay null (no data), never a measured 0.
+              -- percentile_cont skips nulls (verified against this box's
+              -- Postgres), so non-stream rows without a ttfb do not drag
+              -- the TTFT percentile toward zero.
+              percentile_cont(0.5) WITHIN GROUP (ORDER BY duration_ms)::bigint AS p50_duration_ms,
+              percentile_cont(0.95) WITHIN GROUP (ORDER BY duration_ms)::bigint AS p95_duration_ms,
+              percentile_cont(0.95) WITHIN GROUP (ORDER BY ttfb_ms)::bigint AS p95_ttfb_ms
          FROM ${TABLE}
         WHERE created_at > NOW() - ($1 || ' days')::interval`,
       [String(d)]

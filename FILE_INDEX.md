@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**665 files** · **626 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**668 files** · **629 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -357,6 +357,7 @@ _live-gateway test suite (node:test — needs a running gateway)_
 - `api/tests/cache.test.js` — node:test suite for the cache layer
 - `api/tests/circuit-breaker.test.js` — node:test suite for the circuit breaker
 - `api/tests/code-store.test.js` — api/tests/code-store.test.js — the shared-memory door (CODEMEM Stage 1).
+- `api/tests/command-theme.test.js` — api/tests/command-theme.test.js — the shared design system, and the
 - `api/tests/context-budget.test.js` — api/tests/context-budget.test.js — the prompt-too-big path.
 - `api/tests/crypto-utils.test.js` — node:test suite for key encryption
 - `api/tests/dashboard.test.js` — node:test suite for the dashboard API
@@ -640,6 +641,7 @@ _the advanced chat UI — shell, theme, app logic (3 files on purpose)_
 
 _stylesheets for the dashboard and older pages_
 
+- `public_html/css/command.css` — HIVV // COMMAND — the shared design system.
 - `public_html/css/hivv-dashboard.css` — Control Center dashboard styling
 - `public_html/css/shared.css` — styling shared by the older static pages
 
@@ -935,6 +937,7 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_leaderboard.py` — tests/test_leaderboard.py — THE AI LEADERBOARD (hivv.org/leaderboard/).
 - `tests/test_llm_build_tools.py` — Regression tests: installing the local LLM must NEVER dead-end.
 - `tests/test_location_independence.py` — Location independence — the repo must work from ANY clone path.
+- `tests/test_measure.py` — tests/test_measure.py — the Observatory's MEASURE door and the telemetry
 - `tests/test_memory.py` — tests/test_memory.py — HIVV-MEMORY (HIVV_MEMORY_PLAN.md): universal
 - `tests/test_mind.py` — tests/test_mind.py — HIVV-MIND (HIVV_MIND_PLAN.md): knowledge discovery
 - `tests/test_muhasabah.py` — MUHASABAH — our guards, accounting for themselves.
