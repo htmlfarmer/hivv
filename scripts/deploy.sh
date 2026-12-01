@@ -279,24 +279,31 @@ echo "    healthy."
 
 if [ "$FAST" = 1 ]; then
   echo "==> test gate SKIPPED (--fast)."
+  # NO marker. `--fast` is a deliberate choice to skip the gate, so this
+  # deploy has NOT survived one — and a marker written here would let the
+  # next plain `deploy.sh` say "Already deployed" and skip the gate for
+  # code that was never gated. The receipt must describe what happened,
+  # not what was intended: a fast deploy leaves the previous gated sha in
+  # place, so the next full run still owes the check.
 else
   echo "==> test gate: python3 -m pytest tests/ -q"
   if ! python3 -m pytest tests/ -q; then
     echo "deploy: TESTS FAILED on the new code." >&2
     rollback
   fi
+
+  # ── record WHAT just survived the gate ──────────────────────────────────
+  # The other half of the marker block above: without it the file is a touch
+  # with no content and "checked out" is indistinguishable from "deployed".
+  # Written ONLY here — after restart, health AND a gate that actually ran —
+  # so neither a rollback (which exits 1 earlier) nor a --fast deploy can
+  # leave a green receipt behind. The file is box-local and gitignored;
+  # anything already in it survives.
+  _marker_tmp=$(mktemp)
+  grep -v "^sha=" .hivv-production >"$_marker_tmp" 2>/dev/null || true
+  printf "sha=%s\n" "$(git rev-parse HEAD)" >>"$_marker_tmp"
+  mv "$_marker_tmp" .hivv-production
 fi
 
 echo "deploy: OK — now at $(git rev-parse --short HEAD) ($(git log -1 --format=%s))."
-
-# ── record WHAT just survived the gate ────────────────────────────────────
-# This is the other half of the marker block above: without it the file is
-# a touch with no content and "checked out" is indistinguishable from
-# "deployed". Written only here — after restart, health AND gate — so a
-# rollback (which exits 1 earlier) can never leave a green receipt behind.
-# The file is box-local and gitignored; anything already in it survives.
-_marker_tmp=$(mktemp)
-grep -v "^sha=" .hivv-production >"$_marker_tmp" 2>/dev/null || true
-printf "sha=%s\n" "$(git rev-parse HEAD)" >>"$_marker_tmp"
-mv "$_marker_tmp" .hivv-production
 echo "Mirrors refresh separately: scripts/sync-mirrors.sh"
