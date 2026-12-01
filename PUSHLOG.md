@@ -26,6 +26,12 @@ EVERY push. `git pull` delivers it, exactly like MOVES.
 
 ## Entries (newest first)
 
+### 2026-12-01 — ai-hw-fingerprint (feat(security): MAC fingerprint digest-only + platform specs per bee)
+
+- **Shipping:** Machine identity without an auth factor: every bee now sends `mac_fp` (sha256 over its STABLE MAC list — physical NICs only, RAW MACs never leave the box, `hivv info` prints them locally) + platform specs (arch/os/kernel/distro/python — `system.arch`/`system.platform` were projected by every reader but never populated). Guard `registration_churn` fires high/one-time on `mac_fp changed`; the signed identity statement covers mac_fp at BOTH register sites (mismatch → 403 IDENTITY_INVALID, mirror of hw_id_sha256); mac_fp/mac_count stripped from the public /nodes/:id door and added to NEVER_PUBLIC. THE LAW pinned behaviorally: authorizeClaim/readBeeProof never read a MAC — a correct mac_fp with no secret/hw_id = BEE_ID_TAKEN.
+- **Touching:** public_html/hivv-cli.py, api/lib/{orchestrator,guard,node-privacy}.js, api/server.js, api/routes/control-routes.js, api/tests/{guard,identity,node-auth,node-registration}.test.js, tests/test_hw_fingerprint.py (new), generated artifacts.
+- **Heads-up:** NO migration · deploy needed for the hub half · bees pick up their half on `hivv update` + first heartbeat (the heartbeat path exists BECAUSE existing bees never re-register) · gates: full 2286 passed/2 failed + mapped 1943 passed/1 failed — every failure a contention flake (hivv-ownership, codemem JS laws, nested verify_drift), ALL green standalone on this load-14 box while two other sessions ran suites · live identity/node-auth mac tests run POST-deploy against the restarted gateway.
+- **Learned:** (1) gen_testmap only maps GIT-TRACKED files — refresh-generated.sh prints "wrote" but the bytes don't change until `git add` the new test file; (2) updateHeartbeat declares `const m` BELOW the hostname line — my first wiring read it there, a TDZ that would have killed EVERY heartbeat, invisible to node --check; (3) JS string args turn `\|` into a literal `|` — three greps silently found nothing before switching to grep -E.
 ### 2026-12-01 — ai-deploy-incoming (fix(deploy): a --fast deploy must not write a gate receipt
 
 Follow-up )
