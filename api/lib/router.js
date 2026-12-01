@@ -598,6 +598,7 @@ class AIRouter {
             if (s.ttfb > 0) out.ttfb = out.ttfb > 0 ? Math.min(out.ttfb, s.ttfb) : s.ttfb;
             if (s.okRate != null && (out.okRate == null || s.okRate > out.okRate)) out.okRate = s.okRate;
             if (s.timeouts) out.timeouts = (out.timeouts || 0) + s.timeouts;
+            if (s.timeoutStreak) out.timeoutStreak = Math.max(out.timeoutStreak || 0, s.timeoutStreak);
         }
         return out;
     }
@@ -615,12 +616,17 @@ class AIRouter {
     //
     // Budget = measured prompt time + the old 15s (which is really the
     // GENERATION budget), clamped to [base, 45s]:
-    //   · no measurement → base. An unknown bee buys no extra leash on a guess.
+    //   · no measurement → the PROBE LADDER below (base at rung 0, doubling
+    //     with each consecutive timeout). A slow bee must be ABLE to produce
+    //     its first measurement, or the cap that starved yalla survives under
+    //     a new name.
     //   · clamped at 45s — failover must stay bounded. A bee that needs a
     //     minute for this prompt is a bee that should not have this prompt;
     //     the latency factor already says so, and the loop must not hold the
     //     user hostage to prove it.
-    //   · the clamp is also the gate on exploration: see _starvationBoost().
+    //   · the clamp gates exploration ONLY once the rate is measured — see
+    //     _starvationBoost(). Withholding a turn on a GUESS is how yalla went
+    //     invisible for nine days.
     static LOCAL_TIMEOUT_MAX_MS = 45000;
     static LOCAL_TIMEOUT_GEN_MS = 15000;
 
@@ -628,10 +634,32 @@ class AIRouter {
         const base = options.timeout || 15000;
         try {
             const promptTokens = Number(options.promptEst) || 0;
+            if (promptTokens < 250) return base;
             const ptps = st && Number(st.ptps) > 0 ? Number(st.ptps) : 0;
-            if (promptTokens < 250 || !ptps) return base;
-            const need = Math.ceil((promptTokens / ptps) * 1000) + AIRouter.LOCAL_TIMEOUT_GEN_MS;
-            return Math.min(Math.max(base, need), AIRouter.LOCAL_TIMEOUT_MAX_MS);
+            if (ptps) {
+                const need = Math.ceil((promptTokens / ptps) * 1000) + AIRouter.LOCAL_TIMEOUT_GEN_MS;
+                return Math.min(Math.max(base, need), AIRouter.LOCAL_TIMEOUT_MAX_MS);
+            }
+            // NO PROMPT-THROUGHPUT MEASUREMENT YET.
+            //
+            // Guessing a speed would buy a leash on a fiction — but returning
+            // the flat cap means a slow bee never gets long enough to produce
+            // its FIRST measurement, so it times out forever and the cap that
+            // caused this bug stays in force under a new name. Observed live
+            // the day 047 shipped: yalla, a 331-token prompt, a 15000ms
+            // budget, ptps still 0 — because ptps is only written on success.
+            //
+            // So: a bounded PROBE LADDER. k consecutive timeouts climb k rungs
+            // (base → 2× → 4× …, capped at LOCAL_TIMEOUT_MAX_MS). Either the
+            // bee answers — we learn its real rate and this branch is never
+            // taken again — or it tops out at the cap, which is a BOUNDED
+            // cost of one attempt per idle period until it does answer. Any
+            // success resets the streak (see perf.record), so the ladder is
+            // a probe, not a probation: it guesses nothing and forgets as
+            // soon as it has learned.
+            const rungs = Math.max(0, Math.min(Number(st && st.timeoutStreak) || 0, 3));
+            if (rungs === 0) return base;
+            return Math.min(base * Math.pow(2, rungs), AIRouter.LOCAL_TIMEOUT_MAX_MS);
         } catch (_e) { return base; }
     }
 
@@ -659,10 +687,19 @@ class AIRouter {
     _starvationBoost(t, pairKey, options, st, cfg) {
         const cap = cfg && Number(cfg.starvation);
         if (!(cap > 0)) return 0;
-        // Not clamped ⇒ this candidate can actually finish the job. Exploration
-        // that sends work to a candidate which cannot complete it is not
-        // exploration, it is a 45-second stall with a friendly name.
-        if (this._localTimeoutMs(options, st) >= AIRouter.LOCAL_TIMEOUT_MAX_MS) return 0;
+        // WITHHELD only when we KNOW it cannot finish: a measured prompt rate
+        // whose budget still hits the cap. Exploration that sends work to a
+        // candidate which cannot complete it is not exploration, it is a
+        // 45-second stall with a friendly name.
+        //
+        // Deliberately NOT applied when the rate is unmeasured. Withholding on
+        // a guess is how yalla was invisible for nine days — and an unmeasured
+        // pair is exactly the pair that needs a turn in order to BECOME
+        // measured (see the probe ladder in _localTimeoutMs). The cost of
+        // being wrong is one bounded attempt per idle period; the cost of
+        // guessing is permanent invisibility.
+        const ptpsKnown = st && Number(st.ptps) > 0;
+        if (ptpsKnown && this._localTimeoutMs(options, st) >= AIRouter.LOCAL_TIMEOUT_MAX_MS) return 0;
         let at = this._lastAttempt ? this._lastAttempt.get(pairKey) : 0;
         if (!at) {
             // Never tried in THIS process. Fall back to the bee's own record:
@@ -1040,7 +1077,7 @@ class AIRouter {
                 if (r.via && r.via !== 'direct') continue; // relay tps includes queue+poll wait — never a direct-speed signal
                 const k = `${r.node}::${r.model}`;
                 let s = stats.get(k);
-                if (!s) { s = { tps: 0, ptps: 0, lat: 0, ttfb: 0, okRate: null, timeouts: 0 }; stats.set(k, s); }
+                if (!s) { s = { tps: 0, ptps: 0, lat: 0, ttfb: 0, okRate: null, timeouts: 0, timeoutStreak: 0 }; stats.set(k, s); }
                 // Error-only rows (ok=0) are KEPT, deliberately. Skipping them
                 // made the exact pair absent, so the candidate fell back to the
                 // host prefix and inherited a HEALTHY sibling's tps/TTFT — a
@@ -1069,6 +1106,7 @@ class AIRouter {
                 // failure (perf.record()). In-process by design: it counts what
                 // this boot has seen.
                 if (r.timeouts > 0) s.timeouts = (s.timeouts || 0) + r.timeouts;
+                if (r.timeoutStreak > 0) s.timeoutStreak = Math.max(s.timeoutStreak || 0, r.timeoutStreak);
             }
         }
         return stats;
