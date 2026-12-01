@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**662 files** · **623 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**663 files** · **624 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -296,6 +296,7 @@ _SQL schema — numbered and idempotent; 007 honey/perf/relay, 008 capabilities/
 - `api/migrations/043_hivv_events.sql` — Migration 043: HIVV-OBSERVATORY Phase 1 — the canonical event store.
 - `api/migrations/044_hivv_free_pools.sql` — Migration 044: HIVV FREE POOLS — the registry, the quotas, the health.
 - `api/migrations/045_hivv_free_pools_wave2.sql` — Migration 045: HIVV FREE POOLS, wave two - the providers that have no
+- `api/migrations/046_system_load_history_grants.sql` — 046_system_load_history_grants.sql — the app role must be able to PRUNE
 
 ## `api/routes/`
 
