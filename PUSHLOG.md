@@ -26,6 +26,13 @@ EVERY push. `git pull` delivers it, exactly like MOVES.
 
 ## Entries (newest first)
 
+
+### 2026-12-01 — ai-hw-fingerprint (fix(security): mac_count rides the heartbeat too)
+
+- **Shipping:** One-line completeness fix found LIVE: a bee that restarts with a known node_id SKIPS register (it resumes), so the heartbeat is its only wire — and the heartbeat body carried mac_fp but not mac_count. Production proved it: ashy's record had mac_fp present, mac_count key ABSENT after an update+resume; a direct register then stored it instantly (the hub was always ready — updateHeartbeat already waited for the field). The bee now sends it, pinned by a source-shape assertion that carries the live finding in its message.
+- **Touching:** public_html/hivv-cli.py (hb_body +1 field), tests/test_hw_fingerprint.py (+1 assertion).
+- **Heads-up:** NO migration · deploy needed to land it · PR #83 already live and verified on production (guard operator report shows mac_fp · public /nodes/:id strips it · statement mismatch 403 proven · system.arch/platform populated).
+- **Learned:** "registered with HIVV.org as node X" is the START path reading st['node_id'] from state — it prints even when NO register happened; the agent log's "resuming as X (no re-register needed)" is the truth. An undated HH:MM:SS agent log cannot tell you WHEN.
 ### 2026-12-01 — ai-hw-fingerprint (feat(security): MAC fingerprint digest-only + platform specs per bee)
 
 - **Shipping:** Machine identity without an auth factor: every bee now sends `mac_fp` (sha256 over its STABLE MAC list — physical NICs only, RAW MACs never leave the box, `hivv info` prints them locally) + platform specs (arch/os/kernel/distro/python — `system.arch`/`system.platform` were projected by every reader but never populated). Guard `registration_churn` fires high/one-time on `mac_fp changed`; the signed identity statement covers mac_fp at BOTH register sites (mismatch → 403 IDENTITY_INVALID, mirror of hw_id_sha256); mac_fp/mac_count stripped from the public /nodes/:id door and added to NEVER_PUBLIC. THE LAW pinned behaviorally: authorizeClaim/readBeeProof never read a MAC — a correct mac_fp with no secret/hw_id = BEE_ID_TAKEN.
