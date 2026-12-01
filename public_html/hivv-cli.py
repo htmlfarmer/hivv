@@ -7714,11 +7714,23 @@ def cmd_free(args) -> None:
         return
     print(f"  hub:           {HUB}")
     mi = _meminfo_kb()
+    if not mi:
+        # Darwin has no /proc — take the same numbers from the collectors
+        # _collect_metrics already uses (sysctl hw.memsize + vm_stat).
+        # Without this the mem line silently vanished on macOS and the test
+        # pinning it went red on EVERY required check (main, 2026-12-01).
+        dm = _darwin_mem_metrics()
+        if dm.get("mem_total_mb"):
+            mi = {"MemTotal": str(int(dm["mem_total_mb"]) * 1024),
+                  "MemAvailable": str(int(dm.get("mem_avail_mb") or 0) * 1024)}
     if mi:
         total = int(mi.get("MemTotal", 0)); free = int(mi.get("MemAvailable", mi.get("MemFree", 0))); used = total - free
         print(f"  mem:           {used/1024/1024:.1f}G used / {total/1024/1024:.1f}G total ({free/1024/1024:.1f}G avail)")
         sw = _swapinfo_kb()
-        if sw["total"]:
+        # .get, not [] — _swapinfo_kb() returns {} when /proc is absent
+        # (macOS), and the darwin mem fallback above now REACHES this line
+        # (KeyError: 'total' found on the macOS CI runner, 2026-12-01).
+        if sw.get("total"):
             print(f"  swap:          {(sw['total']-sw['free'])/1024/1024:.1f}G used / {sw['total']/1024/1024:.1f}G total")
     print(f"  disk (~):      {_disk(str(STATE_DIR))}  on {STATE_DIR}")
     pid = read_pid()
