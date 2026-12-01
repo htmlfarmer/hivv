@@ -287,6 +287,49 @@ class ServerMount(unittest.TestCase):
         # and it is actually written somewhere inside the loop
         self.assertIn("lastAnsweredBy = data.answeredBy || null;", self.src)
 
+    def test_no_helper_is_declared_inside_one_handler_and_used_by_another(self):
+        """THE BUG CLASS both bugs above belong to - scanned, not listed.
+
+        A function declaration is scoped to the block it sits in, not to the
+        file. Paste a helper into a route handler and every OTHER route that
+        calls it throws a ReferenceError at REQUEST time, which no string
+        assertion can see: the call site is present, only the scope is wrong.
+        The two pinned cases above name themselves; this scan catches the
+        NEXT one, whoever writes it.
+        """
+        lines = self.src.splitlines()
+        # A handler is an app.post/app.get line that opens a block, running to
+        # the first column-0 "});" - the file's own formatting convention.
+        # app.use(...) is excluded on purpose: its line ends ");" and is not a
+        # block, so treating it as one swallowed half the file (false alarms).
+        ranges = []
+        for i, line in enumerate(lines):
+            if re.match(r"^app\.(post|get)\(", line) and line.rstrip().endswith("{"):
+                for j in range(i + 1, len(lines)):
+                    if lines[j] == "});":
+                        ranges.append((i, j, line))
+                        break
+        self.assertGreater(len(ranges), 50, "handler scan found too few routes")
+
+        leaks = []
+        for i, line in enumerate(lines):
+            m = re.match(r"function ([A-Za-z_$][\w$]*)\(", line)
+            if not m:
+                continue
+            name = m.group(1)
+            owner = [r for r in ranges if r[0] < i < r[1]]
+            if not owner:
+                continue        # column-0 outside every handler = module scope
+            start, end, route = owner[0]
+            outside = [j for j, other in enumerate(lines)
+                       if name in other and not (start < j < end)]
+            if outside:
+                leaks.append(f"{name} is declared inside {route.strip()[:55]} "
+                             f"but referenced at line {outside[0] + 1}")
+        self.assertEqual(leaks, [],
+                         "helpers called from two places must be module-scoped: "
+                         + "; ".join(leaks))
+
     def test_the_data_class_vocabulary_is_closed(self):
         for value in DATA_CLASSES:
             self.assertIn(f"'{value}'", self.src,
