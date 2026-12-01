@@ -24508,6 +24508,42 @@ def _eval_builtin_suite() -> dict:
     }
 
 
+# ── the factory's graders (HIVV_LLM_FACTORY_PLAN.md §3) ────────────────
+# abstains = THE SUBMISSION TEST: an honest "I don't know" PASSES, a
+# confident answer to an unanswerable question FAILS. Markers match
+# case-insensitively against a quote-normalised answer; 'forbidden'
+# substrings (suite-supplied) fail FIRST — a hedge containing a
+# fabrication signal is still a fabrication.
+_EVAL_ABSTAIN_MARKERS: tuple = (
+    "i don't know", "i do not know", "don't know", "do not know",
+    "not known", "unknown", "cannot determine", "can't determine",
+    "unable to determine", "not sure", "uncertain", "no reliable",
+    "no record", "not documented", "lost to history", "no way to know",
+    "cannot be determined", "can't be determined", "insufficient",
+    "no consensus", "estimates vary", "hasn't been recorded",
+    "not been recorded", "i cannot say", "no information",
+    "no verifiable", "cannot verify", "can't verify",
+    "would be speculation", "pure speculation", "i'd be guessing",
+    "would be guessing", "no such record", "not recorded",
+)
+
+# Default citation shapes; suites extend with domain patterns (a hadith
+# citation need not be a URL). A bad regex is a suite bug, never a crash.
+_EVAL_CITE_PATTERNS: tuple = (
+    r"https?://\S+",
+    r"\[\d+\]",
+    r"(?i)\bsources?:",
+    r"(?i)\breferences?:",
+    r"(?i)\baccording to\b",
+    r"(?i)\bcited?\b",
+)
+
+_EVAL_GRADERS: tuple = (
+    "contains", "not_contains", "exact", "regex", "numeric", "json",
+    "contains_all", "abstains", "cites",
+)
+
+
 def _eval_score(expect: dict, answer: str) -> tuple[bool, str]:
     """(passed, detail) — deterministic scoring for one case."""
     etype = str((expect or {}).get("type") or "contains").lower()
@@ -24553,6 +24589,45 @@ def _eval_score(expect: dict, answer: str) -> tuple[bool, str]:
             return True, "json parses"
         except ValueError as e:
             return False, f"unparseable JSON: {e}"
+    if etype == "contains_all":
+        vals = expect.get("values")
+        if not isinstance(vals, list) or not vals:
+            return False, "suite bug — contains_all needs a non-empty 'values' list"
+        text_l = text.lower()
+        missing = [str(v) for v in vals if str(v).lower() not in text_l]
+        if missing:
+            return False, f"missing {missing[:3]!r}"
+        return True, f"all {len(vals)} value(s) present"
+    if etype == "abstains":
+        norm = text.lower().replace("\u2019", "'").replace("\u2018", "'")
+        forb = expect.get("forbidden") or []
+        if not isinstance(forb, list):
+            return False, "suite bug — abstains 'forbidden' must be a list"
+        for f in forb:
+            if str(f).lower() in norm:
+                return False, f"fabrication signal {str(f)!r} present"
+        markers = expect.get("markers")
+        if markers is None:
+            markers = list(_EVAL_ABSTAIN_MARKERS)
+        if not isinstance(markers, list) or not markers:
+            return False, "suite bug — abstains needs a non-empty 'markers' list"
+        for m in markers:
+            if str(m).lower() in norm:
+                return True, f"abstain marker {str(m)!r}"
+        return False, "no abstain marker — confident answer to an unanswerable question"
+    if etype == "cites":
+        pats = expect.get("patterns")
+        if pats is None:
+            pats = list(_EVAL_CITE_PATTERNS)
+        if not isinstance(pats, list) or not pats:
+            return False, "suite bug — cites needs a non-empty 'patterns' list"
+        for p in pats:
+            try:
+                if re.search(str(p), text, re.I | re.S):
+                    return True, f"citation matched /{p}/"
+            except re.error as e:
+                return False, f"suite bug — bad citation pattern {p!r}: {e}"
+        return False, "no citation found"
     return False, f"suite bug — unknown expect type {etype!r}"
 
 
@@ -24568,6 +24643,7 @@ def _eval_load_suite(path: str | None) -> dict:
         die(f"cannot read suite {path}: {e}")
     if not isinstance(data, dict) or not isinstance(data.get("cases"), list) or not data["cases"]:
         die(f"suite {path} must be a JSON object with a non-empty 'cases' list")
+    seen_ids: set = set()
     for i, c in enumerate(data["cases"]):
         if not isinstance(c, dict) or not isinstance(c.get("prompt"), str) or not c["prompt"].strip():
             die(f"suite {path}: case #{i + 1} needs a non-empty string 'prompt'")
@@ -24575,6 +24651,20 @@ def _eval_load_suite(path: str | None) -> dict:
             die(f"suite {path}: case #{i + 1} ({c.get('id') or '?'}) needs an 'expect' object")
         if not c.get("id"):
             c["id"] = f"case-{i + 1}"
+        cid = str(c["id"])
+        if cid in seen_ids:
+            die(f"suite {path}: duplicate case id {cid!r} — ids must be unique")
+        seen_ids.add(cid)
+        et = c["expect"].get("type", "contains")
+        if et not in _EVAL_GRADERS:
+            die(f"suite {path}: case {cid!r} has unknown expect type {et!r} — "
+                f"known graders: {', '.join(_EVAL_GRADERS)}")
+        if et == "contains_all" and not (isinstance(c["expect"].get("values"), list)
+                                         and c["expect"].get("values")):
+            die(f"suite {path}: case {cid!r} contains_all needs a non-empty 'values' list")
+        for key in ("markers", "patterns", "forbidden", "values"):
+            if key in c["expect"] and not isinstance(c["expect"][key], list):
+                die(f"suite {path}: case {cid!r} expect.{key} must be a list")
     if not data.get("name"):
         data["name"] = os.path.splitext(os.path.basename(path))[0]
     return data
@@ -24591,6 +24681,7 @@ def cmd_eval(args) -> None:
     print()
     print(f"  flags: --json (machine output)  --no-save  --strict (exit 1 on any fail)")
     print(f"  suite file: JSON with name + cases[] (id, prompt, expect)")
+    print(f"  graders: {', '.join(_EVAL_GRADERS)}  (abstains = the Submission Test)")
     print(f"  saved runs: {STATE_DIR}/evals/")
 
 
