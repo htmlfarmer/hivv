@@ -44,7 +44,7 @@
   var SECTIONS = [
     { href: '/map/',                icon: '🌍', label: 'WORLD',      desc: 'global HIVV network and participating homes' },
     { href: '/live/',               icon: '⚡', label: 'LIVE',        desc: 'real-time activity, requests, events and routing' },
-    { href: '/free-pools/',         icon: '🧠', label: 'MODELS',      desc: 'model discovery, comparison and inspection' },
+    { href: '/models/',             icon: '🧠', label: 'MODELS',      desc: 'model discovery, comparison and inspection' },
     { href: '/aihub.html',          icon: '🔌', label: 'PROVIDERS',   desc: 'provider connections, credentials and health' },
     { href: '/system.html',         icon: '🖥️', label: 'COMPUTE',     desc: 'computers, GPUs, memory and available capacity' },
     { href: '/nodes.html',          icon: '🕸', label: 'NETWORK',     desc: 'nodes, connections, topology and communication' },
@@ -94,6 +94,7 @@
       title: '🧠 MODELS',
       note: 'model discovery, comparison and inspection',
       items: [
+        { href: '/models/', icon: '🧠', label: 'Models', desc: 'every model the hive knows — measured speed, real cost, the fitness score, side-by-side' },
         { href: '/free-pools/', icon: '🆓', label: 'Free pools', desc: 'fourteen free AI providers — what each gives you, and the one command that adds it' },
       ],
     },
