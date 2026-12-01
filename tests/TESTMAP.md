@@ -171,6 +171,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/tests/cache.test.js` | `api/lib/cache.js` |
 | `api/tests/circuit-breaker.test.js` | `api/lib/circuit-breaker.js` |
 | `api/tests/code-store.test.js` | `api/lib/code-store.js`, `api/routes/code-routes.js` |
+| `api/tests/command-theme.test.js` | *(no static source reference — part of the full suite)* |
 | `api/tests/context-budget.test.js` | *(no static source reference — part of the full suite)* |
 | `api/tests/crypto-utils.test.js` | `api/lib/crypto-utils.js` |
 | `api/tests/dashboard.test.js` | *(no static source reference — part of the full suite)* |

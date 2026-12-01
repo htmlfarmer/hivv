@@ -650,6 +650,7 @@
    "api/lib/code-store.js",
    "api/routes/code-routes.js"
   ],
+  "api/tests/command-theme.test.js": [],
   "api/tests/context-budget.test.js": [],
   "api/tests/crypto-utils.test.js": [
    "api/lib/crypto-utils.js"

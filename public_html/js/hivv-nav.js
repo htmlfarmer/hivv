@@ -379,6 +379,16 @@
       document.head.appendChild(st);
     }
 
+    // The shared design system rides the same injection: one <link>, every
+    // page on the same palette (css/command.css — additive tokens only).
+    if (!document.querySelector('link[data-hivv-command]')) {
+      var theme = document.createElement('link');
+      theme.rel = 'stylesheet';
+      theme.href = '/css/command.css';
+      theme.setAttribute('data-hivv-command', '');
+      document.head.appendChild(theme);
+    }
+
     var bar = document.createElement('header');
     bar.className = 'hivv-nav';
     bar.innerHTML = (compact ? '' : '<a class="hivv-nav-brand" href="/"><span aria-hidden="true">🐝</span> '
