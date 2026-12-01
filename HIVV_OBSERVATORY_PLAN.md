@@ -462,8 +462,8 @@ capabilities" when joined against provenance. Phase 1's job is largely to
 
 | | |
 |---|---|
-| **Shipped** | O1–O5: the six panels, the five capability doors, the manifest, the five-tab page, the redirect stub |
-| **Next** | Phases 1–2 of §8 (event model + System Observatory) — they need no new frontend, only the unified health endpoint (task 7) |
+| **Shipped** | O1–O5: the six panels, the five capability doors, the manifest, the five-tab page, the redirect stub · **MEASURE** (2026-11-30): door #13 + the 📊 tab — latency · TTFT · t/s · in/out tokens · errors · timeouts · usage · quota · model performance · provider reliability, with the four recording points that feed it (`ttft_ms`, `relay_jobs_total`, `quota_rejections_total`, provenance percentiles) and the quota-gate `requestsPerMonth` NaN fix |
+| **Next** | The rest of phase 2 of §8 (System Observatory): the unified health endpoint (task 7) + durable node/resource metrics — telemetry and provenance are now connected through MEASURE |
 | **Then** | Phase 3 (Network Observatory) + Center C, which together give the "who is building what, and can it do work" picture |
 
 The Global Pulse dashboard (task 10) is deliberately *last of the first ten*
