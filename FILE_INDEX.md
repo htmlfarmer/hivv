@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**665 files** · **626 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**669 files** · **630 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -384,6 +384,7 @@ _live-gateway test suite (node:test — needs a running gateway)_
 - `api/tests/match.test.js` — api/tests/match.test.js — HIVV-MATCH: the ontology, the engine, the learner.
 - `api/tests/memory.test.js` — api/tests/memory.test.js — HIVV-MEMORY HTTP surface (no gateway, no DB).
 - `api/tests/mind.test.js` — api/tests/mind.test.js — HIVV-MIND unit suite (no gateway, no DB).
+- `api/tests/models-page.test.js` — api/tests/models-page.test.js — the MODELS hub (/models/).
 - `api/tests/nav-boot.test.js` — Boot smoke: actually EXECUTE hivv-nav.js under a minimal DOM shim and
 - `api/tests/nav.test.js` — api/tests/nav.test.js — ONE navigation, and it must list EVERY page.
 - `api/tests/node-auth.test.js` — api/tests/node-auth.test.js — pins the 2026-11-14 node-secret work:
@@ -661,6 +662,7 @@ _shared page components — the ONE nav, the ONE live-stats binding, suggestion 
 - `public_html/js/hivv-nav.js` — THE one navigation — lists every page the site serves, marks the current one, live bee pill
 - `public_html/js/hivv-sign.js` — public_html/js/hivv-sign.js — browser-side Ed25519 for the proposal funnel.
 - `public_html/js/hivv-suggest.js` — suggestion-chip component shared by every chat surface
+- `public_html/js/models.js` — HIVV MODELS — the model discovery hub (/models/).
 - `public_html/js/observatory.js` — HIVV Observatory — the five capability doors (HIVV_OBSERVATORY_PLAN.md).
 - `public_html/js/shared.js` — HIVV.org Shared Utilities
 - `public_html/js/track.js` — HIVV Track — what every bee is doing.
@@ -748,6 +750,10 @@ _public log viewers_
 _the live bee map pages_
 
 - `public_html/map/index.html` — hivv.org — Map
+
+## `public_html/models/`
+
+- `public_html/models/index.html` — Models — HIVV
 
 ## `public_html/observatory/`
 
@@ -937,6 +943,7 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_measure.py` — tests/test_measure.py — the Observatory's MEASURE door and the telemetry
 - `tests/test_memory.py` — tests/test_memory.py — HIVV-MEMORY (HIVV_MEMORY_PLAN.md): universal
 - `tests/test_mind.py` — tests/test_mind.py — HIVV-MIND (HIVV_MIND_PLAN.md): knowledge discovery
+- `tests/test_models_page.py` — tests/test_models_page.py — the MODELS hub (/models/).
 - `tests/test_muhasabah.py` — MUHASABAH — our guards, accounting for themselves.
 - `tests/test_nn_bench.py` — Regression tests for the NN benchmark harness (scripts/nn-bench/bench.py).
 - `tests/test_nodes_offline.py` — `hivv nodes` must survive a DEAD HUB, and the gateway must fail FAST.
