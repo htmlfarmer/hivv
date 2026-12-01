@@ -30,6 +30,7 @@
 //   * Writes are fire-and-forget from the caller's perspective.
 
 const crypto = require('crypto');
+const liveBus = require('./live-bus'); // the SSE broadcast behind GET /api/live/stream
 
 const TABLE = 'hivv_request_provenance';
 const STATS_TABLE = 'hivv_node_provenance_stats';
@@ -355,6 +356,20 @@ function buildRow(input = {}) {
 
 // ── write path ─────────────────────────────────────────────────────────────
 async function record(input = {}) {
+  // The LIVE bus sees the RESULT even when there is no database to write
+  // it to (local-first): the event is about the request happening, not
+  // about the ledger. Allowlisted primitives only — never error text.
+  liveBus.emitResult({
+    ok: input.success === undefined ? undefined : !!input.success,
+    endpoint: input.endpoint,
+    node: input.answered_by_node,
+    model: input.model,
+    mode: input.route_mode,
+    transport: input.transport,
+    ms: input.duration_ms,
+    ttft: input.ttfb_ms,
+    error_class: input.error_code,
+  });
   if (!_pool) return { ok: false, error: 'provenance not started' };
   if (!(await ensureSchema())) return { ok: false, error: 'schema unavailable' };
   const row = buildRow(input);

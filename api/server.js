@@ -4340,6 +4340,9 @@ const ObservatoryRoutes = require('./routes/observatory-routes');
 // that cannot reach its subject must say "unknown" rather than guess.
 ObservatoryRoutes.inject(orch, router, keyScopesOf, pool);
 app.use('/api/observatory', ObservatoryRoutes);
+// The instant LIVE door: SSE request/routing/result events (public-safe fields only).
+const LiveRoutes = require('./routes/live-routes');
+app.use('/api/live', LiveRoutes);
 // The suggestions door — ONE engine, its own endpoint, never inside the
 // chat stream (the tool contract must stay consistent).
 const SuggestionRoutes = require('./routes/suggestion-routes');

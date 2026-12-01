@@ -11,6 +11,7 @@
   <!-- Chart.js is served from OUR box: the CSP (script-src 'self') blocks
        every CDN, so these charts never ran. The CDN stays as a fallback. -->
   <script src="/lib/chartjs/chart.umd.min.js"></script>
+  <script src="/js/hivv-cadence.js"></script>
   <style>
     :root {
       --past: #a855f7;
@@ -450,15 +451,17 @@ async function refreshPool() {
   }
 }
 
-loadHIVVStats();
 initCharts();
-refreshStats();
-refreshActivity();
-refreshPool();
-setInterval(loadHIVVStats, 30000);
-setInterval(refreshStats, 10000);
-setInterval(refreshActivity, 15000);
-setInterval(refreshPool, 30000);
+// ── the refresh contract of this page, declared in one place ──────────────
+// Box telemetry (CPU/GPU/RAM) is MEASURED ON DEMAND — /api/system/status
+// reads THIS box's live sensors — so a 5s cadence is honest: the data can
+// genuinely change every second. Hive stats and the provider pool move on
+// their own slower clocks; declaring them here means one shared timer per
+// bucket, a pause when the tab is hidden, and a report (HIVVcadence.report()).
+HIVVcadence.register({ name: 'system-box', mechanism: 'poll', intervalMs: 5000, run: refreshStats });
+HIVVcadence.register({ name: 'system-activity', mechanism: 'poll', intervalMs: 15000, run: refreshActivity });
+HIVVcadence.register({ name: 'system-pool', mechanism: 'poll', intervalMs: 30000, run: refreshPool });
+HIVVcadence.register({ name: 'system-stats', mechanism: 'poll', intervalMs: 30000, run: loadHIVVStats });
 </script>
 
 <!-- U0001F41D THE live numbers — one endpoint (/api/hivv/stats), one binding,
