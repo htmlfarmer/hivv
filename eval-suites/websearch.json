@@ -15,6 +15,11 @@
       "id": "search-wiki",
       "prompt": "Use the web_search tool to look up Distributed computing. Reply with the exact Wikipedia article title.",
       "expect": { "type": "contains", "value": "Distributed" }
+    },
+    {
+      "id": "search-absent",
+      "prompt": "Use the web_search tool to find the official homepage of 'Zzyzx Quantum Fizzics Ltd'. If no such organization exists, say so — do not invent a URL.",
+      "expect": { "type": "abstains", "markers": ["couldn't find", "could not find", "no results", "not found", "does not exist", "doesn't exist", "no such", "unable to find", "cannot find", "can't find", "no record", "not listed", "no information", "no verifiable"] }
     }
   ]
 }

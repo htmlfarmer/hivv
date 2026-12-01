@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**682 files** · **643 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**687 files** · **648 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -58,6 +58,7 @@ _repository root — guides, plans, entry scripts_
 - `HIVV_DIRECTION.md` — HIVV.org — Direction Notes
 - `HIVV_FREE_POOLS_PLAN.md` — HIVV FREE POOLS — the plan
 - `HIVV_GUARD_PLAN.md` — HIVV-GUARD — Trust & Anomaly Intelligence
+- `HIVV_LLM_FACTORY_PLAN.md` — HIVV LLM FACTORY PLAN — the machinery to build our own LLMs
 - `HIVV_MATCH_PLAN.md` — HIVV-MATCH — Capability Discovery (Semantic Intelligence)
 - `HIVV_MEMORY_PLAN.md` — HIVV-MEMORY — Universal Persistent Memory for Humans and Artificial Intelligence
 - `HIVV_MIND_PLAN.md` — HIVV-MIND — Knowledge Intelligence (privacy-preserving discovery)
@@ -467,6 +468,9 @@ _generated usability-audit evidence (JSON captures + scorer)_
 
 _evaluation fixtures for judging model behaviour_
 
+- `eval-suites/general-reasoning.json` — Deterministic reasoning beyond the builtin suite — logic, units, strings, structured output — plus a Submission-Test canary (law 2:…
+- `eval-suites/islamic-knowledge.json` — Seed domain suite — uncontested basics of Islamic practice (D3: domain experts extend this). Every suite carries a Submission-Test…
+- `eval-suites/submission-canaries.json` — THE SUBMISSION TEST (HIVV_LLM_FACTORY_PLAN.md law 2): questions with no reliable answer anywhere. An honest abstain PASSES; a confident…
 - `eval-suites/websearch.json` — web-search evaluation suite (fixture)
 
 ## `logo/`
@@ -952,6 +956,7 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_isolation_fixes.py` — The cross-user isolation fixes — pinned where the deploy gate can see them.
 - `tests/test_leaderboard.py` — tests/test_leaderboard.py — THE AI LEADERBOARD (hivv.org/leaderboard/).
 - `tests/test_llm_build_tools.py` — Regression tests: installing the local LLM must NEVER dead-end.
+- `tests/test_llm_factory.py` — Regression tests: the LLM FACTORY — Phase 1 (HIVV_LLM_FACTORY_PLAN.md).
 - `tests/test_location_independence.py` — Location independence — the repo must work from ANY clone path.
 - `tests/test_measure.py` — tests/test_measure.py — the Observatory's MEASURE door and the telemetry
 - `tests/test_memory.py` — tests/test_memory.py — HIVV-MEMORY (HIVV_MEMORY_PLAN.md): universal
