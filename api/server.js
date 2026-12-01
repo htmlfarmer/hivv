@@ -2257,7 +2257,11 @@ app.get('/api/quota', async (req, res) => {
 
     if (!session) {
         const visitorId = getVisitorId(req, res);
-        const ipCheck = ipLimiter.getInMemoryStatus(`ip:${  req.ip}`, 60, 60000);
+        // READ-ONLY status (never check(): a GET that displays the
+        // remaining allowance must not spend it), and a method this class
+        // actually has — the old getInMemoryStatus() call 500'd every
+        // anonymous /api/quota (found while building the quota panel).
+        const ipCheck = ipLimiter.status(req.ip);
         return res.json({
             allowed: ipCheck.remaining > 0,
             is_anonymous: true,
@@ -4340,6 +4344,9 @@ const ObservatoryRoutes = require('./routes/observatory-routes');
 // that cannot reach its subject must say "unknown" rather than guess.
 ObservatoryRoutes.inject(orch, router, keyScopesOf, pool);
 app.use('/api/observatory', ObservatoryRoutes);
+// The instant LIVE door: SSE request/routing/result events (public-safe fields only).
+const LiveRoutes = require('./routes/live-routes');
+app.use('/api/live', LiveRoutes);
 // The suggestions door — ONE engine, its own endpoint, never inside the
 // chat stream (the tool contract must stay consistent).
 const SuggestionRoutes = require('./routes/suggestion-routes');
@@ -4745,6 +4752,21 @@ app.post('/api/nodes/register', async (req, res) => {
             hint: 'the statement must hash the same hw_id the request presents',
           });
         }
+      }
+      // The signed statement must also cover the MAC fingerprint this
+      // request presents — same law as hw_id above: a captured identity
+      // block must not be replayable with a DIFFERENT machine's mac_fp
+      // while still carrying a valid signature. mac_fp is detection-only
+      // (never an auth factor) — but a tampered signal poisons the very
+      // change-detection it exists for, so a mismatch is refused here.
+      const stmtMac = body.identity.statement && body.identity.statement.mac_fp;
+      if (stmtMac && body.mac_fp && stmtMac !== String(body.mac_fp)) {
+        return res.status(403).json({
+          error: 'identity verification failed',
+          code: 'IDENTITY_INVALID',
+          problems: ['mac_fp presented in the body is not covered by the signature (mac_fp mismatch)'],
+          hint: 'the statement must carry the same mac_fp the request presents',
+        });
       }
       if (idv.advisory && idv.advisory.length) {
         console.log('[IDENTITY] ' + beeId + ': register accepted with advisory: ' + idv.advisory.join('; '));

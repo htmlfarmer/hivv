@@ -35,6 +35,10 @@ const NEVER_PUBLIC = [
     'ip', 'lan_ip', 'public_ip', 'public_ip_hash',
     'latitude', 'longitude', 'exact_coordinates',
     'host', 'hostname', 'mac', 'serial',
+    // the sha256 DIGEST of the stable MAC list — raw MACs never reach the
+    // hub at all (the bee keeps them local), but even a digest is a stable
+    // hardware identifier and has no business on a public projection.
+    'mac_fp', 'mac_count',
 ];
 
 // Coordinates are rounded to ~1.1 km — a map dot, never a house.

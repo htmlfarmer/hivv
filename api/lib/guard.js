@@ -470,6 +470,7 @@ function _freshState() {
     flapPrev: null,
     version: null,
     hwId: null,
+    macFp: null,
   };
 }
 function getModelState(nodeId) {
@@ -517,6 +518,7 @@ function extractRow(node, st, now, dbRow) {
     meta: {
       version: node.version || null,
       hwId: node.hw_id || null,
+      macFp: node.mac_fp || node.metrics?.mac_fp || null,
       localModels: Array.isArray(node.local_models) ? node.local_models : [],
       tools: Array.isArray(node.tools) ? node.tools : [],
       quarantined: node.quarantined || null,
@@ -745,13 +747,26 @@ function detectAll({ nodeId, st, obs, cum, meta, dbRow, now }) {
       severity = 'high';
       oneTime = true;
     }
+    // MAC fingerprint change — the NIC set under the bee changed (new box,
+    // swapped NIC, VM migrated). Same family as hw_id: the MACHINE under
+    // the bee. Digest-only, node-claimed, one-time, never an auth factor.
+    // Absent on either side = no data → no claim (a pre-CLI-0.3.x bee or
+    // a fully-randomized-NIC box must not alarm).
+    let macChanged = false;
+    if (st.macFp && meta.macFp && meta.macFp !== st.macFp) {
+      parts.push(`mac_fp changed (${String(st.macFp).slice(0, 8)}… → ${String(meta.macFp).slice(0, 8)}…)`);
+      severity = 'high';
+      oneTime = true;
+      macChanged = true;
+    }
     if (parts.length) {
       out.push({
         kind: 'registration_churn', severity, score: severity === 'high' ? 0.85 : 0.5,
         summary: parts.join('; '),
         evidence: { parts, flap_events: flap, quarantined: Boolean(meta.quarantined),
                     version: meta.version, previous_version: st.version,
-                    hw_id_changed: oneTime && parts.some(p => p.startsWith('hw_id')), one_time: oneTime },
+                    hw_id_changed: oneTime && parts.some(p => p.startsWith('hw_id')),
+                    mac_fp_changed: macChanged, one_time: oneTime },
         provenance: 'node-claimed',
       });
     }
@@ -878,6 +893,7 @@ function advanceState(st, row, now) {
   st.flapPrev = meta.flapEvents ?? st.flapPrev;
   if (meta.version) st.version = meta.version;
   if (meta.hwId) st.hwId = meta.hwId;
+  if (meta.macFp) st.macFp = meta.macFp;
 }
 
 // ---- trust -----------------------------------------------------------------
@@ -1051,6 +1067,7 @@ async function loadState() {
         surgeStreak: Number(s.surgeStreak) || 0,
         flapPrev: s.flapPrev ?? null,
         version: s.version || null, hwId: s.hwId || null,
+        macFp: s.macFp || null,
       });
       models.set(row.node_id, st);
     }
@@ -1075,6 +1092,7 @@ async function saveState(nodeId, st) {
         lastSweepAt: st.lastSweepAt, failEwma: st.failEwma, failStreak: st.failStreak,
         critStreak: st.critStreak, surgeStreak: st.surgeStreak,
         flapPrev: st.flapPrev, version: st.version, hwId: st.hwId,
+        macFp: st.macFp,
       }), st.obsCount]);
   } catch (e) {
     console.warn(`[GUARD] state save ${nodeId} failed:`, e.message);
@@ -1460,6 +1478,10 @@ async function nodeReport(nodeId) {
     active_signals: t?.active_signals ?? 0,
     model: st ? {
       observations: st.obsCount,
+      // machine identity as guard has observed it (operator view only) —
+      // hw_id and the MAC digest; raw MACs never exist hub-side at all
+      hw_id: st.hwId || null,
+      mac_fp: st.macFp || null,
       ae_trained: Boolean(st.components),
       ae_trained_on: st.err?.n ?? 0,
       active_features: (st.activeDims || []).map(i => FEATURES[i]),

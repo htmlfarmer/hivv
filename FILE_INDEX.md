@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**669 files** · **630 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**680 files** · **641 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -183,6 +183,7 @@ _the engines — router, policy gate, toolkit, honey, telemetry, task queue, cli
 - `api/lib/kokoro-tts.js` — api/lib/kokoro-tts.js — Kokoro TTS wrapper with caching + voice management
 - `api/lib/leaderboard.js` — api/lib/leaderboard.js — THE AI LEADERBOARD: nine honest rankings.
 - `api/lib/licenses.js` — api/lib/licenses.js — what we know about model licenses, and our preference.
+- `api/lib/live-bus.js` — api/lib/live-bus.js — the in-process event bus behind GET /api/live/stream.
 - `api/lib/local-mode.js` — api/lib/local-mode.js — "local-first" operation for self-hosted HIVV.
 - `api/lib/locked-llm.js` — ── keyed ("locked") LLM detection → incident plan ─────────────────────────
 - `api/lib/lyrz.js` — api/lib/lyrz.js — HIVV → LYRz settlement bridge.
@@ -320,6 +321,7 @@ _HTTP route modules — /api/{nodes,models,control,hive,capabilities,policy,rela
 - `api/routes/honey-routes.js` — api/routes/honey-routes.js — public read APIs for bee identity (#1),
 - `api/routes/identity-routes.js` — api/routes/identity-routes.js — public read + verify surface for the
 - `api/routes/inbox-routes.js` — api/routes/inbox-routes.js — long-poll inbox for hivv agents.
+- `api/routes/live-routes.js` — api/routes/live-routes.js — the instant half of the LIVE section.
 - `api/routes/lyrz-routes.js` — api/routes/lyrz-routes.js — HIVV ↔ LYRz settlement endpoints.
 - `api/routes/match-routes.js` — api/routes/match-routes.js — HTTP surface for HIVV-MATCH (HIVV_MATCH_PLAN.md §5.1).
 - `api/routes/mcp-routes.js` — api/routes/mcp-routes.js — MCP (Model Context Protocol) server for AI agents.
@@ -357,6 +359,7 @@ _live-gateway test suite (node:test — needs a running gateway)_
 - `api/tests/cache.test.js` — node:test suite for the cache layer
 - `api/tests/circuit-breaker.test.js` — node:test suite for the circuit breaker
 - `api/tests/code-store.test.js` — api/tests/code-store.test.js — the shared-memory door (CODEMEM Stage 1).
+- `api/tests/command-theme.test.js` — api/tests/command-theme.test.js — the shared design system, and the
 - `api/tests/context-budget.test.js` — api/tests/context-budget.test.js — the prompt-too-big path.
 - `api/tests/crypto-utils.test.js` — node:test suite for key encryption
 - `api/tests/dashboard.test.js` — node:test suite for the dashboard API
@@ -379,6 +382,7 @@ _live-gateway test suite (node:test — needs a running gateway)_
 - `api/tests/key-isolation.test.js` — K1 — key isolation in selectKey (HIVV_PERSONAL_MODELS_PLAN.md §5 P1).
 - `api/tests/licenses.test.js` — api/tests/licenses.test.js — the open-model preference.
 - `api/tests/live-numbers.test.js` — api/tests/live-numbers.test.js — the site must never lie about the hive.
+- `api/tests/live-stream.test.js` — api/tests/live-stream.test.js — the instant LIVE layer.
 - `api/tests/local-mode.test.js` — api/tests/local-mode.test.js — local-first mode + partner surface contracts.
 - `api/tests/locked-llm.test.js` — node:test suite for the locked-LLM path
 - `api/tests/match.test.js` — api/tests/match.test.js — HIVV-MATCH: the ontology, the engine, the learner.
@@ -400,6 +404,7 @@ _live-gateway test suite (node:test — needs a running gateway)_
 - `api/tests/proposal-sign.test.js` — api/tests/proposal-sign.test.js — the BROWSER must sign like the CLI.
 - `api/tests/proposal.test.js` — api/tests/proposal.test.js — THE PROPOSAL STATE MACHINE.
 - `api/tests/provenance-schema.test.js` — api/tests/provenance-schema.test.js — SQL/schema contract checks.
+- `api/tests/provider-mgmt.test.js` — api/tests/provider-mgmt.test.js — Epic 4: the provider & bee management
 - `api/tests/pulse.test.js` — api/tests/pulse.test.js — HIVV-PULSE loader + routes (plan §6, §11).
 - `api/tests/quarantine-recovery.test.js` — THE FAILURE THIS GUARDS AGAINST
 - `api/tests/request-provenance.test.js` — api/tests/request-provenance.test.js — privacy + SQL-shape contract tests.
@@ -641,6 +646,7 @@ _the advanced chat UI — shell, theme, app logic (3 files on purpose)_
 
 _stylesheets for the dashboard and older pages_
 
+- `public_html/css/command.css` — HIVV // COMMAND — the shared design system.
 - `public_html/css/hivv-dashboard.css` — Control Center dashboard styling
 - `public_html/css/shared.css` — styling shared by the older static pages
 
@@ -656,10 +662,14 @@ _stylesheets for the dashboard and older pages_
 
 _shared page components — the ONE nav, the ONE live-stats binding, suggestion chips_
 
+- `public_html/js/aihub.js` — HIVV AI Hub — the provider & bee management console composer.
+- `public_html/js/hivv-cadence.js` — HIVV Cadence — the tiered refresh framework.
 - `public_html/js/hivv-dashboard.js` — HIVV Dashboard - Core JavaScript Library
 - `public_html/js/hivv-guard-panel.js` — js/hivv-guard-panel.js — the Command Center's 🛡️ HIVV-GUARD view.
+- `public_html/js/hivv-live-stream.js` — HIVV Stream — the ONE client for GET /api/live/stream (SSE).
 - `public_html/js/hivv-live.js` — THE one live-stats binding — fills every [data-hivv-stat] element from /api/hivv/stats, never a typed number
 - `public_html/js/hivv-nav.js` — THE one navigation — lists every page the site serves, marks the current one, live bee pill
+- `public_html/js/hivv-particles.js` — HIVV Particles — live network connections with moving particles.
 - `public_html/js/hivv-sign.js` — public_html/js/hivv-sign.js — browser-side Ed25519 for the proposal funnel.
 - `public_html/js/hivv-suggest.js` — suggestion-chip component shared by every chat surface
 - `public_html/js/models.js` — HIVV MODELS — the model discovery hub (/models/).
@@ -933,6 +943,7 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_gui_setup.py` — Tests for the HIVV GUI-tool setup matrix.
 - `tests/test_hivv_net.py` — tests/test_hivv_net.py — HIVV-NET's python gate.
 - `tests/test_hivv_pulse.py` — tests/test_hivv_pulse.py — HIVV-PULSE data laws (plan: HIVV_PULSE_PLAN.md §2, §11).
+- `tests/test_hw_fingerprint.py` — Regression tests: hardware fingerprinting — MAC digest + platform specs.
 - `tests/test_identity_cli.py` — Regression tests: the bee's Ed25519 identity (Phase 1) in hivv-cli.py.
 - `tests/test_inline_handlers.py` — Inline handlers — the repo-wide guard, after database.html broke twice.
 - `tests/test_installer_ci.py` — CI must run the ONE-LINE installers on every OS we ship them for.

@@ -52,7 +52,8 @@
    "tests/test_identity_cli.py"
   ],
   "api/lib/bee-identity.js": [
-   "api/tests/ritual.test.js"
+   "api/tests/ritual.test.js",
+   "tests/test_hw_fingerprint.py"
   ],
   "api/lib/brainboard.js": [
    "api/tests/brainboard.test.js"
@@ -114,7 +115,8 @@
    "api/tests/guard.test.js",
    "api/tests/observatory.test.js",
    "api/tests/trust.test.js",
-   "tests/test_guard_deep.py"
+   "tests/test_guard_deep.py",
+   "tests/test_hw_fingerprint.py"
   ],
   "api/lib/hive-clients.js": [
    "api/tests/interop.test.js"
@@ -149,6 +151,9 @@
   ],
   "api/lib/licenses.js": [
    "api/tests/licenses.test.js"
+  ],
+  "api/lib/live-bus.js": [
+   "api/tests/live-stream.test.js"
   ],
   "api/lib/local-mode.js": [
    "api/tests/local-mode.test.js"
@@ -196,6 +201,7 @@
   "api/lib/orchestrator.js": [
    "api/tests/quarantine-recovery.test.js",
    "api/tests/traffic-count.test.js",
+   "tests/test_hw_fingerprint.py",
    "tests/test_resume_not_reregister.py"
   ],
   "api/lib/place-tz.js": [
@@ -219,6 +225,9 @@
   "api/lib/providers.js": [
    "api/tests/free-pools.test.js",
    "tests/test_chat_attachments.py"
+  ],
+  "api/lib/rate-limiter.js": [
+   "api/tests/provider-mgmt.test.js"
   ],
   "api/lib/relay.js": [
    "api/tests/observatory.test.js",
@@ -308,6 +317,7 @@
    "tests/test_codemem.py"
   ],
   "api/routes/control-routes.js": [
+   "tests/test_hw_fingerprint.py",
    "tests/test_llm_build_tools.py"
   ],
   "api/routes/database-routes.js": [
@@ -349,6 +359,7 @@
    "tests/test_board.py",
    "tests/test_chat_attachments.py",
    "tests/test_file_index.py",
+   "tests/test_hw_fingerprint.py",
    "tests/test_location_independence.py",
    "tests/test_measure.py",
    "tests/test_nodes_offline.py",
@@ -454,6 +465,7 @@
    "tests/test_gui_e2e.py",
    "tests/test_gui_setup.py",
    "tests/test_hivv_pulse.py",
+   "tests/test_hw_fingerprint.py",
    "tests/test_identity_cli.py",
    "tests/test_installer_ci.py",
    "tests/test_llm_build_tools.py",
@@ -514,6 +526,9 @@
   "public_html/install-tailscale.sh": [
    "tests/test_tailscale_install.py",
    "tests/test_tailscale_ladder.py"
+  ],
+  "public_html/js/hivv-cadence.js": [
+   "api/tests/live-stream.test.js"
   ],
   "public_html/js/hivv-nav.js": [
    "tests/test_chat_attachments.py",
@@ -659,6 +674,7 @@
    "api/lib/code-store.js",
    "api/routes/code-routes.js"
   ],
+  "api/tests/command-theme.test.js": [],
   "api/tests/context-budget.test.js": [],
   "api/tests/crypto-utils.test.js": [
    "api/lib/crypto-utils.js"
@@ -732,6 +748,10 @@
    "api/lib/licenses.js"
   ],
   "api/tests/live-numbers.test.js": [],
+  "api/tests/live-stream.test.js": [
+   "api/lib/live-bus.js",
+   "public_html/js/hivv-cadence.js"
+  ],
   "api/tests/local-mode.test.js": [
    "api/lib/local-mode.js"
   ],
@@ -801,6 +821,9 @@
   ],
   "api/tests/provenance-schema.test.js": [
    "api/lib/request-provenance.js"
+  ],
+  "api/tests/provider-mgmt.test.js": [
+   "api/lib/rate-limiter.js"
   ],
   "api/tests/pulse.test.js": [
    "api/lib/hivv-pulse.js",
@@ -1040,6 +1063,14 @@
    "api/lib/capabilities.js"
   ],
   "tests/test_hivv_pulse.py": [
+   "public_html/hivv-cli.py"
+  ],
+  "tests/test_hw_fingerprint.py": [
+   "api/lib/bee-identity.js",
+   "api/lib/guard.js",
+   "api/lib/orchestrator.js",
+   "api/routes/control-routes.js",
+   "api/server.js",
    "public_html/hivv-cli.py"
   ],
   "tests/test_identity_cli.py": [
