@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**687 files** · **648 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**691 files** · **652 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -493,12 +493,19 @@ _brand logo source files_
 - `ml/ablate.py` — ml/ablate.py — CLI for the GNN vs feature-only ablation (logic: hivv_net/ablate.py).
 - `ml/build_series.py` — ml/build_series.py — build the HIVV-PULSE time series from live hub history.
 - `ml/build_snapshot.py` — ml/build_snapshot.py — build the HIVV-NET graph from live hub state.
+- `ml/data_refresh.py` — ml/data_refresh.py — CLI for the corpus pipeline (logic: data/pipeline.py).
 - `ml/export.py` — ml/export.py — CLI: export a trained HIVV-NET model for the gateway.
 - `ml/pulse_export.py` — ml/pulse_export.py — export the HIVV-PULSE artifacts the gateway serves.
 - `ml/pulse_refresh.py` — ml/pulse_refresh.py — the HIVV-PULSE refresh loop.
 - `ml/pulse_train.py` — ml/pulse_train.py — fit the HIVV-PULSE statistical floor.
 - `ml/refresh.py` — ml/refresh.py — CLI for the P7 retrain loop (logic: hivv_net/refresh.py).
 - `ml/train.py` — ml/train.py — CLI entry for HIVV-NET training (logic: hivv_net/train.py).
+
+## `ml/data/`
+
+- `ml/data/__init__.py` — ml/data — the corpus factory (S1 of HIVV_LLM_FACTORY_PLAN). Stdlib only.
+- `ml/data/pipeline.py` — ml/data/pipeline.py — the corpus factory (S1 of HIVV_LLM_FACTORY_PLAN).
+- `ml/data/sources.example.json` — The corpus registry (HIVV_LLM_FACTORY_PLAN law 4): every source declares a LICENSE and a path — no license, no build. Copy these entries…
 
 ## `ml/hivv_net/`
 

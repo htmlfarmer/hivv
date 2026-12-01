@@ -1,0 +1,7 @@
+{
+  "note": "The corpus registry (HIVV_LLM_FACTORY_PLAN law 4): every source declares a LICENSE and a path — no license, no build. Copy these entries into <out>/sources.json. ONLY the paths registered here are ever read (law 5): nothing else on disk is visible to the pipeline.",
+  "sources": [
+    { "id": "example-docs", "license": "CC-BY-4.0", "path": "/path/to/your/docs" },
+    { "id": "example-public-domain-texts", "license": "Public Domain", "path": "/path/to/pd-texts" }
+  ]
+}
