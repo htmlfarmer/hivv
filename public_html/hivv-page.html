@@ -870,7 +870,10 @@ async function loadData() {
       fetch('/api/hivv/agents'),
       fetch('/api/activity/recent?limit=50'),
       fetch('/api/hivv/pending'),
-      fetch('/api/hivv/protocol')
+      // /api/hivv/ carries stats.actions_today — a MEASURED count. It
+      // replaces a fetch of /api/hivv/protocol that was parsed into hivvData
+      // and then never read again.
+      fetch('/api/hivv/')
     ]);
 
     const agentData = await agentRes.json();
@@ -881,6 +884,7 @@ async function loadData() {
     state.agents = agentData.agents || generateDemoAgents();
     state.activities = activityData.events || [];
     state.pending = pendingData.pending || [];
+    state.actionsToday = hivvData?.stats?.actions_today ?? null;
 
     // Merge with demo data if empty
     if (state.agents.length === 0) {
@@ -1068,9 +1072,14 @@ function updateStats() {
   document.getElementById('statAgents').textContent = agents;
   document.getElementById('statPending').textContent = pending;
   document.getElementById('agentCount').textContent = state.agents.length;
-  // No invented fallback: zero activities means zero activities. The old
-    // fallback (847) printed a made-up number on a page that had none.
-    document.getElementById('statActions').textContent = state.activities.length;
+  // Actions/Day is a MEASURED count from /api/hivv/, not the length of the
+  // activity feed: the feed is CAPPED (ceil(limit/2) per source, 15 rows),
+  // so its length is a display limit wearing a statistic's clothes. An
+  // unmeasured day is an em dash — never 0, never the feed's length.
+  const actions = document.getElementById('statActions');
+  actions.textContent = (state.actionsToday === null || state.actionsToday === undefined)
+    ? '—'
+    : Number(state.actionsToday).toLocaleString();
 }
 
 function renderAgentList(agents) {

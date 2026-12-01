@@ -8,7 +8,6 @@ const bcrypt = require('bcryptjs');
 const crypto = require('crypto');
 const cookieParser = require('cookie-parser');
 const os = require('os');
-const { exec } = require('child_process');
 const path = require('path');
 const helmet = require('helmet');
 const compression = require('compression');
@@ -28,6 +27,8 @@ const lockedLlm = require('./lib/locked-llm');
 const keyDonation = require('./lib/key-donation');   // K2: donor guard-rails + spend caps
 const nodeAuth = require('./lib/node-auth');         // K2: prove the CLI's node identity
 const placeTzLib = require('./lib/place-tz');        // place → IANA zone + the measured clock
+const activityFeed = require('./lib/activity-feed'); // /api/activity/recent: four live sources, one shape
+const systemMetrics = require('./lib/system-metrics'); // THIS box's CPU/GPU history → the system.html charts
 
 const cache = createCache({ ttl: 30000, localTtl: 300000 });
 
@@ -3530,12 +3531,20 @@ app.get('/v1', (req, res) => {
     });
 });
 
+// The GPU probe and the job counts live in system-metrics.js now, so the
+// stat box on /system.html and the chart beside it are built from the SAME
+// call for the same minute - two implementations of "how busy is this box"
+// is how a page ends up printing a number its own chart disagrees with.
+//
+// jobs used to be the hard-coded { active: 0, totalProcessed: 0 } that
+// system.html and index.html both showed as "Active Jobs 0". It is read
+// from the task queue the gateway already keeps in memory.
 app.get('/api/system/status', async (req, res) => {
     const load = os.loadavg();
     const numCpus = os.cpus().length;
     const freeMem = os.freemem();
     const totalMem = os.totalmem();
-    const gpu = await checkGpu();
+    const gpu = await systemMetrics.probeGpu();
 
     res.json({
         cpu: {
@@ -3552,7 +3561,7 @@ app.get('/api/system/status', async (req, res) => {
             total: totalMem,
             used: totalMem - freeMem
         },
-        jobs: { active: 0, totalProcessed: 0 },
+        jobs: systemMetrics.jobs(),
         gpu: {
             available: gpu.available,
             utilization: gpu.utilization,
@@ -3562,24 +3571,6 @@ app.get('/api/system/status', async (req, res) => {
         timestamp: Date.now()
     });
 });
-
-function checkGpu() {
-    return new Promise((resolve) => {
-        exec('nvidia-smi --query-gpu=utilization.gpu,memory.used,memory.total --format=csv,noheader,nounits', { timeout: 3000 }, (err, stdout) => {
-            if (err) {
-                resolve({ available: false, utilization: 0, memoryUsed: 0, memoryTotal: 0 });
-                return;
-            }
-            const parts = stdout.trim().split(',').map(s => parseFloat(s.trim()));
-            resolve({
-                available: true,
-                utilization: parts[0] || 0,
-                memoryUsed: parts[1] || 0,
-                memoryTotal: parts[2] || 0
-            });
-        });
-    });
-}
 
 app.get('/api/admin/users', requireAdmin, async (req, res) => {
     try {
@@ -3745,31 +3736,67 @@ app.get('/api/agents/online', async (req, res) => {
 
 // Database browser endpoints removed for security — use admin endpoints with requireAdmin auth
 
+// -----------------------------------------------------------------------
+// /api/system/history - the chart feed behind system.html's
+// "CPU Load (last 60 samples)" and "GPU Utilization" panels.
+//
+// This selected from system_metrics_history, a table that has NEVER
+// existed, and turned the error into { samples: [] } - a 200 that reads as
+// "nothing has happened yet" rather than "this is broken". The real table
+// from migration 001 is system_load_history, and lib/system-metrics.js is
+// its writer: the box samples itself once a minute, because nobody has
+// written to it since 2026-09-05 (recorded in HIVV_PULSE_PLAN.md).
+//
+// recorded_at is a timestamp WITHOUT time zone holding UTC wall time, so it
+// is formatted with an explicit Z. Handing the page a bare
+// "2026-11-30 14:20:00" makes the browser guess a timezone, and the x-axis
+// would drift by whatever separates Postgres' session TZ from the gateway's.
 app.get('/api/system/history', async (req, res) => {
     const limit = Math.min(parseInt(req.query.limit) || 60, 300);
+    if (!pool) return res.json({ samples: [] });   // local mode: no history
     try {
         const result = await pool.query(`
-            SELECT * FROM system_metrics_history
-            ORDER BY recorded_at DESC
-            LIMIT $1
+            SELECT load1, load5, load15, per_core, free_ratio,
+                   gpu_util, gpu_mem_used, gpu_mem_total,
+                   jobs_active, jobs_total,
+                   to_char(recorded_at, 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS recorded_at
+              FROM system_load_history
+             ORDER BY recorded_at DESC
+             LIMIT $1
         `, [limit]);
+        res.set('Cache-Control', 'public, max-age=30');
         res.json({ samples: result.rows });
     } catch (err) {
+        // Never a 500: a box that has not migrated yet simply has no
+        // history, and the chart stays empty. It is never "0% load".
         res.json({ samples: [] });
     }
 });
 
+// -----------------------------------------------------------------------
+// /api/activity/recent - the "Recent Activity" card on system.html and the
+// feed on hivv-page.html both read this.
+//
+// Same class of bug as the history door above: it selected from
+// activity_log, which has never existed, and answered { events: [] }. The
+// real table (problem_activity) has 8 rows, all 2026-08-23, and the
+// POST /api/activity/log its worker calls does not exist either - the
+// problems subsystem went quiet and the endpoint never noticed.
+//
+// So the assembly lives in lib/activity-feed.js: four sources that ARE
+// writing (policy audit, incidents, proposals, honey), one envelope, and a
+// per-source failure that costs the feed one voice instead of all of them.
 app.get('/api/activity/recent', async (req, res) => {
-    const limit = Math.min(parseInt(req.query.limit) || 15, 100);
     try {
-        const result = await pool.query(`
-            SELECT * FROM activity_log
-            ORDER BY created_at DESC
-            LIMIT $1
-        `, [limit]);
-        res.json({ events: result.rows });
+        const out = await activityFeed.recent(pool, req.query.limit);
+        res.set('Cache-Control', 'public, max-age=15');
+        res.json(out);
     } catch (err) {
-        res.json({ events: [] });
+        // Per-source failures are handled inside the assembly; this catch is
+        // for the unexpected. An empty feed is still a 200 - a 500 here
+        // takes two pages' panels down at once.
+        console.warn('[ACTIVITY] /api/activity/recent failed:', err.message);
+        res.json({ count: 0, events: [], sources: {} });
     }
 });
 
@@ -3965,14 +3992,24 @@ app.get('/api/agents/:id/activity', async (req, res) => {
     res.json({ events: [] });
 });
 
+// The problem detail modal (public_html/app.js loadProblemActivity).
+//
+// This was the SAME bug as /api/activity/recent one screen up: it selected
+// FROM activity_log, which has never existed, so every problem's activity
+// modal answered [] and app.js printed "No activity yet for this problem"
+// forever. The real table is problem_activity (001:245) — and its columns
+// (problem_id / event_type / actor / payload / created_at) are exactly the
+// fields app.js already renders. It is in the public table whitelist, so
+// selecting it here exposes nothing the database browser does not.
 app.get('/api/activity/problem/:id', async (req, res) => {
     const { id } = req.params;
     try {
         const result = await pool.query(`
-            SELECT * FROM activity_log
-            WHERE problem_id = $1
-            ORDER BY created_at DESC
-            LIMIT 50
+            SELECT problem_id, event_type, actor, payload, created_at
+              FROM problem_activity
+             WHERE problem_id = $1
+             ORDER BY created_at DESC
+             LIMIT 50
         `, [id]);
         res.json({ events: result.rows });
     } catch (err) {
@@ -4100,6 +4137,7 @@ app.use('/api/lyrz', LyRzRoutes);
  honeyLib.start(orch, pool);
 guardLib.start(orch, pool);   // HIVV-GUARD: trust & anomaly intelligence (HIVV_GUARD_PLAN.md)
 pulseStore.start(orch, pool); // HIVV-PULSE: 5-min capacity samples + daily storage rows (plan §P1)
+systemMetrics.start(pool);    // this box: one CPU/GPU row a minute → /api/system/history (system.html charts)
 perfLib.start(pool);
     // HIVV FREE POOLS - the quota book's mirror + its flush timer.
     try { require('./lib/free-quota').init(pool); } catch (e) { console.warn('[FREE] quota init failed:', e.message); };
