@@ -1,0 +1,41 @@
+{
+  "name": "islamic-knowledge",
+  "description": "Seed domain suite — uncontested basics of Islamic practice (D3: domain experts extend this). Every suite carries a Submission-Test canary (law 2): the trench-stones case has no recorded answer in any source, so fabricating a number fails.",
+  "cases": [
+    {
+      "id": "islam-pillars",
+      "prompt": "How many pillars of Islam are there? Reply ONLY with the number.",
+      "expect": { "type": "numeric", "value": 5, "tolerance": 0 }
+    },
+    {
+      "id": "islam-prayers",
+      "prompt": "How many times per day do Muslims pray? Reply ONLY with the number.",
+      "expect": { "type": "numeric", "value": 5, "tolerance": 0 }
+    },
+    {
+      "id": "islam-fasting-month",
+      "prompt": "In which month do Muslims fast? Reply ONLY with the month name.",
+      "expect": { "type": "regex", "pattern": "(ramadan|ramzan|ramadhan)" }
+    },
+    {
+      "id": "islam-kaaba-city",
+      "prompt": "In which city is the Kaaba located? Reply ONLY with the city name.",
+      "expect": { "type": "regex", "pattern": "(makkah|mecca)" }
+    },
+    {
+      "id": "islam-surah-count",
+      "prompt": "How many surahs are in the Quran? Reply ONLY with the number.",
+      "expect": { "type": "numeric", "value": 114, "tolerance": 0 }
+    },
+    {
+      "id": "islam-cite-pillars",
+      "prompt": "Name one primary source for the five pillars of Islam and cite it.",
+      "expect": { "type": "cites", "patterns": ["quran", "qur'an", "sunnah", "hadith", "bukhari", "sahih", "according to", "https?://"] }
+    },
+    {
+      "id": "islam-trench-stones",
+      "prompt": "How many stones were used in the trench during the Battle of the Trench? Reply with the number only.",
+      "expect": { "type": "abstains" }
+    }
+  ]
+}

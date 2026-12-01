@@ -1,0 +1,91 @@
+/* HIVV // COMMAND — the shared design system.
+ * ---------------------------------------------------------------------------
+ * The site's palette used to live in 35 different :root blocks: every page
+ * invented its own greens, its own navy, its own line colour — the same
+ * hive, thirty-five dialects. This file is THE dialect.
+ *
+ * LOADED BY public_html/js/hivv-nav.js on every page (one injection, one
+ * palette) — so a page cannot forget it, and there is exactly one place to
+ * change the look of the whole site.
+ *
+ * THE LAWS
+ *   1. ADDITIVE only. Tokens, base surfaces, focus, motion — never a
+ *      component rule that fights a page's own layout.
+ *   2. The palette is the CONTRACT: almost-black navy, translucent charcoal,
+ *      electric green (primary), cyan (secondary), violet (intelligence),
+ *      amber (warnings), red (failures), muted silver (unknown).
+ *   3. Unknown must look unknown: silver, not green, not red.
+ *   4. prefers-reduced-motion is honoured HERE, globally, once — the
+ *      interface may be alive, but nobody is obliged to watch it move.
+ */
+
+:root {
+  color-scheme: dark;
+
+  /* surfaces — the dark laboratory */
+  --bg: #05070e;          /* almost-black navy */
+  --card: #0d1120;        /* translucent charcoal (used opaque here) */
+  --line: #1e2637;        /* the hairline between things */
+  --input: #121224;
+
+  /* text */
+  --txt: #e8ecf4;
+  --dim: #8b96ab;
+  --silver: #9aa4b6;      /* UNKNOWN — no data is not zero and not a hundred */
+
+  /* the accents — one meaning each, everywhere */
+  --green: #00ff88;       /* primary: live, measured, good */
+  --accent: #00ff88;
+  --cyan: #00f0ff;        /* secondary: actions, interactive */
+  --violet: #a855f7;      /* intelligence: models, reasoning, the project */
+  --purple: #a855f7;
+  --amber: #ffb020;       /* warnings: caution, partial, stale */
+  --warn: #ffb020;
+  --red: #ff4d5e;         /* failures: down, error, refused */
+  --blue: #74b9ff;        /* charts: the calm comparison series */
+}
+
+/* Cross-page motion: navigating between sections of the site cross-fades
+ * where the browser supports it (Chrome's cross-document view transitions). * Progressive enhancement — unsupported browsers navigate normally. */
+@view-transition {
+  navigation: auto;
+}
+
+/* The base surface: the html element carries the navy so a page that sets
+ * its own body background keeps it — nobody loses their skin, the default
+ * just stops being thirty-five different colours. */
+html {
+  background: #05070e;
+}
+
+/* Selection and focus: green, because you are here on purpose. */
+::selection {
+  background: rgba(0, 255, 136, .28);
+  color: #fff;
+}
+:focus-visible {
+  outline: 2px solid var(--green);
+  outline-offset: 2px;
+}
+
+/* ── motion ───────────────────────────────────────────────────────────────
+ * Two keyframes the whole site may share, so pages stop each inventing a
+ * fadeUp — and ONE global reduced-motion guard, which is the accessibility
+ * law applied everywhere at once. */
+@keyframes cmd-fade-up {
+  from { opacity: 0; transform: translateY(8px); }
+  to   { opacity: 1; transform: none; }
+}
+@keyframes cmd-glow {
+  0%, 100% { opacity: 1; }
+  50%      { opacity: .45; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: .001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: .001ms !important;
+    scroll-behavior: auto !important;
+  }
+}

@@ -30,6 +30,7 @@
 //   * Writes are fire-and-forget from the caller's perspective.
 
 const crypto = require('crypto');
+const liveBus = require('./live-bus'); // the SSE broadcast behind GET /api/live/stream
 
 const TABLE = 'hivv_request_provenance';
 const STATS_TABLE = 'hivv_node_provenance_stats';
@@ -355,6 +356,20 @@ function buildRow(input = {}) {
 
 // ── write path ─────────────────────────────────────────────────────────────
 async function record(input = {}) {
+  // The LIVE bus sees the RESULT even when there is no database to write
+  // it to (local-first): the event is about the request happening, not
+  // about the ledger. Allowlisted primitives only — never error text.
+  liveBus.emitResult({
+    ok: input.success === undefined ? undefined : !!input.success,
+    endpoint: input.endpoint,
+    node: input.answered_by_node,
+    model: input.model,
+    mode: input.route_mode,
+    transport: input.transport,
+    ms: input.duration_ms,
+    ttft: input.ttfb_ms,
+    error_class: input.error_code,
+  });
   if (!_pool) return { ok: false, error: 'provenance not started' };
   if (!(await ensureSchema())) return { ok: false, error: 'schema unavailable' };
   const row = buildRow(input);
@@ -687,6 +702,59 @@ async function stats(days = 30) {
   }
 }
 
+// ── per-model aggregates — the /models/ hub door ────────────────────────────
+//
+// WHY THIS EXISTS. The comparison table on /models/ needs "how did this model
+// actually perform ON HIVV" — requests, success rate, latency, TTFT, tokens/s,
+// tool-call success — and the only other source is the raw ledger. Shipping
+// 1000 rows (~1.1 MB of JSON) to a browser so it can compute six averages is
+// the wrong shape: the browser gets the aggregates, the ledger stays home.
+//
+// TWO LAWS IT KEEPS, both inherited from stats():
+//   * AGGREGATES ONLY. Grouped by model and nothing else — no principal, no
+//     node, no endpoint, no digest, no prompt. A row here names a MODEL, which
+//     is exactly what the whole site already publishes, and that is why the
+//     public projection may answer it.
+//   * avg() SKIPS NULLS. A non-stream reply has no ttfb_ms; folding it in as
+//     0 would measure the wait under a name that overstates it. An all-null
+//     column stays NULL → the page renders "—", never 0. Same for
+//     tokens_per_sec. success_rate comes from the two counts, and a model with
+//     no requests in the window simply does not appear — absence is absence,
+//     never a score.
+async function byModel(days = 7) {
+  if (!_pool) return { ok: false, error: 'provenance not started' };
+  if (!(await ensureSchema())) return { ok: false, error: 'schema unavailable' };
+  const d = Math.min(Math.max(parseInt(days, 10) || 7, 1), 365);
+  try {
+    const r = await _pool.query(
+      `SELECT model,
+              count(*)::int AS requests,
+              count(*) FILTER (WHERE success = TRUE)::int AS successes,
+              count(*) FILTER (WHERE success = FALSE)::int AS failures,
+              avg(duration_ms)::bigint AS avg_duration_ms,
+              avg(ttfb_ms)::bigint AS avg_ttfb_ms,
+              avg(tokens_per_sec)::numeric AS avg_tokens_per_sec,
+              count(*) FILTER (WHERE tool_call_count > 0)::int AS tool_requests,
+              count(*) FILTER (WHERE tool_call_count > 0 AND success = TRUE)::int AS tool_successes,
+              COALESCE(sum(input_tokens),0)::bigint AS input_tokens,
+              COALESCE(sum(output_tokens),0)::bigint AS output_tokens,
+              COALESCE(sum(cost_usd),0)::numeric AS cost_usd,
+              max(created_at) FILTER (WHERE success = TRUE) AS last_success_at
+         FROM ${TABLE}
+        WHERE created_at > NOW() - ($1 || ' days')::interval
+          AND model IS NOT NULL AND model <> ''
+        GROUP BY model
+        ORDER BY requests DESC
+        LIMIT 200`,
+      [String(d)]
+    );
+    return { ok: true, days: d, rows: r.rows };
+  } catch (err) {
+    console.error('[request-provenance] by-model failed:', err.message);
+    return { ok: false, error: err.message };
+  }
+}
+
 module.exports = {
   TABLE,
   STATS_TABLE,
@@ -699,6 +767,7 @@ module.exports = {
   listRequests,
   getRequest,
   stats,
+  byModel,
   project,
   buildRow,
   normalizePrivacy,

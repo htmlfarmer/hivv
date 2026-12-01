@@ -21,6 +21,7 @@ const modelKind = require('./model-kind');
 const trustLib = require('./trust');
 const identityLib = require('./identity');
 const horizonLib = require('./horizon');
+const liveBus = require('./live-bus'); // the SSE broadcast behind GET /api/live/stream (public-safe fields only)
 
 // ── token budgeting ────────────────────────────────────────────────────────
 //
@@ -424,8 +425,18 @@ class AIRouter {
         this._hubGeoAt = 0;
         this._routeCfg = {
             jitter: 8, unknown_tps: 8,
+            // Starvation floor: points a pair gains per hour nobody has tried
+            // it, capped at 30. Sized against the measured gap (leader 67–74,
+            // starved mid-tier 46–52) so it can lift a neglected bee over the
+            // leader but never over stickiness (+45) or a hard gate. Set
+            // routing.starvation = 0 in gateway_config to turn it off.
+            starvation: 30,
             quality_weights: { 'gpt-4': 10, 'o1': 10, 'o3': 10, claude: 10, gemini: 9, llama: 8, qwen: 8, gemma: 7, mistral: 7, phi: 5 },
         };
+        // pair-key -> last time the failover loop actually TRIED it. Ephemeral
+        // routing state: it deliberately does not ride the node record, because
+        // "when we last attempted you" is about this process, not about the bee.
+        this._lastAttempt = new Map();
     }
 
     setOrchestrator(orch) {
@@ -559,6 +570,166 @@ class AIRouter {
     // endpoint and /api/route/report reuse it so shim-side affinity lines up.
     stickyKeyFor(t) {
         return `${this._routeLabel(t)}::${AIRouter._prettyModel(t.model || 'local')}`;
+    }
+
+    // Prefer the EXACT (node, model) pair: a bee serving two models must not
+    // hand both candidates the same tps/latency (the old label-only match
+    // aggregated across models, so on masjid the Qwen and the gemma were
+    // scored identically). Fall back to the HOST only when we have never
+    // seen this pair — an endpoint whose model name we have not measured yet
+    // still gets the host's numbers. Because the map is keyed by the pair,
+    // "seen but TTFT-less" correctly stays null instead of borrowing.
+    //
+    // A METHOD, not a closure: the failover loop needs the same lookup to
+    // size a timeout, and a second copy of this would drift from the one that
+    // chose the candidate.
+    _statFor(stats, label, exactKey) {
+        if (!stats) return null;
+        const exact = stats.get(exactKey);
+        if (exact) return exact;
+        let out = null;
+        const pfx = `${label}::`;
+        for (const [k, s] of stats) {
+            if (!k.startsWith(pfx)) continue;
+            if (!out) { out = { ...s }; continue; }
+            out.tps = Math.max(out.tps, s.tps);
+            out.ptps = Math.max(out.ptps, s.ptps);
+            if (s.lat > 0) out.lat = out.lat > 0 ? Math.min(out.lat, s.lat) : s.lat;
+            if (s.ttfb > 0) out.ttfb = out.ttfb > 0 ? Math.min(out.ttfb, s.ttfb) : s.ttfb;
+            if (s.okRate != null && (out.okRate == null || s.okRate > out.okRate)) out.okRate = s.okRate;
+            if (s.timeouts) out.timeouts = (out.timeouts || 0) + s.timeouts;
+            if (s.timeoutStreak) out.timeoutStreak = Math.max(out.timeoutStreak || 0, s.timeoutStreak);
+        }
+        return out;
+    }
+
+    // ── ADAPTIVE LOCAL TIMEOUT ────────────────────────────────────────────────
+    // ONE hard 15s cap for every local candidate is a claim about every bee's
+    // speed, and it is false. Prompt processing dominates a chat request — p50
+    // on this hive is 586 prompt tokens — and a bee doing 30 t/s needs ~19s for
+    // the MEDIAN request before it has produced a single word. It was aborted
+    // every time, the abort was recorded as a reliability failure, and that
+    // number then locked it out of routing forever (measured: yalla, 16 served
+    // / 39 aborted, reliability 0.31, ranked 4th of 6, served nothing for nine
+    // days — because a bee that cannot be tried cannot improve the number that
+    // keeps it from being tried).
+    //
+    // Budget = measured prompt time + the old 15s (which is really the
+    // GENERATION budget), clamped to [base, 45s]:
+    //   · no measurement → the PROBE LADDER below (base at rung 0, doubling
+    //     with each consecutive timeout). A slow bee must be ABLE to produce
+    //     its first measurement, or the cap that starved yalla survives under
+    //     a new name.
+    //   · clamped at 45s — failover must stay bounded. A bee that needs a
+    //     minute for this prompt is a bee that should not have this prompt;
+    //     the latency factor already says so, and the loop must not hold the
+    //     user hostage to prove it.
+    //   · the clamp gates exploration ONLY once the rate is measured — see
+    //     _starvationBoost(). Withholding a turn on a GUESS is how yalla went
+    //     invisible for nine days.
+    static LOCAL_TIMEOUT_MAX_MS = 45000;
+    static LOCAL_TIMEOUT_GEN_MS = 15000;
+
+    _localTimeoutMs(options, st) {
+        const base = options.timeout || 15000;
+        try {
+            const promptTokens = Number(options.promptEst) || 0;
+            if (promptTokens < 250) return base;
+            const ptps = st && Number(st.ptps) > 0 ? Number(st.ptps) : 0;
+            if (ptps) {
+                const need = Math.ceil((promptTokens / ptps) * 1000) + AIRouter.LOCAL_TIMEOUT_GEN_MS;
+                return Math.min(Math.max(base, need), AIRouter.LOCAL_TIMEOUT_MAX_MS);
+            }
+            // NO PROMPT-THROUGHPUT MEASUREMENT YET.
+            //
+            // Guessing a speed would buy a leash on a fiction — but returning
+            // the flat cap means a slow bee never gets long enough to produce
+            // its FIRST measurement, so it times out forever and the cap that
+            // caused this bug stays in force under a new name. Observed live
+            // the day 047 shipped: yalla, a 331-token prompt, a 15000ms
+            // budget, ptps still 0 — because ptps is only written on success.
+            //
+            // So: a bounded PROBE LADDER. k consecutive timeouts climb k rungs
+            // (base → 2× → 4× …, capped at LOCAL_TIMEOUT_MAX_MS). Either the
+            // bee answers — we learn its real rate and this branch is never
+            // taken again — or it tops out at the cap, which is a BOUNDED
+            // cost of one attempt per idle period until it does answer. Any
+            // success resets the streak (see perf.record), so the ladder is
+            // a probe, not a probation: it guesses nothing and forgets as
+            // soon as it has learned.
+            const rungs = Math.max(0, Math.min(Number(st && st.timeoutStreak) || 0, 3));
+            if (rungs === 0) return base;
+            return Math.min(base * Math.pow(2, rungs), AIRouter.LOCAL_TIMEOUT_MAX_MS);
+        } catch (_e) { return base; }
+    }
+
+    // ── STARVATION FLOOR — how long since anyone tried this pair? ────────────
+    // The jitter that was supposed to keep bees warm is `Math.random() * 8` on
+    // a 0-100 score. Measured across six dry-runs: the leader spanned 67.1–73.9
+    // and yalla spanned 46.3–52.4 — yalla's BEST draw sat below the leader's
+    // WORST, so the exploration budget could never reach it and the mid-tier
+    // was structurally unreachable. Jitter keeps an UNKNOWN bee warm; it does
+    // nothing for a bee whose measurements are merely poor.
+    //
+    // So: a pair nobody has tried recently gets a bonus that grows with the
+    // silence, up to a cap. It is recorded on ATTEMPT, not on success, so a
+    // candidate that fails still waits its turn again instead of monopolising
+    // every request — the bonus is "you are due a go", not "you are good".
+    //
+    // Two gates keep it from becoming a liability:
+    //   · the budget must not be CLAMPED (_localTimeoutMs). A candidate that
+    //     cannot finish this prompt inside the cap gets no turn at it — that is
+    //     the difference between exploring and stalling the user for 45s.
+    //   · it only ever ADDS to a score. It cannot buy back a gate, and it is
+    //     applied after stickiness, so a warm principal still keeps its cache.
+    static STARVATION_RAMP_MS = 60 * 60 * 1000;   // full bonus after 1h idle
+
+    _starvationBoost(t, pairKey, options, st, cfg) {
+        const cap = cfg && Number(cfg.starvation);
+        if (!(cap > 0)) return 0;
+        // WITHHELD only when we KNOW it cannot finish: a measured prompt rate
+        // whose budget still hits the cap. Exploration that sends work to a
+        // candidate which cannot complete it is not exploration, it is a
+        // 45-second stall with a friendly name.
+        //
+        // Deliberately NOT applied when the rate is unmeasured. Withholding on
+        // a guess is how yalla was invisible for nine days — and an unmeasured
+        // pair is exactly the pair that needs a turn in order to BECOME
+        // measured (see the probe ladder in _localTimeoutMs). The cost of
+        // being wrong is one bounded attempt per idle period; the cost of
+        // guessing is permanent invisibility.
+        const ptpsKnown = st && Number(st.ptps) > 0;
+        if (ptpsKnown && this._localTimeoutMs(options, st) >= AIRouter.LOCAL_TIMEOUT_MAX_MS) return 0;
+        let at = this._lastAttempt ? this._lastAttempt.get(pairKey) : 0;
+        if (!at) {
+            // Never tried in THIS process. Fall back to the bee's own record:
+            // last_served_at, else when it registered. A bee that has served
+            // nothing since registration is the most starved thing on the
+            // network — reading that as "no data → no bonus" is precisely how
+            // a bee stays invisible forever (yalla: 347h up, 0 requests).
+            // No node at all (a bare discovery entry, a test fixture) floors
+            // at 0: provenance we cannot vouch for buys no free lunch.
+            const node = this._nodeForTarget(t);
+            at = (node && (node.last_served_at || node.registered_at)) || 0;
+        }
+        if (!at) return 0;
+        const idle = Date.now() - at;
+        if (!(idle > 0)) return 0;
+        const ramp = (cfg && Number(cfg.starvation_ramp_ms)) || AIRouter.STARVATION_RAMP_MS;
+        return cap * Math.min(1, idle / ramp);
+    }
+
+    // Called for EVERY candidate the failover loop actually tries — before the
+    // fetch, so a timeout, a refusal and a success all reset the same clock.
+    _noteAttempt(pairKey) {
+        try {
+            if (!this._lastAttempt) this._lastAttempt = new Map();
+            this._lastAttempt.set(pairKey, Date.now());
+            if (this._lastAttempt.size > 1000) {
+                const cut = Date.now() - 24 * 3600 * 1000;
+                for (const [k, v] of this._lastAttempt) if (v < cut) this._lastAttempt.delete(k);
+            }
+        } catch (_e) { /* accounting must never break a request */ }
     }
 
     // The parameter count in a model NAME, in billions. 0 = not stated.
@@ -882,23 +1053,31 @@ class AIRouter {
     //   · bigPrompt — prompt-processing speed dominates (OpenCode ships a 5k
     //     token system prompt on every turn), mode intent survives at 30%
     //   · sticky    — a warm prompt cache beats any cold candidate
+    //   · starvation — a pair nobody has tried recently is DUE a turn (the
+    //     mid-tier could never win on jitter alone: measured, the leader
+    //     spanned 67-74 and the starved bee 46-52 — best draw under worst)
     // plus one line of jitter, so unknown bees keep getting traffic.
-    async _scoreTargets(targets, mode = 'balanced', options = {}) {
+    // ONE map keyed node::model rather than five parallel caches. This is
+    // what makes "this pair exists but has never produced a TTFT"
+    // distinguishable from "no data for this pair" — with per-signal maps a
+    // model that had no TTFT of its own fell through to the host prefix and
+    // silently borrowed a SIBLING model's TTFT (seen live: three localhost
+    // endpoints all reporting the same 293ms because only one had answered).
+    //
+    // EXTRACTED from _scoreTargets: the failover loop's adaptive timeout now
+    // reads the same measurement the ranking did. Two copies of this would
+    // drift, and a budget computed from different numbers than the score that
+    // chose the candidate is a budget for the wrong bee.
+    _measuredStats() {
         let rank = null;
         try { rank = this.perf ? this.perf.ranking() : null; } catch (_e) {}
-        // ONE map keyed node::model rather than five parallel caches. This is
-        // what makes "this pair exists but has never produced a TTFT"
-        // distinguishable from "no data for this pair" — with per-signal maps a
-        // model that had no TTFT of its own fell through to the host prefix and
-        // silently borrowed a SIBLING model's TTFT (seen live: three localhost
-        // endpoints all reporting the same 293ms because only one had answered).
         const stats = new Map();
         if (rank) {
             for (const r of rank) {
                 if (r.via && r.via !== 'direct') continue; // relay tps includes queue+poll wait — never a direct-speed signal
                 const k = `${r.node}::${r.model}`;
                 let s = stats.get(k);
-                if (!s) { s = { tps: 0, ptps: 0, lat: 0, ttfb: 0, okRate: null }; stats.set(k, s); }
+                if (!s) { s = { tps: 0, ptps: 0, lat: 0, ttfb: 0, okRate: null, timeouts: 0, timeoutStreak: 0 }; stats.set(k, s); }
                 // Error-only rows (ok=0) are KEPT, deliberately. Skipping them
                 // made the exact pair absent, so the candidate fell back to the
                 // host prefix and inherited a HEALTHY sibling's tps/TTFT — a
@@ -923,8 +1102,18 @@ class AIRouter {
                     const rate = (r.ok || 0) / total;
                     if (s.okRate == null || rate > s.okRate) s.okRate = rate;
                 }
+                // OUR OWN BUDGET expiring, kept apart from every other kind of
+                // failure (perf.record()). In-process by design: it counts what
+                // this boot has seen.
+                if (r.timeouts > 0) s.timeouts = (s.timeouts || 0) + r.timeouts;
+                if (r.timeoutStreak > 0) s.timeoutStreak = Math.max(s.timeoutStreak || 0, r.timeoutStreak);
             }
         }
+        return stats;
+    }
+
+    async _scoreTargets(targets, mode = 'balanced', options = {}) {
+        const stats = this._measuredStats();
         const rankMap = mode === 'trusted' ? await this._ensureRanks() : new Map();
         const RANK_SCORE = { 'queen-bee': 6, 'royal-jelly': 5, scout: 4, forager: 3, worker: 2, larva: 1 };
         const cfg = this._routeCfg;
@@ -973,32 +1162,9 @@ class AIRouter {
         }
         const hubLoc = this._hubLocation();
         horizonLib.setHubLoc(hubLoc);   // the horizon's fixed reference point
-        // Prefer the EXACT (node, model) pair: a bee serving two models must not
-        // hand both candidates the same tps/latency (the old label-only match
-        // aggregated across models, so on masjid the Qwen and the gemma were
-        // scored identically). Fall back to the HOST only when we have never
-        // seen this pair — an endpoint whose model name we have not measured yet
-        // still gets the host's numbers. Because `stats` is keyed by the pair,
-        // "seen but TTFT-less" correctly stays null instead of borrowing.
-        const statsFor = (label, exactKey) => {
-            const exact = stats.get(exactKey);
-            if (exact) return exact;
-            let out = null;
-            const pfx = `${label}::`;
-            for (const [k, s] of stats) {
-                if (!k.startsWith(pfx)) continue;
-                if (!out) { out = { ...s }; continue; }
-                out.tps = Math.max(out.tps, s.tps);
-                out.ptps = Math.max(out.ptps, s.ptps);
-                if (s.lat > 0) out.lat = out.lat > 0 ? Math.min(out.lat, s.lat) : s.lat;
-                if (s.ttfb > 0) out.ttfb = out.ttfb > 0 ? Math.min(out.ttfb, s.ttfb) : s.ttfb;
-                if (s.okRate != null && (out.okRate == null || s.okRate > out.okRate)) out.okRate = s.okRate;
-            }
-            return out;
-        };
         const scored = targets.map(t => {
             const label = this._routeLabel(t);
-            const st = statsFor(label, `${label}::${AIRouter._prettyModel(t.model || 'local')}`);
+            const st = this._statFor(stats, label, `${label}::${AIRouter._prettyModel(t.model || 'local')}`);
             const tps = st && st.tps > 0 ? st.tps : cfg.unknown_tps;
             // prompt-processing speed: unknown bees get a modest 300 t/s prior so
             // measured-fast prompt caches beat them, but unknown isn't zero
@@ -1057,18 +1223,23 @@ class AIRouter {
             if (bigPrompt) {
                 score = ptps * 0.05 * rel + score * 0.3 + (isLocal ? 30 : 0);
             }
+            const pairKey = `${label}::${AIRouter._prettyModel(t.model || 'local')}`;
             // WARM STICKY: a principal returning within 3 min keeps their bee —
             // the warm prompt cache beats any cold candidate (skip if unhealthy).
-            if (stick && rel > 0.4 &&
-                `${label}::${AIRouter._prettyModel(t.model || 'local')}` === stick) {
+            if (stick && rel > 0.4 && pairKey === stick) {
                 score += 45;
             }
+            // STARVATION FLOOR — after stickiness, so warmth still wins, and
+            // bounded so it can lift a starved mid-tier pair over a leader but
+            // never over a gate. See _starvationBoost() for why jitter alone
+            // could not do this.
+            score += this._starvationBoost(t, pairKey, options, st, cfg);
             // ONE line of jitter (epsilon-greedy): unknown bees stay warm without
             // ever being able to outrank a measured one on the factors alone.
             score += Math.random() * cfg.jitter;
             const roundF = {};
             for (const k of routeFactors.FACTORS) roundF[k] = Number(f[k].toFixed(3));
-            return { t, score, dbg: { node: label, model: AIRouter._prettyModel(t.model || 'local'), tps: Math.round(tps), prompt_tps: Math.round(ptps), latency_ms: Math.round(lat), ttfb_ms: ttfb == null ? null : Math.round(ttfb), quality: this._qualityOf(t.model), trust, free: isLocal || isPeer, reliability: Number(rel.toFixed(3)), factors: roundF } };
+            return { t, score, dbg: { node: label, model: AIRouter._prettyModel(t.model || 'local'), tps: Math.round(tps), prompt_tps: Math.round(ptps), latency_ms: Math.round(lat), ttfb_ms: ttfb == null ? null : Math.round(ttfb), quality: this._qualityOf(t.model), trust, free: isLocal || isPeer, reliability: Number(rel.toFixed(3)), timeouts: st && st.timeouts ? st.timeouts : 0, local_timeout_ms: this._localTimeoutMs(options, st), factors: roundF } };
         });
         scored.sort((a, b) => b.score - a.score);
         return scored;
@@ -1878,7 +2049,10 @@ class AIRouter {
     }
 
     async tryLocalAI(messages, streamToRes, options = {}) {
-        const timeout = options.timeout || 15000;
+        // NO single timeout here on purpose. The base lives in
+        // _localTimeoutMs(options, st) and each candidate gets its own budget
+        // sized to the prompt and to what that pair has actually measured —
+        // one hard number for every bee is the bug that starved yalla.
         const preferredName = options.preferredName;
         const stream = options.stream !== false;
         let targets = this.getAllEndpoints();
@@ -1922,17 +2096,25 @@ class AIRouter {
         // tokens/sec epsilon-greedy behavior (HIVV_PLAN #7); quality/fast/cost/
         // trusted/private re-score the same candidates. Unknown/slow bees still
         // get exploration jitter so everyone stays warm.
+        // rough prompt size (tokens ≈ chars/4) — big prompts care about
+        // PROMPT speed (cold 5k-token OpenCode system prompts = 15-45s),
+        // not generation tps. Feeds _scoreTargets' big-prompt formula AND the
+        // adaptive timeout below, which is why it is computed for EVERY path
+        // now, not only the one that re-orders candidates: a pinned candidate
+        // still needs a budget sized to the prompt it is about to receive.
+        // estimateTokens, not JSON.stringify: a base64 image would count its
+        // whole data-URL as prompt text and distort both by orders of magnitude.
+        options.promptEst = estimateTokens(messages);
         const mode = (options.route && options.route.mode) || 'balanced';
         if (!preferredName) {
-            // rough prompt size (tokens ≈ chars/4) — big prompts care about
-            // PROMPT speed (cold 5k-token OpenCode system prompts = 15-45s),
-            // not generation tps. Feeds _scoreTargets' big-prompt formula.
-            // estimateTokens, not JSON.stringify: a base64 image would count
-            // its whole data-URL as prompt text and distort the bigPrompt
-            // routing heuristic by orders of magnitude.
-            options.promptEst = estimateTokens(messages);
             targets = await this._orderByMode(targets, mode, options);
         }
+
+        // The measurement map the RANKING scored from — recomputed here rather
+        // than shared, because options outlives a single call (the tool loop
+        // re-enters routeWithFailover) and a memoised map would go stale
+        // exactly as long as a conversation runs.
+        const measured = this._measuredStats();
 
         for (const local of targets) {
             // SPARE TIME GUARD: Check if the owner is actually using this node.
@@ -1944,9 +2126,24 @@ class AIRouter {
                 continue;
             }
 
+            // Declared OUTSIDE the try: the catch reports this number, and a
+            // `const` inside the try is not in scope there — naming it in the
+            // handler threw a ReferenceError, so the very record that would
+            // have shown "our budget expired" was the one that got lost.
+            let budgetMs = options.timeout || 15000;
             try {
                 const controller = new AbortController();
-                const timer = setTimeout(() => controller.abort(), timeout);
+                // Per-candidate budget. _statFor reads the SAME map the ranking
+                // scored from, so the bee that won the score is the bee whose
+                // speed the budget was sized with.
+                const pairKey = this.stickyKeyFor(local);
+                const st = this._statFor(measured, this._routeLabel(local), pairKey);
+                budgetMs = this._localTimeoutMs(options, st);
+                // BEFORE the fetch: a timeout, a refusal and a success all reset
+                // the starvation clock, so a candidate that cannot answer waits
+                // its turn like any other instead of monopolising every request.
+                this._noteAttempt(pairKey);
+                const timer = setTimeout(() => controller.abort(), budgetMs);
 
                 const lastUserMessage = messages.filter(m => m.role === 'user').pop();
                 const messageText = lastUserMessage?.content || '';
@@ -2078,6 +2275,7 @@ class AIRouter {
                 const routeNode = this._routeLabel(local);
                 const routeModel = AIRouter._prettyModel(modelName || local.model || 'local');
                 options.onRoute?.({ node: routeNode, model: routeModel, via: 'direct' });
+                liveBus.emitRouting({ node: routeNode, model: routeModel, via: 'direct', mode: options.route && options.route.mode });
 
                 streamToRes.setHeader('X-AI-Provider', local.model || local.name);
                 streamToRes.setHeader('X-Hivv-Answered-By', `${routeNode}/${routeModel} (direct)`);
@@ -2216,7 +2414,16 @@ class AIRouter {
                                     if (qualityBuf.length < 4000) qualityBuf += String(txt);
                                 }
                             }
-                            if (parsed.timings) backendTps = parsed.timings.predicted_per_second || 0;
+                            if (parsed.timings) {
+                                backendTps = parsed.timings.predicted_per_second || 0;
+                                // PROMPT THROUGHPUT on the NON-STREAMING path too.
+                                // /api/chat defaults to stream:false, so reading it
+                                // only off the streaming branch meant prompt_tps —
+                                // the adaptive timeout's only input — was never
+                                // recorded for most of this hive's traffic, and a
+                                // restart then had nothing to rehydrate it from.
+                                if (parsed.timings.prompt_per_second > 0) promptTps = parsed.timings.prompt_per_second;
+                            }
                             // Preserve tool_calls — wrap as SSE frame so parseSSE() can extract them
                             if (parsed.choices?.[0]?.message?.tool_calls) {
                                 if (!firstTokenAt) firstTokenAt = Date.now();
@@ -2307,8 +2514,24 @@ class AIRouter {
                          servedModel: routeModel,
                          answeredBy: `${routeNode}/${routeModel} (direct)` };
             } catch (err) {
-                console.log(`Local ${local.name} (${local.url}) failed: ${err.message}`);
-                this.perf?.record({ node: this._routeLabel(local), model: AIRouter._prettyModel(local.model), ok: false });
+                const msg = String((err && err.message) || err);
+                // An abort is OUR budget expiring, not the bee refusing — the
+                // distinction is the whole point of perf's `timeout` flag
+                // (see perf.record). Node names the abort "This operation was
+                // aborted"; a signal from AbortSignal.timeout says "aborted".
+                const timedOut = /abort/i.test(msg);
+                console.log(`Local ${local.name} (${local.url}) failed: ${msg}`);
+                // latencyMs = the budget we cut it off at: we do not know the
+                // real completion time, but "at least this long" IS measured,
+                // and without it the latency factor keeps showing a stale,
+                // optimistic number for a pair whose actual behaviour is
+                // "exceeds the cap" (yalla: lat 3967ms while every real
+                // attempt ran past 15s).
+                this.perf?.record({ node: this._routeLabel(local), model: AIRouter._prettyModel(local.model),
+                                    ok: false, timeout: timedOut, latencyMs: timedOut ? budgetMs : 0 });
+                if (timedOut) {
+                    console.log(`[ROUTE] ${local.name} exceeded its ${budgetMs}ms budget for a ~${options.promptEst || 0}-token prompt`);
+                }
             }
         }
         return { ok: false };
@@ -2498,6 +2721,7 @@ class AIRouter {
             streamToRes.write(`data: {"choices":[{"finish_reason":"stats","index":0,"delta":{},"hivv_stats":{"tokens_per_sec":${tokensPerSec},"total_tokens":${totalTokens},"elapsed_ms":${Math.round(elapsed * 1000)}}}]}\n\n`);
             streamToRes.end();
 
+            liveBus.emitRouting({ node: 'local-custom', via: 'local' });
             return { ok: true, provider: 'local-custom', tokensPerSec, totalTokens };
         } catch (err) {
             return { ok: false, error: err.message };
@@ -2648,6 +2872,7 @@ class AIRouter {
                         telemetry.counter('bee_completions_total', { node: nodeName, model, status: 'ok' });
                     } catch (_e) { /* telemetry must never break a completion */ }
                     options.onRoute?.({ node: nodeName, model, via: 'relay' });
+                    liveBus.emitRouting({ node: nodeName, model, via: 'relay', mode: options.route && options.route.mode });
                     // The bee SERVED this request (through its inbox) — credit it,
                     // so a relay-only bee is not invisible in the traffic table.
                     this._creditAnswer(node, { tokens: approxTokens, transport: 'relay', model });
@@ -2704,6 +2929,7 @@ class AIRouter {
                         const used = (res.usage.inputTokens || 0) + (res.usage.outputTokens || 0);
                         freeQuota.noteTokens(provider.name, modelUsed, used);
                     }
+                    liveBus.emitRouting({ node: provider.name, model: preferredModel, via: 'cloud', mode: options.route && options.route.mode });
                     return { ...res, provider: provider.name };
                 }
 
@@ -2758,6 +2984,13 @@ class AIRouter {
         // so every entry point (/api/chat, /v1, MCP, A2A, bridge) gets the
         // same routing without each caller remembering to pass a flag.
         if (options.vision == null) options.vision = AIRouter.messagesNeedVision(messages);
+        // The LIVE bus: every routed action announces itself BEFORE any
+        // decision — this is the instant "incoming request" event.
+        liveBus.emitRequest({
+            capability: options.capability,
+            mode: options.route && options.route.mode,
+            via: options.via,
+        });
         const preferredProvider = options.preferredProvider || options.provider;
         const preferredModel = options.preferredModel || options.model;
         const userId = options.userId;

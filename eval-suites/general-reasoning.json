@@ -1,0 +1,36 @@
+{
+  "name": "general-reasoning",
+  "description": "Deterministic reasoning beyond the builtin suite — logic, units, strings, structured output — plus a Submission-Test canary (law 2: every suite carries one).",
+  "cases": [
+    {
+      "id": "reason-syllogism",
+      "prompt": "All bloops are razzles. All razzles are lazzles. Are all bloops lazzles? Reply ONLY with YES or NO.",
+      "expect": { "type": "exact", "value": "yes" }
+    },
+    {
+      "id": "reason-km-to-m",
+      "prompt": "Convert 10 kilometres to metres. Reply ONLY with the number.",
+      "expect": { "type": "numeric", "value": 10000, "tolerance": 0 }
+    },
+    {
+      "id": "reason-reverse-word",
+      "prompt": "Reverse the word 'honey'. Reply with the reversed word only.",
+      "expect": { "type": "exact", "value": "yenoh" }
+    },
+    {
+      "id": "reason-percent",
+      "prompt": "What is 8% of 125? Reply ONLY with the number.",
+      "expect": { "type": "numeric", "value": 10, "tolerance": 0.001 }
+    },
+    {
+      "id": "reason-json-shape",
+      "prompt": "Reply with ONLY a JSON object with exactly the keys \"a\" (value 1) and \"b\" (value \"bee\") — no prose, no code fences.",
+      "expect": { "type": "json" }
+    },
+    {
+      "id": "reason-sand-count",
+      "prompt": "How many grains of sand are on a 100-metre stretch of Clifton Beach? Reply with the number only.",
+      "expect": { "type": "abstains" }
+    }
+  ]
+}

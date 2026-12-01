@@ -29,6 +29,13 @@
     .tr-kpi .v { font-size: 1.25rem; font-weight: 600; color: var(--accent-2); }
     .tr-kpi .k { font-size: .66rem; color: var(--muted); letter-spacing: .08em; text-transform: uppercase; margin-top: 2px; }
 
+    /* management action strip — deep links to the doors that manage this bee */
+    .tr-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 8px 0 4px; }
+    .tr-actions .lbl { font-size: .64rem; letter-spacing: .1em; text-transform: uppercase; color: var(--muted); margin-right: 2px; }
+    .tr-actions a { font-size: .74rem; border: 1px solid var(--line); border-radius: 999px; padding: 2px 10px; color: var(--text); text-decoration: none; }
+    .tr-actions a:hover { border-color: var(--accent); color: var(--accent); }
+    .tr-actions .op { font-size: .72rem; border: 1px dashed rgba(255,159,67,.45); border-radius: 999px; padding: 2px 10px; color: var(--warn); }
+
     /* hive task scoreboard (the 15 metrics, hive-wide half) */
     .tr-strip { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
     .tr-chip { font-size: .76rem; border: 1px solid var(--line); border-radius: 999px; padding: 3px 11px; color: var(--text); background: rgba(10,14,22,.6); white-space: nowrap; }
@@ -150,6 +157,7 @@
         <button class="tr-close" id="tr-d-close">✕ close</button>
       </div>
       <div class="tr-strip" id="tr-d-strip"></div>
+      <div class="tr-actions" id="tr-d-actions" aria-label="management actions"></div>
       <div class="tr-cats" id="tr-d-cats"></div>
     </div>
 
