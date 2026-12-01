@@ -7710,6 +7710,15 @@ def cmd_free(args) -> None:
         return
     print(f"  hub:           {HUB}")
     mi = _meminfo_kb()
+    if not mi:
+        # Darwin has no /proc — take the same numbers from the collectors
+        # _collect_metrics already uses (sysctl hw.memsize + vm_stat).
+        # Without this the mem line silently vanished on macOS and the test
+        # pinning it went red on EVERY required check (main, 2026-12-01).
+        dm = _darwin_mem_metrics()
+        if dm.get("mem_total_mb"):
+            mi = {"MemTotal": str(int(dm["mem_total_mb"]) * 1024),
+                  "MemAvailable": str(int(dm.get("mem_avail_mb") or 0) * 1024)}
     if mi:
         total = int(mi.get("MemTotal", 0)); free = int(mi.get("MemAvailable", mi.get("MemFree", 0))); used = total - free
         print(f"  mem:           {used/1024/1024:.1f}G used / {total/1024/1024:.1f}G total ({free/1024/1024:.1f}G avail)")
