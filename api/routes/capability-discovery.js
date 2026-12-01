@@ -174,6 +174,48 @@ router.get('/', async (req, res) => {
             model_aliases: Object.keys(ROUTE_MODES),
             hivv_tools: HIVV_TOOLS,
             hive_shared_tools: sharedTools,
+            // HIVV FREE POOLS — the fourteen free/trial providers, and HOW to
+            // add one. An agent that lands on HIVV should not have to guess
+            // which free provider exists, what its quota is, or what signing
+            // up costs the human. (The keys themselves are NEVER here — this
+            // is the invitation, not the credential.)
+            free_pools: (() => {
+                try {
+                    const fp = require('../lib/free-pools');
+                    return {
+                        count: fp.allPools().length,
+                        registry: 'GET /api/free/providers',
+                        models: 'GET /v1/free/models',
+                        add_key: 'POST /api/free/keys  { provider, api_key }',
+                        enable_keyless: 'POST /api/free/enable/:id',
+                        page: '/free-pools/',
+                        pools: fp.allPools().map((p) => ({
+                            id: p.id,
+                            name: p.name,
+                            access: p.access,
+                            keyless: !!(p.auth && p.auth.optional),
+                            key_env: p.keyEnv || null,
+                            needs_card: p.needsCard ?? null,
+                            needs_phone: p.needsPhone ?? null,
+                            quota: {
+                                rpm: (p.quota && p.quota.rpm) ?? null,
+                                rpd: (p.quota && p.quota.rpd) ?? null,
+                                tpm: (p.quota && p.quota.tpm) ?? null,
+                                tpd: (p.quota && p.quota.tpd) ?? null,
+                            },
+                            privacy_tier: p.privacyTier || 'unknown',
+                            models: (p.models || []).length,
+                            signup_url: p.signupUrl || null,
+                            terms_url: p.termsUrl || null,
+                            how_to_add: (p.auth && p.auth.optional)
+                                ? 'hivv free enable ' + p.id
+                                : 'hivv free add ' + p.id,
+                        })),
+                    };
+                } catch (e) {
+                    return { count: 0, pools: [], error: 'the free-pool registry is unavailable' };
+                }
+            })(),
             capabilities,
             // The toolkit: twelve tools (plus sysinfo) that ANY model on the
             // network can call. The hub attaches them automatically — a client

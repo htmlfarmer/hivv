@@ -128,6 +128,18 @@ function projectPool(p) {
         ...base,
         pricing: p.pricing || p.access,
         key_present: keyPresent(p.id),
+        // WHAT A PERSON NEEDS, so the page and an agent can both answer
+        // "how do I get this one?" without guessing.
+        key_env: p.keyEnv || null,
+        keyless: !!(p.auth && p.auth.optional),
+        needs_card: p.needsCard ?? null,
+        needs_phone: p.needsPhone ?? null,
+        sign_up_note: p.signUpNote || null,
+        quota_note: p.quotaNote || null,
+        // the ONE command that adds it
+        how_to_add: (p.auth && p.auth.optional)
+            ? 'hivv free enable ' + p.id
+            : 'hivv free add ' + p.id + '   # paste the key when prompted',
         health: state.health,
         // 'quota' is the LIVE headroom (limit/used/remaining, null when we
         // do not know); 'quota_class' is the registry's declared class. Two
@@ -457,6 +469,74 @@ router.post('/disable/:id', async (req, res) => {
         [prov.rows[0].id, 'keyless']);
     try { if (aiRouter && aiRouter.loadKeys) await aiRouter.loadKeys(); } catch (e) { /* reload is best-effort */ }
     res.json({ ok: true, pool: p.id, enabled: false, deactivated: r.rowCount });
+});
+
+// POST /api/free/keys — register a pool key in ONE call (operator only).
+//
+// An agent that finds the registry should be able to add a pool without
+// hunting for a CLI. The body is { provider, api_key, model? }. The key is
+// encrypted into ai_keys (the ONE credential store) and the pool's own quota
+// class becomes the key's spend cap, so the hive can never outrun the
+// provider's real budget.
+router.post('/keys', async (req, res) => {
+    if (!await _operator(req)) {
+        return res.status(403).json({ error: { message: 'operator only — adding a key changes where the hive traffic goes' } });
+    }
+    const body = req.body || {};
+    const p = freePools.poolOf(body.provider);
+    if (!p) {
+        return res.status(404).json({
+            error: { message: 'unknown pool' },
+            pools: freePools.knownPoolIds(),
+        });
+    }
+    if (p.auth && p.auth.optional) {
+        return res.status(400).json({
+            error: { message: p.id + ' needs no key — use POST /api/free/enable/' + p.id },
+            keyless: true,
+        });
+    }
+    const raw = String(body.api_key || '').trim();
+    if (!raw || raw.length < 8) {
+        return res.status(400).json({ error: { message: 'api_key required (8+ characters)' } });
+    }
+    if (!pool) {
+        return res.status(503).json({ error: { message: 'no database — a key cannot be registered' } });
+    }
+    const prov = await pool.query('SELECT id FROM ai_providers WHERE name = $1', [p.id]);
+    if (!prov.rows.length) {
+        return res.status(503).json({ error: { message: 'the provider row is missing — is migration 044 applied?' } });
+    }
+    const { encryptKey } = require('../lib/crypto-utils');
+    const rpm = (p.quota && p.quota.rpm) || 60;
+    const rpd = (p.quota && p.quota.rpd) || 500;
+    const cap = await pool.query(
+        'SELECT id FROM ai_keys WHERE provider_id = $1 AND key_name = $2',
+        [prov.rows[0].id, 'free-pool']);
+    const values = [
+        prov.rows[0].id, 'free-pool', encryptKey(raw),
+        body.model || '*', rpm, rpd * 500,
+        'added via POST /api/free/keys',
+    ];
+    if (cap.rows.length) {
+        await pool.query(
+            'UPDATE ai_keys SET key_value = $1, model = $2, max_requests_per_hour = $3,'
+            + ' max_tokens_per_day = $4, is_active = TRUE, is_shared = TRUE, notes = $5'
+            + ' WHERE id = $6',
+            [values[2], values[3], values[4], values[5], values[6], cap.rows[0].id]);
+    } else {
+        await pool.query(
+            'INSERT INTO ai_keys (provider_id, key_name, key_value, model, is_active, is_shared,'
+            + ' max_requests_per_hour, max_tokens_per_day, notes)'
+            + ' VALUES ($1, $2, $3, $4, TRUE, TRUE, $5, $6, $7)',
+            values);
+    }
+    try { if (aiRouter && aiRouter.loadKeys) await aiRouter.loadKeys(); } catch (e) { /* reload is best-effort */ }
+    res.json({
+        ok: true, provider: p.id, model: body.model || '*',
+        spend_cap: { requests_per_hour: rpm, tokens_per_day: rpd * 500 },
+        note: 'the key is encrypted at rest and never returned by any door',
+    });
 });
 
 // POST /api/free/benchmark/:id — measure a model (operator only).

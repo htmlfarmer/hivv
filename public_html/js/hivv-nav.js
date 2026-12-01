@@ -40,6 +40,7 @@
         { href: '/live/',       icon: '📡',      label: 'Live',       desc: 'the hive doing things, this second' },
         { href: '/leaderboard/', icon: '🏆',     label: 'Leaderboard', desc: 'the hive\'s best AIs, ranked nine ways — with the evidence' },
         { href: '/observatory/', icon: '🔭', label: 'Observatory', desc: 'see · understand · predict · improve · control — the whole hive, measured' },
+        { href: '/free-pools/', icon: '🆓', label: 'Free pools', desc: 'fourteen free AI providers — what each gives you, and the one command that adds it' },
         { href: '/logs/',       icon: '📜',      label: 'Logs',       desc: 'the traffic, in the open' },
         { href: '/bugs/',       icon: '🐛',      label: 'Bugs',       desc: 'the open issues, and the bridge failures' },
         { href: '/proposals/',  icon: '📝',      label: 'Proposals',  desc: 'what the hive is asked to change, and the verdict on each' },

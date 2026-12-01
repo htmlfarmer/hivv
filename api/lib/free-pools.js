@@ -76,6 +76,11 @@ const POOLS = [
     // ── 1. GOOGLE AI STUDIO ────────────────────────────────────────────────
     {
         id: 'google',
+        // What a person has to do BEFORE they can add this pool.
+        // null means "not verified" - never a guess.
+        needsCard: false,
+        needsPhone: false,
+        signUpNote: 'a Google account is enough',
         name: 'Google AI Studio (Gemini)',
         wire: 'google',
         baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
@@ -106,6 +111,11 @@ const POOLS = [
     // ── 2. GROQ ────────────────────────────────────────────────────────────
     {
         id: 'groq',
+        // What a person has to do BEFORE they can add this pool.
+        // null means "not verified" - never a guess.
+        needsCard: false,
+        needsPhone: false,
+        signUpNote: 'a GitHub or Google account is enough',
         name: 'Groq (LPU)',
         wire: 'openai',
         baseUrl: 'https://api.groq.com/openai/v1',
@@ -137,6 +147,11 @@ const POOLS = [
     // ── 3. OPENROUTER (:free) ──────────────────────────────────────────────
     {
         id: 'openrouter',
+        // What a person has to do BEFORE they can add this pool.
+        // null means "not verified" - never a guess.
+        needsCard: false,
+        needsPhone: false,
+        signUpNote: 'no card; a one-off $10 credit raises the daily cap',
         name: 'OpenRouter (:free)',
         wire: 'openai',
         baseUrl: 'https://openrouter.ai/api/v1',
@@ -175,6 +190,11 @@ const POOLS = [
     // ── 4. NVIDIA NIM ──────────────────────────────────────────────────────
     {
         id: 'nvidia',
+        // What a person has to do BEFORE they can add this pool.
+        // null means "not verified" - never a guess.
+        needsCard: false,
+        needsPhone: false,
+        signUpNote: 'an NVIDIA developer account is enough',
         name: 'NVIDIA NIM (build.nvidia.com)',
         wire: 'openai',
         baseUrl: 'https://integrate.api.nvidia.com/v1',
@@ -212,6 +232,11 @@ const POOLS = [
     // ── 5. HUGGING FACE INFERENCE PROVIDERS ────────────────────────────────
     {
         id: 'huggingface',
+        // What a person has to do BEFORE they can add this pool.
+        // null means "not verified" - never a guess.
+        needsCard: false,
+        needsPhone: false,
+        signUpNote: 'a free Hugging Face account (read token)',
         name: 'Hugging Face Inference Providers',
         wire: 'openai',
         baseUrl: 'https://router.huggingface.co/v1',
@@ -244,6 +269,11 @@ const POOLS = [
     // ── 6. GITHUB MODELS ───────────────────────────────────────────────────
     {
         id: 'github_models',
+        // What a person has to do BEFORE they can add this pool.
+        // null means "not verified" - never a guess.
+        needsCard: false,
+        needsPhone: false,
+        signUpNote: 'a GitHub PAT with the models scope',
         name: 'GitHub Models',
         wire: 'openai',
         baseUrl: 'https://models.github.ai/inference',
@@ -275,6 +305,11 @@ const POOLS = [
     // ── 7. CEREBRAS ────────────────────────────────────────────────────────
     {
         id: 'cerebras',
+        // What a person has to do BEFORE they can add this pool.
+        // null means "not verified" - never a guess.
+        needsCard: false,
+        needsPhone: false,
+        signUpNote: 'an email signup',
         name: 'Cerebras',
         wire: 'openai',
         baseUrl: 'https://api.cerebras.ai/v1',
@@ -305,6 +340,11 @@ const POOLS = [
     // ── 8. MISTRAL (Experiment tier) ──────────────────────────────────────
     {
         id: 'mistral',
+        // What a person has to do BEFORE they can add this pool.
+        // null means "not verified" - never a guess.
+        needsCard: false,
+        needsPhone: true,
+        signUpNote: 'the experiment tier asks for a PHONE number (no card)',
         name: 'Mistral (Experiment tier)',
         wire: 'openai',
         baseUrl: 'https://api.mistral.ai/v1',
@@ -336,6 +376,11 @@ const POOLS = [
     // ── 9. ALIBABA CLOUD MODEL STUDIO (QWEN) ───────────────────────────────
     {
         id: 'qwen',
+        // What a person has to do BEFORE they can add this pool.
+        // null means "not verified" - never a guess.
+        needsCard: false,
+        needsPhone: true,
+        signUpNote: 'an Alibaba Cloud account — a phone number is required',
         name: 'Alibaba Cloud Model Studio (Qwen)',
         wire: 'openai',
         baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
@@ -367,6 +412,11 @@ const POOLS = [
     // ── 10. CLOUDFLARE WORKERS AI ─────────────────────────────────────────
     {
         id: 'cloudflare',
+        // What a person has to do BEFORE they can add this pool.
+        // null means "not verified" - never a guess.
+        needsCard: false,
+        needsPhone: false,
+        signUpNote: 'a Cloudflare API token plus your account id',
         name: 'Cloudflare Workers AI',
         wire: 'cloudflare',
         baseUrl: 'https://api.cloudflare.com/client/v4',
@@ -399,6 +449,11 @@ const POOLS = [
     // ── 11. COHERE (Trial keys) ───────────────────────────────────────────
     {
         id: 'cohere',
+        // What a person has to do BEFORE they can add this pool.
+        // null means "not verified" - never a guess.
+        needsCard: false,
+        needsPhone: false,
+        signUpNote: 'a trial key, no card',
         name: 'Cohere (Trial)',
         wire: 'cohere',
         baseUrl: 'https://api.cohere.com/v2',
@@ -430,6 +485,11 @@ const POOLS = [
     // ── 12. POLLINATIONS ──────────────────────────────────────────────────
     {
         id: 'pollinations',
+        // What a person has to do BEFORE they can add this pool.
+        // null means "not verified" - never a guess.
+        needsCard: false,
+        needsPhone: false,
+        signUpNote: 'NO KEY AT ALL — the keyless tier answers as-is',
         name: 'Pollinations AI',
         wire: 'openai',
         baseUrl: 'https://text.pollinations.ai/openai',
@@ -464,6 +524,11 @@ const POOLS = [
     // ── 13. SILICONFLOW ────────────────────────────────────────────────────
     {
         id: 'siliconflow',
+        // What a person has to do BEFORE they can add this pool.
+        // null means "not verified" - never a guess.
+        needsCard: false,
+        needsPhone: true,
+        signUpNote: 'a Chinese account — a phone number is required',
         name: 'SiliconFlow',
         wire: 'openai',
         baseUrl: 'https://api.siliconflow.cn/v1',
@@ -493,6 +558,11 @@ const POOLS = [
     // ── 14. RUNCRATE ───────────────────────────────────────────────────────
     {
         id: 'runcrate',
+        // What a person has to do BEFORE they can add this pool.
+        // null means "not verified" - never a guess.
+        needsCard: false,
+        needsPhone: false,
+        signUpNote: 'an email signup',
         name: 'Runcrate',
         wire: 'openai',
         baseUrl: 'https://api.runcrate.ai/v1',

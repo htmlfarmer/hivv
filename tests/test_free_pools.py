@@ -369,6 +369,65 @@ class JsLaws(unittest.TestCase):
         self.assertEqual(out["status"], "up")
 
 
+class TheHumanSurface(unittest.TestCase):
+    """A human (or an agent) must be able to find the pools and add one
+    without reading the source."""
+
+    def setUp(self):
+        self.page = (REPO / "public_html" / "free-pools" / "index.html").read_text(encoding="utf-8")
+        self.nav = (REPO / "public_html" / "js" / "hivv-nav.js").read_text(encoding="utf-8")
+        self.discovery = (API / "routes" / "capability-discovery.js").read_text(encoding="utf-8")
+
+    def test_the_page_exists_and_is_served_at_its_own_path(self):
+        self.assertTrue((REPO / "public_html" / "free-pools" / "index.html").exists())
+        self.assertIn("FREE AI POOLS", self.page)
+        self.assertIn('href="/css/shared.css"', self.page)
+
+    def test_the_page_shows_the_command_that_adds_a_pool(self):
+        self.assertIn("hivv free enable pollinations", self.page)
+        self.assertIn("hivv free add", self.page)
+
+    def test_the_page_has_no_inline_handler(self):
+        """AGENTS.md: never build an on* attribute by concatenation. The page
+        attaches ONE listener on a stable ancestor and the buttons carry
+        data-copy, so a rebuilt innerHTML cannot lose the handler."""
+        import re
+        handlers = re.findall(r"\son(click|error|load|change|submit|mouseover)\s*=", self.page)
+        self.assertEqual(handlers, [], "the page must not carry inline handlers")
+        self.assertIn("addEventListener", self.page)
+        self.assertIn("data-copy", self.page)
+
+    def test_the_page_escapes_what_the_hub_sends(self):
+        self.assertIn("function esc(", self.page)
+        self.assertIn("function escAttr(", self.page)
+
+    def test_the_nav_lists_the_page(self):
+        self.assertIn("href: '/free-pools/'", self.nav)
+
+    def test_the_manifest_advertises_the_pools_to_agents(self):
+        self.assertIn("free_pools:", self.discovery)
+        self.assertIn("how_to_add", self.discovery)
+        self.assertIn("/v1/free/models", self.discovery)
+
+    def test_the_registry_says_what_signing_up_costs(self):
+        """A person decides whether to sign up BEFORE they sign up: no card
+        for any of them, a phone number for three."""
+        out = _node("""
+        const fp = require('./lib/free-pools');
+        console.log(JSON.stringify({
+          pools: fp.allPools().map(p => ({
+            id: p.id, card: p.needsCard ?? null, phone: p.needsPhone ?? null,
+            keyEnv: p.keyEnv || null, keyless: !!(p.auth && p.auth.optional),
+          })),
+        }));
+        """)
+        for p in out["pools"]:
+            self.assertIn(p["id"], [q["id"] for q in out["pools"]])
+            self.assertIsNotNone(p["card"], p["id"] + " must say whether it needs a card")
+            self.assertIsNotNone(p["phone"], p["id"] + " must say whether it needs a phone")
+            self.assertTrue(p["keyEnv"], p["id"] + " must name where its key comes from")
+
+
 class NoCredentialDoor(unittest.TestCase):
     """No door ever returns a credential — the law is the whole point of
     publishing the registry to agents and browsers alike."""

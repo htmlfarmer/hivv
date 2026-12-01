@@ -1,0 +1,275 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="Every free and trial AI provider HIVV can reach — Groq, Google AI Studio, OpenRouter free models, NVIDIA NIM, GitHub Models, Cerebras, Mistral, Qwen, Cloudflare Workers AI, Cohere, Hugging Face, SiliconFlow, Pollinations. What each one gives you, what signing up costs you, and the one command that adds it.">
+  <title>Free AI pools — HIVV</title>
+  <link rel="stylesheet" href="/css/shared.css">
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <style>
+    :root {
+      --accent: #00ff88; --accent-2: #74b9ff; --accent-3: #a855f7;
+      --gold: #f5c542; --warn: #ff9f43; --muted: #7f93ab;
+      --text: #d7e1ee; --line: rgba(120, 140, 170, .14);
+      --panel: rgba(18, 24, 36, .72);
+    }
+    body { background: #050508; color: var(--text); }
+    .fp-wrap { max-width: 1240px; margin: 0 auto; padding: 18px 16px 60px; }
+    .fp-head { display: flex; align-items: baseline; gap: 14px; flex-wrap: wrap; margin: 10px 0 4px; }
+    .fp-head h1 { font-size: 1.55rem; letter-spacing: .12em; margin: 0; }
+    .fp-head .fp-sub { color: var(--muted); font-size: .85rem; }
+    .fp-intro { color: var(--muted); font-size: .9rem; max-width: 78ch; line-height: 1.55; margin: 6px 0 18px; }
+    .fp-intro b { color: var(--text); }
+    .fp-live { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 18px; }
+    .fp-chip { background: var(--panel); border: 1px solid var(--line); border-radius: 999px;
+      padding: 5px 13px; font-size: .8rem; color: var(--muted); }
+    .fp-chip b { color: var(--accent); font-weight: 700; }
+    .fp-start { background: var(--panel); border: 1px solid var(--line); border-radius: 14px;
+      padding: 16px 18px; margin-bottom: 18px; }
+    .fp-start h2 { font-size: 1rem; margin: 0 0 8px; }
+    .fp-start p { color: var(--muted); font-size: .85rem; line-height: 1.55; margin: 0 0 10px; }
+    .fp-cmd { display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+      background: rgba(0, 0, 0, .35); border: 1px solid var(--line); border-radius: 10px;
+      padding: 9px 12px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: .82rem; color: var(--accent); margin: 6px 0; }
+    .fp-cmd .fp-why { color: var(--muted); font-family: inherit; font-size: .76rem; }
+    .fp-copy { background: none; border: 1px solid var(--line); color: var(--muted);
+      border-radius: 7px; padding: 3px 9px; font-size: .72rem; cursor: pointer; }
+    .fp-copy:hover { color: var(--accent); border-color: var(--accent); }
+    .fp-copy[data-copied="1"] { color: var(--accent); border-color: var(--accent); }
+    .fp-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(330px, 1fr)); gap: 14px; }
+    .fp-card { background: var(--panel); border: 1px solid var(--line); border-radius: 14px;
+      padding: 15px 16px 12px; display: flex; flex-direction: column; }
+    .fp-card.is-keyless { border-color: rgba(0, 255, 136, .45); box-shadow: 0 0 0 1px rgba(0, 255, 136, .12) inset; }
+    .fp-card h2 { font-size: 1rem; margin: 0 0 3px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .fp-card h2 a { color: var(--text); text-decoration: none; }
+    .fp-card h2 a:hover { color: var(--accent); }
+    .fp-tag { font-size: .64rem; letter-spacing: .08em; text-transform: uppercase;
+      border-radius: 999px; padding: 2px 8px; border: 1px solid var(--line); color: var(--muted); }
+    .fp-tag.keyless { color: var(--accent); border-color: rgba(0, 255, 136, .45); }
+    .fp-tag.warn { color: var(--warn); border-color: rgba(255, 159, 67, .45); }
+    .fp-what { color: var(--muted); font-size: .82rem; line-height: 1.5; margin: 0 0 10px; min-height: 2.6em; }
+    .fp-rows { list-style: none; margin: 0 0 10px; padding: 0; font-size: .78rem; }
+    .fp-rows li { display: flex; justify-content: space-between; gap: 10px;
+      padding: 4px 0; border-top: 1px solid var(--line); }
+    .fp-rows li:first-child { border-top: none; }
+    .fp-rows .k { color: var(--muted); }
+    .fp-rows .v { color: var(--text); text-align: right; }
+    .fp-rows .v.good { color: var(--accent); }
+    .fp-rows .v.warn { color: var(--warn); }
+    .fp-privacy { font-size: .72rem; line-height: 1.5; color: var(--muted);
+      border-left: 2px solid var(--line); padding-left: 8px; margin: 0 0 10px; }
+    .fp-foot { margin-top: 26px; border-top: 1px solid var(--line); padding-top: 14px;
+      color: var(--muted); font-size: .78rem; line-height: 1.6; }
+    .fp-foot a { color: var(--accent-2); }
+    .fp-foot code, .fp-cmd code { background: rgba(255, 255, 255, .05); padding: 1px 5px; border-radius: 4px; }
+    .fp-err { color: #ff6b6b; font-size: .85rem; }
+    .fp-h2 { font-size: 1.1rem; letter-spacing: .06em; margin: 26px 0 8px; }
+    @media (max-width: 520px) { .fp-grid { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+<div class="fp-wrap">
+  <div class="fp-head">
+    <h1>🆓 FREE AI POOLS</h1>
+    <span class="fp-sub">every free and trial model provider the hive can reach</span>
+  </div>
+
+  <p class="fp-intro">
+    Fourteen providers give away real inference — no card, no spend, no
+    contract. HIVV speaks to all of them through one adapter, keeps a
+    <b>quota book</b> for each (so a pool that runs out demotes itself
+    instead of failing your request), and refuses to send a
+    <b>sensitive payload</b> to any tier that may train on it. Every pool
+    below is live in the registry; the ones with a key are the ones the hive
+    can actually reach right now.
+  </p>
+
+  <div class="fp-live">
+    <span class="fp-chip">🧺 <b id="fp-total">…</b> pools registered</span>
+    <span class="fp-chip">🔑 <b id="fp-keys">…</b> with a key</span>
+    <span class="fp-chip">💚 <b id="fp-up">…</b> answering</span>
+    <span class="fp-chip">🧠 <b id="fp-models">…</b> models in the registry</span>
+  </div>
+
+  <section class="fp-start">
+    <h2>Start here</h2>
+    <p>
+      <b>One pool needs no key at all.</b> It answers public requests as-is,
+      so you can see the whole pipeline working before you sign up for
+      anything:
+    </p>
+    <div class="fp-cmd">
+      <code>hivv free enable pollinations</code>
+      <span class="fp-copy" data-copy="hivv free enable pollinations">copy</span>
+      <span class="fp-why">no account, no key — one reply every 45 seconds per IP</span>
+    </div>
+    <p style="margin-top:12px">
+      <b>For the other thirteen, one command each.</b> The key is encrypted
+      at rest, shared by the hive, and capped at the provider's own quota —
+      and the key never comes back out through any door.
+    </p>
+    <div class="fp-cmd">
+      <code>hivv free add groq</code>
+      <span class="fp-copy" data-copy="hivv free add groq">copy</span>
+      <span class="fp-why">paste the key when prompted · the pool's own quota becomes the spend cap</span>
+    </div>
+  </section>
+
+  <h2 class="fp-h2">The pools</h2>
+  <div id="fp-grid" class="fp-grid" aria-live="polite">
+    <p class="fp-chip">loading the pools…</p>
+  </div>
+
+  <h2 class="fp-h2">For agents</h2>
+  <p class="fp-intro">
+    The registry is an API. <code>GET /api/free/providers</code> returns
+    every pool with its quota class, privacy tier, live health and the exact
+    command that adds it; <code>POST /api/free/keys</code> adds one in a
+    single call; <code>GET /v1/free/models</code> is the unified model
+    registry with filters (<code>access</code>, <code>capability</code>,
+    <code>modality</code>, <code>available</code>, <code>min_context</code>,
+    <code>tools</code>, <code>streaming</code>). No door ever returns a key.
+  </p>
+
+  <div class="fp-foot">
+    <b>Why a free pool is not automatically used:</b> HIVV's <i>retention
+    gate</i> keeps sensitive and secret payloads on local or trusted nodes.
+    A tier that may train on your prompts (<code>opt_in</code>) or does
+    (<code>permissive</code>) never sees them — and an
+    <code>unknown</code> tier is refused exactly like a permissive one,
+    because absence of terms is not permission. Public, non-sensitive
+    traffic is welcome anywhere.
+    <br><br>
+    <b>New here?</b> The <a href="/api.html">API docs</a> ·
+    <a href="/docs">OpenAPI</a> · <a href="/command-center.html">Command Center</a> ·
+    <a href="/observatory/">Observatory</a> · <a href="/">Home</a>
+  </div>
+</div>
+
+<script src="/js/hivv-nav.js"></script>
+<script>
+(function () {
+  'use strict';
+  // Escape everything the hub sends before it touches the DOM. The pool
+  // names and privacy notes come from other people's companies.
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+  function escAttr(s) {
+    return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c];
+    });
+  }
+
+  var GRID = document.getElementById('fp-grid');
+
+  function quotaText(p) {
+    var q = (p.quota_class && p.quota_class) || p.quota || {};
+    var rpm = q.rpm, rpd = q.rpd;
+    var out = [];
+    if (rpm != null) out.push(rpm + '/min');
+    else out.push('?/min');
+    if (rpd != null) out.push(rpd + '/day');
+    else out.push('?/day');
+    return out.join(' · ');
+  }
+
+  function statusClass(p) {
+    var st = ((p.health || {}).status) || 'unknown';
+    if (st === 'up') return 'good';
+    if (st === 'degraded') return 'warn';
+    return '';
+  }
+
+  function cardHtml(p) {
+    var tags = '';
+    if (p.keyless) tags += '<span class="fp-tag keyless">no key needed</span>';
+    if (p.needs_phone) tags += '<span class="fp-tag warn">phone number</span>';
+    tags += '<span class="fp-tag">' + esc(p.access || 'free') + '</span>';
+
+    var rows = '';
+    rows += '<li><span class="k">budget</span><span class="v">' + esc(quotaText(p)) + '</span></li>';
+    rows += '<li><span class="k">models</span><span class="v">' + esc(String(p.models == null ? '?' : p.models)) + '</span></li>';
+    rows += '<li><span class="k">status</span><span class="v ' + statusClass(p) + '">'
+      + esc(((p.health || {}).status) || 'unknown') + '</span></li>';
+    rows += '<li><span class="k">key</span><span class="v ' + (p.key_present ? 'good' : '') + '">'
+      + (p.key_present ? 'registered' : 'none yet') + '</span></li>';
+    rows += '<li><span class="k">privacy tier</span><span class="v">' + esc(p.privacy_tier || 'unknown') + '</span></li>';
+
+    var cmd = p.how_to_add || ('hivv free add ' + p.id);
+    var sign = p.signup_url
+      ? '<a href="' + escAttr(p.signup_url) + '" target="_blank" rel="noopener">get a key →</a>'
+      : '';
+
+    return '<section class="fp-card' + (p.keyless ? ' is-keyless' : '') + '">'
+      + '<h2><a href="' + escAttr(p.signup_url || '#') + '" target="_blank" rel="noopener">' + esc(p.name || p.id) + '</a>'
+      + tags + '</h2>'
+      + '<p class="fp-what">' + esc(p.privacy_note || p.sign_up_note || '') + '</p>'
+      + '<ul class="fp-rows">' + rows + '</ul>'
+      + '<p class="fp-privacy">' + esc(p.privacy_note || '') + '</p>'
+      + '<div class="fp-cmd"><code>' + esc(cmd) + '</code>'
+      + '<span class="fp-copy" data-copy="' + escAttr(cmd) + '">copy</span>'
+      + '<span class="fp-why">' + sign + '</span></div>'
+      + '</section>';
+  }
+
+  function render(pools) {
+    var keyed = pools.filter(function (p) { return p.key_present; }).length;
+    var up = pools.filter(function (p) { return ((p.health || {}).status) === 'up'; }).length;
+    var models = pools.reduce(function (n, p) { return n + (p.models || 0); }, 0);
+    document.getElementById('fp-total').textContent = String(pools.length);
+    document.getElementById('fp-keys').textContent = String(keyed);
+    document.getElementById('fp-up').textContent = String(up);
+    document.getElementById('fp-models').textContent = String(models);
+    GRID.innerHTML = pools.map(cardHtml).join('');
+  }
+
+  // ONE listener on a stable ancestor. The buttons carry data-copy, so a
+  // rebuilt innerHTML cannot lose the handler — and no string is ever
+  // concatenated into an on* attribute.
+  document.addEventListener('click', function (ev) {
+    var btn = ev.target && ev.target.closest ? ev.target.closest('[data-copy]') : null;
+    if (!btn) return;
+    var text = btn.getAttribute('data-copy') || '';
+    var done = function () {
+      var old = btn.getAttribute('data-copied');
+      btn.setAttribute('data-copied', '1');
+      btn.textContent = 'copied';
+      setTimeout(function () {
+        btn.removeAttribute('data-copied');
+        btn.textContent = 'copy';
+      }, 1400);
+    };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(done, done);
+    } else {
+      var ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', 'readonly');
+      ta.style.position = 'absolute';
+      ta.style.left = '-9999px';
+      document.body.appendChild(ta);
+      ta.select();
+      try { document.execCommand('copy'); } catch (e) { /* nothing else to try */ }
+      document.body.removeChild(ta);
+      done();
+    }
+  });
+
+  fetch('/api/free/providers')
+    .then(function (r) { return r.json(); })
+    .then(function (j) {
+      if (!j || !Array.isArray(j.pools)) throw new Error('no pools in the answer');
+      render(j.pools);
+    })
+    .catch(function (e) {
+      GRID.innerHTML = '<p class="fp-err">could not load the pools: ' + esc(e.message) + '</p>';
+    });
+})();
+</script>
+</body>
+</html>

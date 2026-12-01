@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**659 files** · **620 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**661 files** · **622 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -129,6 +129,7 @@ _THE gateway — Express app on port 3011: routing, policy, telemetry, every HTT
 
 - `api/.prettierignore` — Prettier ignore list
 - `api/.prettierrc` — Prettier formatting config
+- `api/_keyless.js` — Probe every pool's chat endpoint with a DUMMY credential and report what
 - `api/ecosystem.config.js` — The gateway's location is DERIVED, never hardcoded: the repo moves (a new
 - `api/eslint.config.js` — place-tz-data.js is GENERATED (scripts/gen-place-tz.py) in compact
 - `api/package-lock.json` — pinned npm dependency tree
@@ -642,6 +643,10 @@ _stylesheets for the dashboard and older pages_
 ## `public_html/dreams/`
 
 - `public_html/dreams/index.html` — The Dream Wall — even if it's impossible, we can do it
+
+## `public_html/free-pools/`
+
+- `public_html/free-pools/index.html` — Free AI pools — HIVV
 
 ## `public_html/js/`
 
