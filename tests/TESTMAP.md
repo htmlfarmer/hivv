@@ -111,6 +111,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `docs/PARTNER-API.md` | `tests/test_ship_event.py` |
 | `eval-suites` | `tests/test_llm_factory.py` |
 | `hivv_init_node.sh` | `tests/test_setup_scripts.py` |
+| `ml/data_refresh.py` | `tests/test_llm_factory.py` |
 | `packaging/check_deps.py` | `tests/test_binary_contract.py` |
 | `public_html` | `tests/test_bridge.py`, `tests/test_cli_install.py`, `tests/test_cli_link.py`, `tests/test_inline_handlers.py`, `tests/test_models_page.py`, `tests/test_tailscale_install.py`, `tests/test_telemetry_tasks_a2a.py`, `tests/test_windows_install.py` |
 | `public_html/.well-known/skills/hivv/SKILL.md` | `tests/test_submission.py` |
@@ -292,7 +293,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `tests/test_isolation_fixes.py` | *(no static source reference — part of the full suite)* |
 | `tests/test_leaderboard.py` | `api`, `api/lib/leaderboard.js`, `api/routes/honey-routes.js`, `public_html/js/hivv-nav.js`, `public_html/leaderboard/index.html` |
 | `tests/test_llm_build_tools.py` | `api/routes/control-routes.js`, `public_html/hivv-cli.py`, `public_html/install-hivv.sh`, `scripts/lib/deps.sh` |
-| `tests/test_llm_factory.py` | `eval-suites`, `public_html/hivv-cli.py` |
+| `tests/test_llm_factory.py` | `eval-suites`, `ml/data_refresh.py`, `public_html/hivv-cli.py` |
 | `tests/test_location_independence.py` | `api/ecosystem.config.js`, `api/server.js`, `public_html/hivv-cli.py`, `scripts/audit.py`, `scripts/bridge-bench.sh`, `scripts/bridge-canary.py`, `scripts/health-watchdog.sh`, `scripts/scan_secrets.py`, `scripts/secretz-hivv.sh` |
 | `tests/test_measure.py` | `api/routes/observatory-routes.js`, `api/server.js`, `public_html/js/observatory.js`, `public_html/observatory/index.html` |
 | `tests/test_memory.py` | `api`, `api/migrations/042_hivv_memory.sql`, `public_html/hivv-cli.py` |
@@ -423,6 +424,8 @@ Editing one of these has no dedicated test — the full suite is your gate.
 - `ml/ablate.py`
 - `ml/build_series.py`
 - `ml/build_snapshot.py`
+- `ml/data/__init__.py`
+- `ml/data/pipeline.py`
 - `ml/export.py`
 - `ml/hivv_net/__init__.py`
 - `ml/hivv_net/ablate.py`
