@@ -83,6 +83,16 @@
     .obs-bar i { display: block; height: 100%; background: linear-gradient(90deg, var(--accent-2), var(--accent-3)); }
     .obs-bar-num { width: 64px; text-align: right; color: var(--muted); }
     .obs-rank { width: 18px; color: var(--muted); text-align: right; }
+    /* MEASURE tables — tabular numbers line up, headers stay quiet */
+    .obs-table { width: 100%; border-collapse: collapse; font-size: .78rem; }
+    .obs-table th { text-align: left; color: var(--muted); font-weight: 600;
+      letter-spacing: .06em; text-transform: uppercase; font-size: .66rem;
+      padding: 4px 10px 6px 0; border-bottom: 1px solid var(--line); }
+    .obs-table td { padding: 5px 10px 5px 0; border-bottom: 1px dashed var(--line); }
+    .obs-table td.n, .obs-table th.n { text-align: right;
+      font-variant-numeric: tabular-nums; }
+    .obs-table tr:last-child td { border-bottom: 0; }
+    .obs-table .muted { color: var(--muted); }
     .obs-rank-note { width: 96px; text-align: right; color: var(--muted); font-size: .72rem; }
     .obs-chip {
       display: inline-block; font-size: .74rem; border: 1px solid var(--line);
@@ -176,6 +186,7 @@
       <button data-tab="understand">🧩 UNDERSTAND <span class="q">why, and what does it affect?</span></button>
       <button data-tab="predict">🔮 PREDICT <span class="q">what is coming?</span></button>
       <button data-tab="improve">🛠 IMPROVE <span class="q">what should change?</span></button>
+      <button data-tab="measure">📊 MEASURE <span class="q">how fast, how much, how reliable?</span></button>
       <button data-tab="system">🩺 SYSTEM <span class="q">is it healthy?</span></button>
       <button data-tab="network">🌐 NETWORK <span class="q">the homes?</span></button>
       <button data-tab="code">🧬 CODE <span class="q">what is being built?</span></button>
@@ -339,6 +350,57 @@
           <div style="margin-top:8px" id="obs-incident-count"></div>
           <div style="margin-top:8px" id="obs-attention-signals"></div>
           <div class="obs-note">incident figures are counts by type and severity only — no node is named on this page.</div>
+        </section>
+      </div>
+    </div>
+
+    <!-- ══════════════ MEASURE ══════════════ -->
+    <!-- The numbers behind every other tab. Two windows travel together on
+         purpose: in-process histograms (exact, reset on restart) beside
+         provenance percentiles (durable, aggregated). Every panel names the
+         source that produced it — law 5. -->
+    <div class="obs-tabpanel" data-panel="measure">
+      <div class="obs-grid">
+        <section class="obs-panel span7" id="obs-measure-latency"
+                 title="source: /api/observatory/measure (telemetry histograms + provenance percentiles)">
+          <h2>⏱ LATENCY &amp; TTFT <span class="obs-badge">how long the wait</span></h2>
+          <div id="obs-measure-latency-body"><div class="obs-empty">loading…</div></div>
+        </section>
+
+        <section class="obs-panel span5" id="obs-measure-throughput"
+                 title="source: /api/observatory/measure (bee_tokens_per_sec histogram + perf EWMA)">
+          <h2>🚀 THROUGHPUT <span class="obs-badge">tokens per second</span></h2>
+          <div id="obs-measure-throughput-body"><div class="obs-empty">loading…</div></div>
+        </section>
+
+        <section class="obs-panel span6" id="obs-measure-tokens"
+                 title="source: /api/observatory/measure (request provenance — input/output token split)">
+          <h2>🪙 TOKENS &amp; USAGE <span class="obs-badge">what flowed</span></h2>
+          <div id="obs-measure-tokens-body"><div class="obs-empty">loading…</div></div>
+        </section>
+
+        <section class="obs-panel span6" id="obs-measure-quota"
+                 title="source: /api/observatory/measure (rate-limiter DEFAULT_LIMITS + the quota429 counter + honey stats)">
+          <h2>📦 QUOTA <span class="obs-badge">limits vs consumption</span></h2>
+          <div id="obs-measure-quota-body"><div class="obs-empty">loading…</div></div>
+        </section>
+
+        <section class="obs-panel span6" id="obs-measure-errors"
+                 title="source: /api/observatory/measure (telemetry error taxonomy — errors_total by class)">
+          <h2>⚠ ERRORS &amp; TIMEOUTS <span class="obs-badge">what failed, and how</span></h2>
+          <div id="obs-measure-errors-body"><div class="obs-empty">loading…</div></div>
+        </section>
+
+        <section class="obs-panel span6" id="obs-measure-reliability"
+                 title="source: /api/observatory/measure (provenance by endpoint + circuit breakers + relay ledger)">
+          <h2>🛟 PROVIDER RELIABILITY <span class="obs-badge">who keeps their promises</span></h2>
+          <div id="obs-measure-reliability-body"><div class="obs-empty">loading…</div></div>
+        </section>
+
+        <section class="obs-panel span12" id="obs-measure-models"
+                 title="source: /api/observatory/measure (hivv_model_perf EWMA — per bee, per model)">
+          <h2>📈 MODEL PERFORMANCE <span class="obs-badge">per bee, per model</span></h2>
+          <div id="obs-measure-models-body"><div class="obs-empty">loading…</div></div>
         </section>
       </div>
     </div>

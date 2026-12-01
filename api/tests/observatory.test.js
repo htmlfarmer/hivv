@@ -112,8 +112,9 @@ test('manifest names all five capabilities and the read-only law', async () => {
   assert.equal(body.ok, true);
   assert.deepEqual(
     body.capabilities.map((c) => c.id),
-    ['see', 'understand', 'predict', 'improve', 'system', 'network', 'code',
-     'workflow', 'governance', 'intelligence', 'recommendations', 'control'],
+    ['see', 'understand', 'predict', 'improve', 'measure', 'system', 'network',
+     'code', 'workflow', 'governance', 'intelligence', 'recommendations',
+     'control'],
     'every phase of the roadmap, in order');
   for (const c of body.capabilities) {
     assert.match(c.door, /^GET \/api\/observatory\//, c.id + ' names its door');
@@ -136,6 +137,7 @@ test('every door answers ok:true with a sources map (law 9)', async () => {
     ['/understand', ['trust', 'memory', 'cards', 'routing']],
     ['/predict?horizon=24', ['status', 'forecast', 'schedule']],
     ['/improve', ['proposals', 'slo', 'incidents', 'advice']],
+    ['/measure', ['telemetry', 'provenance', 'perf', 'usage', 'breakers', 'relay']],
     ['/system', ['health']],
     ['/network', ['homes', 'peers', 'edges']],
     ['/code', ['proposals', 'repo', 'file_claims']],
@@ -454,6 +456,94 @@ test('governance keeps trust public and the audit chain honest', async () => {
     assert.notEqual(body.policy.pending, -1,
       "-1 is pendingCount's error sentinel");
   }
+});
+
+// ══════════════════════════════════════════════════════════════════════════
+// MEASURE — the two windows, the null law, and the gate's own defaults
+// ══════════════════════════════════════════════════════════════════════════
+test('measure reports BOTH windows and never invents a zero', async () => {
+  const { status, body } = await call('/measure?days=7');
+  assert.equal(status, 200);
+  assert.equal(body.ok, true);
+  assert.equal(body.capability, 'measure');
+  assert.equal(body.days, 7);
+
+  // the nine blocks the manifest promises
+  for (const k of ['latency', 'ttft', 'throughput', 'tokens', 'errors',
+                   'usage', 'quota', 'models', 'reliability']) {
+    assert.ok(k in body, 'block ' + k + ' is present');
+  }
+
+  // TWO WINDOWS, ALWAYS NAMED — the in-process half and the durable half
+  // travel together, and the note says which is which. A percentile with
+  // no window attached is a rumour.
+  assert.ok(Array.isArray(body.latency.histogram) || body.latency.histogram === null);
+  assert.match(body.latency.note, /since gateway start/);
+  assert.match(body.latency.note, /provenance/);
+
+  // null IS no data: this suite boots with pool === null, so the durable
+  // window must be null — a 0 here would claim a measured instant.
+  assert.equal(body.latency.window, null, 'no database → no windowed percentile');
+  assert.equal(body.tokens, null, 'no database → no token counts, never zeros');
+  assert.equal(body.reliability.endpoints, null);
+  assert.equal(body.ttft.window, null);
+
+  // …while a MEASURED zero stays zero: the error taxonomy counts from
+  // boot and has seen nothing fail yet.
+  assert.equal(typeof body.errors.total, 'number');
+  assert.equal(body.errors.timeouts, body.errors.by_class.timeout || 0);
+  if (body.errors.total === 0) {
+    assert.equal(body.errors.timeout_share, null, '0/0 is not a share');
+  }
+
+  // quota: the gate's own defaults must be READABLE. The requestsPerMonth
+  // NaN bug made `allowed = … && NaN > 0` false for every user without a
+  // quota row — a limit the enforcement cannot read is a wall, not a limit.
+  assert.ok(Number.isFinite(body.quota.limits.requestsPerMonth),
+    'requestsPerMonth must be a number — NaN here means every user without a quota row is blocked');
+  assert.ok(Number.isFinite(body.quota.limits.tokensPerMonth));
+  assert.ok(Number.isFinite(body.quota.limits.tokensPerDay));
+  // a counter never recorded is null, not 0
+  assert.equal(body.quota.rejections, null, 'never recorded ≠ measured zero');
+
+  // law 8: no identity rides a public door
+  const wire = JSON.stringify(body);
+  assert.ok(!/"principal"/.test(wire), 'no principal in the payload');
+  assert.ok(!/"user_id"/.test(wire), 'no user id in the payload');
+});
+
+test('relay availability is EVALUATED once jobs actually flow', async () => {
+  // The relay.availability SLO named relay_jobs_total since it shipped and
+  // NOTHING recorded it — always `unknown`. Drive real jobs through the
+  // relay and the door must report a measured ratio, then a breach.
+  const relay = require('../lib/relay');
+  relay.setOrchestrator({
+    nodes: new Map([['bee1', { node_id: 'bee1', status: 'online' }]]),
+    enqueueInbox() { /* accepted */ },
+  });
+  const mk = () => relay.createJob({
+    nodeId: 'bee1',
+    request: { messages: [{ role: 'user', content: 'ping' }] },
+  });
+
+  const good = mk();
+  assert.ok(good.job, 'the stub accepts a job: ' + (good.error || ''));
+  relay.completeJob(good.job.id, { secret: good.job.secret, result: { content: 'pong' } });
+
+  let body = (await call('/measure')).body;
+  let av = body.reliability.relay.availability;
+  assert.equal(av.status, 'ok', 'one served job is full availability');
+  assert.equal(av.samples, 1, 'the bare counter is the accepted total');
+  assert.equal(av.actual, 1);
+
+  const bad = mk();
+  relay.completeJob(bad.job.id, { secret: bad.job.secret, error: 'bee exploded' });
+  body = (await call('/measure')).body;
+  av = body.reliability.relay.availability;
+  assert.equal(av.samples, 2, 'both accepted jobs count');
+  assert.ok(av.actual < 1, 'the failed job must cost availability, got ' + av.actual);
+  assert.equal(av.status, 'breach', '1/2 served breaches a 99% target');
+  assert.ok(body.reliability.relay.failed >= 1, 'the relay ledger counts it too');
 });
 
 test('an unknown door 404s with the list of real ones', async () => {

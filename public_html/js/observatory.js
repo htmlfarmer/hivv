@@ -689,6 +689,250 @@
   }
 
   // ══════════════════════════════════════════════════════════════════════
+  // MEASURE — /api/observatory/measure
+  // ══════════════════════════════════════════════════════════════════════
+  // The numbers behind every other tab: latency · TTFT · throughput ·
+  // input/output tokens · errors · timeouts · usage · quota · model
+  // performance · provider reliability. Three rules this renderer keeps:
+  //   · null renders '—', a measured 0 renders '0' (the null law)
+  //   · every windowed figure SAYS its window (since boot vs last N days)
+  //   · a null block gets an honest empty-state, never a fabricated row
+  const MEASURE_PANELS = ['obs-measure-latency', 'obs-measure-throughput',
+    'obs-measure-tokens', 'obs-measure-quota', 'obs-measure-errors',
+    'obs-measure-reliability', 'obs-measure-models'];
+
+  function mEmpty(msg) {
+    return '<div class="obs-empty">' + esc(msg) + '</div>';
+  }
+  function mKv(k, v) {
+    return '<div class="obs-kv"><span>' + esc(k) + '</span><b>' + v + '</b></div>';
+  }
+  // the SLO chip mapping IMPROVE already uses — one vocabulary for the page
+  function sloChip(status) {
+    const cls = status === 'ok' ? 'slo-ok' : (status === 'breach' ? 'slo-bad' : 'slo-warn');
+    return '<span class="obs-chip ' + cls + '">' + esc(status || 'unknown') + '</span>';
+  }
+
+  function renderMeasure(d, entry) {
+    if (!d || d.ok !== true) {
+      panelError('obs-measure-latency', '/api/observatory/measure');
+      return;
+    }
+    clearError('obs-measure-latency');
+    MEASURE_PANELS.forEach((id) => markSources(id, d.sources));
+
+    // ── LATENCY & TTFT ──────────────────────────────────────────────────
+    // Two windows side by side: the in-process histogram (exact, resets on
+    // restart) and the provenance window (durable, aggregated). The note
+    // underneath says which is which — a percentile with no window is a
+    // rumour.
+    const lat = d.latency || {};
+    let latHtml = '';
+    if (Array.isArray(lat.histogram) && lat.histogram.length) {
+      latHtml += '<table class="obs-table"><tr><th>metric</th><th class="n">p50</th>'
+        + '<th class="n">p95</th><th class="n">p99</th><th class="n">samples</th></tr>'
+        + lat.histogram.slice(0, 8).map((h) => {
+            const lbl = Object.entries(h.labels || {})
+              .map(([k, v]) => k + '=' + v).join(' ');
+            return '<tr><td>' + esc(h.metric)
+              + (lbl ? ' <span class="muted">' + esc(lbl) + '</span>' : '')
+              + '</td><td class="n">' + num(h.p50) + '</td><td class="n">' + num(h.p95)
+              + '</td><td class="n">' + num(h.p99) + '</td><td class="n">' + num(h.count)
+              + '</td></tr>';
+          }).join('') + '</table>';
+    } else {
+      latHtml += mEmpty('no in-process samples yet (this window resets on restart)');
+    }
+    if (lat.window) {
+      latHtml += '<div class="obs-note">durable window — last ' + num(lat.days) + ' days</div>'
+        + mKv('p50 · p95 · avg', num(lat.window.p50_ms) + ' · ' + num(lat.window.p95_ms)
+            + ' · ' + num(lat.window.avg_ms) + ' ms')
+        + mKv('requests in window', num(lat.window.requests));
+    } else {
+      latHtml += '<div class="obs-note">durable window: no data (needs the database)</div>';
+    }
+
+    const tt = d.ttft || {};
+    let ttHtml = '<div class="obs-note"><b>time to first token</b></div>';
+    if (Array.isArray(tt.histogram) && tt.histogram.length) {
+      ttHtml += '<table class="obs-table"><tr><th>transport</th><th class="n">p50</th>'
+        + '<th class="n">p95</th><th class="n">samples</th></tr>'
+        + tt.histogram.map((h) => '<tr><td>' + esc((h.labels && h.labels.transport) || '—')
+            + '</td><td class="n">' + num(h.p50) + '</td><td class="n">' + num(h.p95)
+            + '</td><td class="n">' + num(h.count) + '</td></tr>').join('') + '</table>';
+    } else {
+      ttHtml += mEmpty('no streaming first-token samples yet');
+    }
+    if (tt.window) {
+      ttHtml += mKv('window avg · p95', num(tt.window.avg_ms) + ' · '
+        + num(tt.window.p95_ms) + ' ms');
+    }
+    if (tt.ewma) {
+      ttHtml += mKv('per-bee EWMA spread', num(tt.ewma.min_ms) + '–' + num(tt.ewma.max_ms)
+        + ' ms · ' + num(tt.ewma.measured) + ' measured');
+    }
+    setHtml('obs-measure-latency-body', latHtml
+      + '<div style="margin-top:10px">' + ttHtml + '</div>'
+      + (lat.note ? '<div class="obs-note">' + esc(lat.note) + '</div>' : ''));
+
+    // ── THROUGHPUT ──────────────────────────────────────────────────────
+    const th = d.throughput || {};
+    let thHtml = '';
+    if (Array.isArray(th.histogram) && th.histogram.length) {
+      thHtml += '<table class="obs-table"><tr><th>bee / model</th><th class="n">p50</th>'
+        + '<th class="n">p95</th><th class="n">samples</th></tr>'
+        + th.histogram.slice(0, 6).map((h) => {
+            const l = h.labels || {};
+            return '<tr><td>' + esc([l.node, l.model].filter(Boolean).join(' / ') || '—')
+              + '</td><td class="n">' + num(h.p50) + '</td><td class="n">' + num(h.p95)
+              + '</td><td class="n">' + num(h.count) + '</td></tr>';
+          }).join('') + '</table>';
+    } else {
+      thHtml += mEmpty('no throughput samples yet');
+    }
+    if (Array.isArray(th.top) && th.top.length) {
+      thHtml += '<div class="obs-note">fastest right now (EWMA)</div>'
+        + th.top.map((r) => mKv([r.node, r.model].filter(Boolean).join(' / ') || '—',
+            num(r.tps) + ' t/s'
+            + (r.ok_rate != null ? ' · ' + pct(r.ok_rate) + ' ok' : ''))).join('');
+    }
+    setHtml('obs-measure-throughput-body', thHtml);
+
+    // ── TOKENS & USAGE ──────────────────────────────────────────────────
+    const tk = d.tokens;
+    const us = d.usage;
+    let tkHtml = '';
+    if (tk) {
+      tkHtml += mKv('input · output tokens (' + num(tk.days) + 'd)',
+          num(tk.input) + ' · ' + num(tk.output))
+        + mKv('requests (' + num(tk.days) + 'd)', num(tk.requests))
+        + (tk.cost_usd != null ? mKv('cost (' + num(tk.days) + 'd)', '$' + num(tk.cost_usd)) : '');
+    } else {
+      tkHtml += mEmpty('no provenance rows in this window (needs the database)');
+    }
+    const today = (us && us.performance) || null;
+    tkHtml += '<div class="obs-note">today, hub-wide</div>'
+      + mKv('requests · tokens', num(today && today.requests_today) + ' · '
+          + num(today && today.tokens_today))
+      + mKv('cost · success rate',
+          (today && today.cost_today != null ? '$' + num(today.cost_today) : '—') + ' · '
+          + (today && today.success_rate != null ? pct(today.success_rate) : '—'));
+    setHtml('obs-measure-tokens-body', tkHtml);
+
+    // ── QUOTA ───────────────────────────────────────────────────────────
+    const q = d.quota || {};
+    let qHtml = '';
+    if (q.limits) {
+      qHtml += '<div class="obs-note">per-principal limits (the gate\u2019s own defaults)</div>'
+        + mKv('requests / min · hour · day', num(q.limits.requestsPerMinute) + ' · '
+            + num(q.limits.requestsPerHour) + ' · ' + num(q.limits.requestsPerDay))
+        + mKv('requests / month', num(q.limits.requestsPerMonth))
+        + mKv('tokens / hour · day · month', num(q.limits.tokensPerHour) + ' · '
+            + num(q.limits.tokensPerDay) + ' · ' + num(q.limits.tokensPerMonth));
+    }
+    if (q.consumption) {
+      qHtml += '<div class="obs-note">consumption today (hive-wide)</div>'
+        + mKv('requests · tokens', num(q.consumption.requests_today) + ' · '
+            + num(q.consumption.tokens_today));
+    }
+    // null = never recorded (no rejection yet), NOT a measured 0
+    qHtml += mKv('rejections since boot', num(q.rejections));
+    if (q.bridge && q.bridge.allowance_percent != null) {
+      qHtml += mKv('bridge allowance', num(q.bridge.allowance_percent) + '% ('
+        + esc(q.bridge.allowance_mode || '—') + ')');
+    }
+    if (q.note) qHtml += '<div class="obs-note">' + esc(q.note) + '</div>';
+    setHtml('obs-measure-quota-body', qHtml);
+
+    // ── ERRORS & TIMEOUTS ───────────────────────────────────────────────
+    const er = d.errors;
+    let erHtml = '';
+    if (er) {
+      erHtml += mKv('errors since boot', num(er.total))
+        + mKv('timeouts', num(er.timeouts)
+            + (er.timeout_share != null ? ' · ' + pct(er.timeout_share) + ' of errors' : ''));
+      // the taxonomy pre-seeds EVERY class (measured zeros) — bars are for
+      // classes that actually occurred; the zero lives honestly in the total
+      // line above, and eight empty rows would be noise, not truth.
+      const classes = Object.entries(er.by_class || {})
+        .filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]);
+      if (classes.length) {
+        const max = classes[0][1] || 1;
+        erHtml += '<div class="obs-note">by class</div>'
+          + classes.slice(0, 8).map(([k, v]) =>
+              '<div class="obs-bar-row"><span class="obs-bar-label">' + esc(k) + '</span>'
+              + '<span class="obs-bar"><i style="width:'
+              + Math.max(2, Math.round((v / max) * 100)) + '%"></i></span>'
+              + '<span class="obs-bar-num">' + num(v) + '</span></div>').join('');
+      } else {
+        erHtml += mEmpty('no error classes yet — a measured zero, not missing data');
+      }
+      if (er.window) erHtml += '<div class="obs-note">' + esc(er.window) + '</div>';
+    } else {
+      erHtml = mEmpty('error taxonomy unavailable');
+    }
+    setHtml('obs-measure-errors-body', erHtml);
+
+    // ── PROVIDER RELIABILITY ────────────────────────────────────────────
+    const rel = d.reliability || {};
+    let relHtml = '';
+    if (Array.isArray(rel.endpoints) && rel.endpoints.length) {
+      relHtml += '<div class="obs-note">endpoints — the same durable window</div>'
+        + '<table class="obs-table"><tr><th>endpoint</th><th class="n">requests</th>'
+        + '<th class="n">failures</th><th class="n">success</th></tr>'
+        + rel.endpoints.map((e) => '<tr><td>' + esc(e.endpoint) + '</td>'
+            + '<td class="n">' + num(e.requests) + '</td>'
+            + '<td class="n">' + num(e.failures) + '</td>'
+            + '<td class="n">' + (e.success_rate == null ? '—' : pct(e.success_rate))
+            + '</td></tr>').join('') + '</table>';
+    } else {
+      relHtml += mEmpty('no endpoint ledger (needs the database)');
+    }
+    if (Array.isArray(rel.breakers)) {
+      relHtml += '<div class="obs-note">circuit breakers</div>'
+        + (rel.breakers.length
+          ? rel.breakers.map((b) => '<span class="obs-chip" title="'
+              + esc(b.provider + ' · failures ' + b.failures) + '">'
+              + esc(b.provider) + ': ' + esc(b.state) + '</span>').join('')
+          : mEmpty('none has tripped yet'));
+    }
+    const rb = rel.relay;
+    if (rb) {
+      const av = rb.availability;
+      relHtml += '<div class="obs-note">relay ledger (since boot)</div>'
+        + mKv('queued · running · done · failed',
+            num(rb.queued) + ' · ' + num(rb.running) + ' · ' + num(rb.done) + ' · '
+            + num(rb.failed))
+        + mKv('availability', (av && av.actual != null ? pct(av.actual * 100) + ' ' : '')
+            + sloChip(av ? av.status : 'unknown'));
+    }
+    setHtml('obs-measure-reliability-body', relHtml);
+
+    // ── MODEL PERFORMANCE ───────────────────────────────────────────────
+    const md = d.models;
+    if (md && Array.isArray(md.rows) && md.rows.length) {
+      setHtml('obs-measure-models-body',
+        '<table class="obs-table"><tr><th>bee</th><th>model</th><th>via</th>'
+        + '<th class="n">t/s</th><th class="n">TTFT</th><th class="n">latency</th>'
+        + '<th class="n">ok rate</th><th class="n">samples</th></tr>'
+        + md.rows.map((r) => '<tr><td>' + esc(r.node || '—') + '</td><td>'
+            + esc(r.model || '—') + '</td><td class="muted">' + esc(r.via) + '</td>'
+            + '<td class="n">' + num(r.tps) + '</td>'
+            + '<td class="n">' + (r.ttfb_ms == null ? '—' : num(r.ttfb_ms) + ' ms') + '</td>'
+            + '<td class="n">' + (r.latency_ms == null ? '—' : num(r.latency_ms) + ' ms')
+            + '</td>'
+            + '<td class="n">' + (r.ok_rate == null ? '—' : pct(r.ok_rate)) + '</td>'
+            + '<td class="n">' + num(r.samples) + '</td></tr>').join('') + '</table>'
+        + '<div class="obs-note">EWMA — seeded from the database on restart, then '
+        + 'moved by live completions. TTFT and ok rate stay null until a bee is '
+        + 'actually measured.</div>');
+    } else {
+      setHtml('obs-measure-models-body',
+        mEmpty('no completions measured yet — this fills as bees answer'));
+    }
+  }
+
+  // ══════════════════════════════════════════════════════════════════════
   // 5 · SYSTEM — /api/observatory/system   (CENTER A, plan §8 phase 2)
   // ══════════════════════════════════════════════════════════════════════
   // The live component map. THE LAW: unknown renders grey-white with a
@@ -1102,7 +1346,8 @@
   let hours = 24;
   const TAB_DOOR = {
     see: 'see', understand: 'understand', predict: 'predict',
-    improve: 'improve', system: 'system', network: 'network', code: 'code',
+    improve: 'improve', measure: 'measure', system: 'system',
+    network: 'network', code: 'code',
     workflow: 'workflow', governance: 'governance',
     intelligence: 'intelligence', control: 'control',
   };
@@ -1156,6 +1401,11 @@
       { target: 'obs-pulse', name: 'predict' });
     add('/api/observatory/improve', 120000, renderImprove,
       { target: 'obs-proposals', name: 'improve' });
+    // MEASURE carries the numbers every other tab qualitatively shows —
+    // one minute is fast enough for a distribution and cheap for the door
+    // (two aggregated queries plus in-memory histograms; law 7).
+    add('/api/observatory/measure', 60000, renderMeasure,
+      { target: 'obs-measure-latency', name: 'measure' });
     // SYSTEM (CENTER A) polls fast — health is the thing that changes under
     // you, and a stale green is worse than no green.
     add('/api/observatory/system', 30000, renderSystem,

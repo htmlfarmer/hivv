@@ -524,6 +524,25 @@ who is carrying it. Nothing on it can mutate anything.
   Workflow / Governance / Intelligence. Plan §8–§12 carries the nine-phase
   roadmap, the first ten dev tasks, the change-impact questions and the
   evidence findings.
+- **MEASURE — the numbers behind every tab** (2026-11-30): door #13
+  `GET /api/observatory/measure?days=7` answers *how fast, how much, how
+  reliably?* — latency · TTFT · tokens/s · input/output tokens · errors ·
+  timeouts · usage · quota · model performance · provider reliability —
+  assembled from the sticks that ALREADY measure them (telemetry
+  histograms, provenance rows, the perf EWMA, the quota gate, the circuit
+  breakers, the relay ledger). The page gets a 📊 MEASURE tab (7 panels,
+  every one source-titled). **Two windows, always named**: in-process
+  (exact, RESET ON RESTART) beside provenance (durable, aggregated); null
+  is no data, a measured 0 is 0. Four recording points shipped WITH it —
+  `ttft_ms` histograms (both streaming paths, genuine first tokens only),
+  `relay_jobs_total` (the SLO that had always read `unknown`),
+  `quota_rejections_total` at the 429, windowed `percentile_cont` p50/p95
+  in `provenance.stats()` — plus the **requestsPerMonth NaN fix** in the
+  quota gate (missing default → `NaN > 0` → every logged-in user without a
+  `user_quotas` row was permanently blocked on /v1/chat). Tests:
+  `tests/test_measure.py` (9 — the NaN fix runs for real) ·
+  `api/tests/observatory.test.js` (+2 — both windows, and relay
+  availability going from `unknown` to a measured ratio as jobs flow).
 
 ### HIVV-TRACK — what every bee is doing (`/track/`)
 

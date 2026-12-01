@@ -1,13 +1,30 @@
 class RateLimiter {
+    // THE quota defaults, in one place. `checkLimit` reads them when a user
+    // has no `user_quotas` row, and the Observatory's MEASURE door reads the
+    // SAME object — two copies of these numbers would drift, and a panel
+    // showing limits the gate does not use is a decoration.
+    //
+    // Found live while building the quota panel: `requestsPerMonth` was
+    // MISSING here, so `limits.requestsPerMonth` was undefined for every
+    // user without a quota row, `Math.max(0, undefined - n)` was NaN, and
+    // `allowed.requests = … && NaN > 0` was false — every logged-in user
+    // without a user_quotas row was permanently quota-blocked on /v1/chat.
+    // A limit that cannot be read is not a limit; it is a wall.
+    static DEFAULT_LIMITS = {
+        requestsPerMinute: 60,
+        requestsPerHour: 1000,
+        requestsPerDay: 10000,
+        requestsPerMonth: 100000,
+        tokensPerHour: 100000,
+        tokensPerDay: 500000,
+        tokensPerMonth: 2000000
+    };
+
     constructor(pool) {
         this.pool = pool;
         this.inMemoryLimits = new Map();
         this.windowMs = 60 * 1000;
-        this.defaultLimits = {
-            requestsPerMinute: 60,
-            requestsPerHour: 1000,
-            requestsPerDay: 10000
-        };
+        this.defaultLimits = { ...RateLimiter.DEFAULT_LIMITS };
     }
 
     async getUserQuota(userId, providerId = null) {
@@ -80,13 +97,15 @@ class RateLimiter {
         const quota = await this.getUserQuota(userId, providerId);
         const usage = await this.getUserUsage(userId, providerId);
 
+        // Every limit falls back to DEFAULT_LIMITS — including tokens, which
+        // used to be literals buried here where no panel could read them.
         const limits = {
             requestsPerHour: quota?.requests_per_hour || this.defaultLimits.requestsPerHour,
             requestsPerDay: quota?.requests_per_day || this.defaultLimits.requestsPerDay,
             requestsPerMonth: quota?.requests_per_month || this.defaultLimits.requestsPerMonth,
-            tokensPerHour: quota?.tokens_per_hour || 100000,
-            tokensPerDay: quota?.tokens_per_day || 500000,
-            tokensPerMonth: quota?.tokens_per_month || 2000000
+            tokensPerHour: quota?.tokens_per_hour || this.defaultLimits.tokensPerHour,
+            tokensPerDay: quota?.tokens_per_day || this.defaultLimits.tokensPerDay,
+            tokensPerMonth: quota?.tokens_per_month || this.defaultLimits.tokensPerMonth
         };
 
         const remaining = {
