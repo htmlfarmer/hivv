@@ -26,6 +26,12 @@ EVERY push. `git pull` delivers it, exactly like MOVES.
 
 ## Entries (newest first)
 
+### 2026-12-01 — llm-factory (feat(eval): Submission Test graders + suite validation + seed suites)
+
+- **Shipping:** eval harness grows 3 graders (abstains=the Submission Test, contains_all, cites) + load-time suite validation (dup ids/unknown graders/list shapes die LOUD) + 3 seed suites (submission-canaries, general-reasoning, islamic-knowledge) and a canary in websearch — every suite now carries an abstain case; tests/test_llm_factory.py pins it (65 green with eval harness + testmap). Touching: public_html/hivv-cli.py (_eval_score/_eval_load_suite/cmd_eval), eval-suites/*, tests/test_llm_factory.py, HIVV_LLM_FACTORY_PLAN.md (factory charter, landed earlier on this branch). Heads-up: no migrations; needs deploy after merge; Phase 1b next = baseline receipts + ml/data skeleton — don't start those files. Learned: canary law is test-enforced not load-enforced (old suites stay loadable); a hedge containing a forbidden signal fails BEFORE markers run.
+- **Touching:** FILE_INDEX.md, HIVV_DATA_CATALOG.md, eval-suites/general-reasoning.json, eval-suites/islamic-knowledge.json, eval-suites/submission-canaries.json, eval-suites/websearch.json +2 more
+- **Heads-up:** tier 2 · no migration
+
 ### 2026-12-01 — ai-hw-fingerprint (fix(security): mac_count rides the heartbeat too)
 
 - **Shipping:** One-line completeness fix found LIVE: a bee that restarts with a known node_id SKIPS register (it resumes), so the heartbeat is its only wire — and the heartbeat body carried mac_fp but not mac_count. Production proved it: ashy's record had mac_fp present, mac_count key ABSENT after an update+resume; a direct register then stored it instantly (the hub was always ready — updateHeartbeat already waited for the field). The bee now sends it, pinned by a source-shape assertion that carries the live finding in its message.
