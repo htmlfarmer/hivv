@@ -226,6 +226,9 @@
    "api/tests/free-pools.test.js",
    "tests/test_chat_attachments.py"
   ],
+  "api/lib/rate-limiter.js": [
+   "api/tests/provider-mgmt.test.js"
+  ],
   "api/lib/relay.js": [
    "api/tests/observatory.test.js",
    "tests/test_codemem.py"
@@ -806,6 +809,9 @@
   ],
   "api/tests/provenance-schema.test.js": [
    "api/lib/request-provenance.js"
+  ],
+  "api/tests/provider-mgmt.test.js": [
+   "api/lib/rate-limiter.js"
   ],
   "api/tests/pulse.test.js": [
    "api/lib/hivv-pulse.js",

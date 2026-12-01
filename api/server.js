@@ -2257,7 +2257,11 @@ app.get('/api/quota', async (req, res) => {
 
     if (!session) {
         const visitorId = getVisitorId(req, res);
-        const ipCheck = ipLimiter.getInMemoryStatus(`ip:${  req.ip}`, 60, 60000);
+        // READ-ONLY status (never check(): a GET that displays the
+        // remaining allowance must not spend it), and a method this class
+        // actually has — the old getInMemoryStatus() call 500'd every
+        // anonymous /api/quota (found while building the quota panel).
+        const ipCheck = ipLimiter.status(req.ip);
         return res.json({
             allowed: ipCheck.remaining > 0,
             is_anonymous: true,

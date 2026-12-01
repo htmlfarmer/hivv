@@ -19,6 +19,11 @@
  *   roster   /api/control/nodes · /api/hive/perf · /api/hive/leaderboard
  *   hive     /api/telemetry/overview · /api/policy/stats · /api/policy/audit
  *            /api/hivv/stats (via hivv-live for the KPI strip)
+ *   actions  the management strip under the detail head: LINKS (never fetches)
+ *            to the doors that manage this bee — capabilities · identity ·
+ *            trust · honey · perf · incidents · tasks · provenance · pulse ·
+ *            errors · logs. The per-bee GUARD door has no public view, so it
+ *            is a note with the CLI command, never a link that can only 401.
  *   detail   /api/control/nodes/:id · /api/identity/:id · /api/identity/trust/:id
  *            /api/capabilities/node/:id · /api/hive/honey/:id
  *            (the per-bee GUARD door is operator-only and NEVER fetched here —
@@ -260,6 +265,7 @@
     $('tr-detail').classList.add('show');
     $('tr-d-name').textContent = id;
     $('tr-d-sub').textContent = 'loading…';
+    $('tr-d-actions').innerHTML = '';
     renderRoster();
     await loadDetail(true);
     $('tr-detail').scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -328,6 +334,14 @@
       (rk ? ' · ' + rk.bee_rank : '');
 
     var html = [];
+
+    // the public provenance ledger for this bee — hoisted because both the
+    // action strip's quality metric (below) and Activity read it.
+    var prov = d.prov.data;
+    var provRows = prov && Array.isArray(prov.data) ? prov.data : [];
+
+    // ── the management action strip (links, never fetches) ────────────────
+    renderActions(id, node);
 
     // ── the 15-metric scoreboard ───────────────────────────────────────────
     html.push(renderScoreboard(id, d, node, perf));
@@ -437,6 +451,13 @@
     }
     if (node.exam_summary) qRows += kv('brain exam', esc(JSON.stringify(node.exam_summary).slice(0, 60)));
     if (node.quality_score != null) qRows += kv('quality score', num(node.quality_score));
+    // THE LEDGER RATE — the durable, per-bee success rate over the window
+    // actually fetched (public provenance view). Exact within that window,
+    // and it says so; no rows is no data, never 100% and never 0%.
+    qRows += kv('ledger success rate', provRows.length
+      ? '<b>' + pct(provRows.filter(function (r) { return r.success === true; }).length / provRows.length)
+        + '</b> <span class="tr-dim">last ' + provRows.length + ' requests · exact within window · public provenance</span>'
+      : dash(null) + ' <span class="tr-dim">(no requests in the public ledger window)</span>');
     cats.push(cat('Quality', qRows));
 
     // 6 · RELIABILITY
@@ -536,8 +557,6 @@
     aRows += kv('active jobs', met.active_jobs != null ? num(met.active_jobs) + ' / ' + num(met.workers) + ' workers' : dash(null));
     aRows += kv('previous tasks', '<span class="tr-dim">per-request history below · durable ledger</span>');
 
-    var prov = d.prov.data;
-    var provRows = prov && Array.isArray(prov.data) ? prov.data : [];
     if (provRows.length) {
       aRows += '<table class="tr-mini"><tr><th>when</th><th>model</th><th class="tr-num">dur</th><th class="tr-num">tok</th><th class="tr-num">$</th><th>ok</th></tr>'
         + provRows.slice(0, 10).map(function (r) {
@@ -591,6 +610,37 @@
 
   function cat(title, inner) {
     return '<div class="tr-cat"><h3>' + esc(title) + '</h3>' + inner + '</div>';
+  }
+
+  // ── the management action strip ─────────────────────────────────────────
+  // LINKS, never fetches: the browser opens a door only when someone clicks
+  // it, so this strip can never produce 401 noise on a refresh cycle. Every
+  // href is a door that answers an anonymous caller (the public allowlist in
+  // track.test.js re-checks each one against the route code). The per-bee
+  // GUARD door has NO public view, so it renders as a note carrying the CLI
+  // command — a link that can only answer 401 is noise, not a feature.
+  function renderActions(id, node) {
+    var enc = encodeURIComponent(id);
+    var links = [
+      ['capabilities', '/api/capabilities/node/' + enc],
+      ['signed identity', '/api/identity/' + enc],
+      ['trust', '/api/identity/trust/' + enc],
+      ['honey', '/api/hive/honey/' + enc],
+      ['perf', '/api/hive/perf'],
+      ['incidents', '/api/control/incidents?node_id=' + enc],
+      ['tasks', '/api/telemetry/tasks?worker=' + enc],
+      ['provenance', '/api/provenance/requests?node=' + enc + '&view=public'],
+      ['pulse forecast', '/api/pulse/node/' + enc],
+      ['errors', '/api/errors/recent?node=' + enc],
+      ['logs', '/api/control/logs?node=' + enc]
+    ];
+    var html = '<span class="lbl">manage</span>' + links.map(function (l) {
+      return '<a href="' + esc(l[1]) + '" target="_blank" rel="noopener">' + esc(l[0]) + '</a>';
+    }).join('')
+      + '<span class="op" title="operator-only door — this page never requests it">🛡️ guard: operator view · hivv guard node '
+      + esc((node && node.name) || id) + '</span>';
+    var el = $('tr-d-actions');
+    if (el) el.innerHTML = html;
   }
 
   // ── the 15 metrics, per bee ──────────────────────────────────────────────
