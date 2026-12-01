@@ -16172,6 +16172,31 @@ def _tool_briefing(profile=None):
     return text if isinstance(text, str) and text else None
 
 
+# The hub's identity line — the FIRST system message, byte-identical to
+# api/lib/hub-prompt.js IDENTITY_MSG.
+#
+# WHY IT IS FIRST, AND WHY IT IS HERE (measured 2026-12-01 against yalla)
+#
+# llama.cpp caches the prompt PREFIX on TOKENS. The hub sends
+# [identity, briefing, ...]; this direct path used to send [briefing, ...] —
+# a different FIRST token, so the cache missed on EVERY request and the whole
+# prompt was reprocessed:
+#
+#     hub shape  360/369 cached ->  0.86s
+#     cli shape    1/303 cached -> 11.64s
+#
+# On the hive's real ~2,200-token payload that is the gap between 0.7s and
+# ~84s, and it is what made `hivv ask yalla` look like a hang while the same
+# bee answered the hub in under a second. It is not the network: tailscale
+# pinged yalla in 6ms over a direct LAN path.
+#
+# VENDORED on purpose — this path must work when the hub is unreachable, so
+# api/tests/warm-cache.test.js pins this literal to the hub's copy. Two
+# copies of a prompt prefix is exactly the drift this whole file exists to
+# prevent; the test is what makes the second copy safe.
+HUB_IDENTITY_MSG = 'IMPORTANT: When referring to the hivv.org distributed AI network, always write "HIVE" (pronounced /haɪv/, like a beehive) — never spell it as "HIV" or "H-I-V". The project name is HIVV and it rhymes with "hive".'
+
+
 # ── which profile does THIS message deserve? ────────────────────────────────
 #
 # WHY: the full payload is ~2,116 tokens (schemas + briefing) on EVERY chat.
@@ -17821,10 +17846,14 @@ def _do_chat(msg: str, stream: bool = True, mode: str | None = None,
                         # result with the place the user named.
                         _direct_msgs = []
                         # The hub sends identity + briefing + clock. This path
-                        # sends NONE of them, so put back what the model needs
-                        # to answer instead of improvising: schemas with no
-                        # instruction is how a time question ended up citing a
-                        # zone nobody had ever heard of.
+                        # has to send the SAME THREE, in the SAME ORDER: the
+                        # identity line goes first because the KV cache is
+                        # keyed on the first token, and a prefix that starts
+                        # differently is a prefix the cache cannot hold (see
+                        # HUB_IDENTITY_MSG — 0.86s warm vs 11.64s cold). The
+                        # briefing and clock are what stop a model improvising
+                        # a zone nobody had ever heard of.
+                        _direct_msgs.append({"role": "system", "content": HUB_IDENTITY_MSG})
                         if _briefing_line:
                             _direct_msgs.append({"role": "system", "content": _briefing_line})
                         if _clock_line:
