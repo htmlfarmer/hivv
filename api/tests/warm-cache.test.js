@@ -170,6 +170,20 @@ test('server.js has exactly ONE builder — it aliases hub-prompt', () => {
   assert.ok(src.includes("require('./lib/warmer')"), 'the warmer must be started');
 });
 
+
+test('the CLI direct path sends the SAME identity line, and FIRST', () => {
+  const cli = fs.readFileSync(
+    path.join(__dirname, '..', '..', 'public_html', 'hivv-cli.py'), 'utf8');
+  const m = cli.match(/^HUB_IDENTITY_MSG = '(.*)'$/m);
+  assert.ok(m, 'the CLI must vendor the hub identity line');
+  assert.strictEqual(m[1], hubPrompt.IDENTITY_MSG.content,
+    "the two copies have DRIFTED — a CLI prefix that differs from the hub's " +
+    'is a prefix the KV cache cannot hold');
+  const idAt = cli.indexOf('_direct_msgs.append({"role": "system", "content": HUB_IDENTITY_MSG})');
+  const brAt = cli.indexOf('content": _briefing_line');
+  assert.ok(idAt > 0, 'the identity line must actually be sent on the direct path');
+  assert.ok(brAt > idAt, '...and FIRST, or the cache still misses on token one');
+});
 // ═══════════════════════════════════════════════════════════════════════════
 // 5 · the warmer, against a real socket
 // ═══════════════════════════════════════════════════════════════════════════

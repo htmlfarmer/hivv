@@ -1,0 +1,296 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="HIVV Visualization Gallery — fifteen live charts over the hive's public doors. Every number measured; every source named in its panel header.">
+  <title>Visualization Gallery — HIVV</title>
+  <link rel="stylesheet" href="/css/shared.css">
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <style>
+    :root {
+      --accent: #00ff88; --accent-2: #74b9ff; --accent-3: #a855f7;
+      --warn: #ff9f43; --red: #ff4757; --panel: rgba(18, 24, 36, .72);
+      --line: rgba(120, 140, 170, .14); --muted: #7f93ab; --text: #d7e1ee;
+    }
+    body { background: #050508; color: var(--text); }
+    .viz-wrap { max-width: 1280px; margin: 0 auto; padding: 18px 16px 60px; }
+    .viz-head h1 { font-size: 1.5rem; letter-spacing: .14em; margin: 8px 0 2px; }
+    .viz-sub { color: var(--muted); font-size: .84rem; margin: 0 0 12px; }
+    .viz-kpis { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 14px; }
+    .viz-kpi { background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
+      padding: 8px 14px; min-width: 130px; }
+    .viz-kpi .v { display: block; font-size: 1.2rem; font-weight: 600; color: var(--accent-2);
+      font-variant-numeric: tabular-nums; }
+    .viz-kpi .k { font-size: .66rem; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+
+    .viz-grid { display: grid; grid-template-columns: repeat(12, 1fr); gap: 14px; }
+    .viz-panel { background: var(--panel); border: 1px solid var(--line); border-radius: 12px;
+      padding: 12px 14px 14px; grid-column: span 12; min-width: 0; position: relative; }
+    .s5 { grid-column: span 5; } .s6 { grid-column: span 6; } .s7 { grid-column: span 7; }
+    @media (max-width: 980px) { .s5, .s6, .s7 { grid-column: span 12; } }
+    .viz-panel h2 { font-size: .78rem; letter-spacing: .14em; text-transform: uppercase;
+      color: var(--muted); margin: 0 0 10px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+    .viz-badge { font-size: .66rem; letter-spacing: .03em; text-transform: none;
+      border: 1px solid var(--line); border-radius: 999px; padding: 1px 8px; color: var(--muted); }
+
+    .viz-note { color: var(--muted); font-size: .76rem; margin: 0 0 8px; line-height: 1.45; }
+    .viz-empty { color: var(--muted); font-size: .8rem; font-style: italic; padding: 6px 0; margin: 0; }
+    .viz-error { color: var(--warn); font-size: .76rem; border: 1px dashed var(--warn);
+      border-radius: 8px; padding: 4px 8px; margin: 0 0 8px; }
+    .viz-chart { position: relative; height: 195px; }
+    .viz-chart-sm { position: relative; height: 140px; }
+    .viz-svgbox svg { width: 100%; height: auto; display: block; }
+    .viz-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+    .viz-chip { font-size: .72rem; border: 1px solid var(--line); border-radius: 999px;
+      padding: 2px 10px; color: var(--text); font-variant-numeric: tabular-nums; }
+    .viz-chip.ok { border-color: rgba(0,255,136,.4); color: var(--accent); }
+    .viz-chip.warn { border-color: rgba(255,159,67,.5); color: var(--warn); }
+    .viz-chip.bad { border-color: rgba(255,71,87,.5); color: var(--red); }
+
+    .viz-bar-row { display: flex; align-items: center; gap: 8px; font-size: .79rem; margin: 5px 0; }
+    .viz-bar-label { width: 34%; min-width: 110px; overflow: hidden; text-overflow: ellipsis;
+      white-space: nowrap; }
+    .viz-bar { flex: 1; height: 9px; background: rgba(120,140,170,.10); border-radius: 99px; overflow: hidden; }
+    .viz-bar i { display: block; height: 100%; width: 0;
+      background: linear-gradient(90deg, var(--accent-2), var(--accent-3)); transition: width .5s ease; }
+    .viz-bar-num { width: 168px; text-align: right; color: var(--muted);
+      font-variant-numeric: tabular-nums; font-size: .74rem; }
+
+    .viz-meters { display: flex; flex-direction: column; gap: 9px; }
+    .viz-mrow { display: flex; align-items: center; gap: 10px; font-size: .79rem; }
+    .viz-mrow .nm { width: 132px; min-width: 104px; overflow: hidden; text-overflow: ellipsis;
+      white-space: nowrap; }
+    .viz-mrow .val { width: 150px; text-align: right; color: var(--muted);
+      font-variant-numeric: tabular-nums; font-size: .74rem; }
+    .viz-meter { flex: 1; height: 10px; background: rgba(120,140,170,.10);
+      border-radius: 99px; overflow: hidden; min-width: 60px; }
+    .viz-meter i { display: block; height: 100%; width: 0; background: var(--accent);
+      transition: width .6s ease; }
+    .viz-meter.warn i { background: var(--warn); }
+    .viz-meter.bad i { background: var(--red); }
+    .viz-submeter { font-size: .68rem; color: var(--muted); margin-left: 6px; white-space: nowrap; }
+
+    .viz-tl { list-style: none; margin: 0; padding: 0; max-height: 330px; overflow-y: auto; }
+    .viz-tl li { display: flex; gap: 10px; padding: 6px 0; border-bottom: 1px dashed var(--line);
+      font-size: .79rem; line-height: 1.4; }
+    .viz-tl li:last-child { border-bottom: 0; }
+    .viz-tl time { color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums;
+      font-size: .73rem; }
+    .viz-tl .kind { flex: 0 0 auto; font-size: .68rem; border: 1px solid var(--line);
+      border-radius: 999px; padding: 0 8px; height: 18px; line-height: 18px; color: var(--muted); }
+    .viz-tl .kind.audit { border-color: rgba(116,185,255,.45); color: var(--accent-2); }
+    .viz-tl .kind.upgrade { border-color: rgba(0,255,136,.4); color: var(--accent); }
+    .viz-tl .kind.event { border-color: rgba(167,145,234,.45); color: #c792ea; }
+
+    .viz-tbl { width: 100%; border-collapse: collapse; font-size: .78rem; }
+    .viz-tbl th { text-align: left; color: var(--muted); font-weight: 600; letter-spacing: .06em;
+      text-transform: uppercase; font-size: .65rem; padding: 4px 8px 5px 0;
+      border-bottom: 1px solid var(--line); }
+    .viz-tbl td { padding: 5px 8px 5px 0; border-bottom: 1px dashed var(--line);
+      font-variant-numeric: tabular-nums; }
+    .viz-tbl tr:last-child td { border-bottom: 0; }
+    .viz-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; }
+    .viz-dot.ok { background: #00ff88; }
+    .viz-dot.degraded { background: #ff9f43; }
+    .viz-dot.unknown { background: #5c6b80; }
+    .viz-legend { display: flex; gap: 14px; flex-wrap: wrap; font-size: .72rem;
+      color: var(--muted); margin-top: 6px; }
+    .viz-legend span::before { content: '● '; }
+    .viz-legend .lg-willing::before { color: #00ff88; }
+    .viz-legend .lg-reachable::before { color: #ff9f43; }
+    .viz-legend .lg-exists::before { color: #5c6b80; }
+    .viz-legend .lg-peer::before { color: #74b9ff; }
+    .viz-legend .lg-collab::before { color: #a855f7; }
+
+    .viz-foot { margin-top: 18px; color: var(--muted); font-size: .76rem; text-align: center;
+      line-height: 1.6; }
+    .viz-foot a { color: var(--accent-2); }
+    @media (prefers-reduced-motion: reduce) {
+      .viz-bar i, .viz-meter i { transition: none; }
+    }
+  </style>
+</head>
+<body>
+<div class="viz-wrap">
+  <header class="viz-head">
+    <h1>📈 VISUALIZATION GALLERY</h1>
+    <p class="viz-sub">
+      fifteen live charts over the hive's <b>public</b> doors · every number was
+      <b>measured</b> · each panel's source is in its <b>header tooltip</b> ·
+      null shows <b>—</b> (no data), never 0 · read-only: GETs only
+    </p>
+    <div class="viz-kpis">
+      <div class="viz-kpi"><span class="v" data-hivv-stat="bees.online">—</span><span class="k">bees online</span></div>
+      <div class="viz-kpi"><span class="v" data-hivv-stat="performance.top_tps" data-hivv-format="tps">—</span><span class="k">fastest today</span></div>
+      <div class="viz-kpi"><span class="v" data-hivv-stat="models.distinct">—</span><span class="k">models served</span></div>
+      <div class="viz-kpi"><span class="v" data-hivv-stat="honey.total" data-hivv-format="compact">—</span><span class="k">honey minted</span></div>
+      <div class="viz-kpi"><span class="v" data-hivv-stat="bridge.peers">—</span><span class="k">peer hives</span></div>
+    </div>
+  </header>
+
+  <main class="viz-grid">
+
+    <section class="viz-panel s7" id="viz-flow" data-viz="flow"
+      title="source: /api/provenance/requests?view=public (recent transport + answered_by_node) · roster from /api/observatory/network">
+      <h2>1 · Live request flow</h2>
+      <div class="viz-body">
+        <p class="viz-note" id="viz-flow-note">waiting for data…</p>
+        <div id="viz-flow-svg" class="viz-svgbox"></div>
+        <div id="viz-flow-chips" class="viz-chips"></div>
+      </div>
+    </section>
+
+    <section class="viz-panel s5" id="viz-topo" data-viz="topology"
+      title="source: /api/observatory/network — real edges only (registration, proposal co-review + live job pairs, bridge)">
+      <h2>9 · Network topology</h2>
+      <div class="viz-body">
+        <p class="viz-note" id="viz-topo-note">waiting for data…</p>
+        <div id="viz-topo-svg" class="viz-svgbox"></div>
+        <div id="viz-topo-legend" class="viz-legend"></div>
+      </div>
+    </section>
+
+    <section class="viz-panel s6" id="viz-prov" data-viz="providers"
+      title="source: /api/provenance/requests?view=public — aggregated by provider in the browser">
+      <h2>2 · Provider performance</h2>
+      <div class="viz-body">
+        <p class="viz-note" id="viz-prov-note">waiting for data…</p>
+        <div id="viz-prov-content"></div>
+      </div>
+    </section>
+
+    <section class="viz-panel s6" id="viz-speed" data-viz="speed"
+      title="source: /api/hive/perf (measured EWMA, solid) · /api/models (catalog estimate, hatched)">
+      <h2>3 · Model speed — measured vs estimated</h2>
+      <div class="viz-body">
+        <p class="viz-note" id="viz-speed-note">waiting for data…</p>
+        <div class="viz-chart"><canvas id="viz-speed-canvas"></canvas></div>
+      </div>
+    </section>
+
+    <section class="viz-panel s6" id="viz-tps" data-viz="tps"
+      title="source: /api/hive/timeline — avg_tps per usage_logs bucket">
+      <h2>4 · Tokens/sec timeline</h2>
+      <div class="viz-body">
+        <p class="viz-note" id="viz-tps-note">waiting for data…</p>
+        <div class="viz-chart"><canvas id="viz-tps-canvas"></canvas></div>
+        <div id="viz-tps-chips" class="viz-chips"></div>
+      </div>
+    </section>
+
+    <section class="viz-panel s6" id="viz-lat" data-viz="latency"
+      title="source: /api/provenance/requests?view=public (histogram of duration_ms) + /api/provenance/stats?view=public (windowed p50/p95)">
+      <h2>5 · Latency distribution</h2>
+      <div class="viz-body">
+        <p class="viz-note" id="viz-lat-note">waiting for data…</p>
+        <div class="viz-chart"><canvas id="viz-lat-canvas"></canvas></div>
+        <div id="viz-lat-chips" class="viz-chips"></div>
+      </div>
+    </section>
+
+    <section class="viz-panel s6" id="viz-err" data-viz="errors"
+      title="source: /api/hive/timeline (requests vs ok per bucket) · error classes from /api/telemetry/overview (in-process since restart)">
+      <h2>6 · Error-rate timeline</h2>
+      <div class="viz-body">
+        <p class="viz-note" id="viz-err-note">waiting for data…</p>
+        <div class="viz-chart"><canvas id="viz-err-canvas"></canvas></div>
+        <div id="viz-err-chips" class="viz-chips"></div>
+      </div>
+    </section>
+
+    <section class="viz-panel s6" id="viz-gpu" data-viz="gpu"
+      title="source: /api/control/nodes — GPU util + VRAM as reported in each bee's heartbeat (node-claimed)">
+      <h2>7 · GPU utilization</h2>
+      <div class="viz-body">
+        <p class="viz-note" id="viz-gpu-note">waiting for data…</p>
+        <div id="viz-gpu-content" class="viz-meters"></div>
+      </div>
+    </section>
+
+    <section class="viz-panel s6" id="viz-mem" data-viz="memory"
+      title="source: /api/control/nodes — memory % as reported in each bee's heartbeat (node-claimed)">
+      <h2>8 · Memory utilization</h2>
+      <div class="viz-body">
+        <p class="viz-note" id="viz-mem-note">waiting for data…</p>
+        <div id="viz-mem-content" class="viz-meters"></div>
+      </div>
+    </section>
+
+    <section class="viz-panel s6" id="viz-sankey" data-viz="sankey"
+      title="source: /api/provenance/requests?view=public — endpoint → transport → target, counted in the browser">
+      <h2>10 · Routing flows (endpoint → transport → target)</h2>
+      <div class="viz-body">
+        <p class="viz-note" id="viz-sankey-note">waiting for data…</p>
+        <div id="viz-sankey-svg" class="viz-svgbox"></div>
+        <div id="viz-sankey-chips" class="viz-chips"></div>
+      </div>
+    </section>
+
+    <section class="viz-panel s6" id="viz-radar" data-viz="radar"
+      title="source: /api/models (declared capabilities + estimated speed) + /api/control/costs/summary (list prices) — declared, not measured">
+      <h2>11 · Model capability radar</h2>
+      <div class="viz-body">
+        <p class="viz-note" id="viz-radar-note">waiting for data…</p>
+        <div class="viz-chart"><canvas id="viz-radar-canvas"></canvas></div>
+        <div id="viz-radar-axes" class="viz-note"></div>
+      </div>
+    </section>
+
+    <section class="viz-panel s6" id="viz-cost" data-viz="cost"
+      title="source: /api/provenance/requests?view=public (cost_usd per hourly bucket) + /api/provenance/stats?view=public (window total)">
+      <h2>12 · Cost efficiency — cost per successful request</h2>
+      <div class="viz-body">
+        <p class="viz-note" id="viz-cost-note">waiting for data…</p>
+        <div class="viz-chart"><canvas id="viz-cost-canvas"></canvas></div>
+        <div id="viz-cost-chips" class="viz-chips"></div>
+      </div>
+    </section>
+
+    <section class="viz-panel s6" id="viz-queue" data-viz="queue"
+      title="source: /api/telemetry/overview (task queue by state) + /api/relay/stats (relay) + samples taken by this page">
+      <h2>13 · Queue depth</h2>
+      <div class="viz-body">
+        <p class="viz-note" id="viz-queue-note">waiting for data…</p>
+        <div class="viz-chart-sm"><canvas id="viz-queue-canvas"></canvas></div>
+        <div class="viz-chart-sm"><canvas id="viz-queue-trend"></canvas></div>
+        <div id="viz-queue-chips" class="viz-chips"></div>
+      </div>
+    </section>
+
+    <section class="viz-panel s6" id="viz-avail" data-viz="availability"
+      title="source: /api/free/observatory + /api/free/status (free pools) + /api/observatory/measure (circuit breakers)">
+      <h2>14 · Provider availability</h2>
+      <div class="viz-body">
+        <p class="viz-note" id="viz-avail-note">waiting for data…</p>
+        <div id="viz-avail-content"></div>
+        <div id="viz-avail-breakers" class="viz-chips"></div>
+      </div>
+    </section>
+
+    <section class="viz-panel s12" id="viz-events" data-viz="events"
+      title="source: /api/policy/audit (public, actor masked) + /api/hive/upgrade-reports + /api/hive/events">
+      <h2>15 · Event timeline</h2>
+      <div class="viz-body">
+        <p class="viz-note" id="viz-events-note">waiting for data…</p>
+        <ol id="viz-events-content" class="viz-tl"></ol>
+      </div>
+    </section>
+
+  </main>
+
+  <footer class="viz-foot">
+    every number on this page was measured · source of each panel is in its
+    <b>header tooltip</b> · null means <b>no data</b>, never 0 · this page only
+    reads <b>public</b> doors — it can never see a key, a prompt or an identity ·
+    the machine-readable inventory of those doors is
+    <b><a href="/api/observatory/manifest">/api/observatory/manifest</a></b>
+  </footer>
+</div>
+
+<script src="/lib/chartjs/chart.umd.min.js"></script>
+<script src="/js/hivv-live.js"></script>
+<script src="/js/viz.js"></script>
+<script src="/js/hivv-nav.js"></script>
+</body>
+</html>
