@@ -7280,15 +7280,19 @@ def cmd_pools(args) -> None:
         print("\033[1mhivv free — what is left today\033[0m")
         any_row = False
         for p in resp.get("pools") or []:
+            rpm = p.get("rpm") or {}
             rpd = p.get("rpd") or {}
-            if rpd.get("limit") is None:
+            # A pool with NO known cap still has a row here: "unknown" is not
+            # zero, and hiding the pool would look like it does not exist.
+            if rpm.get("limit") is None and rpd.get("limit") is None:
                 continue
             any_row = True
-            left = rpd.get("remaining")
             throttled = p.get("throttled_until")
             flag = "\033[33m (throttled)\033[0m" if throttled else ""
-            print(f"  {str(p.get('id',''))[:15]:<15}rpd {rpd.get('used')}/{rpd.get('limit')} used"
-                  f" · {left} left · resets {p.get('reset')}{flag}")
+            _r = f"{rpm.get('used')}/{rpm.get('limit')}" if rpm.get("limit") is not None else "?"
+            _d = f"{rpd.get('used')}/{rpd.get('limit')}" if rpd.get("limit") is not None else "?"
+            print(f"  {str(p.get('id',''))[:15]:<15}rpm {_r:<10}rpd {_d:<12}"
+                  f"resets {p.get('reset')}{flag}")
         if not any_row:
             print("  \033[2mno pool has a known daily cap yet — a limit we do not know"
                   " is 'unknown', never zero\033[0m")
