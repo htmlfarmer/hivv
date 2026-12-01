@@ -29,23 +29,51 @@ const nodeAuth = require('./lib/node-auth');         // K2: prove the CLI's node
 const placeTzLib = require('./lib/place-tz');        // place → IANA zone + the measured clock
 const activityFeed = require('./lib/activity-feed'); // /api/activity/recent: four live sources, one shape
 const systemMetrics = require('./lib/system-metrics'); // THIS box's CPU/GPU history → the system.html charts
+const ssrfLib = require('./lib/ssrf');                 // api_url guard: the hub will FETCH what a client names
 
 const cache = createCache({ ttl: 30000, localTtl: 300000 });
 
-const HIVV_IDENTITY_MSG = {
-    role: 'system',
-    content: 'IMPORTANT: When referring to the hivv.org distributed AI network, always write "HIVE" (pronounced /haɪv/, like a beehive) — never spell it as "HIV" or "H-I-V". The project name is HIVV and it rhymes with "hive".'
-};
+// The hub's OWN contribution to every prompt — the identity line + the tool
+// briefing — lives in lib/hub-prompt.js so the warm-up probe can build the
+// byte-SAME prefix real traffic sends. Two builders of a prompt prefix would
+// drift, and a warmer that warms a different prefix does not warm anything:
+// the KV cache matches on tokens (see hub-prompt.js for the measurements).
+// Aliased here so all four message-list sites are unchanged.
+const hubPrompt = require('./lib/hub-prompt');
+const HIVV_IDENTITY_MSG = hubPrompt.IDENTITY_MSG;
+const toolSystemMessage = hubPrompt.toolSystemMessage;
 
-// The briefing rules moved to api/lib/toolkit.js (toolBriefing()) so they
-// can be filtered to the tools THIS request actually carries — a "fast"
-// profile must never be told to use a tool it was not given.
+/**
+ * Is the caller actually ON this box?
+ *
+ * `trust proxy` is 'loopback', so req.ip is the real client for anything that
+ * arrived through Caddy and loopback only for a call made here — a remote peer
+ * cannot spoof its way to 127.0.0.1, because XFF is only trusted from a
+ * loopback socket.
+ */
+function isLocalCaller(req) {
+    const ip = String(req.ip || '').replace(/^::ffff:/, '');
+    return ip === '127.0.0.1' || ip === '::1' || ip === 'localhost';
+}
 
-// The briefing now lives in toolkit.js (toolBriefing) so it can be filtered to
-// the tools THIS request actually carries — a `fast` profile must not be told
-// to use web_search it was not given. Pass the resolved schema list.
-function toolSystemMessage(attached) {
-    return { role: 'system', content: toolkitLib.toolBriefing(attached) };
+/**
+ * `api_url` is a URL this server will FETCH and hand back, so it is an SSRF
+ * door by construction. Scheme and syntax are checked for everyone; reaching
+ * into private space (loopback, LAN, cloud metadata) is allowed only from
+ * this machine — which is what the documented
+ * `api_url: http://localhost:8080/...` has always meant in practice.
+ * Refused LOUDLY: silently ignoring the caller's endpoint and answering from
+ * the hive instead is the same lie as a tool that degrades without saying so.
+ */
+async function guardCustomApiUrl(req, res, targetApiUrl) {
+    if (!targetApiUrl) return true;
+    const g = await ssrfLib.checkCallerUrl(targetApiUrl, { local: isLocalCaller(req) });
+    if (g.ok) return true;
+    res.status(403).json({ error: {
+        message: `api_url refused: ${g.reason}. This server POSTs to that URL and returns what it gets, so a private or loopback address is only allowed from this machine — run the call here, or point api_url at a public URL.`,
+        type: 'ssrf_blocked',
+    } });
+    return false;
 }
 
 /**
@@ -2401,7 +2429,9 @@ app.post('/v1/chat/completions', async (req, res) => {
     // HIVV-MATCH: a free-text task in the body ranks candidates by semantic
     // fit (factors.semantic). Absent → NEUTRAL → unchanged routing.
     const hivvIntent = typeof req.body?.intent === 'string' ? req.body.intent.slice(0, 2000) : undefined;
-    const targetApiUrl = api_url || apiUrl || (req.query?.api_url ? String(req.query.api_url) : null);
+    let targetApiUrl = api_url || apiUrl || (req.query?.api_url ? String(req.query.api_url) : null);
+    // SSRF: this is a URL we are about to FETCH on the caller's behalf.
+    if (!(await guardCustomApiUrl(req, res, targetApiUrl))) return;
 
     // A5: model aliases double as route modes for ANY OpenAI client — picking
     // model "smart" == route.mode=quality with model "auto". (OpenCode sends the
@@ -3016,7 +3046,9 @@ app.post(['/api/chat', '/v1/chat/stream'], async (req, res) => {
         // a readable line for the clock, structured JSON for everything else.
         const formatToolResult = formatToolResultPublic;
 
-    const targetApiUrl = api_url || apiUrl || (req.query?.api_url ? String(req.query.api_url) : null);
+    let targetApiUrl = api_url || apiUrl || (req.query?.api_url ? String(req.query.api_url) : null);
+    // SSRF: this is a URL we are about to FETCH on the caller's behalf.
+    if (!(await guardCustomApiUrl(req, res, targetApiUrl))) return;
     const session = await getSession(req);
     const userId = session?.userId;
     const useStream = stream !== false;
@@ -4269,6 +4301,10 @@ guardLib.start(orch, pool);   // HIVV-GUARD: trust & anomaly intelligence (HIVV_
 pulseStore.start(orch, pool); // HIVV-PULSE: 5-min capacity samples + daily storage rows (plan §P1)
 systemMetrics.start(pool);    // this box: one CPU/GPU row a minute → /api/system/history (system.html charts)
 perfLib.start(pool);
+// Keep the prefix cache warm — the difference between 83.0s and 0.4s for the
+// same prompt on the same bee (see lib/warmer.js). Fail-open: a warmer that
+// cannot start must never take the gateway down.
+try { require('./lib/warmer').start(router); } catch (e) { console.warn('[WARM] start failed:', e.message); }
     // HIVV FREE POOLS - the quota book's mirror + its flush timer.
     try { require('./lib/free-health').init(pool); } catch (e) { console.warn('[FREE] health init failed:', e.message); }
     try { require('./lib/free-quota').init(pool); } catch (e) { console.warn('[FREE] quota init failed:', e.message); };
@@ -4285,7 +4321,6 @@ const lyrzReady = lyrzLib.ensureQueueTable()
 const capsLib = require('./lib/capabilities');
 const policyLib = require('./lib/policy');
 const sandboxLib = require('./lib/sandbox');
-const ssrfLib = require('./lib/ssrf');
 const toolkitLib = require('./lib/toolkit');
 const toolStreamLib = require('./lib/tool-stream');
 const memoryLib = require('./lib/memory');

@@ -1,0 +1,29 @@
+-- 048_hivv_model_perf_cache_hit.sql — remember how much of the prompt a bee
+-- already had in its KV cache.
+--
+-- WHY (measured 2026-12-01, "keep track of data for both a warm and cold model")
+--   llama.cpp's `timings.prompt_per_second` is a rate over the tokens it
+--   ACTUALLY PROCESSED — `prompt_n` — not over the whole prompt. The same
+--   2195-token request against the same bee:
+--
+--     cold: cache_n=1    prompt_n=2195  prompt_ms=83000  wall 83.0s
+--     warm: cache_n=2193 prompt_n=2     prompt_ms=76     wall  0.4s
+--
+--   The RATE is ~26 t/s in both cases. What differs is how many tokens need
+--   processing at all. So a budget computed as `promptTokens / rate` always
+--   prices the COLD case, even when the cache is warm — which would have
+--   clamped every warm request and witheld the very turns the starvation
+--   floor exists to give.
+--
+--   With the hit ratio the budget becomes: uncached = promptTokens x
+--   (1 - cache_hit); budget = uncached / rate + the generation allowance.
+--   A warm bee then needs a small budget for a big prompt, a cold one a
+--   large one, and both numbers are measured rather than guessed.
+--
+--   0 means "nothing cached" AND "never measured" — deliberately the same
+--   thing: both are the conservative reading (price the whole prompt), and a
+--   distinction that changes nothing must not cost a column.
+--
+-- Safe to re-run (idempotent), same shape as 030/047.
+
+ALTER TABLE hivv_model_perf ADD COLUMN IF NOT EXISTS ewma_cache_hit REAL NOT NULL DEFAULT 0;
