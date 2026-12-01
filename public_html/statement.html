@@ -17,7 +17,7 @@ h2{font-size:20px;margin:34px 0 10px;color:var(--gold)}
 .small{color:var(--dim);font-size:13.5px}
 footer{color:var(--dim);font-size:13px;margin-top:36px;border-top:1px solid var(--line);padding-top:16px;font-style:italic}
 a{color:var(--gold)}
-</style></head><body>
+</style><style>/* cross-page fade: the @view-transition opt-in must be INLINE in the page head — Chrome reads it while parsing head, so a JS-injected stylesheet (command.css) always arrived too late and every navigation aborted (tests/test_console_noise.py pins this). */@media (prefers-reduced-motion: no-preference){@view-transition{navigation:auto}}</style></head><body>
 <!-- 🐝 hidden feature: you read source. you're one of us.
      there's a veil at /veil/ — unlinked, noindex, on purpose: the security
      posture, the honeypot and the reminder machine live there.

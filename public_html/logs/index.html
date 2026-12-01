@@ -12,7 +12,7 @@ pre{background:var(--card);border:1px solid var(--line);border-radius:10px;paddi
 .bad{color:var(--red)}.ok{color:var(--green)}.warn{color:var(--gold)}
 .note{background:#141024;border:1px solid #32245c;border-radius:10px;padding:12px 14px;color:#cbb8ff;font-size:13.5px;margin:14px 0}
 a{color:var(--gold)}
-</style></head><body>
+</style><style>/* cross-page fade: the @view-transition opt-in must be INLINE in the page head — Chrome reads it while parsing head, so a JS-injected stylesheet (command.css) always arrived too late and every navigation aborted (tests/test_console_noise.py pins this). */@media (prefers-reduced-motion: no-preference){@view-transition{navigation:auto}}</style></head><body>
 <div class="wrap">
 <h1>📜 Logs</h1>
 <p class="sub">the honest version: errors, failures and slow calls — counts only, never prompts, IPs or tokens of identity</p>

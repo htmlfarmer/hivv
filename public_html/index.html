@@ -1399,7 +1399,7 @@
       color: var(--accent);
     }
   </style>
-</head>
+<style>/* cross-page fade: the @view-transition opt-in must be INLINE in the page head — Chrome reads it while parsing head, so a JS-injected stylesheet (command.css) always arrived too late and every navigation aborted (tests/test_console_noise.py pins this). */@media (prefers-reduced-motion: no-preference){@view-transition{navigation:auto}}</style></head>
 <body>
 
 <!-- Keyboard users: one Tab should reach content, not the whole header nav.

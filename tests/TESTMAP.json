@@ -336,6 +336,9 @@
   "api/routes/database-routes.js": [
    "tests/test_database_analysis.py"
   ],
+  "api/routes/guard-routes.js": [
+   "tests/test_console_noise.py"
+  ],
   "api/routes/honey-routes.js": [
    "tests/test_failure_diagnostics.py",
    "tests/test_leaderboard.py"
@@ -356,6 +359,9 @@
   "api/routes/party-routes.js": [
    "api/tests/dream-routes.test.js",
    "tests/test_dreams.py"
+  ],
+  "api/routes/policy-routes.js": [
+   "tests/test_console_noise.py"
   ],
   "api/routes/proposal-routes.js": [
    "api/tests/proposal-auth.test.js"
@@ -407,6 +413,7 @@
    "tests/test_bridge.py",
    "tests/test_cli_install.py",
    "tests/test_cli_link.py",
+   "tests/test_console_noise.py",
    "tests/test_inline_handlers.py",
    "tests/test_models_page.py",
    "tests/test_tailscale_install.py",
@@ -436,10 +443,14 @@
    "tests/test_chat_attachments.py"
   ],
   "public_html/command-center.html": [
-   "tests/test_chat_attachments.py"
+   "tests/test_chat_attachments.py",
+   "tests/test_console_noise.py"
   ],
   "public_html/control.html": [
    "tests/test_chat_attachments.py"
+  ],
+  "public_html/css/command.css": [
+   "tests/test_console_noise.py"
   ],
   "public_html/database.html": [
    "tests/test_database_analysis.py",
@@ -550,6 +561,9 @@
   ],
   "public_html/js/hivv-cadence.js": [
    "api/tests/live-stream.test.js"
+  ],
+  "public_html/js/hivv-guard-panel.js": [
+   "tests/test_console_noise.py"
   ],
   "public_html/js/hivv-nav.js": [
    "tests/test_chat_attachments.py",
@@ -994,6 +1008,14 @@
    "api/lib/relay.js",
    "api/routes/code-routes.js",
    "public_html/hivv-cli.py"
+  ],
+  "tests/test_console_noise.py": [
+   "api/routes/guard-routes.js",
+   "api/routes/policy-routes.js",
+   "public_html",
+   "public_html/command-center.html",
+   "public_html/css/command.css",
+   "public_html/js/hivv-guard-panel.js"
   ],
   "tests/test_contributors.py": [
    "api/lib/contributors.js",

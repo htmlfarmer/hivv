@@ -200,7 +200,7 @@
     .gd-unproven { color: var(--text-dim); font-style: italic; font-weight: 600; }
     .gd-note { font-size: .72rem; color: var(--text-dim); font-style: italic; min-height: 1em; margin-top: 8px; }
   </style>
-</head>
+<style>/* cross-page fade: the @view-transition opt-in must be INLINE in the page head — Chrome reads it while parsing head, so a JS-injected stylesheet (command.css) always arrived too late and every navigation aborted (tests/test_console_noise.py pins this). */@media (prefers-reduced-motion: no-preference){@view-transition{navigation:auto}}</style></head>
 <body>
 <div class="shell">
 
@@ -1340,12 +1340,17 @@ function _renderChainViz(rows, ok) {
 }
 
 async function refreshPolicy() {
-  const [stats, pend, defs, audit] = await Promise.all([
+  const [stats, defs, audit] = await Promise.all([
     fetchJSON('/api/policy/stats'),
-    fetchJSON('/api/policy/grants?status=pending'),
     fetchJSON('/api/policy'),
     fetchJSON('/api/policy/audit?limit=25'),
   ]);
+  // The pending list is admin-only. The stats door answers EVERYONE and now
+  // carries `admin`, so we ask for the gated list only when we may have it —
+  // a request that can only 401 is console noise, never graceful degradation.
+  const pend = (stats && stats.admin)
+    ? await fetchJSON('/api/policy/grants?status=pending')
+    : null;
   if (stats) {
     document.getElementById('pl-allow').textContent = stats.allow || 0;
     document.getElementById('pl-ask').textContent = stats.ask || 0;
@@ -1375,7 +1380,15 @@ async function refreshPolicy() {
   // pending grants
   const gel = document.getElementById('pl-grants');
   const grants = (pend && pend.grants) || [];
-  if (!grants.length) {
+  if (!pend) {
+    // Two honest reasons, kept apart: we never asked (not admin) vs we asked
+    // and got nothing back. Neither is "there are none" — no data is not a
+    // measured zero, and a visitor must not be told the hive has no pending
+    // MAYBEs just because they cannot see them.
+    gel.innerHTML = (stats && stats.admin)
+      ? '<div style="padding:16px;text-align:center;color:var(--text-dim)">pending list unreachable — retry</div>'
+      : '<div style="padding:16px;text-align:center;color:var(--text-dim)">operator view — run from the hub host to see pending MAYBEs<br><span style="font-size:.7rem">your own asks: hivv approve --list</span></div>';
+  } else if (!grants.length) {
     gel.innerHTML = '<div style="padding:16px;text-align:center;color:var(--text-dim)">no pending MAYBEs — the hive is flowing 🐝 <br><span style="font-size:.7rem">try: hivv call fetch --url=https://example.com (first fetch asks you)</span></div>';
   } else {
     gel.innerHTML = `<table class="data-table"><thead><tr><th>ID</th><th>Principal</th><th>Capability</th><th>Reason</th><th>Asked</th><th></th></tr></thead><tbody>` +
