@@ -2250,10 +2250,17 @@ class AIRouter {
                 // LESS traffic instead of winning the speed lottery (network guard).
                 // ttfbMs = request sent → first word: the latency FACTOR reads this,
                 // latencyMs (whole reply) is kept for the duration picture.
+                // TTFT (time to first token) as its own DISTRIBUTION, not
+                // just an EWMA: `ttft_ms` is what the Observatory's MEASURE
+                // door reads for percentiles. Recorded only when a genuine
+                // first-token timestamp exists — a non-stream reply has no
+                // first token (the whole JSON IS the first byte) and folding
+                // it in would measure the wait under a name that overstates it.
+                const ttftMs = firstTokenAt ? firstTokenAt - startTime : 0;
                 this.perf?.record({
                     node: routeNode, model: routeModel, tps: tokensPerSec,
                     latencyMs: Math.round(elapsed * 1000),
-                    ttfbMs: firstTokenAt ? firstTokenAt - startTime : 0,
+                    ttfbMs: ttftMs,
                     ok: !looksDegenerate(qualityBuf), promptTps,
                 });
 
@@ -2278,6 +2285,7 @@ class AIRouter {
                     });
                     telemetry.histogram('bee_completion_ms', { node: routeNode, model: routeModel }, Math.round(elapsed * 1000));
                     telemetry.histogram('bee_tokens_per_sec', { node: routeNode, model: routeModel }, tokensPerSec);
+                    if (ttftMs > 0) telemetry.histogram('ttft_ms', { transport: 'direct' }, ttftMs);
                     telemetry.counter('bee_completions_total', { node: routeNode, model: routeModel, status: looksDegenerate(qualityBuf) ? 'degenerate' : 'ok' });
                 } catch (_e) { /* telemetry must never break a completion */ }
                 // warm-cache stickiness: same principal back within 3 min → same bee
@@ -2480,6 +2488,13 @@ class AIRouter {
             // generated, wall clock is still the honest fallback.
             const genSeconds = firstTokenAt > 0 ? (Date.now() - firstTokenAt) / 1000 : elapsed;
             const tokensPerSec = totalTokens > 0 ? Math.round(totalTokens / Math.max(genSeconds, 0.1)) : 0;
+            // MEASURE — TTFT for the provider-key path, its own series so the
+            // Observatory can show "direct bee" and "provider" waits apart.
+            // Same law as the bee path: only a genuine first token counts.
+            try {
+                const ttftMs = firstTokenAt ? firstTokenAt - startTime : 0;
+                if (ttftMs > 0) require('./telemetry').histogram('ttft_ms', { transport: 'provider' }, ttftMs);
+            } catch (_e) { /* telemetry must never break a completion */ }
             streamToRes.write(`data: {"choices":[{"finish_reason":"stats","index":0,"delta":{},"hivv_stats":{"tokens_per_sec":${tokensPerSec},"total_tokens":${totalTokens},"elapsed_ms":${Math.round(elapsed * 1000)}}}]}\n\n`);
             streamToRes.end();
 

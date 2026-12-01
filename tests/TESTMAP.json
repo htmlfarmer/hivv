@@ -221,6 +221,7 @@
    "tests/test_chat_attachments.py"
   ],
   "api/lib/relay.js": [
+   "api/tests/observatory.test.js",
    "tests/test_codemem.py"
   ],
   "api/lib/request-provenance.js": [
@@ -324,6 +325,7 @@
   ],
   "api/routes/observatory-routes.js": [
    "api/tests/observatory.test.js",
+   "tests/test_measure.py",
    "tests/test_obs_advice.py",
    "tests/test_obs_health.py",
    "tests/test_observatory.py"
@@ -348,6 +350,7 @@
    "tests/test_chat_attachments.py",
    "tests/test_file_index.py",
    "tests/test_location_independence.py",
+   "tests/test_measure.py",
    "tests/test_nodes_offline.py",
    "tests/test_repo_scripts.py",
    "tests/test_scan_secrets.py",
@@ -518,6 +521,7 @@
    "tests/test_observatory.py"
   ],
   "public_html/js/observatory.js": [
+   "tests/test_measure.py",
    "tests/test_observatory.py"
   ],
   "public_html/leaderboard/index.html": [
@@ -527,6 +531,7 @@
    "tests/test_observatory.py"
   ],
   "public_html/observatory/index.html": [
+   "tests/test_measure.py",
    "tests/test_observatory.py"
   ],
   "public_html/openapi.yaml": [
@@ -746,6 +751,7 @@
   "api/tests/node-registration.test.js": [],
   "api/tests/observatory.test.js": [
    "api/lib/guard.js",
+   "api/lib/relay.js",
    "api/routes/observatory-routes.js",
    "api/server.js"
   ],
@@ -1062,6 +1068,12 @@
    "scripts/health-watchdog.sh",
    "scripts/scan_secrets.py",
    "scripts/secretz-hivv.sh"
+  ],
+  "tests/test_measure.py": [
+   "api/routes/observatory-routes.js",
+   "api/server.js",
+   "public_html/js/observatory.js",
+   "public_html/observatory/index.html"
   ],
   "tests/test_memory.py": [
    "api",

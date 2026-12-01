@@ -42,6 +42,13 @@ const proposal = require('../lib/proposal');
 const policy = require('../lib/policy');
 const pulse = require('../lib/hivv-pulse');
 const telemetry = require('../lib/telemetry');
+// MEASURE's four measuring sticks — all stateful singletons, so requiring
+// them HERE yields the same instances their own routes initialize (no
+// second pool, no drift), exactly like honey/guard above.
+const perf = require('../lib/perf');
+const provenance = require('../lib/request-provenance');
+const relay = require('../lib/relay');
+const { RateLimiter } = require('../lib/rate-limiter');
 
 // The two that are NOT singletons: the roster and the router.
 let orchestrator = null;
@@ -186,6 +193,21 @@ const CAPABILITIES = [
     interval_s: 120,
     answers: ['proposals', 'attention'],
     sources: ['/api/proposals/stats (non-red-team)', '/api/telemetry/slo', '/api/guard/overview?view=public', 'incident counts (aggregate only)'],
+  },
+  {
+    id: 'measure', question: 'how fast, how much, and how reliably?', icon: '📊',
+    door: 'GET /api/observatory/measure',
+    params: { days: '1…365 — the provenance window (default 7)' },
+    interval_s: 60,
+    answers: ['latency', 'ttft', 'throughput', 'tokens', 'errors',
+              'usage', 'quota', 'models', 'reliability'],
+    sources: ['telemetry histograms + error taxonomy (in-process)',
+              'request provenance stats (windowed, durable)',
+              'perf EWMA snapshot (hivv_model_perf)',
+              'honey stats (usage today + bridge allowance)',
+              'rate-limiter DEFAULT_LIMITS + the quota429 counter',
+              'circuit breakers + relay job counters'],
+    law: 'two windows, always named — in-process counters reset on restart, provenance rows do not',
   },
   {
     id: 'system', question: 'is HIVV healthy, fast, reliable and functioning correctly?', icon: '🩺',
@@ -968,6 +990,242 @@ router.get('/recommendations', async (req, res) => {
     }),
     sources,
     ts: Date.now(),
+  });
+});
+
+// ══════════════════════════════════════════════════════════════════════════
+// 13 · MEASURE — how fast, how much, and how reliably? (plan §8 phase 2)
+// ══════════════════════════════════════════════════════════════════════════
+//
+// The numbers behind every other tab: latency · time to first token ·
+// tokens per second · input/output tokens · errors · timeouts · usage ·
+// quota consumption · model performance · provider reliability.
+//
+// This door ADDS NO NEW MEASUREMENT of its own — it is the window onto the
+// ones the hive already takes: telemetry histograms, provenance rows, the
+// perf EWMA, the quota gate, the circuit breakers, the relay job ledger.
+// Two laws it keeps:
+//
+//   TWO WINDOWS, ALWAYS NAMED. In-process counters/histograms are exact and
+//   RESET ON RESTART; provenance rows are durable but aggregated. Both are
+//   reported side by side with their window attached — a percentile with no
+//   window attached is a rumour.
+//   NULL IS NO DATA. An empty window stays null (never 0); a measured zero
+//   (zero errors since boot) is 0. The distinction is the whole point.
+//
+// law 9: every source is wrapped — a dead one is a `sources` entry and a
+// null block, never a 500.
+
+/** Number-or-null. Number(null) is 0, which would turn "no data" into a
+ *  measured zero — the exact lie the null law exists to prevent. */
+function _nn(v) {
+  if (v === null || v === undefined || v === '') return null;
+  const x = Number(v);
+  return Number.isFinite(x) ? x : null;
+}
+
+/** perf rows arrive in two shapes: DB snapshot columns (ewma_*) and the
+ *  in-memory ranking (no prefix). One normalizer, one panel. */
+function _normPerf(s) {
+  const ok = _nn(s.ok_count !== undefined ? s.ok_count : s.ok);
+  const err = _nn(s.err_count !== undefined ? s.err_count : s.err);
+  return {
+    node: s.node_id || s.node || null,
+    model: s.model || null,
+    via: s.via || 'direct',
+    tps: _nn(s.ewma_tps !== undefined ? s.ewma_tps : s.tps),
+    latency_ms: _nn(s.ewma_latency_ms !== undefined ? s.ewma_latency_ms : s.latency_ms),
+    ttfb_ms: _nn(s.ewma_ttfb_ms !== undefined ? s.ewma_ttfb_ms : s.ttfb_ms),
+    samples: _nn(s.samples),
+    ok, err,
+    // null when no outcome was ever recorded — ok/(ok+err) with 0/0 is not
+    // a reliability number, it is an absence of one.
+    ok_rate: (ok !== null && err !== null && (ok + err) > 0)
+      ? Math.round((ok / (ok + err)) * 1000) / 10 : null,
+  };
+}
+
+router.get('/measure', async (req, res) => {
+  if (!_readDoor(req, res)) return;
+  const sources = {};
+  const days = _num(req.query.days, 1, 365, 7);
+
+  // ONE provenance query per request — latency.window, ttft.window, tokens
+  // and reliability.endpoints are four views of the same rows. Memoized on
+  // success AND failure, so a dead database costs one attempt, not four.
+  let provVal = null;
+  let provDone = false;
+  const prov = async () => {
+    if (!provDone) { provDone = true; provVal = await provenance.stats(days); }
+    return provVal;
+  };
+
+  // ── the raw sources (law 9: each can fail alone) ───────────────────────
+  const t = await source(sources, 'telemetry', async () => ({
+    ok: true,
+    histograms: telemetry.histogramsList([50, 90, 95, 99]),
+    errors: telemetry.errorBreakdown(),
+    rejections: telemetry.counterValue('quota_rejections_total', { reason: 'quota' }),
+    relay_slo: (telemetry.slo() || []).find((s) => s.id === 'relay.availability') || null,
+  }));
+
+  const p = await source(sources, 'provenance', () => prov());
+
+  const pf = await source(sources, 'perf', async () => {
+    const snap = await perf.snapshot(50);
+    return { ok: true, rows: (snap || []).map(_normPerf) };
+  });
+
+  const us = await source(sources, 'usage', async () => {
+    const s = await honeyRoutes.buildStatsCached();
+    if (!s || typeof s !== 'object') return { ok: false, reason: 'no stats' };
+    // Projected: the full stats payload carries roster lists this door has
+    // no business repeating (law 8 — assemble what you need, nothing more).
+    return { ok: true, performance: s.performance || null, bridge: s.bridge || null };
+  });
+
+  const br = await source(sources, 'breakers', async () => {
+    if (!aiRouter) return { ok: false, reason: 'router not injected' };
+    const cb = aiRouter.circuitBreaker;
+    // Read the Map directly — getProviderState() CREATES an entry for an
+    // unknown name, so asking it questions would mutate the thing observed.
+    const rows = cb && cb.providers
+      ? Array.from(cb.providers.entries()).map(([name, st]) => ({
+          provider: name, state: st.state,
+          failures: st.failures, successes: st.successes,
+          retry_at: st.state === 'OPEN' ? st.nextAttempt : null,
+        }))
+      : [];
+    return { ok: true, rows };
+  });
+
+  const rl = await source(sources, 'relay', async () => {
+    const st = relay.stats();
+    if (!st || typeof st !== 'object') return { ok: false, reason: 'no relay' };
+    return { ok: true, queued: st.queued, running: st.running,
+             done: st.done, failed: st.failed, total: st.total };
+  });
+
+  // ── the nine blocks ────────────────────────────────────────────────────
+  const H = (t && t.ok) ? t.histograms : null;
+  const byMetric = (m) => (H || [])
+    .filter((h) => h.metric === m)
+    .sort((a, b) => (b.count || 0) - (a.count || 0))
+    .slice(0, 14)
+    .map((h) => ({
+      metric: h.metric, labels: h.labels || {},
+      p50: _nn(h.p50), p90: _nn(h.p90), p95: _nn(h.p95), p99: _nn(h.p99),
+      avg: _nn(h.avg), count: _nn(h.count), exact: h.exact === true,
+    }));
+
+  const overall = (p && p.ok) ? p.overall : null;
+  const rows = (pf && pf.ok) ? pf.rows : [];
+
+  const latency = {
+    histogram: H
+      ? [...byMetric('request_duration_ms'), ...byMetric('bee_completion_ms'),
+         ...byMetric('span_duration_ms')]
+      : null,
+    window: (overall && overall.p95_duration_ms != null)
+      ? { p50_ms: _nn(overall.p50_duration_ms), p95_ms: _nn(overall.p95_duration_ms),
+          avg_ms: _nn(overall.avg_duration_ms), requests: _nn(overall.requests) }
+      : null,
+    days,
+    note: 'histogram = in-process since gateway start · window = last '
+      + days + ' days of provenance',
+  };
+
+  const ttft = {
+    histogram: H ? byMetric('ttft_ms') : null,
+    window: (overall && overall.p95_ttfb_ms != null)
+      ? { avg_ms: _nn(overall.avg_ttfb_ms), p95_ms: _nn(overall.p95_ttfb_ms) }
+      : null,
+    ewma: (() => {
+      const v = rows.map((r) => r.ttfb_ms).filter((x) => x != null && x > 0);
+      return v.length
+        ? { min_ms: Math.min(...v), max_ms: Math.max(...v), measured: v.length }
+        : null;
+    })(),
+    note: 'the histogram counts STREAMING first tokens only — a non-stream '
+      + 'reply has no first token, and folding it in would measure the wait '
+      + 'under a name that overstates it',
+  };
+
+  const throughput = {
+    histogram: H ? byMetric('bee_tokens_per_sec') : null,
+    top: rows.filter((r) => r.tps != null && r.tps > 0)
+      .sort((a, b) => b.tps - a.tps).slice(0, 6)
+      .map((r) => ({ node: r.node, model: r.model, tps: r.tps,
+                     ttfb_ms: r.ttfb_ms, ok_rate: r.ok_rate })),
+  };
+
+  const tokens = (overall && overall.requests != null)
+    ? { days, requests: _nn(overall.requests), input: _nn(overall.input_tokens),
+        output: _nn(overall.output_tokens), cost_usd: _nn(overall.cost_usd) }
+    : null;
+
+  const eb = (t && t.ok) ? t.errors : null;
+  const errors = eb
+    ? {
+        total: _nn(eb.total),
+        by_class: eb.by_class || {},
+        timeouts: _nn((eb.by_class || {}).timeout),
+        timeout_share: (eb.total > 0)
+          ? Math.round((((eb.by_class || {}).timeout || 0) / eb.total) * 1000) / 10
+          : null,
+        window: 'since gateway start — in-process counters reset on restart',
+      }
+    : null;
+
+  const usage = (us && us.ok)
+    ? { performance: us.performance || null, bridge: us.bridge || null }
+    : null;
+
+  const quota = {
+    // THE limits the gate actually reads — RateLimiter.DEFAULT_LIMITS is
+    // the same object checkLimit falls back to, so a panel can never show
+    // a limit the enforcement does not use.
+    limits: RateLimiter.DEFAULT_LIMITS || null,
+    consumption: (usage && usage.performance)
+      ? { requests_today: _nn(usage.performance.requests_today),
+          tokens_today: _nn(usage.performance.tokens_today),
+          cost_today: _nn(usage.performance.cost_today) }
+      : null,
+    bridge: usage ? usage.bridge : null,
+    // null = the counter was never recorded (no rejection yet), NOT a 0.
+    rejections: t ? t.rejections : null,
+    note: 'limits are per principal (defaults; a user_quotas row overrides them) · '
+      + 'consumption is hive-wide today · rejections are in-process since boot',
+  };
+
+  const models = (pf && pf.ok) ? { rows: rows.slice(0, 20) } : null;
+
+  const reliability = {
+    endpoints: (p && p.ok && Array.isArray(p.by_endpoint))
+      ? p.by_endpoint.slice(0, 8).map((e) => {
+          const req = _nn(e.requests);
+          const fail = _nn(e.failures);
+          return {
+            endpoint: e.endpoint, requests: req, failures: fail,
+            success_rate: (req != null && req > 0 && fail != null)
+              ? Math.round(((req - fail) / req) * 1000) / 10 : null,
+            avg_duration_ms: _nn(e.avg_duration_ms),
+          };
+        })
+      : null,
+    breakers: (br && br.ok) ? br.rows : null,
+    relay: (rl && rl.ok)
+      ? { queued: rl.queued, running: rl.running, done: rl.done,
+          failed: rl.failed, total: rl.total,
+          availability: (t && t.ok) ? t.relay_slo : null }
+      : null,
+  };
+
+  res.set('Cache-Control', 'public, max-age=30');
+  res.json({
+    ok: true, capability: 'measure', days,
+    latency, ttft, throughput, tokens, errors, usage, quota,
+    models, reliability, sources, ts: Date.now(),
   });
 });
 

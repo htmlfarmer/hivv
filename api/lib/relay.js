@@ -9,8 +9,25 @@
 // and a gateway restart mid-job just means the caller retries the normal way.
 
 const crypto = require('crypto');
+const telemetry = require('./telemetry');
 
 const store = new Map();     // jobId -> job (job.secret lives ONLY on the object)
+
+// MEASUREMENT — relay_jobs_total is the metric SLO_DEFS `relay.availability`
+// has always named and NOTHING ever recorded (the SLO read `unknown` since it
+// shipped). Shape follows the SLO convention telemetry.test.js pins:
+//   bare `relay_jobs_total`  = every job ACCEPTED into the queue (the total)
+//   `{status:'ok'}`          = completed with a result
+//   `{status:'error'}`       = completed with an error — _failuresFor() reads
+//                              `status === 'error'` as the failure companion
+//   `{status:'rejected'}`    = admission refused (node offline/busy) — visible
+//                              in the panel, NOT part of the availability math:
+//                              availability answers "of the jobs we accepted,
+//                              how many were served", admission is its own
+//                              question.
+function _relayCount(labels) {
+  try { telemetry.counter('relay_jobs_total', labels, 1); } catch (_e) { /* telemetry must never break a job */ }
+}
 const DEFAULT_TTL_MS = 90 * 1000;
 const MAX_MSG_CHARS = 32000;
 const MAX_MESSAGES = 50;
@@ -69,8 +86,11 @@ function createJob({ nodeId, request, requester = null, ttlMs = null }) {
   if (!orchRef) return { error: 'orchestrator not ready' };
   const node = orchRef.nodes.get(nodeId);
   if (!node) return { error: `node ${nodeId} not found` };
-  if (node.status === 'offline') return { error: `node ${nodeId} is offline` };
-  if (activeForNode(nodeId) >= CFG.maxActivePerNode) return { error: 'node busy', busy: true };
+  // Admission refusals are relay state, not caller error — they are the
+  // panel's "refused" number. A bad node_id is the caller's mistake and is
+  // not counted against the relay.
+  if (node.status === 'offline') { _relayCount({ status: 'rejected', reason: 'offline' }); return { error: `node ${nodeId} is offline` }; }
+  if (activeForNode(nodeId) >= CFG.maxActivePerNode) { _relayCount({ status: 'rejected', reason: 'busy' }); return { error: 'node busy', busy: true }; }
 
   const id = crypto.randomBytes(12).toString('hex');
   const secret = crypto.randomBytes(16).toString('hex');
@@ -89,8 +109,10 @@ function createJob({ nodeId, request, requester = null, ttlMs = null }) {
     });
   } else {
     store.delete(id);
+    _relayCount({ status: 'rejected' });
     return { error: 'node inbox not available' };
   }
+  _relayCount({});                      // accepted: the SLO's total
   return { job: _jobPublic(job, { withSecret: true }) };
 }
 
@@ -130,6 +152,7 @@ function completeJob(id, { secret, result, error } = {}) {
                               finish_reason: (!error && result && result.finish_reason) || null };
   j.error = error ? String(error).slice(0, 500) : null;
   j.completed_at = Date.now();
+  _relayCount({ status: error ? 'error' : 'ok' });
   return { job: _jobPublic(j) };
 }
 
@@ -138,7 +161,12 @@ setInterval(() => {
   const now = Date.now();
   for (const [id, j] of store) {
     if (now > j.expires_at) {
-      if (j.status === 'queued' || j.status === 'running') { j.status = 'expired'; j.error = 'expired'; }
+      if (j.status === 'queued' || j.status === 'running') {
+        j.status = 'expired'; j.error = 'expired';
+        // An expired job is a relay that did NOT serve — a failure, so it
+        // wears status:'error' for the SLO and reason:'expired' for the panel.
+        _relayCount({ status: 'error', reason: 'expired' });
+      }
       if (now > j.expires_at + 60000) store.delete(id);
     }
   }

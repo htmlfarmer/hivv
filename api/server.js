@@ -2503,6 +2503,12 @@ app.post('/v1/chat/completions', async (req, res) => {
             // reset instant, so this is a floor rather than a measurement:
             // "not before a minute" is true and is all a peer hive needs to
             // back off correctly.
+            //
+            // MEASURE — a rejection the gate actually enforced. This is the
+            // only quota429 in the gateway; the Observatory's MEASURE door
+            // reads this counter for quota consumption, so it is recorded
+            // HERE, at the moment of refusal, not reconstructed later.
+            try { telemetryLib.counter('quota_rejections_total', { reason: 'quota' }); } catch (_e) { /* telemetry must never break a rejection */ }
             res.set('Retry-After', '60');
             return res.status(429).json({
                 error: { message: 'Quota exceeded', type: 'quota_exceeded', details: quotaCheck.remaining, retry_after: 60 }
