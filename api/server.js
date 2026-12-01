@@ -4746,6 +4746,21 @@ app.post('/api/nodes/register', async (req, res) => {
           });
         }
       }
+      // The signed statement must also cover the MAC fingerprint this
+      // request presents — same law as hw_id above: a captured identity
+      // block must not be replayable with a DIFFERENT machine's mac_fp
+      // while still carrying a valid signature. mac_fp is detection-only
+      // (never an auth factor) — but a tampered signal poisons the very
+      // change-detection it exists for, so a mismatch is refused here.
+      const stmtMac = body.identity.statement && body.identity.statement.mac_fp;
+      if (stmtMac && body.mac_fp && stmtMac !== String(body.mac_fp)) {
+        return res.status(403).json({
+          error: 'identity verification failed',
+          code: 'IDENTITY_INVALID',
+          problems: ['mac_fp presented in the body is not covered by the signature (mac_fp mismatch)'],
+          hint: 'the statement must carry the same mac_fp the request presents',
+        });
+      }
       if (idv.advisory && idv.advisory.length) {
         console.log('[IDENTITY] ' + beeId + ': register accepted with advisory: ' + idv.advisory.join('; '));
       }

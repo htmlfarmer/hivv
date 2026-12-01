@@ -1080,6 +1080,34 @@ test('live: unsigned register matches the gateway enforcement mode', async () =>
   assert.equal(typeof enforcing, 'boolean');
 });
 
+// ── mac_fp statement coverage — the hw_id_sha256 law, extended ────────────
+test('live: statement mac_fp must match body mac_fp (mixed replay → 403)', async () => {
+  if (!gatewayUp) return;
+  const { kp } = makeKeypair();
+  const MAC = 'a'.repeat(64);
+  const MAC2 = 'b'.repeat(64);
+
+  // (a) the SIGNATURE covers another box's fingerprint while the body
+  //     presents this one — a captured identity block replayed with a
+  //     different mac_fp must be refused, exactly like hw_id_sha256
+  let r = await api('/api/nodes/register', { method: 'POST',
+    body: liveRegBody({ mac_fp: MAC, identity: block(kp, liveRegStmt({ mac_fp: MAC2 })) }) });
+  assert.equal(r.status, 403, JSON.stringify(r.body));
+  assert.equal(r.body.code, 'IDENTITY_INVALID');
+  assert.match((r.body.problems || []).join(' '), /mac_fp/);
+
+  // (b) statement and body agree → accepted (the key bound in (a) is
+  //     the same key, so this is a verified re-register)
+  r = await api('/api/nodes/register', { method: 'POST',
+    body: liveRegBody({ mac_fp: MAC, identity: block(kp, liveRegStmt({ mac_fp: MAC })) }) });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+
+  // (c) body carries mac_fp, statement doesn't cover it (pre-upgrade CLI
+  //     shape) → accepted: coverage is ADDITIVE, never a regression
+  r = await api('/api/nodes/register', { method: 'POST', body: liveRegBody({ mac_fp: MAC }) });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+});
+
 test('cleanup: remove the fake node', async () => {
   if (!gatewayUp) return;
   await api(`/api/control/nodes/${FAKE_ID}/quarantine`, { method: 'POST', body: { release: true } });

@@ -68,6 +68,9 @@ async function registerNode({ withSecret }) {
     headers,
     body: {
       id: FAKE_ID, token: FAKE_ID, hw_id: FAKE_HW,
+      // hardware fingerprint: STORED by the hub, never served by a public
+      // door (asserted below) — a digest is still a stable identifier.
+      mac_fp: SHA_A, mac_count: 2,
       hostname: 'e2e-node', name: 'e2e-node',
       version: '0.2.e2e', capabilities: ['heartbeat'],
       max_concurrent_jobs: 1, metrics: {},
@@ -187,11 +190,11 @@ test('inbox: wait=N holds N SECONDS, not N milliseconds', async () => {
 });
 
 // ── 4. public node detail strips credentials ─────────────────────────────────
-test('GET /api/control/nodes/:id strips secret/hw_id/token', async () => {
+test('GET /api/control/nodes/:id strips secret/hw_id/token/mac_fp', async () => {
   if (!gatewayUp) return;
   const { status, body } = await api(`/api/control/nodes/${FAKE_ID}`);
   assert.equal(status, 200);
-  for (const k of ('secret', 'hw_id', 'token', 'auth_token')) {
+  for (const k of ('secret', 'hw_id', 'token', 'auth_token', 'mac_fp', 'mac_count')) {
     assert.equal(k in (body || {}), false,
       `node detail leaks ${k} — this endpoint is public (GETs skip control auth)`);
   }
@@ -202,6 +205,7 @@ test('GET /api/control/nodes/:id strips secret/hw_id/token', async () => {
   assert.equal(list.status, 200);
   for (const n of list.body?.nodes || []) {
     assert.equal('secret' in n, false, 'nodes list must never expose secret');
+    assert.equal('mac_fp' in n, false, 'nodes list must never expose mac_fp');
   }
 });
 
