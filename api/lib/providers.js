@@ -55,7 +55,7 @@ const PROVIDER_DEFAULTS = {
     'google': {
         url: 'https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent',
         format: 'google',
-        model: 'gemini-2.0-flash-exp'
+        model: 'gemini-flash-lite-latest'
     },
     'minimax': {
         url: 'https://api.minimax.io/v1/chat/completions',
@@ -143,6 +143,7 @@ const PROVIDER_DEFAULTS = {
         model: 'Qwen/Qwen3.5-27B'
     },
     'qwen': {
+        model: 'qwen-max',
         url: 'https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions',
         format: 'openai',
         vision: false

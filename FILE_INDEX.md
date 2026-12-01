@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**662 files** · **623 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**661 files** · **622 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -129,7 +129,6 @@ _THE gateway — Express app on port 3011: routing, policy, telemetry, every HTT
 
 - `api/.prettierignore` — Prettier ignore list
 - `api/.prettierrc` — Prettier formatting config
-- `api/_diag.js` — _(no description yet — add one to EXTRA in scripts/gen_file_index.py)_
 - `api/_keyless.js` — Probe every pool's chat endpoint with a DUMMY credential and report what
 - `api/ecosystem.config.js` — The gateway's location is DERIVED, never hardcoded: the repo moves (a new
 - `api/eslint.config.js` — place-tz-data.js is GENERATED (scripts/gen-place-tz.py) in compact

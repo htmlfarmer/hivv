@@ -1019,6 +1019,56 @@ adjust either the registry's quota class (code) or an override
 
 ---
 
+---
+
+## §18 — PHASE 14: what is NEXT (the open queue)
+
+Everything above is shipped. This is the work that is *real* and *not* done —
+picked up in this order, because each one unblocks the next.
+
+### 14.1 The ten pools that have no account yet
+
+| # | todo | why it matters | done when |
+|---|---|---|---|
+| 1 | **Onboard the remaining ten pools** (groq, openrouter, nvidia, github_models, cerebras, cloudflare, cohere, qwen, siliconflow, runcrate) | every one is a separate account; the registry says what each needs (no card; three want a phone) | ten keys stored, ten probes green |
+| 2 | **Per-pool onboarding notes** — the exact signup URL, the exact env var, and what the account must carry | the free pools differ in more than the key: HF needs credits, Mistral needs a budget, Google locks the old models | a column per pool in the registry that the page prints |
+| 3 | **A "quota class confidence" field** | the quota classes for the un-probed pools come from DOCUMENTATION; the ones we measured are facts | the field says `measured` or `documented`, and the probe sets it |
+
+### 14.2 Keeping the registry true
+
+| # | todo | why it matters | done when |
+|---|---|---|---|
+| 4 | **A scheduled registry refresh** | `gemini-2.0-flash` was dead for NEW USERS while the registry still offered it — the catalogue moves faster than any hand-list | a cron re-reads each pool's /models and marks what changed |
+| 5 | **A model-diff door** (`GET /api/free/models/diff`) | "what appeared, what vanished, what changed its context window" is the question that keeps a registry honest | the door answers it from the last two catalogues |
+| 6 | **The seed generator becomes a checked-in tool** | the migration's model rows are generated from the registry; the generator lives in /tmp and dies with the session | `scripts/gen_free_pool_seed.py` is in the repo and the drift test runs it |
+
+### 14.3 The routing brain
+
+| # | todo | why it matters | done when |
+|---|---|---|---|
+| 7 | **A "which pool for which task" table** | the ask was routing BY FIT: quick chat → Groq, reasoning → Gemini, code → Qwen/Codestral, embeddings → Cohere/BGE, vision → Gemini/Gemma | the table is data, the router reads it, the page prints it |
+| 8 | **Per-MODEL quota classes** | Google's free tier caps models individually; the pool-level class is too coarse | the quota book reads a per-model limit before the pool one |
+| 9 | **The benchmark feeds the perf store** | the router's latency and speed factors know nothing about the pools yet, so a cloud candidate is scored on priors | a benchmark run writes `node::model` rows the router already reads |
+| 10 | **Streamed tool calls, proven on a real pool** | the translator's tool-call path is pinned by tests but never against a provider that actually emits one | a live pool that emits a tool call is captured end to end |
+| 11 | **Which pools the hive is ACTUALLY using** | `/api/hive/stats` knows about bees and requests, not about pools | the stats block carries a per-pool usage row |
+
+### 14.4 The privacy side
+
+| # | todo | why it matters | done when |
+|---|---|---|---|
+| 12 | **Give the gate a POSITIVE case** | no pool currently declares `strict`, so the retention gate can only ever be exercised negatively | at least one pool is `strict` and a sensitive payload reaches it |
+| 13 | **`--data-class` on the CLI** | the retention gate is only reachable over HTTP today; the CLI cannot mark a conversation sensitive | `hivv chat --data-class sensitive` sets it, and the receipt shows it |
+| 14 | **Per-pool "what they do with your prompt", from the terms** | `opt_in` is a tier, not a promise; the note should quote the actual sentence | every pool's note comes from its own terms page, with a date |
+
+### 14.5 The surface
+
+| # | todo | why it matters | done when |
+|---|---|---|---|
+| 15 | **The pools on the Observatory page** | the data is there (health, quota, latency); the page does not show it | a panel reads the same assembly |
+| 16 | **The pools on the Command Center** | that is where an operator looks first | a panel with a per-pool row |
+| 17 | **A "which pool answered?" receipt the CLI prints** | the CLI shows the provider for some answers, not all | every chat receipt names the pool when one answered |
+| 18 | **`hivv free` learns to SHOW the models of a pool** | `hivv free models` filters the REGISTRY; `hivv free models <pool>` should show what that pool ACTUALLY serves | the CLI prints the live catalogue |
+
 ## §17 — One-paragraph version
 
 Free pools are **not** a new architecture — they are the existing provider
