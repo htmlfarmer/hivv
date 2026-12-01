@@ -7723,7 +7723,10 @@ def cmd_free(args) -> None:
         total = int(mi.get("MemTotal", 0)); free = int(mi.get("MemAvailable", mi.get("MemFree", 0))); used = total - free
         print(f"  mem:           {used/1024/1024:.1f}G used / {total/1024/1024:.1f}G total ({free/1024/1024:.1f}G avail)")
         sw = _swapinfo_kb()
-        if sw["total"]:
+        # .get, not [] — _swapinfo_kb() returns {} when /proc is absent
+        # (macOS), and the darwin mem fallback above now REACHES this line
+        # (KeyError: 'total' found on the macOS CI runner, 2026-12-01).
+        if sw.get("total"):
             print(f"  swap:          {(sw['total']-sw['free'])/1024/1024:.1f}G used / {sw['total']/1024/1024:.1f}G total")
     print(f"  disk (~):      {_disk(str(STATE_DIR))}  on {STATE_DIR}")
     pid = read_pid()

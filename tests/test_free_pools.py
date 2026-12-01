@@ -212,11 +212,16 @@ class CliSurface(unittest.TestCase):
         line silently vanished and the test pinning it went red on every
         required check (main itself was red). The fallback is pinned here
         with fixtures — no Mac needed to keep it honest."""
-        orig_mi, orig_dm = self.cli._meminfo_kb, self.cli._darwin_mem_metrics
+        orig_mi = self.cli._meminfo_kb
+        orig_dm = self.cli._darwin_mem_metrics
+        orig_sw = self.cli._swapinfo_kb
         try:
             self.cli._meminfo_kb = lambda: {}
             self.cli._darwin_mem_metrics = lambda: {
                 "mem_total_mb": 16384, "mem_avail_mb": 8192}
+            # the REAL macOS shape of _swapinfo_kb: no /proc → {} (the
+            # KeyError: 'total' the CI runner found the hard way)
+            self.cli._swapinfo_kb = lambda: {}
             calls = []
             self.cli.http = lambda *a, **k: calls.append(a) or (200, {})
             parser = self.cli.build_parser()
@@ -227,7 +232,9 @@ class CliSurface(unittest.TestCase):
                 self.cli.cmd_free(parser.parse_args(["free"]))
             out = buf.getvalue()
         finally:
-            self.cli._meminfo_kb, self.cli._darwin_mem_metrics = orig_mi, orig_dm
+            self.cli._meminfo_kb = orig_mi
+            self.cli._darwin_mem_metrics = orig_dm
+            self.cli._swapinfo_kb = orig_sw
         self.assertIn("mem:", out)
         self.assertIn("8.0G used / 16.0G total (8.0G avail)", out)
         self.assertEqual(calls, [], "a bare `hivv free` must not call anything")
