@@ -60,7 +60,7 @@ const PROVIDER_DEFAULTS = {
     'minimax': {
         url: 'https://api.minimax.io/v1/chat/completions',
         format: 'openai',
-        model: 'MiniMax-Text-01',
+        model: 'MiniMax-M3',
         vision: false
     },
     'mimo': {
@@ -94,7 +94,7 @@ const PROVIDER_DEFAULTS = {
     'together': {
         url: 'https://api.together.xyz/v1/chat/completions',
         format: 'openai',
-        model: 'meta-llama/Llama-3.3-70B-Instruct',
+        model: 'meta-llama/Llama-3.3-70B-Instruct-Turbo',
         vision: false
     },
     'nvidia': {
@@ -136,6 +136,101 @@ const PROVIDER_DEFAULTS = {
         url: 'https://api.siliconflow.cn/v1/chat/completions',
         format: 'openai',
         model: 'Qwen/Qwen3-8B'
+    },
+    'sambanova': {
+        url: 'https://api.sambanova.ai/v1/chat/completions',
+        format: 'openai',
+        model: 'GLM-5.3',
+    },
+    'novita': {
+        url: 'https://api.novita.ai/v3/openai/chat/completions',
+        format: 'openai',
+        model: 'deepseek/deepseek-v4.1-flash-1017',
+    },
+    'chutes': {
+        url: 'https://llm.chutes.ai/v1/chat/completions',
+        format: 'openai',
+        model: 'Qwen/Qwen3-235B-A22B',
+    },
+    'deepinfra': {
+        url: 'https://api.deepinfra.com/v1/openai/chat/completions',
+        format: 'openai',
+        model: 'meta-llama/Llama-3.3-70B-Instruct',
+    },
+    'nebius': {
+        url: 'https://api.studio.nebius.ai/v1/chat/completions',
+        format: 'openai',
+        model: 'meta-llama/Llama-3.3-70B-Instruct',
+    },
+    'baseten': {
+        url: 'https://inference.baseten.co/v1/chat/completions',
+        format: 'openai',
+        model: 'Qwen/Qwen3-32B',
+    },
+    'replicate': {
+        url: 'https://api.replicate.com/v1/chat/completions',
+        format: 'openai',
+        model: 'meta/meta-llama-3-70b-instruct',
+    },
+    'scaleway': {
+        url: 'https://api.scaleway.com/v1/chat/completions',
+        format: 'openai',
+        model: 'meta-llama-3.1-70b-instruct',
+    },
+    'upstage': {
+        url: 'https://api.upstage.ai/v1/chat/completions',
+        format: 'openai',
+        model: 'solar-pro',
+    },
+    'fireworks': {
+        url: 'https://api.fireworks.ai/inference/v1/chat/completions',
+        format: 'openai',
+        model: 'accounts/fireworks/models/llama-v3p3-70b-instruct',
+    },
+    'together': {
+        url: 'https://api.together.xyz/v1/chat/completions',
+        format: 'openai',
+        model: 'meta-llama/Llama-3.3-70B-Instruct-Turbo',
+    },
+    'ai21': {
+        url: 'https://api.ai21.com/studio/v1/chat/completions',
+        format: 'openai',
+        model: 'jamba-mini',
+    },
+    'zhipu': {
+        url: 'https://open.bigmodel.cn/api/paas/v4/chat/completions',
+        format: 'openai',
+        model: 'glm-4-flash',
+    },
+    'stepfun': {
+        url: 'https://api.stepfun.com/v1/chat/completions',
+        format: 'openai',
+        model: 'step-3.5-flash',
+    },
+    'moonshot': {
+        url: 'https://api.moonshot.cn/v1/chat/completions',
+        format: 'openai',
+        model: 'kimi-k2-0905-preview',
+    },
+    'minimax': {
+        url: 'https://api.minimax.io/v1/chat/completions',
+        format: 'openai',
+        model: 'MiniMax-M3',
+    },
+    'vercel': {
+        url: 'https://ai-gateway.vercel.sh/v1/chat/completions',
+        format: 'openai',
+        model: 'openai/gpt-4o-mini',
+    },
+    'portkey': {
+        url: 'https://api.portkey.ai/v1/chat/completions',
+        format: 'openai',
+        model: 'gpt-4o-mini',
+    },
+    'ovh': {
+        url: 'https://oai.endpoints.kepler.ai.cloud.ovh.net/v1/chat/completions',
+        format: 'openai',
+        model: 'meta-llama/Llama-3.3-70B-Instruct',
     },
     'runcrate': {
         url: 'https://api.runcrate.ai/v1/chat/completions',

@@ -825,6 +825,69 @@ so nobody signs up expecting a key to be enough.
   before, and the free pools are exactly where a person is most likely to
   paste a key.
 
+---
+
+## §12.7 — WAVE TWO: nineteen more pools, and how they were chosen (2026-11-30)
+
+The ask was *"isn't there other free AI on the internet we can connect to"*.
+So: a search, and then a **reachability probe from this box** — every
+candidate's endpoint actually called, and only the ones that answered kept.
+
+### The method (this is the part worth repeating)
+
+1. **Search** for what offers free inference in 2026.
+2. **Probe** every candidate's `/models` and `/chat/completions` from the
+   hive itself, with a deliberately fake key.
+3. **Keep what answers.** A real 401 (*"your key is wrong"*) PROVES the
+   endpoint and its path are right. A 404 proves the path is wrong. A
+   `000` proves the host is unreachable from here.
+4. **Catalogue the model list** where the provider publishes it — novita and
+   sambanova publish theirs, so their lists in the registry are the REAL ones.
+   The rest carry a curated list, because their catalogues need a key.
+
+### What was rejected, and why (the rejections are the result)
+
+| candidate | the probe said | verdict |
+|---|---|---|
+| **requesty** (200/day, no card) | `api.requesty.ai` does not resolve from here | **rejected** — unreachable |
+| **edenai** | 404 on every path, including the documented chat path | **rejected** |
+| **hyperbolic** | the v1 *inference* path answers *"decommissioned and is no longer available"* | **rejected** for chat (its catalogue survives) |
+| **anyscale / lambda** | 404 — *"Thank you for using Anyscale's Public Endpoints API"* | **rejected** |
+| **friendli** | 404 on /v1 | **rejected** |
+
+### What was kept — nineteen more pools
+
+**Standing free tiers (`access: 'free'`)** — capacity you can rely on:
+**sambanova** (4 free models, 1M context, 20 rpm / 20 rpd / 200k tokens a day,
+no card) · **pollinations** (no key at all) · google · groq · openrouter · nvidia ·
+github_models · cerebras · cloudflare · qwen · siliconflow.
+
+**Trial tiers (`access: 'trial'`)** — credits on a new account:
+**novita** (45 open models, one base URL) · chutes · deepinfra · nebius ·
+baseten · replicate · scaleway · upstage · fireworks · together · ai21 ·
+**zhipu/GLM** · stepfun · moonshot/Kimi · minimax · **vercel AI Gateway** ·
+portkey · **ovh kepler**.
+
+**The distinction is printed, not hidden.** A *standing* free tier is
+capacity; a *trial* is a one-off. The page and the CLI both say which is
+which, and the registry carries `needsCard` and `needsPhone` per pool —
+because **none of the thirty-three wants a card, and four want a phone number**
+(Mistral's experiment tier, Alibaba Model Studio, SiliconFlow, and the three
+Chinese platforms).
+
+### The count
+
+| | before | after |
+|---|---|---|
+| registry pools | 14 | **33** |
+| models in the registry | 85 | **135** |
+| `ai_models` rows (registry + discovered) | 87 | **188** |
+| provider rows | 33 | **50** |
+| standing free tiers | 2 measured | 2 measured + **17 documented** |
+
+Two new migrations: `044` (the model + capability seed, GENERATED from the
+registry) and `045` (the seventeen new provider rows).
+
 ## §13 — THE PHASES (the todo list, with status)
 
 ### Phase 0 — Foundation
