@@ -1931,9 +1931,9 @@ hivv explain kubernetes           # also sends to the LLM
 5. ~~**Caddy streaming** — compression middleware may interfere with SSE through Caddy~~ ✅ Verified 2026-09-25: 54 SSE frames live; `flush_interval -1` on all proxy routes; compression skips SSE
 6. ~~**`deploy.sh` WARNS on a migration failure instead of failing** — and a lib's `ensureSchema()` can create the table itself, so the migration's `CREATE TABLE IF NOT EXISTS` becomes a no-op while its `CREATE INDEX` and `INSERT` never run. Found live 2026-11-27: `034_hivv_proposals` had never been applied — `hivv_proposals` existed with 60 rows (self-created by `proposalLib.ensureSchema()`) but was missing 034's three indexes and the `source.modify` capability, while 035's indexes WERE present. The gate degraded *safely* (`caps.resolve()` returns null → tier `side-effect` → verdict `ask`, so it still asked), but the capability was invisible in `hivv cap list` and the rule read `default:unknown`. Applied by hand, idempotently: `source.modify` is now `ask (side-effect)`, all seven indexes present. **The fix belongs in `scripts/deploy.sh` — a PROTECTED path, so it is flagged here rather than changed unilaterally**: a migration that exits non-zero must abort the deploy, not warn. Until then, after any deploy that adds a migration, check `pg_indexes` and `hivv_capabilities`.~~ ✅ Fixed 2026-11-29 (PR #33): a migration that exits non-zero now **ABORTS** the deploy with its log instead of warning, and `rollback()` runs *before* the migrations — the fast-forward has already moved HEAD, so the code has to come back too. Pinned by `test_deploy_aborts_when_a_migration_fails` (a `psql`/`pm2`/`curl` faked on PATH, so the fixture cannot restart a real gateway). Aborting is safe because every migration here is idempotent (`IF NOT EXISTS`, or `DROP CONSTRAINT IF EXISTS` then re-`ADD`) — non-zero means it genuinely did not land. The `ensureSchema()` trap that found this is still worth remembering (self-healing a TABLE is what let `CREATE INDEX`/`INSERT` silently not run), so `pg_indexes` and `hivv_capabilities` are still worth a look after a migration.
 
-7. **`deploy.sh` short-circuits when you push from the gateway box.** After `git push` from this host, `HEAD == origin/main`, so `incoming=0` and the script prints "Already up to date" and exits **before the pm2 restart and the pytest gate** — the documented "branch → push → deploy" flow silently skips its own safety net (found 2026-11-30 shipping /track/; restart + gate completed by hand). The fix belongs in `scripts/deploy.sh` — a PROTECTED path, so it is flagged here rather than changed unilaterally: track the last-deployed SHA (e.g. in the box-local `.hivv-production` marker) and treat "marker ≠ HEAD" as incoming work.
+7. ~~**`deploy.sh` short-circuits when you push from the gateway box.** After `git push` from this host, `HEAD == origin/main`, so `incoming=0` and the script prints "Already up to date" and exits **before the pm2 restart and the pytest gate** — the documented "branch → push → deploy" flow silently skips its own safety net (found 2026-11-30 shipping /track/; restart + gate completed by hand). The fix belongs in `scripts/deploy.sh` — a PROTECTED path, so it is flagged here rather than changed unilaterally: track the last-deployed SHA (e.g. in the box-local `.hivv-production` marker) and treat "marker ≠ HEAD" as incoming work.~~ ✅ Fixed 2026-12-01 (authorised as the DB + deploy pair): the box-local, gitignored `.hivv-production` marker now records the sha that last survived **restart → health check → test gate**, written only after all three pass so a rollback can never leave a green receipt behind. `incoming == 0` with `marker != HEAD` runs those steps anyway — *"0 new commits, but this box last deployed …"* — because being **checked out** was never the same as being **deployed**; a matching marker exits as a genuine no-op. Pinned by `test_deploy_runs_the_gate_when_head_is_origin_main_but_the_marker_is_stale`, which fakes `pm2` and `python3` on PATH **and keeps a call log**, so the test proves the restart and the gate ran instead of inferring it from an exit code — and proves the second run did not run them twice.
 
-8. **`deploy.sh` SKIPS migrations on this box and still says OK.** When it
+8. ~~**`deploy.sh` SKIPS migrations on this box and still says OK.** When it
    finds no DB password it prints `no DB password (set HIVV_DB_PASSWORD, or
    create .db-password) — skipping` and carries straight on to the pm2
    restart and the pytest gate, ending in `deploy: OK`. So a deploy can be
@@ -1952,7 +1952,20 @@ hivv explain kubernetes           # also sends to the LLM
    drop the requirement where trust auth already works, or at minimum make
    "migrations skipped" a NON-green line. Until then: **after any deploy
    that adds a migration, check `pg_indexes` for that table — `deploy: OK`
-   is not evidence it landed.**
+   is not evidence it landed.**~~ ✅ Fixed 2026-12-01 (authorised as the DB
+   + deploy pair): the guard now asks **"can we connect?"** instead of **"is
+   there a password variable?"** — it probes `SELECT 1` first (trust auth is
+   exactly how this box works) and only then applies. Three outcomes, kept
+   apart on purpose: connected → `applied:`; no server at all
+   (`Connection refused`) → local-first skip with a hand-apply hint; a
+   server that will not take us → **`MIGRATIONS NOT APPLIED` + rollback**
+   and never a green `deploy: OK`. Pinned by
+   `test_deploy_applies_migrations_over_trust_auth_when_no_password`,
+   `test_deploy_refuses_green_when_the_db_is_there_but_unauthorized` and
+   `test_deploy_treats_no_server_as_local_first_not_as_a_failure`. The
+   feedback-#420 law (never expand a possibly-unset password bare) still
+   holds. **`deploy: OK` is now evidence the migrations landed** — or that
+   there was genuinely no database to land them in.
 
 ## What's Next
 

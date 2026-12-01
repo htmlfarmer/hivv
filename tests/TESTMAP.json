@@ -739,6 +739,7 @@
    "api/lib/match.js",
    "api/lib/mind.js"
   ],
+  "api/tests/nav-boot.test.js": [],
   "api/tests/nav.test.js": [],
   "api/tests/node-auth.test.js": [],
   "api/tests/node-name-xss.test.js": [],
