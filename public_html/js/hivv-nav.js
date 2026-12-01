@@ -127,6 +127,7 @@
       note: 'performance, usage, cost and historical trends',
       items: [
         { href: '/command-center.html', icon: '🧭',      label: 'Command Center', desc: 'network intelligence, live' },
+        { href: '/viz/',                icon: '📈',      label: 'Gallery',        desc: 'fifteen live charts — every number measured, every source named' },
         { href: '/database.html',       icon: '🗂️', label: 'Database',       desc: 'the public tables, in the open' },
       ],
     },
