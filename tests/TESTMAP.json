@@ -909,6 +909,7 @@
   "api/tests/version-date.test.js": [
    "api/lib/version-date.js"
   ],
+  "api/tests/viz-page.test.js": [],
   "api/tests/warm-cache.test.js": [
    "api/lib/hub-prompt.js",
    "api/lib/perf.js",

@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**696 files** · **657 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**699 files** · **660 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -429,6 +429,7 @@ _live-gateway test suite (node:test — needs a running gateway)_
 - `api/tests/traffic-count.test.js` — api/tests/traffic-count.test.js — pins the SERVED-TRAFFIC accounting.
 - `api/tests/trust.test.js` — api/tests/trust.test.js — pins Phase 5: MEASURED trust for the router.
 - `api/tests/version-date.test.js` — WHEN was each CLI version built? — sha8 → 'YYYY-MM-DD HH:MM' from git.
+- `api/tests/viz-page.test.js` — api/tests/viz-page.test.js — the gallery's laws, pinned.
 - `api/tests/warm-cache.test.js` — api/tests/warm-cache.test.js — warm vs cold, and the warmer that keeps it warm.
 
 ## `backups/`
@@ -693,6 +694,7 @@ _shared page components — the ONE nav, the ONE live-stats binding, suggestion 
 - `public_html/js/observatory.js` — HIVV Observatory — the five capability doors (HIVV_OBSERVATORY_PLAN.md).
 - `public_html/js/shared.js` — HIVV.org Shared Utilities
 - `public_html/js/track.js` — HIVV Track — what every bee is doing.
+- `public_html/js/viz.js` — HIVV Visualization Gallery — fifteen live charts over the hive's PUBLIC doors.
 
 ## `public_html/leaderboard/`
 
@@ -823,6 +825,10 @@ _the live bee map pages_
 ## `public_html/veil/`
 
 - `public_html/veil/index.html` — The Veil — hivv.org
+
+## `public_html/viz/`
+
+- `public_html/viz/index.html` — Visualization Gallery — HIVV
 
 ## `public_html/wish/`
 

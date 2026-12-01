@@ -246,6 +246,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/tests/traffic-count.test.js` | `api/lib/orchestrator.js`, `api/lib/router.js` |
 | `api/tests/trust.test.js` | `api/lib/attest.js`, `api/lib/guard.js`, `api/lib/identity.js`, `api/lib/trust.js` |
 | `api/tests/version-date.test.js` | `api/lib/version-date.js` |
+| `api/tests/viz-page.test.js` | *(no static source reference — part of the full suite)* |
 | `api/tests/warm-cache.test.js` | `api/lib/hub-prompt.js`, `api/lib/perf.js`, `api/lib/router.js`, `api/lib/toolkit.js`, `api/lib/warmer.js` |
 | `tests/test_add_personal.py` | `public_html/hivv-cli.py` |
 | `tests/test_api_contract.py` | `api/server.js`, `public_html/api.html`, `public_html/openapi.yaml` |
@@ -465,6 +466,7 @@ Editing one of these has no dedicated test — the full suite is your gate.
 - `public_html/js/hivv-suggest.js`
 - `public_html/js/shared.js`
 - `public_html/js/track.js`
+- `public_html/js/viz.js`
 - `public_html/lib/leaflet/leaflet.js`
 - `public_html/lib/swaggerui/swagger-ui-bundle.js`
 - `public_html/tests/test_llm_tiers.py`
