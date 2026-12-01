@@ -19,6 +19,22 @@
   <span style="color: #888;">Loading tables...</span>
 </div>
 
+<!-- THE ANALYSIS. Every number here is measured at the moment it was served;
+     an unmeasured one renders as an em dash, never as 0. -->
+<div class="card" id="analysis-card" style="margin-bottom: 30px; display: none;">
+  <div style="display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 10px; margin-bottom: 4px;">
+    <h2 style="margin: 0; border: none; color: #00ff88;">Database analysis</h2>
+    <span id="analysis-measured" style="color: #666; font-size: 0.8em;"></span>
+  </div>
+  <p style="color: #666; font-size: 0.85em; margin: 6px 0 14px;">
+    Schema, sizes and health for every public table. Counts are measured with
+    <span style="color:#888;">count(*)</span>, not read from the planner's estimate —
+    when a number was not measured it says so instead of guessing.
+  </p>
+  <div id="analysis-summary" class="grid grid-4" style="margin-bottom: 18px;"></div>
+  <div id="analysis-tables"></div>
+</div>
+
 <div class="card">
   <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 15px; flex-wrap: wrap; gap: 10px;">
     <h2 style="margin: 0; border: none; color: #00ff88;" id="current-table-name">Select a table</h2>
@@ -49,6 +65,7 @@
 
 <script>
 let currentTable = null;
+let analysis = null;
 
 // Table names come from the catalog, but anything that lands in an HTML
 // attribute still gets escaped — a raw quote in markup is what made the
@@ -58,30 +75,257 @@ function escAttr(s) {
     .replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
-async function loadTables() {
-  try {
-    const res = await fetch('/api/database/tables');
-    const data = await res.json();
-    const grid = document.getElementById('tables-grid');
-    if (!data.tables || data.tables.length === 0) {
-      grid.innerHTML = '<span style="color: #888;">No tables found.</span>';
-      return;
-    }
-    const protectedTables = ['api_keys', 'api_key_usage_log'];
-    // NO inline onclick here. Concatenating a handler into the attribute
-    // produced <div onclick="selectTable("problems")"> — the value stops at
-    // the second quote, so V8 compiled the bare "selectTable(" and threw
-    // "Unexpected end of input" against this page for every tile. Tiles carry
-    // their data; ONE delegated listener below does the clicking.
-    grid.innerHTML = data.tables.map(function(t) {
-      const isProtected = protectedTables.indexOf(t.name) !== -1;
-      const color = isProtected ? '#ff6b6b' : '#00ff88';
-      const desc = isProtected ? ' (protected)' : '';
-      return '<div class="stat-box" data-table="' + escAttr(t.name) + '" data-protected="' + (isProtected ? '1' : '0') + '" style="border-left-color: ' + color + '; cursor: ' + (isProtected ? 'not-allowed' : 'pointer') + ';"><div class="stat-label">' + t.name + desc + '</div><div class="stat-value" style="color: ' + color + ';">' + t.row_count + '</div><div class="stat-sub">rows</div></div>';
-    }).join('');
-  } catch (err) {
-    document.getElementById('tables-grid').innerHTML = '<span style="color: #ff6b6b;">Failed to load tables: ' + err.message + '</span>';
+// Text nodes get the same treatment so a column default containing markup
+// cannot break out of the table it is printed in.
+function esc(s) {
+  return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+// THE LAW: null means "not measured", and it prints as an em dash. 0 is a
+// measured zero. The old page could not tell them apart, which is how five
+// tables holding real rows advertised 0.
+function dash(v) {
+  if (v === null || v === undefined || v === '') return '—';
+  return String(v);
+}
+
+function fmtBytes(n) {
+  if (n === null || n === undefined) return '—';
+  const units = ['B', 'kB', 'MB', 'GB', 'TB'];
+  let v = Number(n), i = 0;
+  if (!isFinite(v)) return '—';
+  while (v >= 1024 && i < units.length - 1) { v /= 1024; i++; }
+  return (i === 0 ? v : v.toFixed(v < 10 ? 1 : 0)) + ' ' + units[i];
+}
+
+function fmtWhen(iso) {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (isNaN(d.getTime())) return '—';
+  return d.toISOString().replace('T', ' ').slice(0, 19) + ' UTC';
+}
+
+function countLabel(t) {
+  const r = t.rows || {};
+  if (r.value === null || r.value === undefined) {
+    return { text: '—', title: 'not measured: ' + (r.reason || 'no statistics') };
   }
+  const suffix = r.kind === 'estimate' ? '~' : '';
+  return {
+    text: suffix + r.value,
+    title: r.kind === 'estimate'
+      ? 'planner estimate (n_live_tup), not a count(*) — ' + (r.reason || '')
+      : 'measured with count(*) — ' + (r.reason || ''),
+  };
+}
+
+// ── the tiles ──────────────────────────────────────────────────────────────
+// NO inline onclick here. Concatenating a handler into the attribute produced
+// <div onclick="selectTable("problems")"> — the value stops at the second
+// quote, so V8 compiled the bare "selectTable(" and threw "Unexpected end of
+// input" against this page for every tile, and every tile was INERT. Tiles
+// carry their data; ONE delegated listener below does the clicking.
+
+function renderTiles() {
+  const grid = document.getElementById('tables-grid');
+  if (!analysis || !analysis.tables || !analysis.tables.length) {
+    grid.innerHTML = '<span style="color: #888;">No tables found.</span>';
+    return;
+  }
+  const protectedTables = ['api_keys', 'api_key_usage_log'];
+  grid.innerHTML = analysis.tables.map(function (t) {
+    const isProtected = protectedTables.indexOf(t.name) !== -1;
+    const color = isProtected ? '#ff6b6b' : '#00ff88';
+    const desc = isProtected ? ' (protected)' : '';
+    const c = countLabel(t);
+    return '<div class="stat-box" data-table="' + escAttr(t.name) + '" data-protected="' +
+      (isProtected ? '1' : '0') + '" style="border-left-color: ' + color + '; cursor: ' +
+      (isProtected ? 'not-allowed' : 'pointer') + ';" title="' + escAttr(c.title) + '">' +
+      '<div class="stat-label">' + esc(t.name) + desc + '</div>' +
+      '<div class="stat-value" style="color: ' + color + ';">' + esc(c.text) + '</div>' +
+      '<div class="stat-sub">rows</div></div>';
+  }).join('');
+}
+
+// ── the analysis ───────────────────────────────────────────────────────────
+
+const LEVEL_COLOR = { warn: '#ff6b6b', info: '#ffd93d', ok: '#00ff88' };
+
+function summaryBox(label, value, title) {
+  return '<div class="stat-box" style="border-left-color: #333;" title="' + escAttr(title || '') + '">' +
+    '<div class="stat-label">' + esc(label) + '</div>' +
+    '<div class="stat-value" style="color: #e6edf3; font-size: 1em;">' + esc(value) + '</div></div>';
+}
+
+function healthBadges(flags) {
+  if (!flags || !flags.length) return '';
+  return flags.map(function (f) {
+    const c = LEVEL_COLOR[f.level] || '#888';
+    return '<span title="' + escAttr(f.message) + '" style="border: 1px solid ' + c +
+      '; color: ' + c + '; border-radius: 10px; padding: 0 7px; font-size: 0.75em; white-space: nowrap;">' +
+      esc(f.code) + '</span>';
+  }).join(' ');
+}
+
+function columnRows(cols) {
+  if (!cols || !cols.length) return '<p style="color:#666;">no columns reported</p>';
+  let h = '<table style="width:100%; border-collapse:collapse; font-size:0.85em;">' +
+    '<thead><tr>' +
+    '<th style="text-align:left; color:#888; padding:3px 8px 3px 0;">column</th>' +
+    '<th style="text-align:left; color:#888; padding:3px 8px;">type</th>' +
+    '<th style="text-align:left; color:#888; padding:3px 8px;">null</th>' +
+    '<th style="text-align:left; color:#888; padding:3px 8px;">default</th></tr></thead><tbody>';
+  cols.forEach(function (c) {
+    h += '<tr>' +
+      '<td style="padding:3px 8px 3px 0; color:#e6edf3;">' + esc(c.name) +
+        (c.pk ? ' <span style="color:#00ff88; font-size:0.8em;">PK</span>' : '') + '</td>' +
+      '<td style="padding:3px 8px; color:#c084fc;">' + esc(c.type) + '</td>' +
+      '<td style="padding:3px 8px; color:' + (c.nullable ? '#ffd93d' : '#666') + ';">' +
+        (c.nullable ? 'YES' : 'NO') + '</td>' +
+      '<td style="padding:3px 8px; color:#666; font-family:monospace; font-size:0.95em;">' +
+        (c.default ? esc(c.default) : '—') + '</td></tr>';
+  });
+  return h + '</tbody></table>';
+}
+
+function indexList(idxs) {
+  if (!idxs || !idxs.length) return '<p style="color:#666;">no indexes</p>';
+  return idxs.map(function (i) {
+    return '<div style="font-size:0.85em; margin:4px 0; word-break:break-word;">' +
+      '<span style="color:#00ff88;">' + esc(i.name) + '</span> ' +
+      '<span style="color:#666;">' + fmtBytes(i.bytes) + '</span><br>' +
+      '<code style="color:#8a93a6; font-size:0.95em;">' + esc(i.definition) + '</code></div>';
+  }).join('');
+}
+
+function statLine(label, value, title) {
+  return '<div title="' + escAttr(title || '') + '" style="font-size:0.85em;">' +
+    '<span style="color:#666;">' + esc(label) + '</span> ' +
+    '<span style="color:#e6edf3;">' + esc(dash(value)) + '</span></div>';
+}
+
+function analysisDetail(t) {
+  const s = t.stats || {};
+  const f = t.freshness;
+  let h = '<div class="analysis-detail" style="display:none; padding-top:10px;">';
+  h += '<div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap:18px;">';
+
+  h += '<div><div style="color:#888; font-size:0.8em; text-transform:uppercase; letter-spacing:0.06em; margin-bottom:6px;">Columns (' +
+    (t.columns ? t.columns.length : 0) + ')</div>' + columnRows(t.columns) + '</div>';
+
+  h += '<div><div style="color:#888; font-size:0.8em; text-transform:uppercase; letter-spacing:0.06em; margin-bottom:6px;">Indexes (' +
+    (t.indexes ? t.indexes.length : 0) + ')</div>' + indexList(t.indexes) +
+    '<div style="margin-top:12px; display:grid; gap:5px;">' +
+    statLine('heap (rows+toast):', fmtBytes(t.sizes ? t.sizes.heap_bytes : null)) +
+    statLine('indexes:', fmtBytes(t.sizes ? t.sizes.index_bytes : null)) +
+    statLine('total on disk:', fmtBytes(t.sizes ? t.sizes.total_bytes : null)) +
+    '</div></div>';
+
+  h += '<div><div style="color:#888; font-size:0.8em; text-transform:uppercase; letter-spacing:0.06em; margin-bottom:6px;">Statistics</div>' +
+    '<div style="display:grid; gap:5px;">' +
+    statLine('rows (estimate):', dash(s.n_live_tup), 'planner estimate — the reason this page measures instead') +
+    statLine('dead tuples:', dash(s.n_dead_tup)) +
+    statLine('sequential scans:', dash(s.seq_scan)) +
+    statLine('index scans:', dash(s.idx_scan)) +
+    statLine('inserted:', dash(s.n_tup_ins)) +
+    statLine('updated:', dash(s.n_tup_upd)) +
+    statLine('deleted:', dash(s.n_tup_del)) +
+    statLine('last analyze:', dash(s.last_analyze || s.last_autoanalyze)) +
+    statLine('last vacuum:', dash(s.last_vacuum || s.last_autovacuum)) +
+    '</div>';
+  if (f) {
+    h += '<div style="margin-top:10px; display:grid; gap:5px;">' +
+      statLine('newest row:', f.max_at + ' (' + dash(f.max_age_days) + ' days ago)') +
+      statLine('oldest row:', f.min_at) +
+      '</div>';
+  } else {
+    h += '<div style="margin-top:10px; color:#666; font-size:0.85em;">freshness not measured</div>';
+  }
+  h += '</div></div>';
+
+  const rows = t.rows || {};
+  if (rows.kind !== 'exact' && rows.reason) {
+    h += '<p style="color:#ffd93d; font-size:0.85em; margin:12px 0 0;">row count: ' +
+      esc(rows.reason) + '</p>';
+  }
+  h += '</div>';
+  return h;
+}
+
+function analysisRow(t) {
+  const c = countLabel(t);
+  const colCount = t.columns ? t.columns.length : 0;
+  let h = '<div class="analysis-row" data-expand="' + escAttr(t.name) +
+    '" style="border-top:1px solid #222; padding:10px 4px; cursor:pointer;">';
+  h += '<div style="display:flex; justify-content:space-between; gap:12px; flex-wrap:wrap; align-items:center;">';
+  h += '<div><strong style="color:#00ff88;">' + esc(t.name) + '</strong>' +
+    '<span style="color:#666; font-size:0.85em;"> — ' + esc(t.description || '') + '</span></div>';
+  h += '<div style="display:flex; gap:14px; align-items:center; font-size:0.85em; flex-wrap:wrap;">';
+  h += '<span title="' + escAttr(c.title) + '"><span style="color:#666;">rows</span> ' +
+    '<b style="color:#e6edf3;">' + esc(c.text) + '</b></span>';
+  h += '<span><span style="color:#666;">size</span> <b style="color:#e6edf3;">' +
+    fmtBytes(t.sizes ? t.sizes.total_bytes : null) + '</b></span>';
+  h += '<span><span style="color:#666;">cols</span> <b style="color:#e6edf3;">' + colCount + '</b></span>';
+  h += healthBadges(t.health);
+  h += '<span style="color:#555;">▸</span>';
+  h += '</div></div>';
+  h += analysisDetail(t);
+  h += '</div>';
+  return h;
+}
+
+function renderAnalysis() {
+  const card = document.getElementById('analysis-card');
+  if (!analysis) { card.style.display = 'none'; return; }
+  card.style.display = '';
+
+  document.getElementById('analysis-measured').textContent =
+    'measured ' + fmtWhen(analysis.measured_at);
+
+  const db = analysis.database || {};
+  const hidden = analysis.hidden || {};
+  const boxes = [];
+  boxes.push(summaryBox('database', dash(db.name), dash(db.version)));
+  boxes.push(summaryBox('on disk', fmtBytes(db.size_bytes), 'pg_database_size'));
+  const pubTxt = (db.tables_public === null || db.tables_public === undefined)
+    ? '—' : db.tables_public + ' of ' + dash(db.tables_all);
+  boxes.push(summaryBox('public tables', pubTxt,
+    hidden.note || 'the whitelist'));
+  boxes.push(summaryBox('kept private', dash(hidden.tables),
+    hidden.note || 'never listed'));
+  document.getElementById('analysis-summary').innerHTML = boxes.join('');
+
+  document.getElementById('analysis-tables').innerHTML =
+    (analysis.tables || []).map(analysisRow).join('');
+}
+
+function loadAnalysis() {
+  return fetch('/api/database/analysis')
+    .then(function (res) {
+      if (res.status === 503) return res.json().then(function (d) {
+        return { no_database: true, message: d.error };
+      });
+      return res.json();
+    })
+    .then(function (data) {
+      if (data && data.no_database) {
+        analysis = null;
+        document.getElementById('tables-grid').innerHTML =
+          '<span style="color: #ffd93d;">' + esc(data.message ||
+            'no database — this is a local-first install') + '</span>';
+        renderAnalysis();
+        return;
+      }
+      if (data && data.error) throw new Error(data.error);
+      analysis = data;
+      renderTiles();
+      renderAnalysis();
+    })
+    .catch(function (err) {
+      document.getElementById('tables-grid').innerHTML =
+        '<span style="color: #ff6b6b;">Failed to load tables: ' + esc(err.message) + '</span>';
+    });
 }
 
 async function selectTable(name) {
@@ -99,7 +343,7 @@ async function refreshTable() {
     const res = await fetch('/api/database/' + currentTable + '?limit=' + limit);
     const data = await res.json();
     if (data.error) {
-      el.innerHTML = '<span style="color: #ff6b6b;">' + data.error + '</span>';
+      el.innerHTML = '<span style="color: #ff6b6b;">' + esc(data.error) + '</span>';
       return;
     }
     if (!data.rows || data.rows.length === 0) {
@@ -108,7 +352,7 @@ async function refreshTable() {
     }
     const cols = Object.keys(data.rows[0]);
     let html = '<div style="overflow-x: auto;"><table><thead><tr>';
-    for (const c of cols) html += '<th>' + c + '</th>';
+    for (const c of cols) html += '<th>' + esc(c) + '</th>';
     html += '</tr></thead><tbody>';
     for (const row of data.rows) {
       html += '<tr>';
@@ -118,7 +362,7 @@ async function refreshTable() {
         else if (typeof val === 'object') val = JSON.stringify(val);
         else val = String(val);
         if (val.length > 80) val = val.slice(0, 80) + '...';
-        html += '<td style="font-size: 0.85em;">' + val + '</td>';
+        html += '<td style="font-size: 0.85em;">' + esc(val) + '</td>';
       }
       html += '</tr>';
     }
@@ -126,14 +370,14 @@ async function refreshTable() {
     html += '<div style="color: #888; margin-top: 10px; font-size: 0.85em;">Showing ' + data.rows.length + ' rows.</div>';
     el.innerHTML = html;
   } catch (err) {
-    el.innerHTML = '<span style="color: #ff6b6b;">Failed to load: ' + err.message + '</span>';
+    el.innerHTML = '<span style="color: #ff6b6b;">Failed to load: ' + esc(err.message) + '</span>';
   }
 }
 
-// ONE listener for the whole grid: the tiles publish data-table /
-// data-protected, and the click is resolved here. Rebuilt innerHTML never
-// loses its handler, because the handler lives on the grid, not the tile.
-document.getElementById('tables-grid').addEventListener('click', function(e) {
+// ONE listener for the grid: the tiles publish data-table / data-protected,
+// and the click is resolved here. Rebuilt innerHTML never loses its handler,
+// because the handler lives on the grid, not the tile.
+document.getElementById('tables-grid').addEventListener('click', function (e) {
   const box = e.target && e.target.closest ? e.target.closest('.stat-box') : null;
   if (!box || !box.hasAttribute('data-table')) return;
   const name = box.getAttribute('data-table');
@@ -144,7 +388,20 @@ document.getElementById('tables-grid').addEventListener('click', function(e) {
   selectTable(name);
 });
 
-loadTables();
+// ONE listener for the analysis: click a row to expand its schema, indexes
+// and statistics. No inline handler, same law as the tiles.
+document.getElementById('analysis-tables').addEventListener('click', function (e) {
+  const row = e.target && e.target.closest ? e.target.closest('.analysis-row') : null;
+  if (!row) return;
+  const detail = row.querySelector('.analysis-detail');
+  if (!detail) return;
+  const open = detail.style.display !== 'none';
+  detail.style.display = open ? 'none' : '';
+  const mark = row.querySelector('span[style*="color:#555"]');
+  if (mark) mark.textContent = open ? '▸' : '▾';
+});
+
+loadAnalysis();
 </script>
 
   <script src="/js/hivv-nav.js"></script>

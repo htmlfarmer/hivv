@@ -1144,6 +1144,34 @@ The gateway probes these ports on startup:
 - `localhost:1234` — lmstudio
 - Remote endpoints via `HIVV_LOCAL_ENDPOINTS` env var (comma-separated URLs)
 
+### Never write an inline handler — delegate (2026-11-30)
+
+`database.html` built its tiles as HTML strings and concatenated a handler
+into the attribute, producing `onclick="selectTable("problems")"`. The value
+stops at the SECOND quote, so V8 compiled the bare `selectTable(` — and
+because inline handlers compile against the **page**, the console blamed
+`database.html:1` instead of the tile. The compile failed, so **every table
+tile was inert**: the browse-a-table feature was dead while the console made
+it look like a warning.
+
+- **Never build an `on*` attribute by concatenation.** Emit `data-*` and
+  attach ONE `addEventListener` on a stable ancestor — rebuilt `innerHTML`
+  then cannot lose the handler, and no string can be cut short.
+- **Escape what lands in an attribute** (`escAttr`: `& < > "`) and print
+  text through `esc` as well; a raw quote in markup is what ends the value.
+- **Guarded twice** by `tests/test_inline_handlers.py`: every inline handler
+  on the site is handed to V8 (template placeholders substituted, comments
+  ignored), plus the concatenation signature — with canaries proving the
+  guard can go red and can stay green.
+
+The same page also showed **0 rows** for five tables holding 8, 7, 10, 2 and
+8: it printed `pg_stat_user_tables.n_live_tup` — an ANALYZE estimate that
+had never been refreshed for never-maintained tables — as if it were a
+count, with `row_count: counts[n] ?? 0` behind it. Row counts now come from
+`count(*)`, every number carries its `kind` (`exact` / `estimate` / null),
+and an unmeasured count is `null` **with a reason**. The laws live in
+`api/lib/db-analysis.js`, pinned by `tests/test_database_analysis.py`.
+
 ### Local-first mode (`lib/local-mode.js`)
 
 A `git clone` of this repo must run with **no PostgreSQL, no internet, and no
