@@ -64,6 +64,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/lib/obs-store.js` | `tests/test_obs_events.py` |
 | `api/lib/oprf.js` | `api/tests/oprf.test.js`, `tests/test_mind.py` |
 | `api/lib/orchestrator.js` | `api/tests/quarantine-recovery.test.js`, `api/tests/traffic-count.test.js`, `tests/test_hw_fingerprint.py`, `tests/test_resume_not_reregister.py` |
+| `api/lib/perf.js` | `api/tests/local-budget.test.js` |
 | `api/lib/place-tz.js` | `api/tests/place-tz.test.js` |
 | `api/lib/policy.js` | `api/tests/github-relay.test.js`, `api/tests/proposal-funnel.test.js`, `tests/test_chat_attachments.py` |
 | `api/lib/polite.js` | `api/tests/polite.test.js` |
@@ -74,7 +75,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/lib/relay.js` | `api/tests/observatory.test.js`, `tests/test_codemem.py` |
 | `api/lib/request-provenance.js` | `api/tests/provenance-schema.test.js`, `api/tests/request-provenance.test.js` |
 | `api/lib/route-factors.js` | `api/tests/free-pools.test.js`, `api/tests/hivv-net-factor.test.js`, `api/tests/route-factors.test.js` |
-| `api/lib/router.js` | `api/tests/embed-model.test.js`, `api/tests/hivv-net-factor.test.js`, `api/tests/key-isolation.test.js`, `api/tests/route-factors.test.js`, `api/tests/route-prefs.test.js`, `api/tests/traffic-count.test.js`, `tests/test_chat_attachments.py`, `tests/test_ship_event.py` |
+| `api/lib/router.js` | `api/tests/embed-model.test.js`, `api/tests/hivv-net-factor.test.js`, `api/tests/key-isolation.test.js`, `api/tests/local-budget.test.js`, `api/tests/route-factors.test.js`, `api/tests/route-prefs.test.js`, `api/tests/traffic-count.test.js`, `tests/test_chat_attachments.py`, `tests/test_ship_event.py` |
 | `api/lib/routes/hivv-routes.js` | `api/tests/hivv-ownership.test.js` |
 | `api/lib/salah.js` | `api/tests/ritual.test.js`, `api/tests/salah.test.js` |
 | `api/lib/ssrf.js` | `api/tests/interop.test.js`, `api/tests/key-donation.test.js`, `tests/test_muhasabah.py` |
@@ -198,6 +199,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/tests/licenses.test.js` | `api/lib/licenses.js` |
 | `api/tests/live-numbers.test.js` | *(no static source reference — part of the full suite)* |
 | `api/tests/live-stream.test.js` | `api/lib/live-bus.js`, `public_html/js/hivv-cadence.js` |
+| `api/tests/local-budget.test.js` | `api/lib/perf.js`, `api/lib/router.js` |
 | `api/tests/local-mode.test.js` | `api/lib/local-mode.js` |
 | `api/tests/locked-llm.test.js` | `api/lib/locked-llm.js` |
 | `api/tests/match.test.js` | `api/lib/capabilities.js`, `api/lib/embed.js`, `api/lib/match-ontology.js`, `api/lib/match.js`, `api/lib/mind.js` |
@@ -358,7 +360,6 @@ Editing one of these has no dedicated test — the full suite is your gate.
 - `api/lib/node-auth.js`
 - `api/lib/node-privacy.js`
 - `api/lib/omni-engine.js`
-- `api/lib/perf.js`
 - `api/lib/place-tz-data.js`
 - `api/lib/proposal-study.js`
 - `api/lib/pulse-store.js`

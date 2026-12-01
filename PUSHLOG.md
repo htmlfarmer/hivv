@@ -26,6 +26,11 @@ EVERY push. `git pull` delivers it, exactly like MOVES.
 
 ## Entries (newest first)
 
+### 2026-12-01 — yalla-routing (fix(routing): size the local timeout per bee, age reliability, give st)
+
+- **Shipping:** yalla starved: one flat 15s local timeout vs a 2332-token median prompt meant EVERY attempt was aborted, the abort was recorded as a reliability failure (16 ok/39 err = 0.29 frozen), which ranked it 4th of 6, and jitter (0..8) could never close a 15-20pt gap — a bee that cannot be tried cannot improve the number that keeps it from being tried. A/B/C/D: per-candidate budget (measured prompt-t/s + 15s generation, cap 45s, withheld when clamped so exploration never stalls a user); ok/err now AGE with a 2h half-life while the LEDGER stays monotonic via dbOk/dbErr; starvation floor ramps to +30 over 1h idle and resets on ATTEMPT not success; timeouts counted apart and fed into latency. NEW MIGRATION 047 (ewma_prompt_tps + timeout_count) — deploy applies it, glance at pg_indexes after. Files I own right now: api/lib/router.js, api/lib/perf.js, api/migrations/047_*, api/tests/local-budget.test.js. Next actor: ALSO found the hive traffic collapsed — Python-urllib did 2941 reqs then stopped 11-29 16:10, node stopped 12-01 02:29; the REQS counters are honest, there is simply no traffic. Learned: budgetMs declared inside the try made the CATCH throw ReferenceError, so the record proving 'our budget expired' was the one being lost.
+- **Touching:** FILE_INDEX.md, HIVV_DATA_CATALOG.md, api/lib/perf.js, api/lib/router.js, api/migrations/047_hivv_model_perf_prompt_tps.sql, api/tests/local-budget.test.js +2 more
+- **Heads-up:** tier 3 · 1 migration(s) — deploy applies them
 ### 2026-12-01 — ai-hw-fingerprint (fix(security): mac_count rides the heartbeat too)
 
 - **Shipping:** One-line completeness fix found LIVE: a bee that restarts with a known node_id SKIPS register (it resumes), so the heartbeat is its only wire — and the heartbeat body carried mac_fp but not mac_count. Production proved it: ashy's record had mac_fp present, mac_count key ABSENT after an update+resume; a direct register then stored it instantly (the hub was always ready — updateHeartbeat already waited for the field). The bee now sends it, pinned by a source-shape assertion that carries the live finding in its message.
