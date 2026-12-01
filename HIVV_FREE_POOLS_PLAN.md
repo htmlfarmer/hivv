@@ -771,6 +771,60 @@ reported as "unknown" — they wait for a key, then for a probe.
 
 ---
 
+### 12.6 — THREE REAL ACCOUNTS, MEASURED (2026-11-30)
+
+Three real accounts were added to the hive — Google, Hugging Face and
+Mistral — and calling them changed the design in four places.
+
+| account | the key | the account | result |
+|---|---|---|---|
+| **google** | valid | works | chat + json-mode + system-role all pass · `gemini-flash-lite-latest` · **19.9 tok/s, 590ms mean** · a real answer through the gateway |
+| **huggingface** | valid (reads 100 models) | **no inference credits** | every model answers 402 "purchase pre-paid credits" |
+| **mistral** | valid (51 models) | **no API budget** | every model answers 402 "you need a subscription" |
+
+**A key is not always the missing piece.** Two of these accounts
+authenticate perfectly and still cannot infer, because the free tier
+needs the ACCOUNT to carry a budget. The registry now says so per pool,
+so nobody signs up expecting a key to be enough.
+
+**What the calls taught the code:**
+
+- **The probe must TRY models, not argue with the registry.** A free
+  account is often locked out of the older ones — *"no longer available
+  to new users"*, *"not available in your subscription tier"*, *"not
+  supported by any provider you have enabled"*. The curated model is a
+  STARTING POINT; the probe walks the provider's own catalogue until one
+  ANSWERS, and reports which one it found. Google answered on the sixth
+  try.
+- **The credential has more than one shape.** Google takes its key as
+  `?key=` — a QUERY parameter. The models call read only headers, so it
+  went out with nothing and came back 403, which looks exactly like a bad
+  key. Every call now carries the credential the way the provider
+  specified, and the catalogue is normalised (Google calls it `name` and
+  prefixes `models/`; everyone else calls it `id`).
+- **Discovery that does not write is a decoration.** The door was called
+  without a database handle: it found 50 models and wrote none.
+- **A ledger that forgets itself is not a ledger.** The health counts
+  lived in memory, so a restart reported "unknown" about a pool that had
+  been answering minutes ago — while `ai_provider_health` sat empty.
+  It persists now, and `last_verified` survives a restart.
+- **The seed is GENERATED from the registry** (85 models, 266 capability
+  rows), so the database and the code cannot drift.
+
+**And the keys themselves:**
+
+- Stored through `POST /api/free/keys`: **AES-256-GCM at rest**, hive-shared,
+  capped at the **pool's own quota class** (google 15/hour, huggingface
+  20/hour, mistral 60/hour) so the hive can never outrun the provider's
+  real budget.
+- The plaintext exists **nowhere** in the repository, nowhere in the git
+  history, and nowhere in the gateway logs. The temporary files were
+  shredded.
+- **The guard learned the three formats** (Google's new `AQ.` shape, a
+  HuggingFace token, a Mistral key) — they were invisible to the scanner
+  before, and the free pools are exactly where a person is most likely to
+  paste a key.
+
 ## §13 — THE PHASES (the todo list, with status)
 
 ### Phase 0 — Foundation
