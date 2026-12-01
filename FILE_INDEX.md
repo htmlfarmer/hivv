@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**651 files** · **612 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**654 files** · **615 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -155,6 +155,7 @@ _the engines — router, policy gate, toolkit, honey, telemetry, task queue, cli
 - `api/lib/context-manager.js` — api/lib/context-manager.js — Context window manager for max-safe LLM operation
 - `api/lib/contributors.js` — api/lib/contributors.js — who is helping, published.
 - `api/lib/crypto-utils.js` — AES-256-GCM helpers — how stored API keys are encrypted at rest
+- `api/lib/db-analysis.js` — api/lib/db-analysis.js — the engine behind /api/database/analysis.
 - `api/lib/degenerate.js` — api/lib/degenerate.js — deterministic garbage detector for model output.
 - `api/lib/dream.js` — api/lib/dream.js — the African login notice.
 - `api/lib/embed.js` — api/lib/embed.js — THE OPTIONAL NEURAL LAYER (HIVV_MATCH_PLAN.md §4).
@@ -303,7 +304,7 @@ _HTTP route modules — /api/{nodes,models,control,hive,capabilities,policy,rela
 - `api/routes/code-routes.js` — api/routes/code-routes.js — /api/code: the shared-memory door (Stage 1).
 - `api/routes/coding-routes.js` — api/routes/coding-routes.js — HTTP surface for coder bees (HIVV_OPENCODE_PLAN §4).
 - `api/routes/control-routes.js` — api/routes/control-routes.js — Full distributed AI control panel API
-- `api/routes/database-routes.js` — api/routes/database-routes.js — public table browser for database.html.
+- `api/routes/database-routes.js` — api/routes/database-routes.js — public table browser + analysis for database.html.
 - `api/routes/dial-routes.js` — api/routes/dial-routes.js — "connect once, then go direct" (HIVV_OPENCODE_PLAN).
 - `api/routes/dog-routes.js` — api/routes/dog-routes.js — the canine node (THE YALLA PROTOCOL).
 - `api/routes/earth-routes.js` — api/routes/earth-routes.js — the earth sensor, first organs.
@@ -891,7 +892,8 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_contributors.py` — Tests for the contributor stats — the hub module and the CLI command.
 - `tests/test_cross_network.py` — Cross-network integration test: HIVV ↔ BLNQ.
 - `tests/test_data_catalog.py` — Tests for scripts/gen_data_catalog.py + HIVV_DATA_CATALOG.md.
-- `tests/test_database_page.py` — Database page — the click law, pinned.
+- `tests/test_database_analysis.py` — Database analysis — the laws, pinned where the deploy gate can see them.
+- `tests/test_database_page.py` — Database page — the click law, and the zero law, pinned.
 - `tests/test_dev_tools.py` — git + gh at install time — for people who want to work with the source.
 - `tests/test_dial_setup.py` — P2P default for OpenCode: the local dial shim, with the hub as the fallback.
 - `tests/test_dial_startup.py` — The dial shim must not depend on DNS to start.
@@ -914,6 +916,7 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_hivv_net.py` — tests/test_hivv_net.py — HIVV-NET's python gate.
 - `tests/test_hivv_pulse.py` — tests/test_hivv_pulse.py — HIVV-PULSE data laws (plan: HIVV_PULSE_PLAN.md §2, §11).
 - `tests/test_identity_cli.py` — Regression tests: the bee's Ed25519 identity (Phase 1) in hivv-cli.py.
+- `tests/test_inline_handlers.py` — Inline handlers — the repo-wide guard, after database.html broke twice.
 - `tests/test_installer_ci.py` — CI must run the ONE-LINE installers on every OS we ship them for.
 - `tests/test_isolation_fixes.py` — The cross-user isolation fixes — pinned where the deploy gate can see them.
 - `tests/test_leaderboard.py` — tests/test_leaderboard.py — THE AI LEADERBOARD (hivv.org/leaderboard/).

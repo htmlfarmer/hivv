@@ -74,6 +74,9 @@
   "api/lib/crypto-utils.js": [
    "api/tests/crypto-utils.test.js"
   ],
+  "api/lib/db-analysis.js": [
+   "tests/test_database_analysis.py"
+  ],
   "api/lib/degenerate.js": [
    "api/tests/degenerate.test.js"
   ],
@@ -296,6 +299,9 @@
   "api/routes/control-routes.js": [
    "tests/test_llm_build_tools.py"
   ],
+  "api/routes/database-routes.js": [
+   "tests/test_database_analysis.py"
+  ],
   "api/routes/honey-routes.js": [
    "tests/test_failure_diagnostics.py",
    "tests/test_leaderboard.py"
@@ -357,6 +363,7 @@
    "tests/test_bridge.py",
    "tests/test_cli_install.py",
    "tests/test_cli_link.py",
+   "tests/test_inline_handlers.py",
    "tests/test_tailscale_install.py",
    "tests/test_telemetry_tasks_a2a.py",
    "tests/test_windows_install.py"
@@ -389,6 +396,7 @@
    "tests/test_chat_attachments.py"
   ],
   "public_html/database.html": [
+   "tests/test_database_analysis.py",
    "tests/test_database_page.py"
   ],
   "public_html/dreams/index.html": [
@@ -897,6 +905,11 @@
   "tests/test_data_catalog.py": [
    "scripts/gen_data_catalog.py"
   ],
+  "tests/test_database_analysis.py": [
+   "api/lib/db-analysis.js",
+   "api/routes/database-routes.js",
+   "public_html/database.html"
+  ],
   "tests/test_database_page.py": [
    "public_html/database.html"
   ],
@@ -991,6 +1004,9 @@
    "api/lib/attest.js",
    "api/lib/identity.js",
    "public_html/hivv-cli.py"
+  ],
+  "tests/test_inline_handlers.py": [
+   "public_html"
   ],
   "tests/test_installer_ci.py": [
    "github/workflows/installers.yml",
