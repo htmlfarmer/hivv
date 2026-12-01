@@ -1,6 +1,7 @@
 # HIVV LLM FACTORY PLAN — the machinery to build our own LLMs
 
-Status: PROPOSED · Created: 2026-12-01 · Priority: HIGH · Branch: `llm-factory`
+Status: IN PROGRESS · Created: 2026-12-01 · Priority: HIGH
+**Phase 1a ✅ shipped** (PR #91 → main) · **1b ✅ shipped** (`suite_hash` receipts · `eval baseline|compare`) · **1c building** (`ml/data/` skeleton)
 
 **The goal:** infrastructure to build our own LLMs that answer **specific
 questions really well**, small enough to run on a **mobile phone or laptop**.

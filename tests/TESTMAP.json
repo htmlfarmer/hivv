@@ -397,6 +397,9 @@
   "hivv_init_node.sh": [
    "tests/test_setup_scripts.py"
   ],
+  "ml/data_refresh.py": [
+   "tests/test_llm_factory.py"
+  ],
   "packaging/check_deps.py": [
    "tests/test_binary_contract.py"
   ],
@@ -1135,6 +1138,7 @@
   ],
   "tests/test_llm_factory.py": [
    "eval-suites",
+   "ml/data_refresh.py",
    "public_html/hivv-cli.py"
   ],
   "tests/test_location_independence.py": [
