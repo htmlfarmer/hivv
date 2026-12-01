@@ -152,6 +152,9 @@
   "api/lib/licenses.js": [
    "api/tests/licenses.test.js"
   ],
+  "api/lib/live-bus.js": [
+   "api/tests/live-stream.test.js"
+  ],
   "api/lib/local-mode.js": [
    "api/tests/local-mode.test.js"
   ],
@@ -520,6 +523,9 @@
    "tests/test_tailscale_install.py",
    "tests/test_tailscale_ladder.py"
   ],
+  "public_html/js/hivv-cadence.js": [
+   "api/tests/live-stream.test.js"
+  ],
   "public_html/js/hivv-nav.js": [
    "tests/test_chat_attachments.py",
    "tests/test_dreams.py",
@@ -730,6 +736,10 @@
    "api/lib/licenses.js"
   ],
   "api/tests/live-numbers.test.js": [],
+  "api/tests/live-stream.test.js": [
+   "api/lib/live-bus.js",
+   "public_html/js/hivv-cadence.js"
+  ],
   "api/tests/local-mode.test.js": [
    "api/lib/local-mode.js"
   ],

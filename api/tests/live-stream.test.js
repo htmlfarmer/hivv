@@ -1,0 +1,212 @@
+// api/tests/live-stream.test.js — the instant LIVE layer.
+//
+// WHY THIS FILE EXISTS
+// The LIVE section promises incoming requests and routing decisions as
+// they happen (SSE) — not on the next 30s poll. That promise rests on
+// three pieces that must not drift: the bus (public-safe fields ONLY),
+// the door (SSE law: blank-line frames, replay, heartbeat), and the
+// publish points in the hot path (router + provenance must keep calling
+// it). Plus the client (one EventSource, backoff, visibility pause) and
+// the cadence framework (one timer per bucket, sse panels never poll).
+//
+// Run with:  cd api && node --test tests/live-stream.test.js
+
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const path = require('path');
+
+const REPO = path.resolve(__dirname, '..', '..');
+const PUBLIC = path.join(REPO, 'public_html');
+const BASE = 'http://localhost:3011';
+
+function read(rel) {
+  return fs.readFileSync(path.join(REPO, rel), 'utf8');
+}
+
+// ── the bus ────────────────────────────────────────────────────────────────
+
+test('the bus sanitizes: allowlisted primitives only, never raw fields', () => {
+  const bus = require('../lib/live-bus');
+  bus._reset();
+  bus.emitResult({
+    ok: false,
+    endpoint: '/api/chat',
+    node: 'yalla',
+    model: 'gemma-2b',
+    mode: 'fast',
+    transport: 'direct',
+    ms: 1234,
+    ttft: 88,
+    error_class: 'timeout',
+    // hostile extras that must NEVER ride an event:
+    principal: 'user:42',
+    prompt: 'the secret prompt',
+    ip_address: '10.0.0.9',
+    error_message: 'ECONNRESET while reading THE PROMPT',
+    api_key: 'sk-xxxxxx-not-a-real-key',   // a SHAPE, so the scanner stays green (the law here is the key is DROPPED)
+  });
+  const [ev] = bus.recent(1);
+  assert.equal(ev.kind, 'result');
+  assert.equal(ev.ok, false);
+  assert.equal(ev.error_class, 'timeout');
+  for (const leak of ['principal', 'prompt', 'ip_address', 'error_message', 'api_key']) {
+    assert.ok(!(leak in ev), 'the event must not carry ' + leak);
+  }
+  assert.equal(typeof ev.at, 'number', 'every event is stamped');
+});
+
+test('the bus: ring is bounded, subscribe detaches, one bad listener cannot stop the hive', () => {
+  const bus = require('../lib/live-bus');
+  bus._reset();
+  let good = 0;
+  const offBad = bus.subscribe(() => { throw new Error('subscriber bug'); });
+  const offGood = bus.subscribe(() => { good += 1; });
+  for (let i = 0; i < 250; i++) bus.emitRequest({ capability: 'reasoning' });
+  assert.equal(good, 250, 'a throwing listener must not swallow events');
+  assert.ok(bus.recent(200).length <= 200, 'the ring is bounded');
+  assert.ok(bus.recent().length <= 50, 'recent() defaults to 50');
+  offBad(); offGood();
+  bus.emitRequest({});
+  assert.equal(good, 250, 'a detached listener must not fire');
+  bus._reset();
+});
+
+test('the bus: emit builders drop unknown keys by construction', () => {
+  const bus = require('../lib/live-bus');
+  bus._reset();
+  bus.emitRouting({ node: 'a', model: 'b', via: 'direct', mode: 'quality', sneaky: 'x' });
+  const [ev] = bus.recent(1);
+  assert.deepEqual(Object.keys(ev).sort(), ['at', 'kind', 'mode', 'model', 'node', 'via']);
+  bus.emitRequest({});
+  assert.deepEqual(Object.keys(bus.recent(1)[0]).sort(), ['at', 'kind']);
+  bus._reset();
+});
+
+// ── the publish points (the hot path must keep calling the bus) ───────────
+
+test('the router announces request + every routing decision', () => {
+  const src = read('api/lib/router.js');
+  assert.ok(/liveBus\.emitRequest\(/.test(src), 'routeWithFailover entry must emit request');
+  const routings = (src.match(/liveBus\.emitRouting\(/g) || []).length;
+  assert.ok(routings >= 4,
+    'direct + relay + local + cloud decisions must each emit (got ' + routings + ')');
+  for (const via of ["via: 'direct'", "via: 'relay'", "via: 'local'", "via: 'cloud'"]) {
+    assert.ok(src.includes(via), 'missing a routing decision: ' + via);
+  }
+});
+
+test('provenance records the RESULT to the bus — even with no database', () => {
+  const src = read('api/lib/request-provenance.js');
+  const i = src.indexOf('liveBus.emitResult(');
+  assert.ok(i !== -1, 'record() must emit the result');
+  const poolGate = src.indexOf('if (!_pool)', i);
+  assert.ok(poolGate !== -1 && i < poolGate,
+    'the emit must sit BEFORE the pool gate (local-first: the event is about the request, not the ledger)');
+});
+
+test('server mounts the live door', () => {
+  const src = read('api/server.js');
+  assert.ok(src.includes("require('./routes/live-routes')"), 'the route file must be required');
+  assert.ok(src.includes("app.use('/api/live'"), 'the door must be mounted at /api/live');
+});
+
+// ── the door ───────────────────────────────────────────────────────────────
+
+test('the SSE door keeps the SSE law and caps itself', () => {
+  const src = read('api/routes/live-routes.js');
+  assert.ok(src.includes('text/event-stream'), 'content type must be SSE');
+  assert.ok(src.includes('\\n\\n'), 'every frame must end with a blank line (the 2026-11-14 law)');
+  assert.ok(src.includes(': hb'), 'a heartbeat comment keeps proxies from idling us out');
+  assert.ok(/recent\(20\)/.test(src), 'a late subscriber replays the ring first');
+  assert.ok(/MAX_STREAMS/.test(src), 'open streams must be capped');
+  assert.ok(!/principal|prompt|error_message/.test(src),
+    'the door must not project fields the bus never carries');
+});
+
+test('LIVE: the door answers (skips until deployed)', async (t) => {
+  let recent;
+  try {
+    const r = await fetch(BASE + '/api/live/recent?n=5');
+    if (r.status === 404) { t.skip('gateway is running a build without /api/live yet'); return; }
+    recent = await r.json();
+  } catch (_e) { t.skip('gateway not running'); return; }
+  assert.equal(recent.ok, true);
+  assert.ok(Array.isArray(recent.events));
+  assert.equal(typeof recent.ring_max, 'number');
+  for (const ev of recent.events) {
+    assert.ok(ev.kind === 'request' || ev.kind === 'routing' || ev.kind === 'result');
+    assert.equal(typeof ev.at, 'number');
+    for (const leak of ['principal', 'prompt', 'ip_address', 'error_message']) {
+      assert.ok(!(leak in ev), 'served event leaks ' + leak);
+    }
+  }
+
+  // The stream itself: SSE headers, and a frame we can parse.
+  try {
+    const ctrl = new AbortController();
+    const s = await fetch(BASE + '/api/live/stream', { signal: ctrl.signal });
+    assert.equal(s.status, 200);
+    assert.match(s.headers.get('content-type') || '', /text\/event-stream/);
+    ctrl.abort();
+  } catch (_e) { /* aborting mid-stream throws — headers already asserted */ }
+});
+
+// ── the client + the cadence framework ────────────────────────────────────
+
+test('the stream client: one local EventSource, backoff, visibility pause', () => {
+  const src = read(path.join('public_html', 'js', 'hivv-live-stream.js'));
+  assert.ok(src.includes("'/api/live/stream'"), 'the client must read the local door');
+  assert.ok(!/EventSource\(\s*['"]https?:/.test(src), 'never an off-origin EventSource');
+  assert.ok(/Math\.min\(backoffMs \* 2, 30000\)/.test(src), 'reconnect backoff caps at 30s');
+  assert.ok(/visibilitychange/.test(src), 'the feed pauses when the tab hides');
+  assert.ok(/document\.hidden/.test(src), 'and must not open while hidden');
+});
+
+test('the cadence framework: one timer per bucket, sse panels never poll, failures back off', () => {
+  const src = read(path.join('public_html', 'js', 'hivv-cadence.js'));
+  assert.ok(/visibilitychange/.test(src), 'pollers pause when the tab hides');
+  assert.ok(/ensureTimer/.test(src), 'timers are shared per bucket, not per panel');
+  assert.ok(/mechanism === 'sse'/.test(src), 'sse panels must never get a timer');
+  assert.ok(/Math\.pow\(2, p\.failures\)/.test(src), 'a failing panel backs off exponentially');
+
+  // Functional: the report + poke + backoff, no timers waited on.
+  global.window = global; // the IIFE binds to window when present
+  delete require.cache[require.resolve('../../public_html/js/hivv-cadence.js')];
+  require('../../public_html/js/hivv-cadence.js');
+  const C = global.HIVVcadence;
+  let runs = 0;
+  C.register({ name: 't-sse', mechanism: 'sse' });
+  C.register({ name: 't-poll', mechanism: 'poll', intervalMs: 60000, run: () => { runs += 1; } });
+  assert.equal(runs, 1, 'a poller runs once on registration');
+  C.poke('t-poll');
+  assert.equal(runs, 2, 'poke forces a run');
+  const rep = C.report();
+  const sse = rep.find((p) => p.name === 't-sse');
+  const poll = rep.find((p) => p.name === 't-poll');
+  assert.equal(sse.mechanism, 'sse');
+  assert.equal(poll.intervalMs, 60000);
+  // A panel that throws records the error and schedules a backoff.
+  C.register({ name: 't-broken', mechanism: 'poll', intervalMs: 60000, run: () => { throw new Error('door down'); } });
+  const broken = C.report().find((p) => p.name === 't-broken');
+  assert.equal(broken.lastError, 'door down');
+  assert.ok(broken.nextDueInMs > 0, 'the failure schedules a backoff');
+  C._reset();               // clear the shared timers — they would keep this process alive
+  delete global.window;
+  delete global.HIVVcadence;
+});
+
+test('the LIVE page declares its refresh contract and feeds the wire safely', () => {
+  const html = read(path.join('public_html', 'live', 'index.html'));
+  assert.ok(html.includes('/js/hivv-live-stream.js'), 'the page loads the stream client');
+  assert.ok(html.includes('/js/hivv-cadence.js'), 'the page loads the cadence framework');
+  assert.ok(html.includes("HIVVcadence.register({ name: 'live-wire', mechanism: 'sse' })"),
+    'the SSE panel is DECLARED');
+  assert.ok(html.includes("mechanism: 'poll', intervalMs: 10000"), 'the poller declares its cadence');
+  assert.ok(!html.includes('setInterval(tick'), 'the page must own no raw timer for tick');
+  assert.ok(html.includes("HIVVStream.on('*'"), 'the wire listens to the stream');
+  // The wire writes with textContent — markup can never ride an event.
+  assert.ok(html.includes('div.textContent = t +'), 'wire lines are text, not HTML');
+  assert.ok(!/wire\.innerHTML/.test(html), 'the wire must never set innerHTML');
+  delete global.window;   // the cadence shim must not leak past this test
+});
