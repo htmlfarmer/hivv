@@ -932,6 +932,154 @@ def _machine_id() -> str | None:
             pass
     return None
 
+def _mac_normalize(raw: str) -> str | None:
+    """'AA-BB-CC-DD-EE-FF' / 'aa:bb:cc:dd:ee:ff' → lowercase colon form.
+    Rejects degenerate addresses (all-zero, all-FF) and multicast/group
+    addresses (I/G bit set) — those are not machine identity. Returns None
+    for anything that isn't a unicast hardware address."""
+    s = str(raw or "").strip().lower().replace("-", ":")
+    if not re.fullmatch(r"([0-9a-f]{2}:){5}[0-9a-f]{2}", s):
+        return None
+    if s in ("00:00:00:00:00:00", "ff:ff:ff:ff:ff:ff"):
+        return None
+    if int(s[:2], 16) & 0x01:      # multicast / group bit
+        return None
+    return s
+
+def _macs_from_sysfs(root: str = "/sys/class/net") -> list[str]:
+    """Linux: one address file per interface. Prefers PHYSICAL interfaces
+    (a 'device' entry exists) so docker/veth churn never flaps the
+    fingerprint; falls back to every stable address when no physical NIC
+    is visible (cloud/VM images sometimes hide it)."""
+    out, physical = [], []
+    try:
+        for entry in sorted(Path(root).iterdir()):
+            try:
+                addr = (entry / "address").read_text().strip()
+            except OSError:
+                continue
+            m = _mac_normalize(addr)
+            if not m:
+                continue
+            out.append(m)
+            if (entry / "device").exists():
+                physical.append(m)
+    except OSError:
+        pass
+    return physical or out
+
+def _macs_from_ifconfig(text: str) -> list[str]:
+    """macOS/BSD: 'ether aa:bb:cc:dd:ee:ff' lines from ifconfig."""
+    out = []
+    for line in (text or "").splitlines():
+        m = re.search(r"\bethernet\s+([0-9a-fA-F: -]{17})", line)
+        if not m:
+            m = re.match(r"\s*ether\s+([0-9a-fA-F: -]{17})", line)
+        if m:
+            n = _mac_normalize(m.group(1))
+            if n:
+                out.append(n)
+    return out
+
+def _macs_from_getmac(text: str) -> list[str]:
+    """Windows: getmac CSV output — first field of each row is the address."""
+    out = []
+    for line in (text or "").splitlines():
+        m = re.search(r"([0-9a-fA-F]{2}(?:[-:][0-9a-fA-F]{2}){5})", line)
+        if m:
+            n = _mac_normalize(m.group(1))
+            if n:
+                out.append(n)
+    return out
+
+def _mac_interfaces() -> list[tuple[str, str]]:
+    """[(interface, mac), ...] for THIS box — sorted, deduped, stable-only.
+
+    LOCAL ONLY: raw MACs never leave this machine (node-privacy.js lists
+    'mac' in NEVER_PUBLIC). The wire carries _mac_fingerprint()'s digest.
+    Best-effort and never raises: Linux sysfs → macOS ifconfig → Windows
+    getmac → uuid.getnode() as the single-address fallback (skipped when
+    the random-fallback multicast bit is set — a made-up address is not
+    hardware identity)."""
+    pairs: list[tuple[str, str]] = []
+    try:
+        if sys.platform.startswith("linux"):
+            root = Path("/sys/class/net")
+            if root.is_dir():
+                physical, allm = [], []
+                for entry in sorted(root.iterdir()):
+                    try:
+                        addr = (entry / "address").read_text().strip()
+                    except OSError:
+                        continue
+                    n = _mac_normalize(addr)
+                    if not n:
+                        continue
+                    rec = (entry.name, n)
+                    allm.append(rec)
+                    if (entry / "device").exists():
+                        physical.append(rec)
+                pairs = physical or allm
+        if not pairs and sys.platform == "darwin":
+            try:
+                out = subprocess.run(["ifconfig"], capture_output=True,
+                                     text=True, timeout=5)
+                if out.returncode == 0:
+                    seen = {}
+                    cur = None
+                    for line in out.stdout.splitlines():
+                        im = re.match(r"^([a-zA-Z0-9]+):", line)
+                        if im:
+                            cur = im.group(1)
+                        m = re.search(r"\bethernet\s+([0-9a-fA-F: -]{17})", line)
+                        if m and cur:
+                            n = _mac_normalize(m.group(1))
+                            if n and n not in seen:
+                                seen[n] = cur
+                    pairs = sorted((v, k) for k, v in seen.items())
+            except (subprocess.SubprocessError, OSError):
+                pass
+        if not pairs and sys.platform.startswith("win"):
+            try:
+                out = subprocess.run(["getmac"], capture_output=True,
+                                     text=True, timeout=5)
+                if out.returncode == 0:
+                    for i, n in enumerate(_macs_from_getmac(out.stdout)):
+                        pairs.append((f"nic{i}", n))
+            except (subprocess.SubprocessError, OSError, FileNotFoundError):
+                pass
+        if not pairs:
+            try:
+                n_int = uuid.getnode()
+                # uuid.getnode() returns a RANDOM value with the multicast bit
+                # set when it cannot find real hardware — never fingerprint that.
+                if not (n_int >> 40) & 0x01:
+                    hexs = f"{n_int:012x}"
+                    n = _mac_normalize(":".join(hexs[i:i+2] for i in range(0, 12, 2)))
+                    if n:
+                        pairs = [("primary", n)]
+            except (ValueError, OSError):
+                pass
+    except Exception:
+        return []
+    # dedupe by mac (keep first name), sort by name for a stable order
+    seen_m = {}
+    for name, mac in pairs:
+        if mac not in seen_m:
+            seen_m[mac] = name
+    return sorted(((name, mac) for mac, name in seen_m.items()),
+                  key=lambda p: p[0])
+
+def _mac_fingerprint(macs) -> str | None:
+    """sha256 over the sorted stable-MAC list — the ONLY form that leaves
+    this box (hub stores digests, same law as guard's relationship edges).
+    Empty input → None: no data is not zero, and a box whose only NICs are
+    randomized reports honestly instead of flapping a fingerprint."""
+    stable = sorted({str(m).strip().lower() for m in (macs or []) if m})
+    if not stable:
+        return None
+    return hashlib.sha256(",".join(stable).encode()).hexdigest()
+
 def _get_or_create_auth_token() -> str:
     """Return the per-install bearer token, creating one on first call.
     Stored in ~/.config/<app>/auth.json with mode 0600. Survives `update`."""
@@ -4355,6 +4503,42 @@ def _collect_metrics() -> dict:
     if loc:
         m["location"] = loc
 
+    # ── Platform specs (2026-11-30): the more we know about a bee, the
+    # wiser the hive — routing, support and guard all read these. Raw MACs
+    # NEVER leave this box (see _mac_interfaces law); only the digest does.
+    try:
+        m["arch"] = platform.machine() or ""
+        m["os"] = platform.system() or ""
+        m["kernel"] = platform.release() or ""
+        m["python"] = platform.python_version() or ""
+        # Distro (Linux): /etc/os-release is the stable source; fall back to
+        # platform.platform() elsewhere. Best-effort, absent is fine.
+        if sys.platform.startswith("linux"):
+            try:
+                _osr = {}
+                for _line in Path("/etc/os-release").read_text().splitlines():
+                    if "=" in _line:
+                        _k, _v = _line.split("=", 1)
+                        _osr[_k] = _v.strip().strip('"')
+                if _osr.get("PRETTY_NAME"):
+                    m["distro"] = _osr["PRETTY_NAME"][:64]
+            except OSError:
+                pass
+        if not m.get("distro"):
+            _pf = platform.platform()
+            if _pf:
+                m["distro"] = _pf[:64]
+    except Exception:
+        pass
+    try:
+        _ifaces = _mac_interfaces()
+        _fp = _mac_fingerprint([mac for _n, mac in _ifaces])
+        if _fp:
+            m["mac_fp"] = _fp
+            m["mac_count"] = len(_ifaces)
+    except Exception:
+        pass
+
     return m
 
 def _print_metrics_local(m: dict) -> None:
@@ -4924,6 +5108,12 @@ def cmd_agent(stop_event) -> None:
             "cpu_model": metrics.get("cpu_model") or "",
             "capabilities": capabilities, "max_concurrent_jobs": 1,
             "hw_id": hw_id, "auth_token": auth_token,
+            # Hardware fingerprint (digest of the stable MAC list) — signed
+            # into the identity statement below like hw_id_sha256, so a
+            # captured identity block can't be replayed with another box's
+            # MAC set. Detection signal only: NEVER an auth factor.
+            "mac_fp": metrics.get("mac_fp"),
+            "mac_count": metrics.get("mac_count"),
             "client": f"{APP}/{VERSION}",
             "metrics": metrics,
             "volunteer": _vol_on_reg,
@@ -4941,6 +5131,10 @@ def cmd_agent(stop_event) -> None:
         _ident_extra = {"client": f"{APP}/{VERSION}"}
         if hw_id:
             _ident_extra["hw_id_sha256"] = hashlib.sha256(hw_id.encode()).hexdigest()
+        if metrics.get("mac_fp"):
+            # already a digest — the statement carries it verbatim and the
+            # hub cross-checks it against body.mac_fp (mirror of hw_id_sha256)
+            _ident_extra["mac_fp"] = metrics["mac_fp"]
         _ident_reg = _identity_envelope("node.register", stable_id, _ident_extra)
         if _ident_reg:
             reg_body = dict(body)
@@ -5024,10 +5218,14 @@ def cmd_agent(stop_event) -> None:
                 _tools_hb = _shared_tools()
             except Exception:
                 _tools_hb = []
+            _hb_metrics = _collect_metrics()
             hb_body = {"hostname": hostname, "version": VERSION,
                                        "ts": int(time.time()),
                                        "capabilities": capabilities,
-                                       "metrics": _collect_metrics(),
+                                       "metrics": _hb_metrics,
+                                       # hardware fingerprint — detection only,
+                                       # never an auth factor (see _mac_interfaces)
+                                       "mac_fp": _hb_metrics.get("mac_fp"),
                                        "local_models": _detect_local_ai(),
                                        "volunteer": _vol_on,
                                        "tools": _tools_hb, "tools_port": TOOLS_PORT if _tools_hb else 0,
@@ -5087,6 +5285,14 @@ def cmd_agent(stop_event) -> None:
             _ident_extra = {"client": f"{APP}/{VERSION}"}
             if hw_id:
                 _ident_extra["hw_id_sha256"] = hashlib.sha256(hw_id.encode()).hexdigest()
+            _mac_re = None
+            try:
+                _mac_re = _mac_fingerprint([mac for _n, mac in _mac_interfaces()])
+            except Exception:
+                _mac_re = None
+            reg_body["mac_fp"] = _mac_re
+            if _mac_re:
+                _ident_extra["mac_fp"] = _mac_re
             _ident_reg = _identity_envelope("node.register", _claim_id, _ident_extra)
             if _ident_reg:
                 reg_body["identity"] = _ident_reg
@@ -11101,6 +11307,24 @@ def cmd_info(args) -> None:
             print(f"    gpu:         {g['name']}  {g['mem_used_mb']}/{g['mem_total_mb']} MB  {g['util_pct']}% util  {g['temp_c']}°C")
     else:
         print(f"    gpu:         none detected (or no nvidia-smi)")
+    if m.get("arch"):
+        print(f"    platform:    {m.get('os','?')} {m.get('kernel','?')} "
+              f"({m['arch']})  python {m.get('python','?')}")
+    if m.get("distro"):      print(f"    distro:      {m['distro']}")
+    # Raw MACs are LOCAL-ONLY (never transmitted) — this is where you read them.
+    try:
+        _ifaces = _mac_interfaces()
+        for _n, _mac in _ifaces[:8]:
+            print(f"    mac:         {_mac}  ({_n})")
+        if len(_ifaces) > 8:
+            print(f"    mac:         … {len(_ifaces) - 8} more")
+        _fp = _mac_fingerprint([mac for _n, mac in _ifaces])
+        if _fp:
+            print(f"    mac_fp:      {_fp[:16]}… ({len(_ifaces)} stable interface(s))")
+        else:
+            print(f"    mac_fp:      none (all NICs randomized/hidden — honestly absent)")
+    except Exception:
+        pass
     if m.get("lan_ip"):      print(f"    lan_ip:      {m['lan_ip']}")
     if m.get("location"):
         loc = m["location"]

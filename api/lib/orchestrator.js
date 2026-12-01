@@ -318,6 +318,12 @@ class Orchestrator {
     }
     if (nodeData.cpu_model) incoming.cpu_model = nodeData.cpu_model;
     if (nodeData.location) incoming.location = nodeData.location;
+    // Platform specs — projected by every reader of system.arch/platform
+    // but never populated before (always undefined in the roster).
+    if (nodeData.metrics?.arch) incoming.arch = nodeData.metrics.arch;
+    if (nodeData.metrics?.os) incoming.platform = nodeData.metrics.os;
+    if (nodeData.metrics?.kernel) incoming.kernel = nodeData.metrics.kernel;
+    if (nodeData.metrics?.distro) incoming.distro = nodeData.metrics.distro;
 
     this.nodes.set(nodeId, {
       node_id: nodeId,
@@ -335,6 +341,13 @@ class Orchestrator {
       // a TOKEN instead (which this endpoint explicitly allows) and it
       // threw ReferenceError: existingNode is not defined -> HTTP 500.
       hw_id: nodeData.hw_id || existing?.hw_id || '',
+      // Hardware fingerprint (sha256 of the bee's STABLE MAC list, digest
+      // only — raw MACs never leave the bee). Same preserve-across-rewrite
+      // rule as hw_id/tools: this object is rebuilt on every register, and
+      // a re-register from an older CLI must not erase it. DETECTION signal
+      // for guard — never accepted as proof by authorizeClaim.
+      mac_fp: nodeData.mac_fp || nodeData.metrics?.mac_fp || existing?.mac_fp || '',
+      mac_count: nodeData.mac_count ?? nodeData.metrics?.mac_count ?? existing?.mac_count ?? null,
       name: nodeData.name || `node-${nodeId.slice(0,6)}`,
       ip: nodeData.ip || nodeData.lan_ip || '',
       version: nodeData.version || '2.0.0',
@@ -507,6 +520,24 @@ class Orchestrator {
       node.capabilities = data.capabilities;
     }
     if (data.hostname) node.hostname = data.hostname;
+    // Hardware fingerprint re-announced every heartbeat — existing bees
+    // never re-register, so this is the only path that ever delivers it
+    // (or that reports a NIC change without an agent restart).
+    if (data.mac_fp) node.mac_fp = data.mac_fp;
+    if (data.mac_count != null) node.mac_count = data.mac_count;
+    // Platform specs refresh too (a bee that updates its CLI skips register).
+    // NOTE: `const m` is declared BELOW this point — read data.metrics
+    // directly here or every heartbeat dies in the TDZ.
+    {
+      const hm = data.metrics || {};
+      const sys = { ...(node.system || {}) };
+      let touched = false;
+      if (hm.arch) { sys.arch = hm.arch; touched = true; }
+      if (hm.os) { sys.platform = hm.os; touched = true; }
+      if (hm.kernel) { sys.kernel = hm.kernel; touched = true; }
+      if (hm.distro) { sys.distro = hm.distro; touched = true; }
+      if (touched) node.system = sys;
+    }
     // tools sharing is re-announced every heartbeat — survives restarts (F7).
     // An empty array means "server down / not sharing" and un-shares cleanly.
     if (Array.isArray(data.tools)) {

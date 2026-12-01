@@ -93,3 +93,53 @@ test('the fix uses the in-scope variable, not the block-scoped one', () => {
   assert.ok(/nodeData\.hw_id \|\| existing\?\.hw_id/.test(body),
     'registerNode must fall back to the function-scoped existing');
 });
+
+// ── hardware fingerprint: stored, preserved across the register rebuild,
+//    replaced only by a real NIC change — and NEVER accepted as proof ──────
+
+test('mac_fp is stored and survives a re-register without it', () => {
+  const orch = freshOrchestrator();
+  const MAC = 'd'.repeat(64);
+  const id = 'reg-mac-probe-' + Date.now().toString(36);
+  const node = orch.registerNode({ id, name: 'probe', hw_id: 'HW-MAC', mac_fp: MAC, mac_count: 2 });
+  assert.equal(node.mac_fp, MAC, 'registerNode must store mac_fp');
+  assert.equal(node.mac_count, 2);
+
+  // The object is REBUILT on every register — an older CLI that sends no
+  // mac_fp must not erase what we know (the hw_id/tools trap).
+  const again = orch.registerNode({ id, name: 'probe', hw_id: 'HW-MAC' });
+  assert.equal(again.mac_fp, MAC, 're-register without mac_fp must preserve it');
+
+  // A NEW fingerprint replaces it — that is a real NIC change, and guard
+  // compares against exactly this transition.
+  const moved = orch.registerNode({ id, name: 'probe', hw_id: 'HW-MAC', mac_fp: 'e'.repeat(64) });
+  assert.equal(moved.mac_fp, 'e'.repeat(64));
+  orch.nodes.delete(id);
+});
+
+test('mac_fp also lands from the metrics bag (heartbeat path)', () => {
+  const orch = freshOrchestrator();
+  const id = 'reg-mac-metrics-' + Date.now().toString(36);
+  const node = orch.registerNode({ id, name: 'probe', metrics: { mac_fp: 'f'.repeat(64), mac_count: 1 } });
+  assert.equal(node.mac_fp, 'f'.repeat(64), 'metrics.mac_fp must be promoted');
+  orch.nodes.delete(id);
+});
+
+test('THE LAW: mac_fp is never proof of identity', () => {
+  const bee = require(path.join(REPO, 'api', 'lib', 'bee-identity.js'));
+  // A caller presenting the CORRECT mac_fp but no secret and no hw_id
+  // cannot claim a known bee id — the MAC is spoofable and the hub cannot
+  // verify it (L2 stops at the router), so it is detection, not auth.
+  const res = bee.authorizeClaim({
+    existing: { node_id: 'x' }, requestedId: 'x',
+    hwId: null, secret: null, macFp: 'a'.repeat(64), existingMacFp: 'a'.repeat(64),
+    existingHwId: null, existingSecret: null,
+  });
+  assert.equal(res.ok, false, 'a matching mac_fp must never authorize a claim');
+  assert.equal(res.code, 'BEE_ID_TAKEN');
+  // ...and the proof reader never extracts a MAC field from the request.
+  const proof = bee.readBeeProof({ headers: {}, body: { hw_id: 'h', mac_fp: 'm', mac_count: 3 } });
+  assert.equal(proof.macFp, undefined);
+  assert.equal(proof.mac_fp, undefined);
+  assert.equal(proof.hwId, 'h');
+});
