@@ -47,6 +47,12 @@ PATTERNS = [
     ("OpenAI-style key",       r"\bsk-[A-Za-z0-9][A-Za-z0-9\-_]{18,}", "BLOCK"),
     ("Anthropic key",          r"\bsk-ant-[A-Za-z0-9\-_]{20,}", "BLOCK"),
     ("Google API key",         r"\bAIza[0-9A-Za-z_\-]{35}\b", "BLOCK"),
+    # The NEW Google format (the "AQ." keys the AI Studio console
+    # issues now). The old AIza rule alone would have let a live
+    # Google key through untouched.
+    ("Google API key (new)",   r"\bAQ\.[A-Za-z0-9_\-]{35,}\b", "BLOCK"),
+    ("HuggingFace token",      r"\bhf_[A-Za-z0-9]{30,}\b", "BLOCK"),
+    ("Mistral key",            r"\bmstrl_[A-Za-z0-9]{20,}\b", "BLOCK"),
     ("GitHub token",           r"\bgh[pousr]_[A-Za-z0-9]{30,}\b|\bgithub_pat_[A-Za-z0-9_]{30,}", "BLOCK"),
     ("GitLab token",           r"\bglpat-[A-Za-z0-9_\-]{20,}", "BLOCK"),
     ("Slack token",            r"\bxox[baprs]-[A-Za-z0-9\-]{10,}", "BLOCK"),

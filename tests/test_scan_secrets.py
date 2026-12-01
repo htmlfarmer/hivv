@@ -93,6 +93,13 @@ class TestStillCatchesRealSecrets:
          "-----END"),
         ("AWS access key", "AKIA" + "1234567890ABCDEF"),
         ("Stripe key", "sk_live_" + "q" * 24),
+        # The three formats the free-pool work uncovered: a Google key in the
+        # NEW "AQ." shape, a HuggingFace token, and a Mistral key. The guard
+        # knew none of them, and the free pools are exactly where a person
+        # is most likely to paste a key.
+        ("Google API key (new)", "AQ." + "A" * 43),
+        ("HuggingFace token", "hf_" + "B" * 34),
+        ("Mistral key", "mstrl_" + "C" * 32),
     ])
     def test_real_secret_is_detected(self, kind, sample):
         assert match(kind, sample) is not None, (
