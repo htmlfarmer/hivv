@@ -26,6 +26,13 @@ EVERY push. `git pull` delivers it, exactly like MOVES.
 
 ## Entries (newest first)
 
+### 2026-12-01 — ai-hw-fingerprint (fix(security): mac_count rides the heartbeat too)
+
+- **Shipping:** One-line completeness fix found LIVE: a bee that restarts with a known node_id SKIPS register (it resumes), so the heartbeat is its only wire — and the heartbeat body carried mac_fp but not mac_count. Production proved it: ashy's record had mac_fp present, mac_count key ABSENT after an update+resume; a direct register then stored it instantly (the hub was always ready — updateHeartbeat already waited for the field). The bee now sends it, pinned by a source-shape assertion that carries the live finding in its message.
+- **Touching:** public_html/hivv-cli.py (hb_body +1 field), tests/test_hw_fingerprint.py (+1 assertion).
+- **Heads-up:** NO migration · deploy needed to land it · PR #83 already live and verified on production (guard operator report shows mac_fp · public /nodes/:id strips it · statement mismatch 403 proven · system.arch/platform populated).
+- **Learned:** "registered with HIVV.org as node X" is the START path reading st['node_id'] from state — it prints even when NO register happened; the agent log's "resuming as X (no re-register needed)" is the truth. An undated HH:MM:SS agent log cannot tell you WHEN.
+
 ### 2026-12-01 — ai-free-darwin-mem (fix(free): hivv free prints its mem line on Darwin)
 
 - **Shipping:** THE MAIN-IS-RED FIX (everyone's required check): cmd_free read ONLY _meminfo_kb() (/proc/meminfo — Linux-only), so on macOS the mem line silently vanished and test_a_bare_free_prints_memory went red on every PR since the free-pools refactor (reproduced on main's own push run, not caused by any PR). cmd_free now falls back to _darwin_mem_metrics (sysctl hw.memsize + vm_stat — the collectors _collect_metrics already used), fixture-pinned so no Mac is needed to keep it honest.

@@ -5224,8 +5224,12 @@ def cmd_agent(stop_event) -> None:
                                        "capabilities": capabilities,
                                        "metrics": _hb_metrics,
                                        # hardware fingerprint — detection only,
-                                       # never an auth factor (see _mac_interfaces)
+                                       # never an auth factor (see _mac_interfaces).
+                                       # BOTH fields ride: existing bees resume
+                                       # without re-registering, so the heartbeat
+                                       # is the only path that ever delivers them.
                                        "mac_fp": _hb_metrics.get("mac_fp"),
+                                       "mac_count": _hb_metrics.get("mac_count"),
                                        "local_models": _detect_local_ai(),
                                        "volunteer": _vol_on,
                                        "tools": _tools_hb, "tools_port": TOOLS_PORT if _tools_hb else 0,

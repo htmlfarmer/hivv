@@ -208,6 +208,10 @@ def test_register_and_heartbeat_bodies_carry_mac_fp():
     src = CLI.read_text()
     assert '"mac_fp": metrics.get("mac_fp")' in src,         "register body must carry mac_fp top-level"
     assert '"mac_fp": _hb_metrics.get("mac_fp")' in src,         "heartbeat body must carry mac_fp (existing bees never re-register)"
+    assert '"mac_count": _hb_metrics.get("mac_count")' in src, \
+        "heartbeat body must carry mac_count too — a resumed bee never " \
+        "re-registers, so the heartbeat is its only path (found live: " \
+        "ashy's record had mac_fp but no mac_count after a resume)"
 
 
 def test_mac_fp_covered_by_signed_statement_at_both_register_sites():
