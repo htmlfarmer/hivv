@@ -598,7 +598,11 @@ def test_import_surface_is_torch_and_stdlib_only():
     # it is allowed, never required (snapshot.py docstring).
     # `hivv_pulse` is HIVV-PULSE's own package (ml/hivv_pulse) — a repo-local package
     # like hivv_net, not a third-party dependency (HIVV_PULSE_PLAN.md §11).
-    allowed = stdlib | {"torch", "numpy", "psycopg2", "hivv_net", "hivv_pulse"}
+    # `data` is the LLM factory's corpus package (ml/data) — same class:
+    # repo-local, stdlib-only inside, not a third-party dependency
+    # (HIVV_LLM_FACTORY_PLAN.md).
+    allowed = stdlib | {"torch", "numpy", "psycopg2", "hivv_net", "hivv_pulse",
+                        "data"}
     files = sorted((REPO / "ml").rglob("*.py"))
     assert files, "ml/ tree not found"
     seen = set()

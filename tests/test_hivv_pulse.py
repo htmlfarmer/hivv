@@ -275,8 +275,10 @@ def test_pulse_imports_are_stdlib_only():
                  "hashlib", "json", "math", "os", "random", "re",
                  "subprocess", "sys", "time"}
     stdlib = getattr(sys, "stdlib_module_names", None) or _fallback
+    # `data` = ml/data, the LLM factory's corpus package — repo-local like
+    # hivv_net/hivv_pulse, not a third-party dependency (HIVV_LLM_FACTORY_PLAN).
     allowed_top = set(stdlib) | {"psycopg2", "hivv_pulse", "torch", "numpy",
-                                 "hivv_net"}
+                                 "hivv_net", "data"}
     bad = []
     for py in sorted((REPO / "ml").rglob("*.py")):
         tree = ast.parse(py.read_text(encoding="utf-8"))
