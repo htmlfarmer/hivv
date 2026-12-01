@@ -49,6 +49,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/lib/key-donation.js` | `api/tests/free-pools.test.js`, `api/tests/key-donation.test.js`, `api/tests/key-isolation.test.js` |
 | `api/lib/leaderboard.js` | `tests/test_leaderboard.py` |
 | `api/lib/licenses.js` | `api/tests/licenses.test.js` |
+| `api/lib/live-bus.js` | `api/tests/live-stream.test.js` |
 | `api/lib/local-mode.js` | `api/tests/local-mode.test.js` |
 | `api/lib/locked-llm.js` | `api/tests/locked-llm.test.js` |
 | `api/lib/match-ontology.js` | `api/tests/match.test.js` |
@@ -128,6 +129,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `public_html/install-hivv.ps1` | `tests/test_installer_ci.py`, `tests/test_windows_install.py` |
 | `public_html/install-hivv.sh` | `tests/test_dev_tools.py`, `tests/test_fallback.py`, `tests/test_installer_ci.py`, `tests/test_llm_build_tools.py`, `tests/test_rescue.py`, `tests/test_tailscale_install.py`, `tests/test_tailscale_ladder.py` |
 | `public_html/install-tailscale.sh` | `tests/test_tailscale_install.py`, `tests/test_tailscale_ladder.py` |
+| `public_html/js/hivv-cadence.js` | `api/tests/live-stream.test.js` |
 | `public_html/js/hivv-nav.js` | `tests/test_chat_attachments.py`, `tests/test_dreams.py`, `tests/test_leaderboard.py`, `tests/test_observatory.py` |
 | `public_html/js/observatory.js` | `tests/test_measure.py`, `tests/test_observatory.py` |
 | `public_html/leaderboard/index.html` | `tests/test_leaderboard.py` |
@@ -194,6 +196,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/tests/key-isolation.test.js` | `api/lib/key-donation.js`, `api/lib/router.js` |
 | `api/tests/licenses.test.js` | `api/lib/licenses.js` |
 | `api/tests/live-numbers.test.js` | *(no static source reference — part of the full suite)* |
+| `api/tests/live-stream.test.js` | `api/lib/live-bus.js`, `public_html/js/hivv-cadence.js` |
 | `api/tests/local-mode.test.js` | `api/lib/local-mode.js` |
 | `api/tests/locked-llm.test.js` | `api/lib/locked-llm.js` |
 | `api/tests/match.test.js` | `api/lib/capabilities.js`, `api/lib/embed.js`, `api/lib/match-ontology.js`, `api/lib/match.js`, `api/lib/mind.js` |
@@ -383,6 +386,7 @@ Editing one of these has no dedicated test — the full suite is your gate.
 - `api/routes/guard-routes.js`
 - `api/routes/identity-routes.js`
 - `api/routes/inbox-routes.js`
+- `api/routes/live-routes.js`
 - `api/routes/lyrz-routes.js`
 - `api/routes/match-routes.js`
 - `api/routes/mind-routes.js`
@@ -438,7 +442,9 @@ Editing one of these has no dedicated test — the full suite is your gate.
 - `public_html/hivv_worker.py`
 - `public_html/js/hivv-dashboard.js`
 - `public_html/js/hivv-guard-panel.js`
+- `public_html/js/hivv-live-stream.js`
 - `public_html/js/hivv-live.js`
+- `public_html/js/hivv-particles.js`
 - `public_html/js/hivv-sign.js`
 - `public_html/js/hivv-suggest.js`
 - `public_html/js/shared.js`
