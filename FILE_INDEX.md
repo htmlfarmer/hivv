@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**676 files** · **637 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**677 files** · **638 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -58,6 +58,7 @@ _repository root — guides, plans, entry scripts_
 - `HIVV_DIRECTION.md` — HIVV.org — Direction Notes
 - `HIVV_FREE_POOLS_PLAN.md` — HIVV FREE POOLS — the plan
 - `HIVV_GUARD_PLAN.md` — HIVV-GUARD — Trust & Anomaly Intelligence
+- `HIVV_LLM_FACTORY_PLAN.md` — HIVV LLM FACTORY PLAN — the machinery to build our own LLMs
 - `HIVV_MATCH_PLAN.md` — HIVV-MATCH — Capability Discovery (Semantic Intelligence)
 - `HIVV_MEMORY_PLAN.md` — HIVV-MEMORY — Universal Persistent Memory for Humans and Artificial Intelligence
 - `HIVV_MIND_PLAN.md` — HIVV-MIND — Knowledge Intelligence (privacy-preserving discovery)
