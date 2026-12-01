@@ -585,6 +585,39 @@ def test_deploy_runs_the_gate_when_head_is_origin_main_but_the_marker_is_stale(t
         "an already-deployed tree must not restart or gate again")
 
 
+def test_a_fast_deploy_does_not_record_a_gate_that_never_ran(tmp_path):
+    """`--fast` skips the gate, so it must not write the marker.
+
+    Otherwise `deploy.sh --fast` followed by a plain `deploy.sh` would say
+    "Already deployed" and skip the gate for code that was never gated —
+    a green receipt for a check that did not happen. The receipt has to
+    describe what happened, not what was intended: a fast deploy leaves the
+    previous gated sha in place, so the next full run still owes the check.
+    """
+    prod, _origin, _base = _deploy_fixture(tmp_path)
+    env, log = _fake_bin(tmp_path, "#!/bin/sh\nexit 0\n", python_gate=True)
+    head = git(prod, "rev-parse", "HEAD").stdout.strip()
+    script = prod / "scripts" / "deploy.sh"
+
+    # The fast deploy — restart + health, no gate, no receipt.
+    proc = run([script, "--fast"], prod, env=env, check=False)
+    out = proc.stdout + proc.stderr
+    assert proc.returncode == 0, out
+    assert "test gate SKIPPED (--fast)" in out, out
+    assert "python3" not in log.read_text(), "the gate must not run under --fast"
+    recorded = (prod / ".hivv-production").read_text()
+    assert f"sha={head}" not in recorded, (
+        "--fast must not claim a gate ran: " + recorded)
+
+    # The next FULL deploy still owes the gate — and it runs it.
+    proc2 = run([script], prod, env=env, check=False)
+    out2 = proc2.stdout + proc2.stderr
+    assert proc2.returncode == 0, out2
+    assert "test gate:" in out2, "a fast deploy must not satisfy the next full one"
+    assert "python3" in log.read_text(), "the gate must actually run now"
+    assert f"sha={head}" in (prod / ".hivv-production").read_text()
+
+
 def test_deploy_help_lists_flags():
     # --help exits during argument parsing, before any git/network work
     proc = run([DEPLOY, "--help"], REPO)
