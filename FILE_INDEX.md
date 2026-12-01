@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**654 files** · **615 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**659 files** · **620 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -141,6 +141,7 @@ _THE gateway — Express app on port 3011: routing, policy, telemetry, every HTT
 _the engines — router, policy gate, toolkit, honey, telemetry, task queue, clients_
 
 - `api/lib/a2a-client.js` — api/lib/a2a-client.js — the OUTBOUND half of A2A interoperability.
+- `api/lib/activity-feed.js` — api/lib/activity-feed.js — "what is the hive doing right now".
 - `api/lib/attendance.js` — api/lib/attendance.js — the salah reporting layer (HIVV_RITUAL_PLAN.md #1).
 - `api/lib/attest.js` — api/lib/attest.js — signed attestation envelopes (Ed25519).
 - `api/lib/attestation-contract.js` — api/lib/attestation-contract.js — the machine-readable BLNQ attestation contract.
@@ -223,6 +224,7 @@ _the engines — router, policy gate, toolkit, honey, telemetry, task queue, cli
 - `api/lib/sandbox.js` — api/lib/sandbox.js — isolated execution backend for the `coding.execute`
 - `api/lib/ssrf.js` — api/lib/ssrf.js — guard outbound requests against internal addresses.
 - `api/lib/suggestions.js` — api/lib/suggestions.js — ONE suggestions engine.
+- `api/lib/system-metrics.js` — api/lib/system-metrics.js — THIS box's own metric history.
 - `api/lib/task-queue.js` — api/lib/task-queue.js — THE TASK FOUNDATION for distributed execution.
 - `api/lib/telemetry.js` — api/lib/telemetry.js — DEEPER TELEMETRY: spans, counters, histograms, gauges,
 - `api/lib/test-runner.js` — api/lib/test-runner.js — THE HUB RUNS THE TESTS ITSELF.
@@ -345,6 +347,7 @@ _HTTP route modules — /api/{nodes,models,control,hive,capabilities,policy,rela
 
 _live-gateway test suite (node:test — needs a running gateway)_
 
+- `api/tests/activity-feed.test.js` — api/tests/activity-feed.test.js — the /api/activity/recent assembly.
 - `api/tests/agent-fleet-truth.test.js` — api/tests/agent-fleet-truth.test.js — the AGENT FLEET must not be a fiction.
 - `api/tests/blocked-friendly.test.js` — api/tests/blocked-friendly.test.js — pins the law that a BLOCKED or FAILED
 - `api/tests/brainboard.test.js` — Brain board: power = IQ × speed-factor, fair sorting, needs-hand flag.
@@ -400,6 +403,7 @@ _live-gateway test suite (node:test — needs a running gateway)_
 - `api/tests/route-prefs.test.js` — K3/K4 — per-principal route defaults + privacy 'self'
 - `api/tests/salah.test.js` — api/tests/salah.test.js — the salah SURFACE: attendance math + the route.
 - `api/tests/suggestions.test.js` — api/tests/suggestions.test.js — pins the ONE suggestions engine.
+- `api/tests/system-metrics.test.js` — api/tests/system-metrics.test.js — the hub box's own metric history.
 - `api/tests/tailscale-transport.test.js` — api/tests/tailscale-transport.test.js — the hive must be able to SEE and
 - `api/tests/task-queue.test.js` — api/tests/task-queue.test.js — the DISTRIBUTED TASK FOUNDATION.
 - `api/tests/telemetry.test.js` — api/tests/telemetry.test.js — the DEEPER TELEMETRY core.
@@ -953,6 +957,7 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_speeds_view.py` — Tests for `hivv speeds` VIEW FALLBACK — the ledger from any machine.
 - `tests/test_submission.py` — Can you file a problem — from the CLI, from OpenCode — and ever get an answer?
 - `tests/test_sync_review.py` — Tests for `hivv sync` (the two-way GitHub check) and `hivv review-diff`
+- `tests/test_system_activity.py` — tests/test_system_activity.py — the two dead endpoints on /system.html.
 - `tests/test_tailscale_install.py` — Regression tests: install-tailscale.sh + the `hivv install tailscale` door.
 - `tests/test_tailscale_ladder.py` — Regression tests: the tailscale SETUP LADDER and the firewall honesty.
 - `tests/test_telemetry_tasks_a2a.py` — Deeper telemetry + distributed task execution + MCP/A2A interoperability.

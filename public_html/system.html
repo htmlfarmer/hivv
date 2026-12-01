@@ -243,7 +243,7 @@
 
 <div class="card">
   <h2 style="color: #ff6b6b; margin-top: 0;">Recent Activity</h2>
-  <p style="color: #888; font-size: 0.9em;">Latest events across all problems. <a href="/api/activity/recent" style="color: #74b9ff;">View raw JSON →</a></p>
+  <p style="color: #888; font-size: 0.9em;">The last things the hive did — policy decisions, incidents, proposals and honey. <a href="/api/activity/recent" style="color: #74b9ff;">View raw JSON →</a></p>
   <div id="recent-activity" style="color: #888;">Loading...</div>
 </div>
 
@@ -267,6 +267,16 @@
 
 <script>
 let cpuChart, gpuChart;
+
+// Everything this page renders from /api/activity/recent can carry text
+// somebody typed - a proposal title, an incident title, a bee's hostname.
+// The table is built with innerHTML, so it escapes first.
+function esc(v) {
+  if (v === null || v === undefined) return '';
+  return String(v).replace(/[&<>"']/g, function(c) {
+    return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+  });
+}
 
 async function loadHIVVStats() {
   try {
@@ -359,11 +369,43 @@ async function refreshStats() {
       cpuChart.data.datasets[1].data = hist.samples.map(function() { return status.cpu.threshold; });
       cpuChart.update('none');
       gpuChart.data.labels = labels;
-      gpuChart.data.datasets[0].data = hist.samples.map(function(s) { return s.gpu_util; });
-      gpuChart.data.datasets[1].data = hist.samples.map(function(s) { return Math.round((s.gpu_mem_used / s.gpu_mem_total) * 100); });
+      // A box with no nvidia-smi records NULL, not 0 (missing ≠ zero), and
+      // the endpoint hands back null for those samples. null/null is NaN,
+      // and a NaN point is either a phantom zero or a chart that refuses to
+      // update at all. null is what Chart.js draws as a gap — which is the
+      // truth: this minute was not measured.
+      gpuChart.data.datasets[0].data = hist.samples.map(function(s) {
+        return (s.gpu_util === null || s.gpu_util === undefined) ? null : s.gpu_util;
+      });
+      gpuChart.data.datasets[1].data = hist.samples.map(function(s) {
+        const total = s.gpu_mem_total;
+        const used = s.gpu_mem_used;
+        if (total === null || total === undefined || !(total > 0)) return null;
+        if (used === null || used === undefined) return null;
+        return Math.round((used / total) * 100);
+      });
       gpuChart.update('none');
     }
   } catch (e) {}
+}
+
+// The feed is four live sources in one envelope (see api/lib/activity-feed.js):
+// policy decisions, incidents, proposals and honey. The old renderer was
+// hard-wired to problem_activity's columns - problem_id / actor - which is
+// why it pointed every row at a problem that stopped being worked in August.
+const EVENT_COLORS = {
+  policy_allow: '#00ff88', policy_ask: '#ffd93d', policy_deny: '#ff6b6b',
+  incident_active: '#ff6b6b', incident_resolved: '#00ff88',
+  incident_dismissed: '#888',
+  proposal_filed: '#c084fc', proposal_merged: '#00ff88',
+  honey_job: '#ffd93d', honey_tokens_served: '#ffd93d'
+};
+
+function eventColor(ev) {
+  if (EVENT_COLORS[ev.event_type]) return EVENT_COLORS[ev.event_type];
+  if (ev.gate === 'yes') return '#00ff88';
+  if (ev.gate === 'no') return '#ff6b6b';
+  return '#ffd93d';
 }
 
 async function refreshActivity() {
@@ -371,24 +413,22 @@ async function refreshActivity() {
   try {
     const res = await fetch('/api/activity/recent?limit=15');
     const data = await res.json();
-    if (!data.events || data.events.length === 0) {
+    const events = data.events || [];
+    if (events.length === 0) {
       el.innerHTML = '<span style="color: #888;">No recent activity.</span>';
       return;
     }
-    const eventColors = {
-      'chat_question': '#00ff88', 'chat_answer': '#74b9ff',
-      'task_claimed': '#ffd93d', 'task_done': '#00ff88', 'task_failed': '#ff6b6b',
-      'contribution_added': '#00ff88', 'vote_cast': '#74b9ff',
-      'problem_submitted': '#c084fc'
-    };
-    el.innerHTML = '<table><thead><tr><th>When</th><th>Event</th><th>Problem</th><th>Actor</th></tr></thead><tbody>' +
-      data.events.map(function(ev) {
-        const c = eventColors[ev.event_type] || '#888';
-        const t = new Date(ev.created_at).toLocaleString();
-        return '<tr><td style="color: #666;">' + t + '</td><td><span style="color: ' + c + ';">' + ev.event_type + '</span></td><td><a href="/database.html" style="color: #c084fc;">#' + ev.problem_id + '</a></td><td style="color: #ffd93d;">' + ev.actor + '</td></tr>';
+    el.innerHTML = '<table><thead><tr><th>When</th><th>Event</th><th>Who</th><th>Detail</th></tr></thead><tbody>' +
+      events.map(function(ev) {
+        const t = ev.created_at ? new Date(ev.created_at).toLocaleString() : '—';
+        const label = ev.what || ev.event_type || 'event';
+        return '<tr><td style="color: #666;">' + esc(t) + '</td>' +
+          '<td><span style="color: ' + eventColor(ev) + ';">' + esc(label) + '</span></td>' +
+          '<td style="color: #ffd93d;">' + esc(ev.who || '—') + '</td>' +
+          '<td style="color: #888;">' + esc(ev.detail || '') + '</td></tr>';
       }).join('') + '</tbody></table>';
   } catch (err) {
-    el.innerHTML = '<span style="color: #ff6b6b;">Failed: ' + err.message + '</span>';
+    el.innerHTML = '<span style="color: #ff6b6b;">Failed: ' + esc(err.message) + '</span>';
   }
 }
 

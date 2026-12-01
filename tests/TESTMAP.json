@@ -27,6 +27,7 @@
    "tests/test_leaderboard.py",
    "tests/test_memory.py",
    "tests/test_mind.py",
+   "tests/test_system_activity.py",
    "tests/test_telemetry_tasks_a2a.py",
    "tests/test_toolkit.py"
   ],
@@ -35,6 +36,9 @@
   ],
   "api/lib/a2a-client.js": [
    "api/tests/interop.test.js"
+  ],
+  "api/lib/activity-feed.js": [
+   "api/tests/activity-feed.test.js"
   ],
   "api/lib/attendance.js": [
    "api/tests/salah.test.js"
@@ -253,6 +257,9 @@
   "api/lib/suggestions.js": [
    "api/tests/suggestions.test.js"
   ],
+  "api/lib/system-metrics.js": [
+   "api/tests/system-metrics.test.js"
+  ],
   "api/lib/task-queue.js": [
    "api/tests/task-queue.test.js"
   ],
@@ -270,6 +277,9 @@
   ],
   "api/lib/version-date.js": [
    "api/tests/version-date.test.js"
+  ],
+  "api/migrations/001_initial_schema.sql": [
+   "tests/test_system_activity.py"
   ],
   "api/migrations/005_hivv_feedback.sql": [
    "tests/test_submission.py"
@@ -342,6 +352,7 @@
    "tests/test_repo_scripts.py",
    "tests/test_scan_secrets.py",
    "tests/test_ship_event.py",
+   "tests/test_system_activity.py",
    "tests/test_trust_proxy.py"
   ],
   "docs/HELP.md": [
@@ -474,6 +485,9 @@
    "tests/test_gui_e2e.py",
    "tests/test_gui_setup.py"
   ],
+  "public_html/hivv-page.html": [
+   "tests/test_system_activity.py"
+  ],
   "public_html/hivv-tools.py": [
    "tests/test_muhasabah.py"
   ],
@@ -524,6 +538,9 @@
   "public_html/rescue": [
    "tests/test_fallback.py",
    "tests/test_rescue.py"
+  ],
+  "public_html/system.html": [
+   "tests/test_system_activity.py"
   ],
   "scripts": [
    "tests/test_repo_scripts.py"
@@ -610,6 +627,9 @@
   ]
  },
  "tests": {
+  "api/tests/activity-feed.test.js": [
+   "api/lib/activity-feed.js"
+  ],
   "api/tests/agent-fleet-truth.test.js": [],
   "api/tests/blocked-friendly.test.js": [],
   "api/tests/brainboard.test.js": [
@@ -791,6 +811,9 @@
   ],
   "api/tests/suggestions.test.js": [
    "api/lib/suggestions.js"
+  ],
+  "api/tests/system-metrics.test.js": [
+   "api/lib/system-metrics.js"
   ],
   "api/tests/tailscale-transport.test.js": [],
   "api/tests/task-queue.test.js": [
@@ -1180,6 +1203,13 @@
   ],
   "tests/test_sync_review.py": [
    "public_html/hivv-cli.py"
+  ],
+  "tests/test_system_activity.py": [
+   "api",
+   "api/migrations/001_initial_schema.sql",
+   "api/server.js",
+   "public_html/hivv-page.html",
+   "public_html/system.html"
   ],
   "tests/test_tailscale_install.py": [
    "public_html",
