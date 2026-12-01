@@ -26,6 +26,13 @@ EVERY push. `git pull` delivers it, exactly like MOVES.
 
 ## Entries (newest first)
 
+### 2026-12-01 — ai-free-darwin-mem (fix(free): hivv free prints its mem line on Darwin)
+
+- **Shipping:** THE MAIN-IS-RED FIX (everyone's required check): cmd_free read ONLY _meminfo_kb() (/proc/meminfo — Linux-only), so on macOS the mem line silently vanished and test_a_bare_free_prints_memory went red on every PR since the free-pools refactor (reproduced on main's own push run, not caused by any PR). cmd_free now falls back to _darwin_mem_metrics (sysctl hw.memsize + vm_stat — the collectors _collect_metrics already used), fixture-pinned so no Mac is needed to keep it honest.
+- **Touching:** public_html/hivv-cli.py (cmd_free +5 lines), tests/test_free_pools.py (+1 test), PUSHLOG.md.
+- **Heads-up:** NO migration · the failing unit tests (macos-latest) job is a REQUIRED aggregate — this unblocks normal (non-admin) merges for every session · PR #84 (mac_count heartbeat) rides in separately.
+- **Learned:** the fallback must be tested by monkeypatching _meminfo_kb to {} on LINUX — a macOS-only test would keep the regression invisible to the fast local loop; and cmd_free's swap line stays Linux-only on purpose (_swapinfo_kb guards on /proc existence).
+
 ### 2026-12-01 — ai-provider-mgmt (feat(providers): the provider & bee management console — ten capabilities on EXISTING doors)
 
 - **Shipping:** Epic 4 — `aihub.html` rebuilt as the provider console: **all ten capabilities wired to doors that already exist** (no new backend). add/edit/remove connections (`/api/keys` session lifecycle + free-pool enable/disable/register + the local endpoint list, every remove confirmed) · sealed credentials (KEY_FIELDS whitelist — a renderer is structurally incapable of showing a secret; the doors select no secret either, pinned) · measured failover READ + operator-gated WRITE (`/api/control/load-balancing`) · model discovery (`/api/control/models` + `/api/free/models` + operator `/api/free/discover`) · real availability probes (`/api/free/probe|benchmark` → pass/fail · latency · timestamp, plus public last-verified) · provider health (measure breakers + `/api/free/observatory` + `/api/control/circuit-breakers`) · quotas (measure.quota + `/api/quota` + `/api/free/status` + orchestrator gate) · failure/timeout stats (measure.errors + provenance window) · usage & costs (measure.tokens + `/api/control/costs/summary` + provenance by node, estimated-vs-measured labelled). New composer `public_html/js/aihub.js`: **zero inline handlers** (the old page was all onclick=), every panel header `title="source: …"`, null→—, AUTO-LOAD = public doors only, session/operator doors fetched ONLY from a click with a 401/403 note, polling pauses on visibilitychange, prefers-reduced-motion. `/track/` gains the **management action strip** — links to 11 public per-bee doors (capabilities · identity · trust · honey · perf · incidents · tasks · provenance · pulse · errors · logs), guard stays an operator CLI note — plus one honest metric: **ledger success rate** (durable per-bee, public view, exact within window). **Found & fixed on the way:** `GET /api/quota` 500'd EVERY anonymous caller (`ipLimiter.getInMemoryStatus` doesn't exist on `IPBasedLimiter`) → new read-only `status(ip)` that displays the window without spending it.
@@ -38,6 +45,7 @@ EVERY push. `git pull` delivers it, exactly like MOVES.
 - **Shipping:** Shipping: Round 2 of the GUI backlog - (1) api/lib/live-bus.js: in-process event bus, ring(200), allowlisted-primitive emit builders (principals/prompts/IPs/error-TEXT can never ride an event); publish points: router.js routeWithFailover entry (request) + 4 decision sites (direct/relay/local/cloud), request-provenance record() BEFORE the pool gate (result, local-first); (2) api/routes/live-routes.js: GET /api/live/stream (SSE: replay 20, 15s heartbeat, 64-stream cap, public) + /api/live/recent, mounted at /api/live; (3) js/hivv-live-stream.js: one EventSource, backoff 1s-30s, visibility pause; (4) js/hivv-cadence.js: tiered refresh framework - one timer per bucket, visibility pause + immediate re-run, exponential backoff, sse panels never poll, report(); (5) LIVE page: instant Live wire feed (textContent-only) + declared cadence contract; (6) system.html: raw setIntervals -> declared cadences (box telemetry 5s = honest, /api/system/status reads live sensors); (7) map: beeAt registry, PULSE on request/result (rAF ripple, reduced-motion skips), click-to-illuminate hub route (flowing dashes); (8) js/hivv-particles.js: opt-in canvas network field (data-hivv-particles), packets travel links, static frame under reduced-motion, pause hidden/offscreen; homepage hero opts in; (9) command.css: @view-transition cross-page fade. Touching: 5 new files + router, request-provenance, server.js, live/index, system.html, map/index, index.html, command.css, live-stream.test.js (new, 11 tests). Heads-up: no migration; DEPLOY to see it; /api/live/recent test SKIPs until deploy (runs in the gate post-restart); three builder branches (models/viz/providers) still out. Gate: 389 pytest + 223 node green (plus ship tier-2: 592 pytest + 177 node). Learned: (1) the secret scanner blocks value-shaped strings - a fake sk- key in a TEST tripped it (xxx run = shape, not value) AND quoting that string in a PUSHLOG note tripped it AGAIN (the scanner reads notes too - never quote a flagged shape); (2) fresh worktree has no api/node_modules - observatory + trust_proxy fail MODULE_NOT_FOUND until npm install; (3) cadence timers keep node test processes alive - frameworks used in tests need a _reset().
 - **Touching:** FILE_INDEX.md, HIVV_DATA_CATALOG.md, api/lib/live-bus.js, api/lib/request-provenance.js, api/lib/router.js, api/routes/live-routes.js +10 more
 - **Heads-up:** tier 2 · no migration
+
 ### 2026-12-01 — ai-hw-fingerprint (feat(security): MAC fingerprint digest-only + platform specs per bee)
 
 - **Shipping:** Machine identity without an auth factor: every bee now sends `mac_fp` (sha256 over its STABLE MAC list — physical NICs only, RAW MACs never leave the box, `hivv info` prints them locally) + platform specs (arch/os/kernel/distro/python — `system.arch`/`system.platform` were projected by every reader but never populated). Guard `registration_churn` fires high/one-time on `mac_fp changed`; the signed identity statement covers mac_fp at BOTH register sites (mismatch → 403 IDENTITY_INVALID, mirror of hw_id_sha256); mac_fp/mac_count stripped from the public /nodes/:id door and added to NEVER_PUBLIC. THE LAW pinned behaviorally: authorizeClaim/readBeeProof never read a MAC — a correct mac_fp with no secret/hw_id = BEE_ID_TAKEN.
@@ -177,23 +185,3 @@ Follow-up )
 - **Shipping:** The cross-session push channel: hivv ship --note appends a PUSHLOG.md entry that ships WITH the commit and mirrors it into the searchable knowledge store, so the next session learns what this one is doing before its next pull. MOVES.md covers renames; this covers every push. AGENTS rule 7 + a PR template carry the same shape for hand-pushes and PR flows.
 - **Touching:** .github/PULL_REQUEST_TEMPLATE.md, AGENTS.md, FILE_INDEX.md, HIVV_DATA_CATALOG.md, PUSHLOG.md, public_html/hivv-cli.py +3 more
 - **Heads-up:** tier 2 · no migration
-
-Learned: (1) ship --help is a custom text dict, not argparse — a new flag must be added in BOTH places or it is invisible; (2) the knowledge mirror is tested against a DEAD hub port on purpose: a down hub must never block a push, the PUSHLOG entry is the source of truth; (3) the seed entry doubles as the format example — formats with examples get followed, formats with rules alone do not; (4) adding files without scripts/refresh-generated.sh turns the ship gate red — the first attempt correctly refused to push.
-
-### 2026-11-30 — ai-hivv-memory → main (PRs #61 #64 #66 #68 #71)
-
-- **Shipping:** the observatory trilogy's tail — /observatory/ URL move,
-  console-noise fix (operator endpoints requested ?view=public from the
-  start), MOVES + AGENTS docs. Earlier same session: HIVV-MEMORY M1-M3 and
-  Observatory O1-O3 (plans, migration 042, 17-door API, knowledge tool).
-- **Touching:** observatory/index.html, observatory.html (stub),
-  js/observatory.js, js/hivv-nav.js, MOVES.md, AGENTS.md
-- **Heads-up:** all merged and DEPLOYED (gates 2031/2036 green, CI 8/8 x5);
-  a concurrent session built O3-O5 + /api/observatory/* on top and
-  reconciled cleanly — production at 26cf11b+ carries everything.
-- **Learned:** (1) `node --check` cannot catch a misspelled PROPERTY name —
-  `global.Observary` would have killed the page at runtime; run the code,
-  don't read it. (2) retry-on-401/403 is console noise for every visitor —
-  request the projection you HAVE credentials for. (3) the fastest way to
-  coordinate with a parallel session is the `knowledge` tool: the deploy
-  note I left there was found and honored without either session chatting.
