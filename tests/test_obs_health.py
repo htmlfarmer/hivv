@@ -63,6 +63,14 @@ class Vocabulary(unittest.TestCase):
                           f"{state} must render as {emoji}")
 
     def test_isState_refuses_anything_outside_the_vocabulary(self):
+        # BOTH probes are stubbed, and the reason matters: the gateway
+        # DEPENDS ON the host, and the dependency cap downgrades a component
+        # whose substrate is strained. Stubbing only the gateway probe left
+        # the real host probe in place - and the host probe measures LOAD,
+        # MEMORY and DISK. On a busy box (or a full disk) it reports
+        # 'degraded', the cap downgrades the gateway, and this test became a
+        # measurement of the machine's mood instead of a measurement of the
+        # law. Stub the substrate too.
         out = _run(r"""
         const H = require('./lib/obs-health');
         const ok = ['healthy','degraded','failed','unknown','maintenance']
@@ -91,7 +99,9 @@ class TheLaw(unittest.TestCase):
         out = _run(r"""
         const H = require('./lib/obs-health');
         const origGw = H.PROBES.gateway;
+        const origHost = H.PROBES.host;
         H.PROBES.gateway = () => ({ state: 'healthy', detail: 'forced for this test' });
+        H.PROBES.host = () => ({ state: 'healthy', detail: 'forced for this test' });
         (async () => {
           const r = await H.evaluate({});
           const by = Object.fromEntries(r.components.map(c => [c.id, c]));
@@ -105,6 +115,7 @@ class TheLaw(unittest.TestCase):
             if (!/no probe/.test(c.detail)) throw new Error(id + ' does not say why');
           }
           H.PROBES.gateway = origGw;
+          H.PROBES.host = origHost;
           console.log('ok');
         })().catch(e => { console.error(e.message); process.exit(1); });
         """)
