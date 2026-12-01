@@ -69,6 +69,31 @@
     uptime: function (n) { return FORMATTERS.duration(n); }
   };
 
+  // Format a number the way the DOM should read it: formatter, then the
+  // element's declared prefix/suffix. Extracted so the count-up animation
+  // and the final frame are computed by the SAME code — an animated number
+  // must land on byte-identical text to the static one.
+  function compose(value, fmt, pre, app) {
+    var f = FORMATTERS[fmt] || FORMATTERS.int;
+    var text;
+    try { text = f(value); } catch (_e) { text = String(value); }
+    if (pre) text = pre + text;
+    if (app) {
+      // "%" and "% total" both resolve against the SAME value.
+      if (app.indexOf('%') === 0) {
+        var rest = app.slice(1).trim();
+        text = text + (rest ? ' ' + rest : '');
+      } else {
+        text = text + ' ' + app;
+      }
+    }
+    return text;
+  }
+
+  // Formats worth counting through. duration/uptime jump units mid-count
+  // ("59m" → "1h") and plain can be anything — those stay static.
+  var ANIMATABLE = { int: 1, dec1: 1, compact: 1, pct: 1, tps: 1, ms: 1, bytes: 1 };
+
   // Resolve a dotted path against the stats payload. Returns undefined when
   // the path does not exist so the caller can tell "no data" from "zero".
   function getPath(obj, path) {
@@ -90,6 +115,7 @@
     _timer: null,
     _subs: [],
     _started: false,
+    countDurationMs: 600,   // animated counters: how long the count-up takes
 
     get: function (path) { return getPath(this.data, path); },
 
@@ -117,27 +143,24 @@
         var raw = getPath(data, path);
         var text;
         if (isNum(raw)) {
-          text = this.format(raw, fmt);
           var pre = el.getAttribute('data-hivv-prefix');
           var app = el.getAttribute('data-hivv-append');
-          if (pre) text = pre + text;
-          if (app) {
-            // "%" and "% total" both resolve against the SAME value.
-            if (app.indexOf('%') === 0) {
-              var rest = app.slice(1).trim();
-              text = text + (rest ? ' ' + rest : '');
-            } else {
-              text = text + ' ' + app;
-            }
-          }
-        } else if (raw === true || raw === false) {
-          text = raw ? 'yes' : 'no';
-        } else if (raw !== null && raw !== undefined && typeof raw !== 'object') {
-          text = String(raw);
+          text = compose(raw, fmt, pre, app);
+          // Animated counters: count up ONLY when the value changed, land
+          // on the exact static text, and stand down under reduced-motion.
+          this._countTo(el, raw, fmt, pre, app, text);
         } else {
-          text = dflt !== null && dflt !== undefined ? dflt : '—';
+          this._stopCount(el);
+          el._hivvCountFrom = undefined;
+          if (raw === true || raw === false) {
+            text = raw ? 'yes' : 'no';
+          } else if (raw !== null && raw !== undefined && typeof raw !== 'object') {
+            text = String(raw);
+          } else {
+            text = dflt !== null && dflt !== undefined ? dflt : '—';
+          }
+          if (el.textContent !== text) el.textContent = text;
         }
-        if (el.textContent !== text) el.textContent = text;
         el.setAttribute('data-hivv-state', isNum(raw) ? 'ok' : 'nodata');
 
         var titlePath = el.getAttribute('data-hivv-title');
@@ -173,6 +196,51 @@
       }
     },
 
+    // ── animated counters ────────────────────────────────────────────────
+    // A statistic that changes should DRAW the change — but only the
+    // change: same value next poll = no animation, first paint counts up
+    // from zero, and prefers-reduced-motion renders the final text at
+    // once. The last frame always writes the exact composed string, so an
+    // animated number and a static one are byte-identical when they stop.
+    _countTo: function (el, to, fmt, pre, app, finalText) {
+      var reduce = false;
+      try {
+        reduce = !!(global.matchMedia && global.matchMedia('(prefers-reduced-motion: reduce)').matches);
+      } catch (_e) { /* no matchMedia: behave like a normal browser */ }
+      var from = el._hivvCountFrom;
+      el._hivvCountFrom = to;
+      var can = !reduce && ANIMATABLE[fmt] && typeof global.requestAnimationFrame === 'function';
+      if (!can || from === to || this.countDurationMs <= 0) {
+        this._stopCount(el);
+        if (el.textContent !== finalText) el.textContent = finalText;
+        return;
+      }
+      this._stopCount(el);
+      var start = null;
+      var dur = this.countDurationMs;
+      var a = isNum(from) ? from : 0;
+      var step = function (ts) {
+        if (start === null) start = ts;
+        var p = Math.min(1, (ts - start) / dur);
+        if (p >= 1) {
+          el.textContent = finalText;          // exact, always
+          el._hivvCountRaf = null;
+          return;
+        }
+        var ease = 1 - Math.pow(1 - p, 3);     // ease-out cubic
+        el.textContent = compose(a + (to - a) * ease, fmt, pre, app);
+        el._hivvCountRaf = global.requestAnimationFrame(step);
+      };
+      el._hivvCountRaf = global.requestAnimationFrame(step);
+    },
+
+    _stopCount: function (el) {
+      if (el._hivvCountRaf && typeof global.cancelAnimationFrame === 'function') {
+        global.cancelAnimationFrame(el._hivvCountRaf);
+      }
+      el._hivvCountRaf = null;
+    },
+
     refresh: function () {
       var self = this;
       var opts = { cache: 'no-store', headers: { 'Accept': 'application/json' } };
@@ -198,6 +266,8 @@
           var el = nodes[i];
           if (el.getAttribute('data-hivv-state') === 'nodata') continue;
           var dflt = el.getAttribute('data-hivv-default');
+          self._stopCount(el);
+          el._hivvCountFrom = undefined;
           el.textContent = dflt !== null && dflt !== undefined ? dflt : '—';
           el.setAttribute('data-hivv-state', 'nodata');
         }
