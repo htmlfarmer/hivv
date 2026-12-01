@@ -210,6 +210,59 @@ test('the nav carries the live bee pill, never a typed count', () => {
   assert.ok(!/\d+\/\d+ online/.test(src), 'the pill must not carry a typed count');
 });
 
+// ── the COMMAND shell ─────────────────────────────────────────────────────
+// The navigation was reorganised around nine sections (2026-12): the
+// primary row is no longer a mixed list of favourites, it IS the section
+// list — WORLD · LIVE · MODELS · PROVIDERS · COMPUTE · NETWORK ·
+// ANALYTICS · OBSERVATORY · CONTROL — and the panel groups every page
+// under its section (plus Build & Docs and The Project, the pages that
+// are about the project itself rather than operating the network).
+
+test('HIVV // COMMAND: nine sections drive the primary row', () => {
+  const src = fs.readFileSync(path.join(PUBLIC, 'js', 'hivv-nav.js'), 'utf8');
+  assert.ok(/var SECTIONS/.test(src), 'the sections are declared');
+  assert.ok(!/var PRIMARY/.test(src),
+    'the old mixed primary row is gone — SECTIONS is the row now');
+
+  const block = src.match(/var SECTIONS = \[([\s\S]*?)\];/);
+  assert.ok(block, 'SECTIONS array must exist');
+  const labels = [...block[1].matchAll(/label: '([A-Z]+)'/g)].map((m) => m[1]);
+  assert.deepEqual(labels,
+    ['WORLD', 'LIVE', 'MODELS', 'PROVIDERS', 'COMPUTE', 'NETWORK',
+      'ANALYTICS', 'OBSERVATORY', 'CONTROL'],
+    'the nine sections, in order');
+
+  const hrefs = [...block[1].matchAll(/href: '([^']+)'/g)].map((m) => m[1]);
+  assert.equal(hrefs.length, 9, 'nine section hrefs');
+  assert.ok(/SECTIONS\.map/.test(src), 'the primary row renders from SECTIONS');
+
+  // Chat keeps its permanent place — the one action beside the sections.
+  assert.ok(/var PINNED/.test(src), 'the pinned action row exists');
+  assert.ok(src.includes("href: '/chat/'"), 'chat stays one click away');
+});
+
+test('the COMMAND identity and the section-grouped panel', () => {
+  const src = fs.readFileSync(path.join(PUBLIC, 'js', 'hivv-nav.js'), 'utf8');
+  assert.ok(src.includes('HIVV // COMMAND'), 'the brand mark');
+  assert.ok(src.includes('the living interface to distributed intelligence'),
+    'the tagline');
+  assert.ok(/prefers-reduced-motion/.test(src),
+    'the nav must honour prefers-reduced-motion');
+
+  // The panel groups under the nine sections + two aux groups = 11.
+  const g = src.match(/var GROUPS = \[([\s\S]*?)\n  \];/);
+  assert.ok(g, 'GROUPS array must exist');
+  const titles = [...g[1].matchAll(/title: '([^']+)'/g)].map((m) => m[1]);
+  assert.equal(titles.length, 11, 'nine sections + Build & Docs + The Project');
+  for (const s of ['WORLD', 'LIVE', 'MODELS', 'PROVIDERS', 'COMPUTE',
+    'NETWORK', 'ANALYTICS', 'OBSERVATORY', 'CONTROL']) {
+    assert.ok(titles.some((t) => t.includes(s)), 'a panel group for ' + s);
+  }
+  // The two aux groups carry their accent so they read differently.
+  assert.ok(/accent: 'cyan'/.test(src) && /accent: 'violet'/.test(src),
+    'Build & Docs and The Project are accented apart from the sections');
+});
+
 test('the nav is reachable and complete, page by page', async (t) => {
   if (!gatewayUp) { t.skip('gateway not running'); return; }
   // A sample of the pages a visitor actually lands on.

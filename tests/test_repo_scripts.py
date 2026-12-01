@@ -301,6 +301,50 @@ def _bare_origin(tmp_path: Path) -> Path:
     run(["git", "init", "--bare", str(origin)], tmp_path)
     return origin
 
+def _fake_bin(tmp_path: Path, psql: str, *, python_gate: bool = False):
+    """Fake pm2 / curl / psql (optionally python3) + the log of what ran.
+
+    Every fixture that gets PAST the rails has to be able to restart the
+    gateway — and none of them may restart the REAL one running on this box.
+    The log is how a test proves a step DID or DID NOT happen, rather than
+    inferring it from the exit code.
+    """
+    bin_ = tmp_path / "bin"
+    bin_.mkdir(exist_ok=True)
+    log = tmp_path / "calls.log"
+    (bin_ / "pm2").write_text(f'#!/bin/sh\necho "pm2 $*" >> "{log}"\nexit 0\n')
+    (bin_ / "curl").write_text(f'#!/bin/sh\necho "curl $*" >> "{log}"\nexit 0\n')
+    (bin_ / "psql").write_text(psql)
+    if python_gate:
+        (bin_ / "python3").write_text(
+            f'#!/bin/sh\necho "python3 $*" >> "{log}"\nexit 0\n')
+    for f in bin_.iterdir():
+        f.chmod(0o755)
+    env = {"PATH": str(bin_) + os.pathsep + os.environ.get("PATH", "")}
+    return env, log
+
+
+def _deploy_fixture(tmp_path: Path, *, with_migration: bool = False):
+    """origin → base (script on main) → prod clone, the shape every
+    end-to-end deploy test needs. `.gitignore` covers `.hivv-production`
+    the way the real repo does — without it the marker this script WRITES
+    would be an untracked file and rail 3 would refuse the second run."""
+    origin = _bare_origin(tmp_path)
+    base = init_repo(tmp_path / "base")
+    commit_file(base, ".gitignore", ".hivv-production\n")
+    commit_file(base, "x.txt", "hi")
+    install_script(base, DEPLOY)
+    git(base, "add", "-A")
+    git(base, "commit", "-m", "deploy script")
+    git(base, "remote", "add", "origin", str(origin))
+    git(base, "push", "-u", "origin", "main")
+    prod = clone_repo(base, tmp_path / "prod")
+    git(prod, "remote", "set-url", "origin", str(origin))
+    if with_migration:
+        commit_file(base, "api/migrations/001_init.sql", "SELECT 1;")
+        git(base, "push", "origin", "main")
+    return prod, origin, base
+
 
 def test_deploy_proceeds_when_another_worktree_holds_main(tmp_path):
     """git allows ONE worktree per branch — that must not kill the deploy.
@@ -328,13 +372,19 @@ def test_deploy_proceeds_when_another_worktree_holds_main(tmp_path):
 
     script = repo / "scripts" / "deploy.sh"
 
-    proc = run([script], repo, check=False)
+    # Rail 2 passes, so this fixture now gets all the way to the restart and
+    # the gate — both faked, so a test can never restart the REAL gateway.
+    # (It used to stop at "Already up to date" and never got that far: see
+    # Known Issue 7 in the marker test below.)
+    env, log = _fake_bin(tmp_path, "#!/bin/sh\nexit 0\n")
+    proc = run([script, "--fast"], repo, env=env, check=False)
     out = proc.stdout + proc.stderr
     assert proc.returncode == 0, out
-    assert "Already up to date" in proc.stdout, out
     assert "checked out in ANOTHER" in out, "the held-branch NOTE must be printed"
     assert "REFUSED — on 'feat/x'" not in out, (
         "rail 2 must not refuse what git makes impossible")
+    assert "deploy: OK" in out, out
+    assert log.exists() and "pm2" in log.read_text(), "the restart must run"
 
 
 def test_deploy_aborts_when_a_migration_fails(tmp_path):
@@ -417,54 +467,155 @@ def test_deploy_never_expands_the_db_password_bare():
         "bare ${HIVV_DB_PASSWORD} under set -u — use ${HIVV_DB_PASSWORD:-…}")
 
 
-def test_deploy_without_db_password_skips_migrations_cleanly(tmp_path):
-    """No password must SKIP with a hint and finish — never crash mid-deploy.
+def test_deploy_applies_migrations_over_trust_auth_when_no_password(tmp_path):
+    """No password is NOT the same as no connection (Known Issue 8).
 
-    The full feedback-#420 path: origin has a migration, the box has psql but
-    no password (run() strips HIVV_DB_PASSWORD; the fixture has no
-    .db-password). The deploy must print the hand-apply hint, leave the
-    migration unapplied, still restart + go green (--fast here), and above
-    all NOT die on `unbound variable`.
+    The gateway box has no password anywhere — `psql -U hivv` connects over
+    TRUST. The old guard skipped whenever no password VARIABLE was set, so
+    every deploy here skipped its migrations and still ended in
+    `deploy: OK`: a fully green deploy with zero schema applied, which
+    never trips the Known-6 abort because the migration is never attempted.
+
+    The feedback-#420 law is kept too: a missing password must never crash
+    the deploy on an `unbound variable`.
     """
-    origin = _bare_origin(tmp_path)
-    base = init_repo(tmp_path / "base")
-    commit_file(base, "x.txt", "hi")
-    install_script(base, DEPLOY)
-    git(base, "add", "-A")
-    git(base, "commit", "-m", "deploy script")
-    git(base, "remote", "add", "origin", str(origin))
-    git(base, "push", "-u", "origin", "main")
-
-    prod = clone_repo(base, tmp_path / "prod")
-    git(prod, "remote", "set-url", "origin", str(origin))
-
-    # origin moves ahead with a migration prod has never seen
-    commit_file(base, "api/migrations/001_init.sql", "SELECT 1;")
-    git(base, "push", "origin", "main")
-
-    # Fakes for what runs AFTER the skip — this fixture must never restart
-    # the REAL gateway (same law as the migration-abort test above).
-    # psql is faked PRESENT on purpose: macOS runners have no psql, which
-    # would take the "psql not installed" branch instead of the no-password
-    # branch this test exists to pin (ubuntu has psql — the split is what
-    # made this red on macOS only). With no password it is never CALLED.
-    bin_ = tmp_path / "bin"
-    bin_.mkdir()
-    (bin_ / "psql").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
-    (bin_ / "pm2").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
-    (bin_ / "curl").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
-    for f in (bin_ / "psql", bin_ / "pm2", bin_ / "curl"):
-        f.chmod(0o755)
-    env = {"PATH": str(bin_) + os.pathsep + os.environ.get("PATH", "")}
+    prod, _origin, _base = _deploy_fixture(tmp_path, with_migration=True)
+    # psql succeeds at everything, including the `SELECT 1` probe — which is
+    # exactly what a healthy trust-auth connection looks like. Present on
+    # purpose: macOS runners have no psql and would take the "psql not
+    # installed" branch instead of the one this test exists to pin.
+    env, _log = _fake_bin(tmp_path, "#!/bin/sh\nexit 0\n")
 
     script = prod / "scripts" / "deploy.sh"
     proc = run([script, "--fast"], prod, env=env, check=False)
     out = proc.stdout + proc.stderr
     assert proc.returncode == 0, f"a missing password must not kill the deploy: {out}"
-    assert "no DB password" in out, out
+    assert "applied: api/migrations/001_init.sql" in out, (
+        "trust auth is a real connection — the migration must run: " + out)
+    assert "no DB password" not in out, out
+    assert "local-first mode" not in out, out
     assert "unbound variable" not in out, out
     assert "MIGRATION FAILED" not in out, out
-    assert "applied:" not in out, "a password-less run must SKIP, not apply"
+    assert "deploy: OK" in out, out
+
+
+def test_deploy_refuses_green_when_the_db_is_there_but_unauthorized(tmp_path):
+    """A server we cannot get into must not become a green deploy.
+
+    Skipping here would repeat Known Issue 6 in a new costume: `applied:`
+    never printed, schema behind the code, and `deploy: OK` at the end. The
+    distinction that matters is "no server" (local-first, a supported
+    configuration) versus "server, but not us" (a real failure).
+    """
+    prod, _origin, _base = _deploy_fixture(tmp_path, with_migration=True)
+    psql = ("#!/bin/sh\n"
+            "echo psql: error: FATAL: password authentication failed for user hivv >&2\n"
+            "exit 1\n")
+    env, _log = _fake_bin(tmp_path, psql)
+
+    script = prod / "scripts" / "deploy.sh"
+    proc = run([script, "--fast"], prod, env=env, check=False)
+    out = proc.stdout + proc.stderr
+    assert proc.returncode != 0, f"an unapplied schema must not go green: {out}"
+    assert "MIGRATIONS NOT APPLIED" in out, out
+    assert "applied:" not in out, out
+    assert "deploy: OK" not in out, out
+    assert "rolling back to" in out, "the CODE must roll back too"
+
+
+def test_deploy_treats_no_server_as_local_first_not_as_a_failure(tmp_path):
+    """A clone with no PostgreSQL must still deploy — local-first is a law.
+
+    Same shape as the test above, different error: `Connection refused`
+    means there is nothing to apply TO, so this is a skip with a hint, not
+    an abort. The two must not be confused in either direction.
+    """
+    prod, _origin, _base = _deploy_fixture(tmp_path, with_migration=True)
+    psql = ("#!/bin/sh\n"
+            "echo psql: error: connection to server at localhost port 5432 failed: Connection refused >&2\n"
+            "exit 1\n")
+    env, _log = _fake_bin(tmp_path, psql)
+
+    script = prod / "scripts" / "deploy.sh"
+    proc = run([script, "--fast"], prod, env=env, check=False)
+    out = proc.stdout + proc.stderr
+    assert proc.returncode == 0, f"no database is a supported configuration: {out}"
+    assert "local-first mode" in out, out
+    assert "MIGRATIONS NOT APPLIED" not in out, out
+    assert "applied:" not in out, out
+    assert "deploy: OK" in out, out
+
+
+def test_deploy_runs_the_gate_when_head_is_origin_main_but_the_marker_is_stale(tmp_path):
+    """Known Issue 7: a push from this box used to skip the whole safety net.
+
+    After `git push` from the gateway host, HEAD == origin/main, `incoming`
+    was 0, and deploy.sh printed "Already up to date" and exited BEFORE the
+    pm2 restart and the pytest gate — so the documented "branch → push →
+    deploy" flow silently skipped its own safety net, and nothing in the
+    output said a step had been missed. Being CHECKED OUT is not being
+    DEPLOYED: the box-local .hivv-production marker is what distinguishes
+    them, and it used to be only `touch`ed.
+    """
+    prod, _origin, _base = _deploy_fixture(tmp_path)
+    env, log = _fake_bin(tmp_path, "#!/bin/sh\nexit 0\n", python_gate=True)
+    head = git(prod, "rev-parse", "HEAD").stdout.strip()
+    script = prod / "scripts" / "deploy.sh"
+
+    # Run 1 — nothing recorded, so this box still owes restart + health + gate.
+    proc = run([script], prod, env=env, check=False)
+    out = proc.stdout + proc.stderr
+    assert proc.returncode == 0, out
+    assert "Already deployed" not in out, (
+        "HEAD == origin/main must not short-circuit the safety net")
+    assert "0 new commits, but this box last deployed" in out, out
+    assert "pm2" in log.read_text(), "the restart must run"
+    assert "python3" in log.read_text(), "the pytest gate must run"
+    assert "deploy: OK" in out, out
+    assert f"sha={head}" in (prod / ".hivv-production").read_text(), (
+        "the sha that survived the gate must be recorded")
+
+    # Run 2 — recorded, so it IS a no-op, and it must not gate twice.
+    before = log.read_text()
+    proc2 = run([script], prod, env=env, check=False)
+    out2 = proc2.stdout + proc2.stderr
+    assert proc2.returncode == 0, out2
+    assert "Already deployed" in out2, out2
+    assert log.read_text() == before, (
+        "an already-deployed tree must not restart or gate again")
+
+
+def test_a_fast_deploy_does_not_record_a_gate_that_never_ran(tmp_path):
+    """`--fast` skips the gate, so it must not write the marker.
+
+    Otherwise `deploy.sh --fast` followed by a plain `deploy.sh` would say
+    "Already deployed" and skip the gate for code that was never gated —
+    a green receipt for a check that did not happen. The receipt has to
+    describe what happened, not what was intended: a fast deploy leaves the
+    previous gated sha in place, so the next full run still owes the check.
+    """
+    prod, _origin, _base = _deploy_fixture(tmp_path)
+    env, log = _fake_bin(tmp_path, "#!/bin/sh\nexit 0\n", python_gate=True)
+    head = git(prod, "rev-parse", "HEAD").stdout.strip()
+    script = prod / "scripts" / "deploy.sh"
+
+    # The fast deploy — restart + health, no gate, no receipt.
+    proc = run([script, "--fast"], prod, env=env, check=False)
+    out = proc.stdout + proc.stderr
+    assert proc.returncode == 0, out
+    assert "test gate SKIPPED (--fast)" in out, out
+    assert "python3" not in log.read_text(), "the gate must not run under --fast"
+    recorded = (prod / ".hivv-production").read_text()
+    assert f"sha={head}" not in recorded, (
+        "--fast must not claim a gate ran: " + recorded)
+
+    # The next FULL deploy still owes the gate — and it runs it.
+    proc2 = run([script], prod, env=env, check=False)
+    out2 = proc2.stdout + proc2.stderr
+    assert proc2.returncode == 0, out2
+    assert "test gate:" in out2, "a fast deploy must not satisfy the next full one"
+    assert "python3" in log.read_text(), "the gate must actually run now"
+    assert f"sha={head}" in (prod / ".hivv-production").read_text()
 
 
 def test_deploy_help_lists_flags():

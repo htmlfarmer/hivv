@@ -98,15 +98,34 @@ if [ "$ahead" -gt 0 ]; then
   exit 1
 fi
 
+# ── is what is CHECKED OUT the same as what is DEPLOYED? ───────────────────
+# Known Issue 7 (found 2026-11-30 shipping /track/): after a `git push` from
+# this host, HEAD == origin/main, `incoming` was 0, and the script printed
+# "Already up to date" and exited BEFORE the pm2 restart and the pytest gate
+# — so the documented "branch → push → deploy" flow silently skipped its own
+# safety net. Nothing in the output said a step had been missed.
+#
+# A commit being checked out is NOT the same as it being deployed. The
+# box-local, gitignored .hivv-production marker records the sha that last
+# survived restart → health check → test gate; "marker != HEAD" means this
+# box still owes those steps. (The file used to be only `touch`ed — it
+# carried no information at all, which is why this could not be detected.)
+head_sha=$(git rev-parse HEAD)
+deployed=$(sed -n 's/^sha=//p' .hivv-production 2>/dev/null | head -n1 || true)
+
 incoming=$(git rev-list --count HEAD..origin/main)
 if [ "$incoming" -eq 0 ]; then
-  echo "Already up to date with origin/main ($(git rev-parse --short HEAD))."
-  echo "Mirrors refresh separately: scripts/sync-mirrors.sh"
-  exit 0
+  if [ "$deployed" = "$head_sha" ]; then
+    echo "Already deployed: $(git rev-parse --short HEAD) — origin/main has nothing new and this box recorded the gate passing."
+    echo "Mirrors refresh separately: scripts/sync-mirrors.sh"
+    exit 0
+  fi
+  echo "==> 0 new commits, but this box last deployed ${deployed:-never}."
+  echo "    $(git rev-parse --short HEAD) has no restart, health check or test gate on record — running them now."
+else
+  echo "==> $incoming new commit(s) incoming:"
+  git log --oneline HEAD..origin/main | sed 's/^/    /'
 fi
-
-echo "==> $incoming new commit(s) incoming:"
-git log --oneline HEAD..origin/main | sed 's/^/    /'
 
 if [ "$DRY" = 1 ]; then
   echo "==> dry run — stopping before the merge."
@@ -153,33 +172,80 @@ if [ -n "$new_migs" ]; then
   if [ -z "$pw" ] && [ -f .db-password ]; then pw=$(cat .db-password); fi
   if ! command -v psql >/dev/null 2>&1; then
     echo "    psql not installed — skipping (local-first mode)." >&2
-  elif [ -z "$pw" ]; then
-    # NEVER expand the password variable bare in a message — under `set -u`
-    # the message ABOUT the missing variable killed the deploy after the
-    # fast-forward and before migration/restart/gate (feedback #420, 2026-11-29).
-    echo "    no DB password (set HIVV_DB_PASSWORD, or create .db-password) — skipping." >&2
-    echo "    If this box has a database, apply them by hand:" >&2
-    printf '%s\n' "$new_migs" | sed 's/^/      psql -f /' >&2
   else
-    while IFS= read -r mig; do
-      [ -n "$mig" ] || continue
-      mlog=$(mktemp)
-      if PGPASSWORD="$pw" psql -h "${DB_HOST:-localhost}" -U "${DB_USER:-hivv}" \
-           -d "${DB_NAME:-hivv}" -f "$mig" >"$mlog" 2>&1; then
-        echo "    applied: $mig"
+    # One psql, two auth paths.
+    #
+    # Known Issue 8 (found 2026-11-30 shipping the observatory): the guard
+    # below used to skip whenever no password VARIABLE was set — and this
+    # box has none, because psql connects over TRUST. So every deploy here
+    # skipped its migrations and still ended in `deploy: OK`: a fully green
+    # deploy with zero schema applied, which never trips the Known-6 abort
+    # because the migration is never attempted. The question was never
+    # "is there a password"; it is "can we connect".
+    #
+    # NEVER expand the password variable bare in a message either — under
+    # `set -u` the message ABOUT the missing variable killed the deploy
+    # after the fast-forward (feedback #420, 2026-11-29).
+    psql_run() {
+      if [ -n "$pw" ]; then
+        PGPASSWORD="$pw" psql -h "${DB_HOST:-localhost}" -U "${DB_USER:-hivv}" \
+                             -d "${DB_NAME:-hivv}" "$@"
       else
-        # Known Issue 6, CLOSED: this used to warn and carry on, so deploy went
-        # green over a schema that was never applied. Every migration in this
-        # repo is written idempotent (IF NOT EXISTS, or DROP CONSTRAINT IF
-        # EXISTS then re-ADD), so a non-zero exit means it genuinely did not
-        # land — and a half-applied schema is exactly what must not ship.
-        echo "deploy: MIGRATION FAILED — $mig" >&2
-        sed 's/^/      /' "$mlog" >&2 || true
-        rm -f "$mlog"
+        psql -h "${DB_HOST:-localhost}" -U "${DB_USER:-hivv}" -d "${DB_NAME:-hivv}" "$@"
+      fi
+    }
+
+    auth=0
+    if [ -n "$pw" ]; then
+      # A password is present: let the migration itself be the test, exactly
+      # as before — a wrong password surfaces as MIGRATION FAILED + rollback.
+      auth=1
+    else
+      probe=$(mktemp)
+      if psql_run -c "SELECT 1" >/dev/null 2>"$probe"; then
+        auth=1                      # trust auth: no password needed, and that
+                                    # is a real connection, not an absence
+      elif grep -qiE "could not connect to server|connection refused|server closed the connection|connection to server was lost|no such file or directory|Is the server running" "$probe"; then
+        # No server at all — a clone with no PostgreSQL. Local-first: there is
+        # nothing to apply to, and that is a supported configuration, not a
+        # failure. Say WHICH kind of skip this is instead of blaming a
+        # password the box was never given.
+        echo "    no database reachable — local-first mode, skipping (nothing to apply to)." >&2
+        echo "    If this box does have a database, apply them by hand:" >&2
+        printf '%s\n' "$new_migs" | sed 's/^/      psql -f /' >&2
+      else
+        # A server IS there and we are not allowed in. Skipping here would
+        # repeat Known Issue 6 in a new costume: green over a schema that
+        # was never applied.
+        echo "deploy: MIGRATIONS NOT APPLIED — cannot connect to the database:" >&2
+        sed 's/^/      /' "$probe" >&2 || true
+        echo "    Set HIVV_DB_PASSWORD (or create .db-password) and re-run." >&2
+        rm -f "$probe"
         rollback
       fi
-      rm -f "$mlog"
-    done <<< "$new_migs"
+      rm -f "$probe"
+    fi
+
+    if [ "$auth" = 1 ]; then
+      while IFS= read -r mig; do
+        [ -n "$mig" ] || continue
+        mlog=$(mktemp)
+        if psql_run -f "$mig" >"$mlog" 2>&1; then
+          echo "    applied: $mig"
+        else
+          # Known Issue 6, CLOSED: this used to warn and carry on, so deploy went
+          # green over a schema that was never applied. Every migration in this
+          # repo is written idempotent (IF NOT EXISTS, or DROP CONSTRAINT IF
+          # EXISTS then re-ADD), so a non-zero exit means it genuinely did not
+          # land — and a half-applied schema is exactly what must not ship.
+          echo "deploy: MIGRATION FAILED — $mig" >&2
+          sed 's/^/      /' "$mlog" >&2 || true
+          rm -f "$mlog"
+          rollback
+        fi
+        rm -f "$mlog"
+      done <<< "$new_migs"
+    fi
   fi
 fi
 
@@ -213,12 +279,30 @@ echo "    healthy."
 
 if [ "$FAST" = 1 ]; then
   echo "==> test gate SKIPPED (--fast)."
+  # NO marker. `--fast` is a deliberate choice to skip the gate, so this
+  # deploy has NOT survived one — and a marker written here would let the
+  # next plain `deploy.sh` say "Already deployed" and skip the gate for
+  # code that was never gated. The receipt must describe what happened,
+  # not what was intended: a fast deploy leaves the previous gated sha in
+  # place, so the next full run still owes the check.
 else
   echo "==> test gate: python3 -m pytest tests/ -q"
   if ! python3 -m pytest tests/ -q; then
     echo "deploy: TESTS FAILED on the new code." >&2
     rollback
   fi
+
+  # ── record WHAT just survived the gate ──────────────────────────────────
+  # The other half of the marker block above: without it the file is a touch
+  # with no content and "checked out" is indistinguishable from "deployed".
+  # Written ONLY here — after restart, health AND a gate that actually ran —
+  # so neither a rollback (which exits 1 earlier) nor a --fast deploy can
+  # leave a green receipt behind. The file is box-local and gitignored;
+  # anything already in it survives.
+  _marker_tmp=$(mktemp)
+  grep -v "^sha=" .hivv-production >"$_marker_tmp" 2>/dev/null || true
+  printf "sha=%s\n" "$(git rev-parse HEAD)" >>"$_marker_tmp"
+  mv "$_marker_tmp" .hivv-production
 fi
 
 echo "deploy: OK — now at $(git rev-parse --short HEAD) ($(git log -1 --format=%s))."

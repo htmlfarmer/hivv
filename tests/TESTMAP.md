@@ -198,6 +198,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/tests/match.test.js` | `api/lib/capabilities.js`, `api/lib/embed.js`, `api/lib/match-ontology.js`, `api/lib/match.js`, `api/lib/mind.js` |
 | `api/tests/memory.test.js` | `api/lib/hivv-mem.js`, `api/routes/memory-routes.js` |
 | `api/tests/mind.test.js` | `api/lib/match.js`, `api/lib/mind.js` |
+| `api/tests/nav-boot.test.js` | *(no static source reference — part of the full suite)* |
 | `api/tests/nav.test.js` | *(no static source reference — part of the full suite)* |
 | `api/tests/node-auth.test.js` | *(no static source reference — part of the full suite)* |
 | `api/tests/node-name-xss.test.js` | *(no static source reference — part of the full suite)* |
