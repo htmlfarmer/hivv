@@ -204,6 +204,9 @@
    "tests/test_hw_fingerprint.py",
    "tests/test_resume_not_reregister.py"
   ],
+  "api/lib/perf.js": [
+   "api/tests/local-budget.test.js"
+  ],
   "api/lib/place-tz.js": [
    "api/tests/place-tz.test.js"
   ],
@@ -246,6 +249,7 @@
    "api/tests/embed-model.test.js",
    "api/tests/hivv-net-factor.test.js",
    "api/tests/key-isolation.test.js",
+   "api/tests/local-budget.test.js",
    "api/tests/route-factors.test.js",
    "api/tests/route-prefs.test.js",
    "api/tests/traffic-count.test.js",
@@ -751,6 +755,10 @@
   "api/tests/live-stream.test.js": [
    "api/lib/live-bus.js",
    "public_html/js/hivv-cadence.js"
+  ],
+  "api/tests/local-budget.test.js": [
+   "api/lib/perf.js",
+   "api/lib/router.js"
   ],
   "api/tests/local-mode.test.js": [
    "api/lib/local-mode.js"

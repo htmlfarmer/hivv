@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**680 files** · **641 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**682 files** · **643 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -298,6 +298,7 @@ _SQL schema — numbered and idempotent; 007 honey/perf/relay, 008 capabilities/
 - `api/migrations/044_hivv_free_pools.sql` — Migration 044: HIVV FREE POOLS — the registry, the quotas, the health.
 - `api/migrations/045_hivv_free_pools_wave2.sql` — Migration 045: HIVV FREE POOLS, wave two - the providers that have no
 - `api/migrations/046_system_load_history_grants.sql` — 046_system_load_history_grants.sql — the app role must be able to PRUNE
+- `api/migrations/047_hivv_model_perf_prompt_tps.sql` — 047_hivv_model_perf_prompt_tps.sql — persist what a bee's PROMPT costs,
 
 ## `api/routes/`
 
@@ -383,6 +384,7 @@ _live-gateway test suite (node:test — needs a running gateway)_
 - `api/tests/licenses.test.js` — api/tests/licenses.test.js — the open-model preference.
 - `api/tests/live-numbers.test.js` — api/tests/live-numbers.test.js — the site must never lie about the hive.
 - `api/tests/live-stream.test.js` — api/tests/live-stream.test.js — the instant LIVE layer.
+- `api/tests/local-budget.test.js` — api/tests/local-budget.test.js — the four fixes for "traffic is never routed
 - `api/tests/local-mode.test.js` — api/tests/local-mode.test.js — local-first mode + partner surface contracts.
 - `api/tests/locked-llm.test.js` — node:test suite for the locked-LLM path
 - `api/tests/match.test.js` — api/tests/match.test.js — HIVV-MATCH: the ontology, the engine, the learner.
