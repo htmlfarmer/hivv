@@ -71,7 +71,7 @@ const PROVIDER_DEFAULTS = {
     'mistral': {
         url: 'https://api.mistral.ai/v1/chat/completions',
         format: 'openai',
-        model: 'mistral-large-2411',
+        model: 'mistral-medium-latest',
         vision: false
     },
     'groq': {
@@ -105,7 +105,7 @@ const PROVIDER_DEFAULTS = {
     'huggingface': {
         url: 'https://router.huggingface.co/v1/chat/completions',
         format: 'openai',
-        model: 'deepseek-ai/DeepSeek-V3-0324'
+        model: 'deepseek-ai/DeepSeek-V4.1-Flash-1017'
     },
     'github_models': {
         url: 'https://models.github.ai/inference/chat/completions',

@@ -100,11 +100,20 @@ const POOLS = [
         termsUrl: 'https://ai.google.dev/gemini-api/terms',
         verified: '2026-11-30',
         priority: 90,
+        // MEASURED against a fresh Google account (2026-11-30): the older
+        // generations are LOCKED for new users ("no longer available to new
+        // users"), so the aliases that answer are listed first. The probe
+        // would find them anyway - it TRIES - but a registry that starts
+        // where the account can start saves a failed call per pool.
         models: [
-            { id: 'gemini-2.0-flash', display: 'Gemini 2.0 Flash', ctx: 1048576, out: 8192, tools: true, vision: true, streaming: true, quality: 8, license: 'google-terms', caps: ['reasoning', 'vision', 'coding', 'tools', 'json'] },
-            { id: 'gemini-2.0-flash-lite', display: 'Gemini 2.0 Flash Lite', ctx: 1048576, out: 8192, tools: true, vision: true, streaming: true, quality: 7, license: 'google-terms', caps: ['reasoning', 'vision', 'coding', 'tools', 'json'] },
-            { id: 'gemini-1.5-flash', display: 'Gemini 1.5 Flash', ctx: 1048576, out: 8192, tools: true, vision: true, streaming: true, quality: 7, license: 'google-terms', caps: ['reasoning', 'vision', 'coding', 'tools', 'json'] },
-            { id: 'gemini-1.5-pro', display: 'Gemini 1.5 Pro', ctx: 2097152, out: 8192, tools: true, vision: true, streaming: true, quality: 10, license: 'google-terms', caps: ['reasoning', 'vision', 'coding', 'tools', 'json'] },
+            { id: 'gemini-flash-lite-latest', display: 'Gemini Flash Lite (latest)', ctx: 1048576, out: 8192, tools: false, vision: true, streaming: true, quality: 8, license: 'google-terms', caps: ['reasoning', 'vision', 'coding', 'json'] },
+            { id: 'gemini-flash-latest', display: 'Gemini Flash (latest)', ctx: 1048576, out: 8192, tools: false, vision: true, streaming: true, quality: 9, license: 'google-terms', caps: ['reasoning', 'vision', 'coding', 'json'] },
+            { id: 'gemini-2.5-pro', display: 'Gemini 2.5 Pro', ctx: 1048576, out: 8192, tools: true, vision: true, streaming: true, quality: 10, license: 'google-terms', caps: ['reasoning', 'vision', 'coding', 'tools', 'json'] },
+            { id: 'gemini-2.5-flash-lite', display: 'Gemini 2.5 Flash Lite', ctx: 1048576, out: 8192, tools: true, vision: true, streaming: true, quality: 8, license: 'google-terms', caps: ['reasoning', 'vision', 'coding', 'tools', 'json'] },
+            { id: 'gemini-flash-latest', display: 'Gemini Flash (latest)', ctx: 1048576, out: 8192, tools: true, vision: true, streaming: true, quality: 9, license: 'google-terms', caps: ['reasoning', 'vision', 'coding', 'tools', 'json'] },
+            { id: 'gemini-pro-latest', display: 'Gemini Pro (latest)', ctx: 1048576, out: 8192, tools: true, vision: true, streaming: true, quality: 10, license: 'google-terms', caps: ['reasoning', 'vision', 'coding', 'tools', 'json'] },
+            { id: 'gemma-4-31b-it', display: 'Gemma 4 31B', ctx: 262144, out: 8192, tools: true, vision: false, streaming: true, quality: 7, license: 'gemma', caps: ['reasoning', 'coding', 'tools', 'json'] },
+            { id: 'gemma-4-26b-a4b-it', display: 'Gemma 4 26B-A4B', ctx: 262144, out: 8192, tools: true, vision: false, streaming: true, quality: 7, license: 'gemma', caps: ['reasoning', 'coding', 'tools', 'json'] },
         ],
     },
 
@@ -236,7 +245,7 @@ const POOLS = [
         // null means "not verified" - never a guess.
         needsCard: false,
         needsPhone: false,
-        signUpNote: 'a free Hugging Face account (read token)',
+        signUpNote: 'a free Hugging Face account (read token). NOTE: the KEY is not enough - the account needs inference credits (PRO, or pre-paid) or every call answers 402. MEASURED 2026-11-30.',
         name: 'Hugging Face Inference Providers',
         wire: 'openai',
         baseUrl: 'https://router.huggingface.co/v1',
@@ -257,12 +266,18 @@ const POOLS = [
         verified: '2026-11-30',
         priority: 55,
         models: [
-            { id: 'deepseek-ai/DeepSeek-V3-0324', display: 'DeepSeek V3 (HF router)', ctx: 163840, out: 8192, tools: true, vision: false, streaming: true, quality: 9, license: 'mit', caps: ['reasoning', 'coding', 'tools', 'json'] },
-            { id: 'Qwen/Qwen3-235B-A22B-Instruct-2507', display: 'Qwen3 235B-A22B (HF router)', ctx: 262144, out: 8192, tools: true, vision: false, streaming: true, quality: 9, license: 'apache-2.0', caps: ['reasoning', 'coding', 'tools', 'json'] },
-            { id: 'meta-llama/Llama-3.3-70B-Instruct', display: 'Llama 3.3 70B (HF router)', ctx: 131072, out: 8192, tools: true, vision: false, streaming: true, quality: 8, license: 'llama3.3', caps: ['reasoning', 'coding', 'tools', 'json'] },
-            { id: 'google/gemma-3-27b-it', display: 'Gemma 3 27B (HF router)', ctx: 131072, out: 8192, tools: false, vision: false, streaming: true, quality: 7, license: 'gemma', caps: ['reasoning'] },
-            { id: 'BAAI/bge-m3', display: 'BGE-M3 (HF router, embeddings)', ctx: 8192, out: 0, tools: false, vision: false, streaming: false, quality: 0, license: 'mit', caps: ['embeddings'], modality: 'embedding' },
-            { id: 'openai/whisper-large-v3', display: 'Whisper Large v3 (HF router)', ctx: 0, out: 0, tools: false, vision: false, streaming: false, quality: 0, license: 'apache-2.0', caps: ['speech-to-text'], modality: 'audio' },
+            { id: 'deepseek-ai/DeepSeek-V4.1-Flash-1017', display: 'DeepSeek V4.1 Flash', ctx: 163840, out: 8192, tools: true, vision: false, streaming: true, quality: 9, license: 'mit', caps: ['reasoning', 'coding', 'tools', 'json'] },
+            { id: 'Qwen/Qwen3.8-27B', display: 'Qwen3.8 27B', ctx: 262144, out: 8192, tools: true, vision: false, streaming: true, quality: 9, license: 'apache-2.0', caps: ['reasoning', 'coding', 'tools', 'json'] },
+            { id: 'Qwen/Qwen3.6-35B-A3B', display: 'Qwen3.6 35B-A3B', ctx: 262144, out: 8192, tools: true, vision: false, streaming: true, quality: 9, license: 'apache-2.0', caps: ['reasoning', 'coding', 'tools', 'json'] },
+            { id: 'Qwen/Qwen3-Coder-Next', display: 'Qwen3 Coder Next', ctx: 262144, out: 8192, tools: true, vision: false, streaming: true, quality: 9, license: 'apache-2.0', caps: ['reasoning', 'coding', 'tools', 'json'] },
+            { id: 'meta-llama/Llama-3.3-70B-Instruct', display: 'Llama 3.3 70B', ctx: 131072, out: 8192, tools: true, vision: false, streaming: true, quality: 8, license: 'llama3.3', caps: ['reasoning', 'coding', 'tools', 'json'] },
+            { id: 'google/gemma-4-31B-it', display: 'Gemma 4 31B', ctx: 262144, out: 8192, tools: true, vision: false, streaming: true, quality: 7, license: 'gemma', caps: ['reasoning', 'coding', 'tools', 'json'] },
+            { id: 'google/gemma-3-27b-it', display: 'Gemma 3 27B', ctx: 131072, out: 8192, tools: true, vision: false, streaming: true, quality: 7, license: 'gemma', caps: ['reasoning', 'coding', 'tools', 'json'] },
+            { id: 'moonshotai/Kimi-K3.1-Pro', display: 'Kimi K3.1 Pro', ctx: 1048576, out: 8192, tools: true, vision: true, streaming: true, quality: 9, license: 'moonshot', caps: ['reasoning', 'vision', 'coding', 'tools', 'json'] },
+            { id: 'zai-org/GLM-5.3-Flash', display: 'GLM 5.3 Flash', ctx: 131072, out: 8192, tools: true, vision: false, streaming: true, quality: 8, license: 'zai', caps: ['reasoning', 'coding', 'tools', 'json'] },
+            { id: 'openai/gpt-oss-120b', display: 'GPT-OSS 120B', ctx: 131072, out: 32768, tools: true, vision: false, streaming: true, quality: 8, license: 'apache-2.0', caps: ['reasoning', 'coding', 'tools', 'json'] },
+            { id: 'deepseek-ai/DeepSeek-R1-0528', display: 'DeepSeek R1', ctx: 163840, out: 8192, tools: false, vision: false, streaming: true, quality: 9, license: 'mit', caps: ['reasoning', 'coding'] },
+            { id: 'nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-BF16', display: 'Nemotron 3.5 Super VL 120B', ctx: 262144, out: 8192, tools: true, vision: true, streaming: true, quality: 9, license: 'nvidia', caps: ['reasoning', 'vision', 'coding', 'tools', 'json'] },
         ],
     },
 
@@ -344,7 +359,7 @@ const POOLS = [
         // null means "not verified" - never a guess.
         needsCard: false,
         needsPhone: true,
-        signUpNote: 'the experiment tier asks for a PHONE number (no card)',
+        signUpNote: 'the experiment tier asks for a PHONE number (no card). NOTE: the KEY is not enough - the account needs a tier with an API budget, or every call answers 402 (billing_no_api_budget_configured). MEASURED 2026-11-30.',
         name: 'Mistral (Experiment tier)',
         wire: 'openai',
         baseUrl: 'https://api.mistral.ai/v1',
@@ -365,11 +380,13 @@ const POOLS = [
         verified: '2026-11-30',
         priority: 75,
         models: [
-            { id: 'mistral-large-latest', display: 'Mistral Large (latest)', ctx: 131072, out: 8192, tools: true, vision: false, streaming: true, quality: 9, license: 'mistral', caps: ['reasoning', 'coding', 'tools', 'json'] },
+            { id: 'mistral-medium-latest', display: 'Mistral Medium (latest)', ctx: 131072, out: 8192, tools: true, vision: false, streaming: true, quality: 8, license: 'mistral', caps: ['reasoning', 'coding', 'tools', 'json'] },
             { id: 'mistral-small-latest', display: 'Mistral Small (latest)', ctx: 131072, out: 8192, tools: true, vision: false, streaming: true, quality: 7, license: 'mistral', caps: ['reasoning', 'coding', 'tools', 'json'] },
-            { id: 'codestral-latest', display: 'Codestral (latest)', ctx: 262144, out: 8192, tools: false, vision: false, streaming: true, quality: 8, license: 'mistral', caps: ['coding', 'reasoning'] },
-            { id: 'ministral-8b-latest', display: 'Ministral 8B', ctx: 131072, out: 8192, tools: true, vision: false, streaming: true, quality: 6, license: 'mistral', caps: ['reasoning', 'tools'] },
-            { id: 'pixtral-12b-latest', display: 'Pixtral 12B', ctx: 131072, out: 8192, tools: false, vision: true, streaming: true, quality: 6, license: 'mistral', caps: ['reasoning', 'vision'] },
+            { id: 'mistral-code-latest', display: 'Mistral Code (latest)', ctx: 131072, out: 8192, tools: true, vision: false, streaming: true, quality: 8, license: 'mistral', caps: ['reasoning', 'coding', 'tools', 'json'] },
+            { id: 'codestral-latest', display: 'Codestral (latest)', ctx: 262144, out: 8192, tools: false, vision: false, streaming: true, quality: 8, license: 'mistral', caps: ['reasoning', 'coding'] },
+            { id: 'magistral-medium-latest', display: 'Magistral Medium (latest)', ctx: 131072, out: 8192, tools: true, vision: false, streaming: true, quality: 9, license: 'mistral', caps: ['reasoning', 'coding', 'tools', 'json'] },
+            { id: 'ministral-8b-latest', display: 'Ministral 8B', ctx: 131072, out: 8192, tools: true, vision: false, streaming: true, quality: 6, license: 'mistral', caps: ['reasoning', 'coding', 'tools', 'json'] },
+            { id: 'ministral-3b-latest', display: 'Ministral 3B', ctx: 131072, out: 8192, tools: true, vision: false, streaming: true, quality: 5, license: 'mistral', caps: ['reasoning', 'coding', 'tools', 'json'] },
         ],
     },
 

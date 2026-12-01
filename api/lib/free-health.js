@@ -55,6 +55,7 @@ function noteOk(providerId, modelId, latencyMs = null) {
     const r = _row(providerId, modelId);
     r.ok += 1;
     r.lastOkAt = Date.now();
+    r.dirty = true;
     const lat = Number(latencyMs);
     if (Number.isFinite(lat) && lat > 0) {
         r.latencyMs = lat;
@@ -68,6 +69,7 @@ function noteFail(providerId, modelId, error = null) {
     const r = _row(providerId, modelId);
     r.fail += 1;
     r.lastErrorAt = Date.now();
+    r.dirty = true;
     if (error) r.lastError = String(error).slice(0, 300);
     return r;
 }
@@ -77,6 +79,7 @@ function note429(providerId, modelId) {
     const r = _row(providerId, modelId);
     r.count429 += 1;
     r.lastErrorAt = Date.now();
+    r.dirty = true;
     r.lastError = '429 throttled';
     return r;
 }
@@ -88,6 +91,7 @@ function note429(providerId, modelId) {
 function noteVerified(providerId, modelId, caps = {}) {
     const r = _row(providerId, modelId);
     r.lastVerifiedAt = Date.now();
+    r.dirty = true;
     r.verifiedModels = { ...(r.verifiedModels || {}), ...caps };
     if (caps.chat === false) {
         r.fail += 1;
@@ -186,7 +190,82 @@ function all() {
 /** Forget everything (tests / operator reset). */
 function reset() { rows.clear(); }
 
+// ── the durable mirror ─────────────────────────────────────────────────────
+//
+// The ledger is hot-path state (every call updates it), so it lives in
+// memory; but 'last_verified' and the ok/fail/429 COUNTS are exactly what
+// the table ai_provider_health is for - and a ledger that forgets itself on
+// every restart reports 'unknown' about a pool that was answering five
+// minutes ago.
+//
+// So: memory for the hot path, the table for the truth, flushed on a timer
+// and on demand. Local-first: with no database the ledger still works, it
+// just does not survive a restart.
+let pool = null;
+let flushTimer = null;
+let dirty = false;
+
+function init(pgPool) {
+    pool = pgPool;
+    if (!pool) return;
+    load().catch((e) => console.warn('[HEALTH] load failed:', e.message));
+    if (flushTimer) clearInterval(flushTimer);
+    flushTimer = setInterval(() => { flush(); }, 60000);
+    if (flushTimer && typeof flushTimer.unref === 'function') flushTimer.unref();
+}
+
+async function load() {
+    if (!pool) return;
+    try {
+        const r = await pool.query(
+            'SELECT provider_id, model_id, status, ok_count, fail_count, count_429,'
+            + ' latency_ms, last_ok_at, last_error, last_verified FROM ai_provider_health');
+        for (const row of r.rows) {
+            const s = _row(row.provider_id, row.model_id);
+            s.ok = Number(row.ok_count) || 0;
+            s.fail = Number(row.fail_count) || 0;
+            s.count429 = Number(row.count_429) || 0;
+            s.latencyMs = row.latency_ms == null ? null : Number(row.latency_ms);
+            s.ewmaLatencyMs = s.latencyMs;
+            s.lastOkAt = row.last_ok_at ? new Date(row.last_ok_at).getTime() : null;
+            s.lastError = row.last_error || null;
+            s.lastVerifiedAt = row.last_verified ? new Date(row.last_verified).getTime() : null;
+            s.verifiedModels = s.verifiedModels || {};
+        }
+    } catch (e) {
+        console.warn('[HEALTH] the mirror is unavailable:', e.message);
+    }
+}
+
+async function flush() {
+    if (!pool) return;
+    for (const [k, r] of rows) {
+        if (!r.dirty) continue;
+        try {
+            await pool.query(
+                'INSERT INTO ai_provider_health (provider_id, model_id, status, ok_count,'
+                + ' fail_count, count_429, latency_ms, last_ok_at, last_error, last_verified, updated_at)'
+                + ' VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,NOW())'
+                + ' ON CONFLICT (provider_id, model_id) DO UPDATE SET'
+                + ' status = EXCLUDED.status, ok_count = EXCLUDED.ok_count,'
+                + ' fail_count = EXCLUDED.fail_count, count_429 = EXCLUDED.count_429,'
+                + ' latency_ms = EXCLUDED.latency_ms, last_ok_at = EXCLUDED.last_ok_at,'
+                + ' last_error = EXCLUDED.last_error, last_verified = EXCLUDED.last_verified,'
+                + ' updated_at = NOW()',
+                [r.provider_id, r.model_id, statusOf(r), r.ok, r.fail, r.count429,
+                 r.ewmaLatencyMs, r.lastOkAt ? new Date(r.lastOkAt) : null,
+                 r.lastError, r.lastVerifiedAt ? new Date(r.lastVerifiedAt) : null]);
+            r.dirty = false;
+        } catch (e) {
+            console.warn('[HEALTH] flush failed:', e.message);
+        }
+    }
+}
+
 module.exports = {
+    init,
+    load,
+    flush,
     noteOk,
     noteFail,
     note429,

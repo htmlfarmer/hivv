@@ -583,7 +583,7 @@ router.post('/discover', async (req, res) => {
     const out = [];
     for (const t of targets) {
         try {
-            out.push(await probe.discoverModels(t, { router: aiRouter }));
+            out.push(await probe.discoverModels(t, { router: aiRouter, db: pool }));
         } catch (e) {
             out.push({ pool: t.id, ok: false, error: String(e.message || e).slice(0, 200) });
         }

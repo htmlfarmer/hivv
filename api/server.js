@@ -4140,6 +4140,7 @@ pulseStore.start(orch, pool); // HIVV-PULSE: 5-min capacity samples + daily stor
 systemMetrics.start(pool);    // this box: one CPU/GPU row a minute → /api/system/history (system.html charts)
 perfLib.start(pool);
     // HIVV FREE POOLS - the quota book's mirror + its flush timer.
+    try { require('./lib/free-health').init(pool); } catch (e) { console.warn('[FREE] health init failed:', e.message); }
     try { require('./lib/free-quota').init(pool); } catch (e) { console.warn('[FREE] quota init failed:', e.message); };
 
 // The queue table must exist before honey starts accruing, otherwise the

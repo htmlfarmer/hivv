@@ -163,11 +163,16 @@ async function ask(pool, model, key, body, vars) {
 async function fetchModels(pool, key, vars) {
     const url = adapters.fillTemplate(pool.baseUrl + (pool.modelsPath || '/models'), '', vars);
     if (!url) return { ok: false, error: 'the pool declares no models endpoint' };
-    const { headers } = adapters.authHeaders(pool, key.keyValue);
+    // The auth may be a HEADER (Bearer) or a QUERY PARAMETER (Google takes
+    // its key as ?key=). Dropping the query form meant the models call went
+    // out with NO credential and came back 403 - a probe failure that looked
+    // like a bad key.
+    const auth = adapters.authHeaders(pool, key.keyValue);
+    const headers = auth.headers || {};
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), PROBE_TIMEOUT_MS);
     try {
-        const resp = await fetch(url, { headers, signal: ctrl.signal });
+        const resp = await fetch(adapters.withQuery(url, auth.query), { headers, signal: ctrl.signal });
         const text = await resp.text();
         if (!resp.ok) return { ok: false, status: resp.status, error: 'HTTP ' + resp.status + ': ' + text.slice(0, 200) };
         let json = null;
@@ -177,7 +182,18 @@ async function fetchModels(pool, key, vars) {
             : Array.isArray(json.result) ? json.result
             : Array.isArray(json.models) ? json.models : null;
         if (!list) return { ok: false, error: 'the model list had no recognisable shape' };
-        return { ok: true, models: list.map(m => (typeof m === 'string' ? { id: m } : m)) };
+        // Normalise the shape: Google calls the field 'name' and prefixes it
+        // with "models/"; OpenAI-shaped catalogues call it 'id'. Without this
+        // the probe had ONE candidate (the curated one) and never learned
+        // what the account could actually use.
+        return {
+            ok: true,
+            models: list.map((m) => {
+                if (typeof m === 'string') return { id: m };
+                const raw = (m && (m.id || m.name)) || '';
+                return { ...m, id: String(raw).replace(/^models\//, '') };
+            }),
+        };
     } catch (e) {
         return { ok: false, error: String(e && e.message ? e.message : e).slice(0, 200) };
     } finally {
@@ -202,7 +218,7 @@ async function probePool(pool, opts = {}) {
         return { ok: false, pool: p.id, probed: false, error: 'the daily probe budget for this pool is spent' };
     }
 
-    const model = probeModel(p, key);
+    let model = probeModel(p, key);
     if (!model) {
         return { ok: false, pool: p.id, probed: false, error: 'no model to probe with — the pool declares no models' };
     }
@@ -223,16 +239,53 @@ async function probePool(pool, opts = {}) {
         return { ok: false, pool: p.id, probed: true, findings };
     }
 
-    // 2. CHAT — does it answer at all?
-    spendProbe(p.id);
+    // The registry's curated model is a STARTING POINT, not a fact. A free
+    // tier's catalogue moves faster than any registry can, and a free
+    // ACCOUNT is often locked out of the older models ("no longer available
+    // to new users", "not available in your subscription tier", "not
+    // supported by any provider you have enabled").
+    //
+    // So the probe does not argue with the catalogue: it TRIES. The
+    // candidates are the curated model first, then the provider's own list
+    // (minus the embedding/audio shapes), and the first one that ANSWERS
+    // wins. The model it found is reported, so the registry can be taught.
+    const listed = (m.models || []).map((x) => x && x.id).filter(Boolean);
+    const candidates = [];
+    const push = (id) => {
+        if (!id) return;
+        const clean = String(id).replace(/^models\//, '');
+        if (!candidates.includes(clean)) candidates.push(clean);
+    };
+    push(model);
+    for (const id of listed) {
+        if (/embed|ocr|moderation|whisper|audio|tts|transcribe|embedding/i.test(id)) continue;
+        push(id);
+    }
+
+    // 2. CHAT — does it answer at all? Try the candidates until one does.
     const started = Date.now();
-    const chat = await ask(p, model, key, {
-        messages: [{ role: 'user', content: PROBE_TEXT }],
-        gen: { max_tokens: 16 },
-    }, vars);
+    let chat = null;
+    let tried = 0;
+    for (const cand of candidates.slice(0, 8)) {
+        spendProbe(p.id);
+        tried += 1;
+        chat = await ask(p, cand, key, {
+            messages: [{ role: 'user', content: PROBE_TEXT }],
+            gen: { max_tokens: 16 },
+        }, vars);
+        if (chat.ok) {
+            findings.model_asked = findings.model;
+            model = cand;
+            findings.model = cand;
+            findings.model_substituted = (findings.model_asked !== cand);
+            break;
+        }
+    }
     findings.latency_ms = Date.now() - started;
-    if (!chat.ok) {
-        findings.error = 'no answer: ' + chat.error;
+    findings.models_tried = tried;
+    if (!chat || !chat.ok) {
+        findings.error = 'no answer after ' + tried + ' model(s): '
+            + (chat ? chat.error : 'no candidates');
         freeHealth.noteVerified(p.id, model, { chat: false, error: findings.error });
         return { ok: false, pool: p.id, probed: true, findings };
     }
