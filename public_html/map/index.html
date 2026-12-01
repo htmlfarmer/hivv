@@ -6,6 +6,10 @@
      The unpkg copy stays as a fallback if the local file ever goes missing. -->
 <link rel="stylesheet" href="/lib/leaflet/leaflet.css" onerror="this.onerror=null;var l=document.createElement('link');l.rel='stylesheet';l.href='https://unpkg.com/leaflet@1.9.4/dist/leaflet.css';document.head.appendChild(l);">
 <style>
+/* the selected node's route to the hub lights up and flows */
+.hivv-route-lit{stroke:#00ff88!important;opacity:.95!important;stroke-width:2!important;
+  animation:routeFlow 1.1s linear infinite;filter:drop-shadow(0 0 5px rgba(0,255,136,.7))}
+@keyframes routeFlow{to{stroke-dashoffset:-20}}
 :root{--bg:#07090f;--card:#10141f;--line:#1e2637;--txt:#e8ecf4;--dim:#7d8798;--green:#22c55e;--gold:#f5c542;--blue:#5ab0ff}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--txt);font:14.5px/1.5 ui-sans-serif,system-ui,sans-serif}
 nav{display:flex;gap:14px;padding:12px 18px;border-bottom:1px solid var(--line);background:#0b0e16;flex-wrap:wrap;align-items:center}
@@ -64,6 +68,8 @@ h1{font-size:23px;margin:0 0 2px}.sub{color:var(--dim);font-size:13.5px;margin:0
 </div>
 
 <script src="/lib/leaflet/leaflet.js"></script>
+<script src="/js/hivv-cadence.js"></script>
+<script src="/js/hivv-live-stream.js"></script>
 <script>
 // Where THIS hive actually is. It used to be a coordinate pair typed
 // into the page ([46.7331, -116.9899] - Moscow, Idaho), which is a lie the
@@ -72,6 +78,8 @@ h1{font-size:23px;margin:0 0 2px}.sub{color:var(--dim);font-size:13.5px;margin:0
 let HIVV = null;          // [lat, lon] once resolved
 let HIVV_CITY = null;
 let hubRing = null;       // the 'this hive' ring marker
+const beeAt = Object.create(null);  // node name/id -> {lat, lon, path} — the live pulse registry
+let selectedBee = null;   // whose hub line is illuminated right now
 const J = async u => { const r = await fetch(u,{cache:'no-store'}); if(!r.ok) throw new Error(u); return r.json(); };
 let map = null, beeLayer = null, bridgeLayer = null;
 function noMap(msg){
@@ -164,13 +172,24 @@ async function tick(){
         const loc = x.location||{}; const lat = loc.lat, lon = loc.lon;
         if (lat==null || lon==null) return;
         const online = x.status==='online';
-        L.circleMarker([lat,lon], {radius: online?8:5, color: online?'#22c55e':'#6b7280',
+        const marker = L.circleMarker([lat,lon], {radius: online?8:5, color: online?'#22c55e':'#6b7280',
           weight:2, fillOpacity:.7})
           .bindTooltip((online?'🐝 ':'💤 ')+x.name+' — '+(loc.city||'?')+', '+(loc.country||'')+
             (online?' · cap '+(x.metrics&&x.metrics.available_capacity!=null?x.metrics.available_capacity:'?'):''))
           .addTo(beeLayer);
-        if (online && HIVV) L.polyline([HIVV,[lat,lon]], {color:'#f5c542', weight:1, opacity:.35, dashArray:'4 6'}).addTo(beeLayer);
+        let path = null;
+        if (online && HIVV) path = L.polyline([HIVV,[lat,lon]], {color:'#f5c542', weight:1, opacity:.35, dashArray:'4 6'}).addTo(beeLayer);
+        // The registry: the live wire pulses this node when a request lands
+        // on it, and a click illuminates its route to the hub.
+        const rec = { lat: lat, lon: lon, path: path };
+        beeAt[x.name] = rec;
+        if (x.id) beeAt[x.id] = rec;
+        marker.on('click', function () { illuminate(x.name); });
       });
+      // The layers rebuild every tick — re-apply the illuminated selection.
+      if (selectedBee && beeAt[selectedBee] && beeAt[selectedBee].path && beeAt[selectedBee].path._path) {
+        beeAt[selectedBee].path._path.classList.add('hivv-route-lit');
+      }
     }
   }catch(e){}
   try{
@@ -214,7 +233,36 @@ async function tick(){
     if(items) document.getElementById('ticker').innerHTML = items;
   }catch(e){}
 }
-tick(); setInterval(tick, 10000);
+// ── refresh contract: the roster/ticker poll, the wire is instant ────────
+HIVVcadence.register({ name: 'map-hub', mechanism: 'poll', intervalMs: 10000, run: tick });
+
+// ── PULSATING NODES: a request landing on a bee ripples its marker ────────
+// Reduced motion gets no ripple — the bee is already visible; the
+// interface may be alive, but nobody is obliged to watch it move.
+function illuminate(name) {
+  selectedBee = selectedBee === name ? null : name;   // click again = off
+  document.querySelectorAll('.hivv-route-lit').forEach(p => p.classList.remove('hivv-route-lit'));
+  const rec = beeAt[name];
+  if (selectedBee && rec && rec.path && rec.path._path) rec.path._path.classList.add('hivv-route-lit');
+}
+function ping(node) {
+  const rec = beeAt[node];
+  if (!rec) return;                                    // not on this map: nothing honest to draw
+  if (window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  const ring = L.circleMarker([rec.lat, rec.lon],
+    { radius: 8, color: '#00ff88', weight: 2, fillOpacity: 0, opacity: .9 }).addTo(beeLayer);
+  const t0 = performance.now();
+  (function step(ts) {
+    const p = Math.min(1, (ts - t0) / 900);
+    ring.setRadius(8 + p * 24);
+    ring.setStyle({ opacity: .9 * (1 - p) });
+    if (p < 1) requestAnimationFrame(step);
+    else beeLayer.removeLayer(ring);
+  })(t0);
+}
+HIVVStream.on('result', function (ev) { if (ev.node) ping(ev.node); });
+HIVVStream.on('routing', function (ev) { if (ev.node) ping(ev.node); });
+HIVVStream.start();
 </script>
 <script>
 // tabs: the World pane lazy-loads xyzo.org on FIRST click — visitors who

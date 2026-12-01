@@ -39,10 +39,19 @@ th,td{text-align:left;padding:7px 10px;border-bottom:1px solid var(--line)}th{co
 <table><tbody>
 <tr><td id="brpeer">peer hive</td><td class="ok" id="brstate">allowance <span data-hivv-stat="bridge.allowance_percent" data-hivv-format="pct" data-hivv-default="…">…</span> · <span data-hivv-stat="bridge.allowance_mode" data-hivv-default="…">…</span></td><td class="mono" id="brload">…</td></tr>
 </tbody></table>
-<h2>⚡ Recent activity</h2>
+<h2>🔴 Live wire <span class="wire-tag">SSE · instant</span></h2>
+<div id="wire" class="wire"><div class="wire-empty">waiting for the hive…</div></div>
+
+<h2>⚡ Recent activity <span class="wire-tag">10s poll</span></h2>
 <div id="ticker">loading…</div>
 
 <style>
+.wire{font-family:ui-monospace,Menlo,monospace;font-size:12.5px;background:#0d1120;border:1px solid #1e2637;border-radius:10px;padding:8px 10px;min-height:64px;max-height:220px;overflow-y:auto}
+.wire-line{padding:2px 0;color:#b9c4da;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;animation:cmd-fade-up .3s ease-out}
+.wire-line.err{color:#ff4d5e}
+.wire-line .ok{color:#00ff88}
+.wire-empty{color:#7d8798}
+.wire-tag{font-size:10.5px;font-weight:600;letter-spacing:.08em;color:#00f0ff;border:1px solid rgba(0,240,255,.3);border-radius:20px;padding:2px 8px;vertical-align:middle;text-transform:uppercase}
 #build li{padding:9px 12px;border:1px solid #1e2637;border-radius:9px;margin-bottom:7px;background:#10141f;display:flex;gap:10px;align-items:flex-start}
 #build li .t b{font-weight:650}#build li .t span{display:block;color:#7d8798;font-size:13px}
 #build .tag{font-size:11px;padding:2px 8px;border-radius:20px;border:1px solid #1e2637;color:#7d8798;white-space:nowrap}
@@ -77,6 +86,8 @@ th,td{text-align:left;padding:7px 10px;border-bottom:1px solid var(--line)}th{co
 </div><p class="foot">Data: <span class="mono">/api/public/status</span> · <span class="mono">/api/control/nodes</span> · <span class="mono">/api/public/activity</span> · <span class="mono">/api/bridge/load</span>.
 No PII, no prompts — counts and model names only. Pages: <a href="/watch.html" style="color:var(--gold)">watch</a> · <a href="/logs/" style="color:var(--gold)">logs</a> · <a href="/bugs/" style="color:var(--gold)">bugs</a></p>
 </div>
+<script src="/js/hivv-cadence.js"></script>
+<script src="/js/hivv-live-stream.js"></script>
 <script>
 const J = async u => { const r = await fetch(u, {cache:'no-store'}); if(!r.ok) throw new Error(u+' '+r.status); return r.json(); };
 async function tick(){
@@ -134,7 +145,41 @@ async function tick(){
     if(items) document.getElementById('ticker').innerHTML = items;
   }catch(e){}
 }
-tick(); setInterval(tick, 10000);
+// ── the tiered refresh contract of THIS page, declared in one place ──
+// 'sse' panels never poll — they ride the stream. Pollers own no timers:
+// HIVVcadence runs one timer per cadence bucket, pauses when the tab is
+// hidden, and runs everything once immediately on return.
+HIVVcadence.register({ name: 'live-wire', mechanism: 'sse' });
+HIVVcadence.register({ name: 'live-hub', mechanism: 'poll', intervalMs: 10000, run: tick });
+
+// ── the live wire: requests · routings · results, the instant they happen ──
+(function () {
+  const wire = document.getElementById('wire');
+  let empty = wire.querySelector('.wire-empty');
+  function line(ev) {
+    if (empty) { empty.remove(); empty = null; }
+    const t = new Date(ev.at).toISOString().slice(11, 19);
+    let txt;
+    if (ev.kind === 'request') {
+      txt = '→ request' + (ev.capability ? ' · ' + ev.capability : '') + (ev.mode ? ' · ' + ev.mode : '');
+    } else if (ev.kind === 'routing') {
+      txt = '⇢ ' + (ev.via || '?') + ' → ' + (ev.node || '?') + (ev.model ? ' · ' + ev.model : '');
+    } else {
+      txt = (ev.ok === false ? '✗ ' : '✓ ') + (ev.endpoint || 'request')
+        + (ev.node ? ' · ' + ev.node : '')
+        + (ev.ms != null ? ' · ' + ev.ms + 'ms' : '')
+        + (ev.ttft != null ? ' · ttft ' + ev.ttft + 'ms' : '')
+        + (ev.error_class ? ' · ' + ev.error_class : '');
+    }
+    const div = document.createElement('div');
+    div.className = 'wire-line' + (ev.kind === 'result' && ev.ok === false ? ' err' : '');
+    div.textContent = t + '  ' + txt;      // textContent: no markup can ride in
+    wire.insertBefore(div, wire.firstChild);
+    while (wire.children.length > 30) wire.removeChild(wire.lastChild);
+  }
+  HIVVStream.on('*', line);
+  HIVVStream.start();
+})();
 </script><!-- U0001F41D THE live numbers — one endpoint (/api/hivv/stats), one binding,
      every page. No number on this site is typed into the HTML any more. -->
 <script src="/js/hivv-live.js"></script>

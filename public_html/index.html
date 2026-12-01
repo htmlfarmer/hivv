@@ -1454,7 +1454,7 @@
          scans this file would otherwise pick up the literal markup inside the
          comment and count a phantom heading.)
          Three doors, in the order a real person needs them. -->
-    <section style="margin:0 0 24px; padding:26px 26px 24px;
+    <section data-hivv-particles style="margin:0 0 24px; padding:26px 26px 24px;
                     background:linear-gradient(180deg, rgba(0,255,136,.07), rgba(168,85,247,.05));
                     border:1px solid rgba(0,255,136,.24); border-radius:14px; position:relative; overflow:hidden;">
       <h1 style="margin:0 0 8px; font-size:clamp(1.5rem,3.6vw,2.3rem); line-height:1.25;
@@ -4312,7 +4312,8 @@ curl https://hivv.org/v1/chat/completions \
        /js/hivv-live.js fills every [data-hivv-stat] element from
        /api/hivv/stats and refreshes itself. No number on this site is
        typed into the HTML any more. -->
-  <script src="/js/hivv-live.js"></script>
+  <script src="/js/hivv-particles.js"></script>
+<script src="/js/hivv-live.js"></script>
   <script>
     HIVVLive.start({ intervalMs: 30000 });
   </script>

@@ -45,6 +45,12 @@
   --blue: #74b9ff;        /* charts: the calm comparison series */
 }
 
+/* Cross-page motion: navigating between sections of the site cross-fades
+ * where the browser supports it (Chrome's cross-document view transitions). * Progressive enhancement — unsupported browsers navigate normally. */
+@view-transition {
+  navigation: auto;
+}
+
 /* The base surface: the html element carries the navy so a page that sets
  * its own body background keeps it — nobody loses their skin, the default
  * just stops being thirty-five different colours. */

@@ -207,7 +207,11 @@ router.get('/nodes/:id', (req, res) => {
   // The raw spread used to return `secret` (the inbox HMAC key!), `hw_id`
   // (the registration credential) and `token`, handing any internet caller
   // everything needed to read the bee's inbox — defeating node-auth entirely.
-  const { secret: _s, secret_seen: _ss, hw_id: _hw, token: _tk, ...safe } = node;
+  // `mac_fp` goes too: a digest of the machine's NIC set is still a stable
+  // hardware identifier (node-privacy NEVER_PUBLIC lists 'mac'), and it is
+  // not a credential — nothing legitimate is lost by hiding it publicly.
+  const { secret: _s, secret_seen: _ss, hw_id: _hw, token: _tk,
+          mac_fp: _mf, mac_count: _mc, ...safe } = node;
   res.json({
     ...safe,
     health_history: orchestrator.getHealthHistory(node.node_id, 24),

@@ -30,7 +30,7 @@ function freshCtx(overrides = {}) {
     obs: { cpu_pct: null, mem_pct: null, tps: null, tokens_per_job: null,
            latency_p50: null, fail_rate: null, req_per_min: null, ...(overrides.obs || {}) },
     cum: { tokens: null, jobs: null, ...(overrides.cum || {}) },
-    meta: { version: null, hwId: null, localModels: [], tools: [], quarantined: null,
+    meta: { version: null, hwId: null, macFp: null, localModels: [], tools: [], quarantined: null,
             flapEvents: 0, lastHeartbeat: null, registeredAt: null, statsFailed: null,
             ...(overrides.meta || {}) },
     dbRow: overrides.dbRow || {},
@@ -301,6 +301,55 @@ test('registration_churn: hw_id change → high one-time; version rollback → m
   guard._resetForTests();   // forget everything the cases above recorded
   ctx = freshCtx({ meta: { flapEvents: 4, version: '2.0.0' } });
   assert.equal(guard.detectAll(ctx).length, 0, 'no prior state → no churn claim');
+});
+
+test('registration_churn: mac_fp change → high one-time; stable/absent → nothing', () => {
+  const A = 'a'.repeat(64), B = 'b'.repeat(64);
+
+  // The NIC set under the bee changed (new box, swapped NIC, VM migrated).
+  let ctx = freshCtx({ meta: { hwId: 'same', macFp: B } });
+  ctx.st.hwId = 'same';
+  ctx.st.macFp = A;
+  let s = guard.detectAll(ctx).find(x => x.kind === 'registration_churn');
+  assert.ok(s, 'a changed mac_fp must fire registration_churn');
+  assert.equal(s.severity, 'high');
+  assert.equal(s.evidence.one_time, true);
+  assert.equal(s.evidence.mac_fp_changed, true);
+  assert.equal(s.evidence.hw_id_changed, false, 'hw_id did NOT change here');
+  assert.match(s.summary, /mac_fp changed/);
+
+  // Same fingerprint → no claim.
+  ctx = freshCtx({ meta: { macFp: A } });
+  ctx.st.macFp = A;
+  assert.equal(guard.detectAll(ctx).find(x => x.kind === 'registration_churn'), undefined,
+    'a stable mac_fp must stay silent');
+
+  // Absent on ONE side → no claim: a pre-CLI bee (no mac_fp yet) or a box
+  // whose NICs are all randomized must not alarm — absence is not a change.
+  ctx = freshCtx({ meta: { macFp: null } });
+  ctx.st.macFp = A;
+  assert.equal(guard.detectAll(ctx).find(x => x.kind === 'registration_churn'), undefined,
+    'no incoming fingerprint → no claim');
+  ctx = freshCtx({ meta: { macFp: B } });
+  ctx.st.macFp = null;
+  assert.equal(guard.detectAll(ctx).find(x => x.kind === 'registration_churn'), undefined,
+    'no prior fingerprint → first sight, no claim');
+
+  // First sight of a bee raises nothing (the general first-sight law).
+  guard._resetForTests();
+  ctx = freshCtx({ meta: { macFp: A } });
+  assert.equal(guard.detectAll(ctx).length, 0, 'first sight → no signals');
+});
+
+test('macFp persists across restarts (fresh state, save shape, load shape)', () => {
+  const src = read('lib/guard.js');
+  assert.match(src, /macFp: null/, '_freshState must init macFp');
+  assert.match(src, /macFp: st\.macFp/, 'saveState must persist macFp');
+  assert.match(src, /macFp: s\.macFp \|\| null/, 'loadState must restore macFp');
+  // advanceState adopts the latest observed fingerprint
+  const ctx = freshCtx({ meta: { macFp: 'c'.repeat(64) } });
+  guard.advanceState(ctx.st, ctx, ctx.now);
+  assert.equal(ctx.st.macFp, 'c'.repeat(64), 'advanceState must adopt macFp');
 });
 
 // ── trust ───────────────────────────────────────────────────────────────────

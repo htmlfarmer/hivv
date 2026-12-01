@@ -21,6 +21,7 @@ const modelKind = require('./model-kind');
 const trustLib = require('./trust');
 const identityLib = require('./identity');
 const horizonLib = require('./horizon');
+const liveBus = require('./live-bus'); // the SSE broadcast behind GET /api/live/stream (public-safe fields only)
 
 // ── token budgeting ────────────────────────────────────────────────────────
 //
@@ -2078,6 +2079,7 @@ class AIRouter {
                 const routeNode = this._routeLabel(local);
                 const routeModel = AIRouter._prettyModel(modelName || local.model || 'local');
                 options.onRoute?.({ node: routeNode, model: routeModel, via: 'direct' });
+                liveBus.emitRouting({ node: routeNode, model: routeModel, via: 'direct', mode: options.route && options.route.mode });
 
                 streamToRes.setHeader('X-AI-Provider', local.model || local.name);
                 streamToRes.setHeader('X-Hivv-Answered-By', `${routeNode}/${routeModel} (direct)`);
@@ -2498,6 +2500,7 @@ class AIRouter {
             streamToRes.write(`data: {"choices":[{"finish_reason":"stats","index":0,"delta":{},"hivv_stats":{"tokens_per_sec":${tokensPerSec},"total_tokens":${totalTokens},"elapsed_ms":${Math.round(elapsed * 1000)}}}]}\n\n`);
             streamToRes.end();
 
+            liveBus.emitRouting({ node: 'local-custom', via: 'local' });
             return { ok: true, provider: 'local-custom', tokensPerSec, totalTokens };
         } catch (err) {
             return { ok: false, error: err.message };
@@ -2648,6 +2651,7 @@ class AIRouter {
                         telemetry.counter('bee_completions_total', { node: nodeName, model, status: 'ok' });
                     } catch (_e) { /* telemetry must never break a completion */ }
                     options.onRoute?.({ node: nodeName, model, via: 'relay' });
+                    liveBus.emitRouting({ node: nodeName, model, via: 'relay', mode: options.route && options.route.mode });
                     // The bee SERVED this request (through its inbox) — credit it,
                     // so a relay-only bee is not invisible in the traffic table.
                     this._creditAnswer(node, { tokens: approxTokens, transport: 'relay', model });
@@ -2704,6 +2708,7 @@ class AIRouter {
                         const used = (res.usage.inputTokens || 0) + (res.usage.outputTokens || 0);
                         freeQuota.noteTokens(provider.name, modelUsed, used);
                     }
+                    liveBus.emitRouting({ node: provider.name, model: preferredModel, via: 'cloud', mode: options.route && options.route.mode });
                     return { ...res, provider: provider.name };
                 }
 
@@ -2758,6 +2763,13 @@ class AIRouter {
         // so every entry point (/api/chat, /v1, MCP, A2A, bridge) gets the
         // same routing without each caller remembering to pass a flag.
         if (options.vision == null) options.vision = AIRouter.messagesNeedVision(messages);
+        // The LIVE bus: every routed action announces itself BEFORE any
+        // decision — this is the instant "incoming request" event.
+        liveBus.emitRequest({
+            capability: options.capability,
+            mode: options.route && options.route.mode,
+            via: options.via,
+        });
         const preferredProvider = options.preferredProvider || options.provider;
         const preferredModel = options.preferredModel || options.model;
         const userId = options.userId;
