@@ -110,7 +110,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `docs/PARTNER-API.md` | `tests/test_ship_event.py` |
 | `hivv_init_node.sh` | `tests/test_setup_scripts.py` |
 | `packaging/check_deps.py` | `tests/test_binary_contract.py` |
-| `public_html` | `tests/test_bridge.py`, `tests/test_cli_install.py`, `tests/test_cli_link.py`, `tests/test_inline_handlers.py`, `tests/test_tailscale_install.py`, `tests/test_telemetry_tasks_a2a.py`, `tests/test_windows_install.py` |
+| `public_html` | `tests/test_bridge.py`, `tests/test_cli_install.py`, `tests/test_cli_link.py`, `tests/test_inline_handlers.py`, `tests/test_models_page.py`, `tests/test_tailscale_install.py`, `tests/test_telemetry_tasks_a2a.py`, `tests/test_windows_install.py` |
 | `public_html/.well-known/skills/hivv/SKILL.md` | `tests/test_submission.py` |
 | `public_html/api.html` | `tests/test_api_contract.py` |
 | `public_html/chat.html` | `tests/test_chat_attachments.py` |
@@ -131,9 +131,11 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `public_html/install-hivv.sh` | `tests/test_dev_tools.py`, `tests/test_fallback.py`, `tests/test_installer_ci.py`, `tests/test_llm_build_tools.py`, `tests/test_rescue.py`, `tests/test_tailscale_install.py`, `tests/test_tailscale_ladder.py` |
 | `public_html/install-tailscale.sh` | `tests/test_tailscale_install.py`, `tests/test_tailscale_ladder.py` |
 | `public_html/js/hivv-cadence.js` | `api/tests/live-stream.test.js` |
-| `public_html/js/hivv-nav.js` | `tests/test_chat_attachments.py`, `tests/test_dreams.py`, `tests/test_leaderboard.py`, `tests/test_observatory.py` |
+| `public_html/js/hivv-nav.js` | `tests/test_chat_attachments.py`, `tests/test_dreams.py`, `tests/test_leaderboard.py`, `tests/test_models_page.py`, `tests/test_observatory.py` |
+| `public_html/js/models.js` | `api/tests/models-page.test.js`, `tests/test_models_page.py` |
 | `public_html/js/observatory.js` | `tests/test_measure.py`, `tests/test_observatory.py` |
 | `public_html/leaderboard/index.html` | `tests/test_leaderboard.py` |
+| `public_html/models/index.html` | `tests/test_models_page.py` |
 | `public_html/observatory.html` | `tests/test_observatory.py` |
 | `public_html/observatory/index.html` | `tests/test_measure.py`, `tests/test_observatory.py` |
 | `public_html/openapi.yaml` | `tests/test_api_contract.py` |
@@ -203,6 +205,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/tests/match.test.js` | `api/lib/capabilities.js`, `api/lib/embed.js`, `api/lib/match-ontology.js`, `api/lib/match.js`, `api/lib/mind.js` |
 | `api/tests/memory.test.js` | `api/lib/hivv-mem.js`, `api/routes/memory-routes.js` |
 | `api/tests/mind.test.js` | `api/lib/match.js`, `api/lib/mind.js` |
+| `api/tests/models-page.test.js` | `public_html/js/models.js` |
 | `api/tests/nav-boot.test.js` | *(no static source reference — part of the full suite)* |
 | `api/tests/nav.test.js` | *(no static source reference — part of the full suite)* |
 | `api/tests/node-auth.test.js` | *(no static source reference — part of the full suite)* |
@@ -290,6 +293,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `tests/test_measure.py` | `api/routes/observatory-routes.js`, `api/server.js`, `public_html/js/observatory.js`, `public_html/observatory/index.html` |
 | `tests/test_memory.py` | `api`, `api/migrations/042_hivv_memory.sql`, `public_html/hivv-cli.py` |
 | `tests/test_mind.py` | `AGENTS.md`, `api`, `api/lib/oprf.js`, `public_html/hivv-cli.py` |
+| `tests/test_models_page.py` | `public_html`, `public_html/js/hivv-nav.js`, `public_html/js/models.js`, `public_html/models/index.html` |
 | `tests/test_muhasabah.py` | `api/lib/ssrf.js`, `public_html/hivv-tools.py` |
 | `tests/test_nn_bench.py` | `scripts/nn-bench/bench.py` |
 | `tests/test_nodes_offline.py` | `api/server.js`, `public_html/hivv-cli.py`, `scripts/health-watchdog.sh` |

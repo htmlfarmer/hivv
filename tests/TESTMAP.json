@@ -389,6 +389,7 @@
    "tests/test_cli_install.py",
    "tests/test_cli_link.py",
    "tests/test_inline_handlers.py",
+   "tests/test_models_page.py",
    "tests/test_tailscale_install.py",
    "tests/test_telemetry_tasks_a2a.py",
    "tests/test_windows_install.py"
@@ -533,7 +534,12 @@
    "tests/test_chat_attachments.py",
    "tests/test_dreams.py",
    "tests/test_leaderboard.py",
+   "tests/test_models_page.py",
    "tests/test_observatory.py"
+  ],
+  "public_html/js/models.js": [
+   "api/tests/models-page.test.js",
+   "tests/test_models_page.py"
   ],
   "public_html/js/observatory.js": [
    "tests/test_measure.py",
@@ -541,6 +547,9 @@
   ],
   "public_html/leaderboard/index.html": [
    "tests/test_leaderboard.py"
+  ],
+  "public_html/models/index.html": [
+   "tests/test_models_page.py"
   ],
   "public_html/observatory.html": [
    "tests/test_observatory.py"
@@ -763,6 +772,9 @@
   "api/tests/mind.test.js": [
    "api/lib/match.js",
    "api/lib/mind.js"
+  ],
+  "api/tests/models-page.test.js": [
+   "public_html/js/models.js"
   ],
   "api/tests/nav-boot.test.js": [],
   "api/tests/nav.test.js": [],
@@ -1116,6 +1128,12 @@
    "api",
    "api/lib/oprf.js",
    "public_html/hivv-cli.py"
+  ],
+  "tests/test_models_page.py": [
+   "public_html",
+   "public_html/js/hivv-nav.js",
+   "public_html/js/models.js",
+   "public_html/models/index.html"
   ],
   "tests/test_muhasabah.py": [
    "api/lib/ssrf.js",
