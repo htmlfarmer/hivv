@@ -24631,6 +24631,18 @@ def _eval_score(expect: dict, answer: str) -> tuple[bool, str]:
     return False, f"suite bug — unknown expect type {etype!r}"
 
 
+def _suite_hash(suite: dict) -> str:
+    """Spec fingerprint for run receipts (plan law 1). sha256 over the
+    canonical JSON of the CASES only — name/description are labels, cases
+    are the spec, so a reworded description never moves the hash while any
+    changed expectation always does. Formatting-independent (sort_keys,
+    compact separators): pretty or minified, one spec = one hash."""
+    import hashlib
+    canon = json.dumps({"cases": suite.get("cases")}, sort_keys=True,
+                       ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(canon.encode("utf-8")).hexdigest()
+
+
 def _eval_load_suite(path: str | None) -> dict:
     """Builtin suite, or a JSON file: {"name": ..., "cases": [{id, prompt,
     expect: {type, ...}}]}. Bad input dies CLEANLY with what's wrong."""
@@ -24678,6 +24690,10 @@ def cmd_eval(args) -> None:
     print(f"      run every case across each mode — pass rate, latency, receipts")
     print(f"  {APP} eval cases [--suite FILE]")
     print(f"      print the cases a suite would run")
+    print(f"  {APP} eval baseline [--run FILE] [--suite NAME]")
+    print(f"      pin a saved run as THE reference (regression needs one)")
+    print(f"  {APP} eval compare [--run FILE] [--suite NAME] [--strict]")
+    print(f"      a run vs its baseline: regressions, improvements, spec drift")
     print()
     print(f"  flags: --json (machine output)  --no-save  --strict (exit 1 on any fail)")
     print(f"  suite file: JSON with name + cases[] (id, prompt, expect)")
@@ -24765,7 +24781,8 @@ def cmd_eval_run(args) -> None:
         summary[mode] = {"pass": passed, "total": len(rows),
                          "pass_rate": round(passed / len(rows), 3) if rows else 0.0,
                          "avg_ms": avg}
-    out = {"suite": suite["name"], "modes": modes, "repeat": repeat,
+    out = {"suite": suite["name"], "suite_hash": _suite_hash(suite),
+           "modes": modes, "repeat": repeat,
            "model_pin": pin,
            "started": datetime.fromtimestamp(t_start).isoformat(timespec="seconds"),
            "duration_ms": int((time.time() - t_start) * 1000),
@@ -24795,6 +24812,157 @@ def cmd_eval_run(args) -> None:
         print(f"  compare runs: {APP} eval run --modes smart,fast --repeat 3")
 
     if bool(getattr(args, "strict", False)) and any(not r["pass"] for r in results):
+        sys.exit(1)
+
+
+def _eval_runs(ev_dir) -> list:
+    """Saved runs, oldest first, baselines excluded — a reference is not a
+    candidate."""
+    if not ev_dir.is_dir():
+        return []
+    return sorted(p for p in ev_dir.glob("*.json")
+                  if not p.name.startswith("baseline-"))
+
+
+def _eval_pick_run(args, ev_dir):
+    """--run FILE, else the newest saved run (optionally --suite NAME).
+    Dies loudly with the fix — never guesses a path."""
+    run = str(getattr(args, "run", None) or "").strip()
+    if run:
+        p = Path(run)
+        if not p.is_file():
+            die(f"run file not found: {run}")
+        return p
+    runs = _eval_runs(ev_dir)
+    suite = str(getattr(args, "suite", None) or "").strip()
+    if suite:
+        runs = [p for p in runs if p.name.endswith(f"-{suite}.json")]
+    if not runs:
+        die("no saved runs here — run one first: "
+            f"{APP} eval run" + (f" --suite {suite}" if suite else ""))
+    return runs[-1]
+
+
+def cmd_eval_baseline(args) -> None:
+    """hivv eval baseline — pin a saved run as THE reference for a suite.
+    Regression needs a reference; without one, 'worse' is a feeling."""
+    suite_arg = str(getattr(args, "suite", None) or "").strip() or None
+    ev_dir = STATE_DIR / "evals"
+    src = _eval_pick_run(args, ev_dir)
+    try:
+        data = json.loads(src.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        die(f"cannot read run {src}: {e}")
+    if not isinstance(data, dict) or not data.get("suite"):
+        die(f"{src} is not a saved eval run (no suite field)")
+    if suite_arg and data["suite"] != suite_arg:
+        die(f"{src} is suite {data['suite']!r}, not {suite_arg!r}")
+    if not data.get("suite_hash"):
+        die(f"{src} has no suite_hash (an old-format run) — re-run it: "
+            f"{APP} eval run --suite {data['suite']}")
+    data["baseline"] = True
+    data["baselined_at"] = datetime.now().isoformat(timespec="seconds")
+    data["baseline_source"] = src.name
+    dest = ev_dir / f"baseline-{data['suite']}.json"
+    try:
+        ev_dir.mkdir(parents=True, exist_ok=True)
+        dest.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    except OSError as e:
+        die(f"cannot write baseline {dest}: {e}")
+    print(f"\033[1m{APP} eval baseline\033[0m — {data['suite']} "
+          f"(hash {data['suite_hash'][:12]}\u2026)")
+    for mode, s in (data.get("summary") or {}).items():
+        print(f"  {mode:<8} {s.get('pass')}/{s.get('total')} "
+              f"({int((s.get('pass_rate') or 0) * 100)}%)  from {src.name}")
+    print(f"  saved: {dest}")
+    print(f"  compare: {APP} eval compare")
+
+
+def cmd_eval_compare(args) -> None:
+    """hivv eval compare — a run against its baseline: what REGRESSED,
+    what improved, who else answered, and whether the SPEC itself moved
+    (suite_hash) — a spec change is flagged, never silently compared."""
+    ev_dir = STATE_DIR / "evals"
+    run_p = _eval_pick_run(args, ev_dir)
+    try:
+        run = json.loads(run_p.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        die(f"cannot read run {run_p}: {e}")
+    if not isinstance(run, dict) or not run.get("suite"):
+        die(f"{run_p} is not a saved eval run (no suite field)")
+    base_p = ev_dir / f"baseline-{run['suite']}.json"
+    if not base_p.is_file():
+        die(f"no baseline for suite {run['suite']!r} — pin one: "
+            f"{APP} eval baseline --run {run_p.name}")
+    try:
+        base = json.loads(base_p.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        die(f"cannot read baseline {base_p}: {e}")
+    spec_changed = bool(run.get("suite_hash")) and bool(base.get("suite_hash")) \
+        and run["suite_hash"] != base["suite_hash"]
+    as_json = bool(getattr(args, "json", False))
+
+    def by_id(doc):
+        m = {}
+        for r in doc.get("results") or []:
+            m[str(r.get("id"))] = r
+        return m
+
+    b_cases, r_cases = by_id(base), by_id(run)
+    regressions, improvements, unchanged = [], [], 0
+    for cid, br in b_cases.items():
+        rr = r_cases.get(cid)
+        if rr is None:
+            continue
+        if br.get("pass") and not rr.get("pass"):
+            regressions.append({"id": cid, "was": br.get("answered_by"),
+                               "now": rr.get("answered_by"),
+                               "why": rr.get("detail")})
+        elif not br.get("pass") and rr.get("pass"):
+            improvements.append({"id": cid})
+        else:
+            unchanged += 1
+    drift = [cid for cid, rr in r_cases.items()
+             if cid in b_cases and (rr.get("answered_by") or "") !=
+             (b_cases[cid].get("answered_by") or "")]
+    modes = {}
+    for m in sorted(set(list((base.get("summary") or {})) +
+                        list((run.get("summary") or {})))):
+        bs = (base.get("summary") or {}).get(m) or {}
+        rs = (run.get("summary") or {}).get(m) or {}
+        modes[m] = {"baseline": bs.get("pass"), "run": rs.get("pass"),
+                    "total": rs.get("total") or bs.get("total"),
+                    "delta": ((rs.get("pass") or 0) - (bs.get("pass") or 0))}
+    out = {"suite": run["suite"], "spec_changed": spec_changed,
+           "baseline": {"file": base_p.name, "hash": base.get("suite_hash"),
+                        "at": base.get("baselined_at")},
+           "run": {"file": run_p.name, "hash": run.get("suite_hash"),
+                   "at": run.get("started")},
+           "modes": modes, "regressions": regressions,
+           "improvements": improvements, "unchanged": unchanged,
+           "answered_by_drift": drift}
+    if as_json:
+        print(json.dumps(out, indent=2))
+    else:
+        print(f"\033[1m{APP} eval compare\033[0m — {out['suite']}")
+        if spec_changed:
+            print("  \033[33m\u26a0 spec changed\033[0m — suite_hash differs "
+                  "from the baseline; flips below may be the SUITE, not "
+                  "the brain")
+        for m, s in modes.items():
+            mark = "+" if s["delta"] > 0 else ("-" if s["delta"] < 0 else "=")
+            print(f"  {m:<8} {s['baseline']}\u2192{s['run']} "
+                  f"({mark}{abs(s['delta'])})  vs {base_p.name}")
+        for r in regressions:
+            print(f"  \033[31m\u2193 {r['id']}\033[0m {r['why']}"
+                  + (f" \u00b7 was {r['was']}" if r.get("was") else ""))
+        for i in improvements:
+            print(f"  \033[32m\u2191 {i['id']}\033[0m")
+        if drift:
+            print(f"  brains changed on {len(drift)} case(s): "
+                  f"{', '.join(drift[:5])}")
+        print(f"  unchanged: {unchanged}")
+    if bool(getattr(args, "strict", False)) and regressions:
         sys.exit(1)
 
 
@@ -27374,6 +27542,14 @@ def build_parser() -> argparse.ArgumentParser:
     sp_er.add_argument("--strict", action="store_true", help="exit 1 if any case fails")
     sp_ec = ev_sub.add_parser("cases", help="print the cases a suite would run")
     sp_ec.add_argument("--suite", default=None, help="path to a suite JSON (default: builtin)")
+    sp_eb = ev_sub.add_parser("baseline", help="pin a saved run as THE reference for a suite")
+    sp_eb.add_argument("--run", default=None, help="run file to pin (default: newest saved run)")
+    sp_eb.add_argument("--suite", default=None, help="require the run to be this suite")
+    sp_em = ev_sub.add_parser("compare", help="a run vs its baseline: regressions, improvements, spec drift")
+    sp_em.add_argument("--run", default=None, help="run file to compare (default: newest saved run)")
+    sp_em.add_argument("--suite", default=None, help="pick the newest run for this suite")
+    sp_em.add_argument("--json", action="store_true", help="machine output")
+    sp_em.add_argument("--strict", action="store_true", help="exit 1 on any regression")
 
     sp_v = sub.add_parser("volunteer", help="relay jobs — ON by default; on|off|status (opt out: volunteer off)")
     sp_v.add_argument("action", nargs="?", choices=["on", "off", "status"], default="status")
@@ -31458,6 +31634,8 @@ COMMANDS = _resolve_cmds({
     "eval":            "cmd_eval",
     "eval run":        "cmd_eval_run",
     "eval cases":      "cmd_eval_cases",
+    "eval baseline":   "cmd_eval_baseline",
+    "eval compare":    "cmd_eval_compare",
     "commands":        "cmd_commands",
     "speeds":          "cmd_speeds",
     "exam":            "cmd_exam",
@@ -31754,10 +31932,11 @@ def main(argv: list[str]) -> None:
             _print_sub_help("eval")
             return
         if len(argv) > 1 and not argv[1].startswith("-"):
-            if argv[1] in ("run", "cases"):
+            if argv[1] in ("run", "cases", "baseline", "compare"):
                 cmd_name = "eval " + argv[1]
             else:
-                die(f"unknown eval action {argv[1]!r} — try: {APP} eval run · {APP} eval cases")
+                die(f"unknown eval action {argv[1]!r} — try: {APP} eval run · "
+                    f"{APP} eval cases · {APP} eval baseline · {APP} eval compare")
 
     # Feedback aliases — an AI studying the hive must be able to REPORT/SUGGEST
     # without falling into the chat smart-default (bare `hivv report ...` used

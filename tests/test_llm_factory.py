@@ -235,5 +235,188 @@ class TestSeedSuites:
             assert not ok_fail, f"{c['id']} must FAIL a confident fabrication: {why_fail}"
 
 
+class _FakeHttp:
+    """Canned /api/chat answers + receipts — no network in unit tests
+    (same shape as test_eval_harness._FakeHttp, kept local so this file
+    stands alone)."""
+
+    def __init__(self, answers=None, default=None, code=200):
+        self.answers = answers or {}
+        self.default = default
+        self.code = code
+        self.calls = []
+
+    def __call__(self, method, path, *, body=None, token=None, timeout=15.0,
+                 sign=True, base_url=None, with_headers=False):
+        self.calls.append(body or {})
+        msg = (body or {}).get("message", "")
+        if msg in self.answers:
+            content = self.answers[msg]
+        elif self.default is not None:
+            content = self.default
+        else:
+            content = "ok"
+        resp = {"choices": [{"message": {"content": content}}]}
+        hdrs = {"X-Hivv-Answered-By": "testbee/Qwen-test (direct)"}
+        if with_headers:
+            return self.code, resp, hdrs
+        return self.code, resp
+
+
+def _args(**kw):
+    class A:
+        pass
+    a = A()
+    for k, v in kw.items():
+        setattr(a, k, v)
+    return a
+
+
+class TestSuiteHash:
+    """The spec fingerprint — law 1: every receipt names the suite hash."""
+
+    def test_deterministic_and_formatting_independent(self):
+        mod = _load_cli()
+        s = mod._eval_load_suite(str(SUITES / "submission-canaries.json"))
+        h = mod._suite_hash(s)
+        assert len(h) == 64
+        # same spec, reserialized (pretty vs compact) = same hash
+        assert mod._suite_hash(json.loads(json.dumps(s))) == h
+        # a reworded description is NOT a spec change
+        assert mod._suite_hash({**s, "description": "reworded"}) == h
+        # a changed expectation IS
+        changed = {"cases": [dict(c) for c in s["cases"]]}
+        changed["cases"][0]["expect"] = {"type": "contains", "value": "x"}
+        assert mod._suite_hash(changed) != h
+
+    def test_run_receipt_carries_suite_hash(self, monkeypatch, tmp_path):
+        mod = _load_cli()
+        monkeypatch.setattr(mod, "http", _FakeHttp())
+        monkeypatch.setattr(mod, "STATE_DIR", tmp_path / "state")
+        args = _args(suite=None, modes="smart", repeat=1, timeout=30,
+                     model=None, json=False, no_save=False, strict=False)
+        mod.cmd_eval_run(args)
+        saved = list((tmp_path / "state" / "evals").glob("*.json"))
+        assert saved, "the run must be saved"
+        data = json.loads(saved[0].read_text(encoding="utf-8"))
+        assert data["suite_hash"] == mod._suite_hash(mod._eval_builtin_suite())
+
+
+class TestBaselineAndCompare:
+    """The reference that makes 'regression' a fact instead of a feeling."""
+
+    SUITE = {"name": "flip", "cases": [
+        {"id": "a1", "prompt": "say A",
+         "expect": {"type": "contains", "value": "A"}},
+        {"id": "a2", "prompt": "say B",
+         "expect": {"type": "contains", "value": "B"}}]}
+
+    def _prep(self, monkeypatch, tmp_path):
+        mod = _load_cli()
+        sp = tmp_path / "flip.json"
+        sp.write_text(json.dumps(self.SUITE), encoding="utf-8")
+        monkeypatch.setattr(mod, "STATE_DIR", tmp_path / "state")
+        return mod, sp
+
+    def _run(self, mod, monkeypatch, suite_path, answers):
+        monkeypatch.setattr(mod, "http", _FakeHttp(answers=answers))
+        args = _args(suite=str(suite_path), modes="smart", repeat=1,
+                     timeout=30, model=None, json=False, no_save=False,
+                     strict=False)
+        mod.cmd_eval_run(args)
+
+    def test_baseline_then_compare_names_the_regression(
+            self, monkeypatch, tmp_path, capsys):
+        mod, sp = self._prep(monkeypatch, tmp_path)
+        # run 1: both pass → pin it
+        self._run(mod, monkeypatch, sp, {"say A": "A", "say B": "B"})
+        capsys.readouterr()
+        mod.cmd_eval_baseline(_args(run=None, suite=None))
+        out = capsys.readouterr().out
+        assert "2/2" in out
+        base_p = tmp_path / "state" / "evals" / "baseline-flip.json"
+        assert base_p.is_file()
+        assert json.loads(base_p.read_text())["baseline"] is True
+        # run 2: a2 regresses → compare names it, strictly non-zero
+        self._run(mod, monkeypatch, sp, {"say A": "A", "say B": "nope"})
+        capsys.readouterr()
+        with pytest.raises(SystemExit) as ei:
+            mod.cmd_eval_compare(_args(run=None, suite=None, json=False,
+                                       strict=True))
+        assert ei.value.code == 1
+        out = capsys.readouterr().out
+        assert "a2" in out and "spec changed" not in out
+
+    def test_spec_changed_is_flagged_never_silently_compared(
+            self, monkeypatch, tmp_path, capsys):
+        mod, sp = self._prep(monkeypatch, tmp_path)
+        self._run(mod, monkeypatch, sp, {"say A": "A", "say B": "B"})
+        capsys.readouterr()
+        mod.cmd_eval_baseline(_args(run=None, suite=None))
+        capsys.readouterr()
+        # THE SPEC MOVES: a2 now expects C
+        moved = {"name": "flip", "cases": [
+            self.SUITE["cases"][0],
+            {"id": "a2", "prompt": "say B",
+             "expect": {"type": "contains", "value": "C"}}]}
+        sp.write_text(json.dumps(moved), encoding="utf-8")
+        self._run(mod, monkeypatch, sp, {"say A": "A", "say B": "C"})
+        capsys.readouterr()
+        mod.cmd_eval_compare(_args(run=None, suite=None, json=True,
+                                   strict=False))
+        doc = json.loads(capsys.readouterr().out)
+        assert doc["spec_changed"] is True
+        assert doc["baseline"]["hash"] != doc["run"]["hash"]
+
+    def test_compare_without_baseline_dies_with_the_fix(
+            self, monkeypatch, tmp_path, capsys):
+        mod, sp = self._prep(monkeypatch, tmp_path)
+        self._run(mod, monkeypatch, sp, {"say A": "A", "say B": "B"})
+        with pytest.raises(SystemExit):
+            mod.cmd_eval_compare(_args(run=None, suite=None, json=False,
+                                       strict=False))
+        assert "no baseline" in capsys.readouterr().err
+
+    def test_old_format_run_is_refused_as_a_baseline(
+            self, monkeypatch, tmp_path, capsys):
+        mod, sp = self._prep(monkeypatch, tmp_path)
+        ev = tmp_path / "state" / "evals"
+        ev.mkdir(parents=True)
+        (ev / "20200101-000000-flip.json").write_text(
+            json.dumps({"suite": "flip", "summary": {}, "results": []}),
+            encoding="utf-8")
+        with pytest.raises(SystemExit):
+            mod.cmd_eval_baseline(_args(run=None, suite=None))
+        assert "suite_hash" in capsys.readouterr().err
+
+
+class TestBaselineCompareWiring:
+    """Parser + dispatch: the actions exist and junk still dies loud."""
+
+    def test_parser_wires_both_actions(self):
+        mod = _load_cli()
+        b = mod.build_parser().parse_args(["eval", "baseline",
+                                           "--run", "x.json"])
+        assert b.run == "x.json"
+        c = mod.build_parser().parse_args(["eval", "compare",
+                                           "--strict", "--json"])
+        assert c.strict and c.json
+        for key in ("eval baseline", "eval compare"):
+            assert callable(mod.COMMANDS.get(key)), f"COMMANDS[{key!r}] missing"
+
+    def test_dispatch_accepts_new_actions_and_still_dies_on_junk(self):
+        """The smart-default trap applies to every eval action, not just
+        the original two — 'baseline' must never become a chat prompt."""
+        src = CLI.read_text(encoding="utf-8", errors="replace")
+        assert 'in ("run", "cases", "baseline", "compare")' in src
+        assert "unknown eval action" in src
+
+    def test_chooser_lists_the_new_actions(self, capsys):
+        mod = _load_cli()
+        mod.cmd_eval(None)
+        out = capsys.readouterr().out
+        assert "eval baseline" in out and "eval compare" in out
+
+
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-v"]))
