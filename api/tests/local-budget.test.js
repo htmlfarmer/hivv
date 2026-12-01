@@ -337,6 +337,70 @@ test('C: END-TO-END — the floor is what lifts a starved bee over the leader', 
     'the starved bee must take the turn, got ' + JSON.stringify(withFloor));
 });
 
+
+// ═══════════════════════════════════════════════════════════════════════════
+// A·2 — the probe ladder (the hole the LIVE log found on shipping day)
+// ═══════════════════════════════════════════════════════════════════════════
+
+// ewma_prompt_tps is a brand-new column: every row starts at 0, and ptps is
+// only written on a SUCCESS. So a slow bee that needs a longer budget to
+// produce its first success never gets one — observed live an hour after the
+// migration landed: `yalla:8080 exceeded its 15000ms budget for a
+// ~331-token prompt`, ptps still 0.
+test('A: with no rate to read, consecutive timeouts climb a bounded ladder', () => {
+  const r = makeRouter();
+  const opts = { timeout: 15000, promptEst: 331 };
+  const noRate = { ptps: 0 };
+  const at = function (streak) {
+    return r._localTimeoutMs(opts, Object.assign({ ptps: 0 }, { timeoutStreak: streak }));
+  };
+  assert.strictEqual(at(0), 15000, 'rung 0 is the base — nothing has been tried yet');
+  assert.strictEqual(at(1), 30000, 'one timeout buys one doubling');
+  assert.strictEqual(at(2), MAX, 'two timeouts reach the cap (4x would be 60s)');
+  assert.strictEqual(at(9), MAX, 'the ladder is BOUNDED however deep the streak runs');
+  assert.ok(MAX <= 60000, 'and the cap is still a sane failover window');
+  assert.ok(at(1) > at(0) && at(2) > at(1), 'strictly increasing until the cap');
+  // An unmeasured pair with no streak still gets the plain base — the ladder
+  // only spends extra time after it has actually been spent and failed.
+  assert.strictEqual(r._localTimeoutMs(opts, noRate), 15000);
+});
+
+test('A: any SUCCESS ends the ladder — a probe, not a probation', () => {
+  const NODE = 'ladder-bee';
+  const MODEL = 'm';
+  perf.record({ node: NODE, model: MODEL, ok: false, timeout: true, latencyMs: 15000 });
+  perf.record({ node: NODE, model: MODEL, ok: false, timeout: true, latencyMs: 30000 });
+  let r = perf.ranking().find(function (x) { return x.node === NODE && x.model === MODEL; });
+  assert.strictEqual(r.timeoutStreak, 2, 'two consecutive timeouts');
+  assert.strictEqual(r.timeouts, 2, 'the lifetime ledger counts them too');
+
+  perf.record({ node: NODE, model: MODEL, ok: true, latencyMs: 9000, promptTps: 40 });
+  r = perf.ranking().find(function (x) { return x.node === NODE && x.model === MODEL; });
+  assert.strictEqual(r.timeoutStreak, 0, 'one success resets the streak');
+  assert.strictEqual(r.timeouts, 2, 'while the lifetime ledger keeps its history');
+  assert.ok(r.prompt_tps > 0, 'and the real rate is now what the budget reads');
+});
+
+test('C: withhold a turn only on a MEASURED rate that cannot fit the cap', () => {
+  const r = makeRouter();
+  r.orchestrator = { nodes: new Map([['slow', bee('slow', Date.now() - 10 * 3600 * 1000)]]) };
+  const t = target('slow', 'm');
+  const cfg = r._routeCfg;
+  const bigPrompt = { promptEst: 5000 };
+
+  // MEASURED and clamped → withheld. We know the answer, so we do not spend
+  // the user's 45s proving it again.
+  assert.strictEqual(r._starvationBoost(t, 'slow::m', bigPrompt, { ptps: 31 }, cfg), 0);
+
+  // UNMEASURED, even at the very top of the ladder → still explored. This is
+  // the whole point: an unmeasured pair needs a turn in order to BECOME
+  // measured, and withholding on a guess is how yalla went invisible.
+  const unmeasured = r._starvationBoost(t, 'slow::m', bigPrompt,
+                                         { ptps: 0, timeoutStreak: 9 }, cfg);
+  assert.strictEqual(unmeasured, cfg.starvation,
+    'a guess that it is too slow must never withhold the turn');
+});
+
 // ═══════════════════════════════════════════════════════════════════════════
 // D — a timeout is a timeout
 // ═══════════════════════════════════════════════════════════════════════════

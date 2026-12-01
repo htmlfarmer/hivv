@@ -86,6 +86,7 @@ function record({ node, model, tps = 0, latencyMs = 0, ok = true, via = 'direct'
     if (ttfbMs > 0) s.ttfb = s.ok === 0 ? ttfbMs : (1 - ALPHA) * s.ttfb + ALPHA * ttfbMs;
     s.ok++;
     s.dbOk++;
+    s.toStreak = 0;   // one success ends the ladder — we learned its real rate
   } else {
     s.err++;
     s.dbErr++;
@@ -102,6 +103,11 @@ function record({ node, model, tps = 0, latencyMs = 0, ok = true, via = 'direct'
     if (timeout) {
       s.to = (s.to || 0) + 1;
       s.dbTo = (s.dbTo || 0) + 1;
+      // CONSECUTIVE timeouts since the last success — the rung counter for the
+      // adaptive timeout's probe ladder. Deliberately NOT `timeout_count`:
+      // that is a lifetime ledger (yalla carries 39 and always will), and a
+      // lifetime count would pin a bee at the top rung forever.
+      s.toStreak = (s.toStreak || 0) + 1;
       // "At least this long" is a real observation of latency, and it is the
       // only one a timeout ever produces. Feeding it in keeps the latency
       // factor honest about a pair that keeps exceeding the cap; a later
@@ -259,7 +265,9 @@ function ranking(modelFragment = '') {
                // `ok`/`err` are the AGED pair (routing's reliability reads
                // these); `timeouts` is this boot's count of our own budget
                // expiring, kept apart from every other kind of failure.
-               samples: s.samples, ok: s.ok, err: s.err, timeouts: Math.round(s.to || 0) };
+               samples: s.samples, ok: s.ok, err: s.err, timeouts: Math.round(s.to || 0),
+               // in-process: a restart legitimately re-offers the ladder
+               timeoutStreak: Math.round(s.toStreak || 0) };
     });
   return _preferByPair(rows)
     .sort((a, b) => (b.tps - a.tps) || (a.latency_ms - b.latency_ms));
