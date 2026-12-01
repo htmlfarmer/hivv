@@ -28190,7 +28190,7 @@ def _propose_push(branch: str, title: str, body: str) -> tuple[bool, str]:
     if r.returncode != 0:
         return False, ("gh is not authenticated — run gh auth login, or hand "
                        "the patch back (no credential needed)")
-    rc, out = _git("push", "-u", "origin", branch)
+    rc, out = _git("push", "-u", "origin", branch, timeout=120.0)
     if rc != 0:
         return False, f"git push failed: {out.strip()[:300]}"
     try:
@@ -29647,8 +29647,12 @@ def cmd_ship(args) -> None:
     branch = st.get("branch") or ""
     if branch.lower() in ("main", "master"):
         die("refusing to ship main — hivv work <topic>, ship from the worktree")
-    if not branch:
-        die("detached HEAD — check out a branch first")
+    # rev-parse --abbrev-ref HEAD returns the STRING "HEAD" when detached —
+    # truthy, so the old `if not branch` guard never fired and ship went on
+    # to push into refs/remotes/origin/HEAD (a symref): "destination is not
+    # a full refname". Detached must die HERE, loudly, with the way out.
+    if not branch or branch == "HEAD":
+        die("detached HEAD — check out a branch first: git checkout -b <topic>")
 
     if files:
         rc, out = _git("add", "--", *files)
@@ -29740,12 +29744,17 @@ def cmd_ship(args) -> None:
 
     if _git("rev-parse", "--verify", "--quiet",
             f"refs/remotes/origin/{branch}")[0] == 0:
-        rc, out = _git("push")
+        rc, out = _git("push", timeout=120.0)
     else:
-        rc, out = _git("push", "-u", "origin", branch)
+        rc, out = _git("push", "-u", "origin", branch, timeout=120.0)
     if rc != 0:
-        die(f"push failed: {out.strip()[:400]}\n"
-            f"  origin moved?  git fetch && git merge origin/main  → re-ship")
+        # A timeout is NOT "origin moved" — say what actually happened, and
+        # that the commit is safe (it is: the push is the only thing that failed).
+        hint = ("slow or dead endpoint — the commit is safe, retry: "
+                "git push origin HEAD:refs/heads/" + branch
+                if "timed out" in out else
+                "origin moved?  git fetch && git merge origin/main  → re-ship")
+        die(f"push failed: {out.strip()[:400]}\n  {hint}")
     print(_ok(f"pushed {branch} → origin"))
     print(_git_note("next: hivv git pr   (or ship again — small commits)"))
     _event_record("pushed", task=msg, files=staged[:20], announce=False)
