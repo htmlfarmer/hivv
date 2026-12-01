@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**662 files** · **623 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**663 files** · **624 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -383,6 +383,7 @@ _live-gateway test suite (node:test — needs a running gateway)_
 - `api/tests/match.test.js` — api/tests/match.test.js — HIVV-MATCH: the ontology, the engine, the learner.
 - `api/tests/memory.test.js` — api/tests/memory.test.js — HIVV-MEMORY HTTP surface (no gateway, no DB).
 - `api/tests/mind.test.js` — api/tests/mind.test.js — HIVV-MIND unit suite (no gateway, no DB).
+- `api/tests/nav-boot.test.js` — Boot smoke: actually EXECUTE hivv-nav.js under a minimal DOM shim and
 - `api/tests/nav.test.js` — api/tests/nav.test.js — ONE navigation, and it must list EVERY page.
 - `api/tests/node-auth.test.js` — api/tests/node-auth.test.js — pins the 2026-11-14 node-secret work:
 - `api/tests/node-name-xss.test.js` — api/tests/node-name-xss.test.js — a bee's name must never be markup.
