@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="HIVV Models — every model the hive knows about: measured speed, real cost, per-bee availability, the HIVV Model Fitness Score and a side-by-side comparison. Measured where measured, unknown where unknown.">
+  <title>Models — HIVV</title>
+  <link rel="stylesheet" href="/css/shared.css">
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <style>
+    :root {
+      --accent: #00ff88; --accent-2: #74b9ff; --accent-3: #a855f7;
+      --warn: #ff9f43; --red: #ff4757; --panel: rgba(18, 24, 36, .72);
+      --line: rgba(120, 140, 170, .14); --muted: #7f93ab; --text: #d7e1ee;
+    }
+    body { background: #050508; color: var(--text); }
+    .md-wrap { max-width: 1320px; margin: 0 auto; padding: 18px 16px 60px; }
+    .md-head { display: flex; align-items: baseline; gap: 14px; flex-wrap: wrap; margin: 10px 0 4px; }
+    .md-head h1 { font-size: 1.55rem; letter-spacing: .14em; margin: 0; }
+    .md-head .md-sub { color: var(--muted); font-size: .85rem; }
+    .md-live { margin-left: auto; font-size: .72rem; border: 1px solid var(--line); border-radius: 999px; padding: 2px 10px; color: var(--muted); }
+    .md-live[data-live="1"] { border-color: rgba(0,255,136,.5); color: var(--accent); }
+
+    /* KPI strip — the ONE binding (hivv-live): a failed fetch shows —, never a stale 0 */
+    .md-kpis { display: grid; grid-template-columns: repeat(6, 1fr); gap: 10px; margin: 14px 0; }
+    @media (max-width: 940px) { .md-kpis { grid-template-columns: repeat(3, 1fr); } }
+    @media (max-width: 560px) { .md-kpis { grid-template-columns: repeat(2, 1fr); } }
+    .md-kpi { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }
+    .md-kpi .v { font-size: 1.25rem; font-weight: 600; color: var(--accent-2); }
+    .md-kpi .k { font-size: .66rem; color: var(--muted); letter-spacing: .08em; text-transform: uppercase; margin-top: 2px; }
+
+    .md-panel { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px 16px; margin-bottom: 14px; min-width: 0; }
+    .md-panel h2 { font-size: .8rem; letter-spacing: .16em; text-transform: uppercase; color: var(--muted); margin: 0 0 10px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+    .md-panel h2 .md-badge { font-size: .68rem; letter-spacing: .04em; text-transform: none; border: 1px solid var(--line); border-radius: 999px; padding: 1px 8px; color: var(--muted); }
+
+    .md-formula { font-family: ui-monospace, Menlo, monospace; font-size: .95rem; color: var(--accent); background: rgba(0,255,136,.06); border: 1px solid rgba(0,255,136,.25); border-radius: 8px; padding: 8px 12px; display: inline-block; }
+    .md-note { color: var(--muted); font-size: .76rem; margin-top: 8px; line-height: 1.55; }
+    .md-note b { color: var(--accent-2); font-weight: 600; }
+
+    .md-tools { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 12px; }
+    .md-tools input[type="search"] {
+      background: rgba(10,14,22,.7); border: 1px solid var(--line); color: var(--text);
+      border-radius: 8px; padding: 7px 11px; font: inherit; font-size: .84rem; min-width: 220px; flex: 1;
+    }
+    .md-tools input[type="search"]:focus { outline: none; border-color: var(--accent-2); }
+    .md-chips { display: flex; gap: 6px; flex-wrap: wrap; }
+    .md-chips button {
+      background: transparent; border: 1px solid var(--line); color: var(--muted);
+      border-radius: 999px; padding: 4px 12px; font: inherit; font-size: .76rem; cursor: pointer;
+    }
+    .md-chips button.on { border-color: var(--accent); color: var(--accent); background: rgba(0,255,136,.08); }
+    .md-sort { font-size: .76rem; color: var(--muted); display: flex; gap: 6px; align-items: center; }
+    .md-sort select { background: rgba(10,14,22,.7); border: 1px solid var(--line); color: var(--text); border-radius: 8px; padding: 5px 8px; font: inherit; font-size: .78rem; }
+    .md-count { font-size: .74rem; color: var(--muted); margin-left: auto; }
+
+    /* ── the cards ─────────────────────────────────────────────────────── */
+    .md-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px; align-items: start; }
+    .md-card { background: rgba(10,14,22,.6); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; transition: border-color .15s; }
+    .md-card.open { border-color: rgba(0,255,136,.45); grid-column: 1 / -1; }
+    .md-card-head { padding: 11px 13px; cursor: pointer; }
+    .md-card-head:hover { background: rgba(116,185,255,.05); }
+    .md-card-head:focus-visible { outline: 1px solid var(--accent-2); outline-offset: -1px; }
+    .md-name { font-weight: 700; font-size: .95rem; color: var(--text); word-break: break-word; }
+    .md-card.open .md-name { color: var(--accent); }
+    .md-prov { display: block; font-size: .7rem; color: var(--muted); letter-spacing: .06em; text-transform: uppercase; margin-top: 2px; }
+    .md-badges { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 8px; }
+    .md-tag { font-size: .66rem; border: 1px solid var(--line); border-radius: 999px; padding: 1px 8px; color: var(--text); white-space: nowrap; }
+    .md-tag.ok { border-color: rgba(0,255,136,.4); color: var(--accent); }
+    .md-tag.bad { border-color: rgba(255,71,87,.5); color: var(--red); }
+    .md-tag.warn { border-color: rgba(255,159,67,.5); color: var(--warn); }
+    .md-tag.mut { color: var(--muted); border-style: dashed; }
+    .md-tag.acc { border-color: rgba(168,85,247,.45); color: var(--accent-3); }
+    .md-speedline { display: flex; gap: 10px; flex-wrap: wrap; font-size: .74rem; margin-top: 8px; color: var(--muted); }
+    .md-speedline .meas { color: var(--accent-2); font-weight: 600; }
+    .md-speedline .approx { color: var(--muted); font-style: italic; }
+    .md-scoreline { display: flex; align-items: baseline; gap: 7px; margin-top: 8px; }
+    .md-scoreline .n { font-size: 1.3rem; font-weight: 700; color: var(--accent); font-variant-numeric: tabular-nums; }
+    .md-scoreline .l { font-size: .66rem; color: var(--muted); letter-spacing: .06em; text-transform: uppercase; }
+    .md-scoreline .cov { font-size: .68rem; color: var(--warn); }
+    .md-card-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; padding: 0 13px 11px; }
+    .md-card-actions button {
+      background: transparent; border: 1px solid var(--line); color: var(--muted);
+      border-radius: 8px; padding: 4px 11px; font: inherit; font-size: .74rem; cursor: pointer;
+    }
+    .md-card-actions button:hover { color: var(--text); border-color: var(--accent-2); }
+    .md-card-actions button.on { border-color: var(--accent-3); color: var(--accent-3); background: rgba(168,85,247,.1); }
+    .md-modes { font-size: .68rem; color: var(--muted); }
+
+    .md-detail { border-top: 1px dashed var(--line); padding: 12px 13px 14px; background: rgba(8,11,17,.6); }
+    .md-detail[hidden] { display: none; }
+    .md-dgrid { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 14px; }
+    @media (max-width: 860px) { .md-dgrid { grid-template-columns: 1fr; } }
+    .md-dsec h3 { font-size: .68rem; letter-spacing: .14em; text-transform: uppercase; color: var(--accent-3); margin: 0 0 7px; }
+    .md-kv { display: flex; justify-content: space-between; gap: 12px; font-size: .78rem; padding: 3px 0; border-bottom: 1px dashed var(--line); }
+    .md-kv:last-child { border-bottom: 0; }
+    .md-kv .k { color: var(--muted); white-space: nowrap; }
+    .md-kv .v { text-align: right; word-break: break-word; min-width: 0; }
+    .md-kv .v b { color: var(--accent-2); font-weight: 600; }
+    table.md-mini { width: 100%; border-collapse: collapse; font-size: .74rem; }
+    table.md-mini th { text-align: left; font-size: .6rem; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); padding: 4px 6px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+    table.md-mini td { padding: 4px 6px; border-bottom: 1px dashed var(--line); vertical-align: top; }
+    table.md-mini td.n, table.md-mini th.n { text-align: right; font-variant-numeric: tabular-nums; }
+    .md-empty { color: var(--muted); font-size: .8rem; font-style: italic; padding: 6px 0; }
+    .md-degraded { color: var(--warn); font-size: .76rem; font-style: normal; }
+    .md-src { color: var(--muted); font-size: .68rem; opacity: .8; }
+
+    /* ── comparison ────────────────────────────────────────────────────── */
+    .md-table-scroll { overflow-x: auto; }
+    table.md-cmp { width: 100%; border-collapse: collapse; font-size: .78rem; min-width: 640px; }
+    table.md-cmp th, table.md-cmp td { padding: 7px 10px; border-bottom: 1px dashed var(--line); vertical-align: top; text-align: left; }
+    table.md-cmp thead th { font-size: .68rem; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); border-bottom: 1px solid var(--line); }
+    table.md-cmp tbody th { color: var(--muted); font-weight: 600; font-size: .7rem; white-space: nowrap; }
+    table.md-cmp td { font-variant-numeric: tabular-nums; color: var(--text); }
+    table.md-cmp td .sub { display: block; color: var(--muted); font-size: .66rem; }
+    table.md-cmp .best { color: var(--accent); font-weight: 600; }
+    .md-radar { position: relative; height: 380px; margin-top: 14px; }
+    @media (max-width: 700px) { .md-radar { height: 300px; } }
+    .md-legend { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+    .md-legend span { font-size: .7rem; color: var(--muted); display: inline-flex; align-items: center; gap: 5px; }
+    .md-legend i { width: 10px; height: 10px; border-radius: 3px; display: inline-block; }
+
+    .md-foot { margin-top: 18px; color: var(--muted); font-size: .74rem; text-align: center; line-height: 1.7; }
+    .md-foot b { color: var(--accent); font-weight: 500; }
+    .md-foot a { color: var(--accent-2); }
+
+    /* reduced motion: no card expansion fade, no chart-driven easing */
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { transition: none !important; animation: none !important; }
+    }
+  </style>
+  <!-- local libs only (CSP script-src 'self' — no CDN may appear here) -->
+  <script src="/lib/chartjs/chart.umd.min.js"></script>
+</head>
+<body>
+  <div class="md-wrap">
+
+    <div class="md-head">
+      <h1>🧠 MODELS</h1>
+      <span class="md-sub">every model the hive knows about — measured where measured, unknown where unknown</span>
+      <span class="md-live" id="md-live" data-live="0">loading…</span>
+    </div>
+
+    <!-- KPI strip: the ONE binding (hivv-live). null → —, never 0. -->
+    <div class="md-kpis">
+      <div class="md-kpi"><div class="v" data-hivv-stat="models.distinct" data-hivv-default="—">—</div><div class="k">models served</div></div>
+      <div class="md-kpi"><div class="v" data-hivv-stat="bees.online" data-hivv-default="—">—</div><div class="k">bees online</div></div>
+      <div class="md-kpi"><div class="v" data-hivv-stat="performance.top_tps" data-hivv-format="tps" data-hivv-default="—">—</div><div class="k">fastest right now</div></div>
+      <div class="md-kpi"><div class="v" data-hivv-stat="performance.avg_ttfb_ms" data-hivv-format="ms" data-hivv-default="—">—</div><div class="k">avg time to first token</div></div>
+      <div class="md-kpi"><div class="v" data-hivv-stat="performance.requests_today" data-hivv-format="compact" data-hivv-default="—">—</div><div class="k">requests today</div></div>
+      <div class="md-kpi"><div class="v" data-hivv-stat="gateway.providers_active" data-hivv-default="—">—</div><div class="k">providers active</div></div>
+    </div>
+
+    <!-- ═══ THE HIVV MODEL FITNESS SCORE (v1) — formula and weights, printed ═══ -->
+    <section class="md-panel" id="md-formula"
+             title="source: computed on this page from /api/hive/perf, /api/control/costs/summary, /api/free/models, /api/models and /api/provenance/by-model">
+      <h2>🏅 HIVV MODEL FITNESS SCORE <span class="md-badge">v1 — transparent, every raw value shown</span></h2>
+      <div class="md-formula">score = 100 · Σ(wᵢ · fᵢ) / Σ(wᵢ)</div>
+      <div class="md-note">
+        Each component is normalised to <b>[0,1]</b> and weighted. <b>Missing data scores NEUTRAL 0.5</b> —
+        unknown is never 0 and never 1, exactly the <code>route-factors.js</code> law (unknown ≠ measured),
+        so a model with no measurements cannot be punished into the floor nor rewarded for silence.
+        The card always prints <b>coverage (k of 6 measured)</b> beside the score, so a 50 built from no
+        data is never mistaken for a 50 built from middling data. This is <b>v1</b>: the weights below are
+        data, not law, and will be re-tuned as the hive measures more.
+      </div>
+      <div class="md-table-scroll" style="margin-top:10px">
+        <table class="md-mini" id="md-weights">
+          <thead><tr><th>component</th><th class="n">weight</th><th>raw value comes from</th><th>normaliser (raw → f)</th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+      <div class="md-note" id="md-weights-sum"></div>
+    </section>
+
+    <!-- ═══ toolbar ═══ -->
+    <div class="md-tools">
+      <input type="search" id="md-search" data-md-search placeholder="filter by model or provider…" aria-label="filter models">
+      <div class="md-chips" data-md-filters>
+        <button type="button" data-filter="all" class="on">all</button>
+        <button type="button" data-filter="served">served now</button>
+        <button type="button" data-filter="measured">measured</button>
+        <button type="button" data-filter="open">open weights</button>
+        <button type="button" data-filter="free">free / donated</button>
+      </div>
+      <label class="md-sort">sort
+        <select data-md-sort>
+          <option value="fitness">fitness score</option>
+          <option value="name">name</option>
+          <option value="speed">measured speed</option>
+          <option value="ctx">context window</option>
+          <option value="requests">HIVV requests (7d)</option>
+        </select>
+      </label>
+      <span class="md-count" id="md-count">—</span>
+    </div>
+
+    <!-- ═══ the cards ═══ -->
+    <section class="md-panel" id="md-catalog"
+             title="source: /api/models · /api/free/models · /api/partner/models · /api/control/nodes · /api/hive/perf · /api/provenance/by-model · /v1/free/observatory/models · /api/capabilities/route/dry-run">
+      <h2>📚 EVERY MODEL THE HIVE KNOWS <span class="md-badge">click a card to inspect it · add up to 10 to the comparison</span></h2>
+      <div class="md-grid" id="md-grid" data-md-grid><div class="md-empty">loading the model doors…</div></div>
+    </section>
+
+    <!-- ═══ comparison: 2–10 models, side by side ═══ -->
+    <section class="md-panel" id="md-compare"
+             title="source: /api/hive/perf (measured EWMA) · /api/provenance/by-model (7-day workload) · /api/control/costs/summary (unit prices) · /api/free/models (registry) · /api/capabilities/route/dry-run (modes)">
+      <h2>⚖️ MODEL COMPARISON <span class="md-badge" id="md-cmp-count">0 / 10 selected</span></h2>
+      <div class="md-note" id="md-cmp-note">pick <b>2 to 10</b> models with the <b>compare</b> button on a card. Every cell names its source; a cell with no data prints <b>—</b>, never 0.</div>
+      <div id="md-cmp-empty" class="md-empty">nothing selected yet</div>
+      <div id="md-cmp-body" hidden>
+        <div class="md-table-scroll" style="margin-top:10px"><table class="md-cmp" id="md-cmp-table"></table></div>
+        <div class="md-legend" id="md-cmp-legend"></div>
+        <div class="md-radar"><canvas id="md-radar"></canvas></div>
+        <div class="md-note">radar axes are the six fitness components, normalised to 0–100 — the same numbers the score is built from, so the chart can never disagree with the table above it.</div>
+      </div>
+    </section>
+
+    <div class="md-foot">
+      every number on this page was <b>measured</b> or explicitly marked <b>unknown</b> ·
+      <b>null means no data, never 0</b> · the score is advisory and never an authorization —
+      the <a href="/control.html">policy gate</a> is the only door ·
+      machine-readable: <a href="/api/models">/api/models</a> ·
+      <a href="/api/free/models">/api/free/models</a> ·
+      <a href="/api/provenance/by-model?view=public&amp;days=7">/api/provenance/by-model</a> ·
+      this page is <b>read-only</b> — it performs nothing
+    </div>
+  </div>
+
+  <script src="/js/hivv-live.js"></script>
+  <script src="/js/models.js"></script>
+  <script>ModelsHub.start();</script>
+  <script src="/js/hivv-nav.js"></script>
+</body>
+</html>

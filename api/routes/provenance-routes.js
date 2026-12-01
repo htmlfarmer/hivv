@@ -145,6 +145,32 @@ router.get('/stats', async (req, res) => {
   });
 });
 
+// ── per-model aggregates (the /models/ hub) ────────────────────────────────
+//
+// AGGREGATES ONLY — grouped by model, carrying counts and averages and
+// nothing else: no principal, no node, no endpoint, no digest. That is what
+// lets the PUBLIC projection answer here, and it is why this door exists
+// instead of handing a browser the raw ledger.
+//
+// A box with no database must DEGRADE, not 500: the page renders "—" with
+// this door named, which is the honest answer either way (observatory law 9).
+router.get('/by-model', async (req, res) => {
+  const view = await resolveView(req, res);
+  if (!view) return;
+  const out = await prov.byModel(req.query.days);
+  if (!out.ok) {
+    return res.json({
+      data: { view, days: null, rows: [], absent: out.error },
+      meta: { version: 'v1', timestamp: new Date().toISOString() },
+    });
+  }
+  res.set('Cache-Control', 'public, max-age=30');
+  res.json({
+    data: { view, days: out.days, rows: out.rows },
+    meta: { version: 'v1', timestamp: new Date().toISOString() },
+  });
+});
+
 // ── review registry (the signed-review side) ───────────────────────────────
 router.get('/reviews', async (req, res) => {
   const view = await resolveView(req, res);
