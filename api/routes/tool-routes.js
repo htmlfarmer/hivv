@@ -38,9 +38,15 @@ const ANONYMOUS_TTL = 90 * 24 * 60 * 60 * 1000;   // 90 days for anonymous
 // ── injected by server.js ───────────────────────────────────────────────────
 let orchestrator = null;
 let aiRouter = null;
-router.inject = (orch, rt) => {
+let pool = null;
+// pool rides the same inject as everything else rather than being pulled
+// from require('../server') inside a handler: that require BOOTED the whole
+// gateway in a test process (timers, discovery, warm probes) and the process
+// then never exited. Injected, the door is testable in isolation.
+router.inject = (orch, rt, pgPool) => {
     orchestrator = orchestrator || orch;
     aiRouter = aiRouter || rt;
+    pool = pgPool || pool;
 };
 
 /**
@@ -319,6 +325,102 @@ async function handleInvoke(req, res) {
     }
     return res.json({ tool: name, ok: true, via: result.via || 'hub', data: result.data, policy: result.policy || null });
 }
+
+// ── GET /api/tools/usage — the catalog AND how much it is actually used ────
+// "Keep track of all the tools we can use" needs two different truths side
+// by side: what the hive HAS (the catalog — always known) and how much it
+// is USED (measured). They are reported separately because they are
+// different kinds of number:
+//
+//   calls     telemetry tool_calls_total — counted since the GATEWAY
+//             STARTED. Absent means a measured 0 (the counter increments on
+//             every call, so nothing observed is nothing that happened).
+//   requests  provenance tool_names — durable, over ?days, survives a
+//             restart. NULL when there is no database: no data, not zero.
+//
+// A tool nobody has called yet is therefore "0 calls this boot, no durable
+// history" — not "unpopular". The window travels with the numbers so a
+// reader can never mistake one for the other.
+router.get('/usage', async (req, res) => {
+    const days = Math.min(Math.max(1, parseInt(req.query.days, 10) || 30), 365);
+    const catalog = toolkit.catalog();
+
+    // 1 · in-process counters (always available, resets on restart)
+    let calls = null;
+    let telemetryWindow = null;
+    try {
+        const telemetry = require('../lib/telemetry');
+        calls = Object.create(null);
+        telemetryWindow = 'since gateway start';
+        for (const c of telemetry.countersList()) {
+            if (c.metric !== 'tool_calls_total') continue;
+            const t = c.labels && c.labels.tool;
+            if (!t) continue;
+            const slot = calls[t] || (calls[t] = { ok: 0, error: 0 });
+            const st = c.labels.status;
+            if (st === 'ok') slot.ok += c.value;
+            else if (st === 'error') slot.error += c.value;
+            else slot.error += c.value;   // unknown status still counts as not-ok
+        }
+    } catch (_e) {
+        calls = null;            // telemetry absent -> null, never zeros
+        telemetryWindow = null;
+    }
+
+    // 2 · durable provenance (survives restarts; null without a database)
+    let requests = null;
+    try {
+        if (pool) {
+            const r = await pool.query(
+                'SELECT t AS tool, count(*)::int AS requests, '
+                + '       count(*) FILTER (WHERE success)::int AS ok '
+                + '  FROM hivv_request_provenance, '
+                + '       LATERAL unnest(tool_names) AS t '
+                + ' WHERE created_at > NOW() - ($1 || \' days\')::interval '
+                + '   AND tool_names IS NOT NULL '
+                + ' GROUP BY t ORDER BY requests DESC LIMIT 200',
+                [String(days)]);
+            requests = Object.create(null);
+            for (const row of r.rows) {
+                requests[row.tool] = { requests: row.requests, ok: row.ok };
+            }
+        }
+    } catch (_e) {
+        requests = null;         // table absent -> null, never zeros
+    }
+
+    res.set('Cache-Control', 'public, max-age=30');
+    res.json({
+        ok: true,
+        total: catalog.length,
+        window: {
+            calls: telemetryWindow,
+            requests: requests ? days + ' days' : null,
+        },
+        sources: {
+            catalog: 'api/lib/toolkit.js',
+            calls: telemetryWindow ? 'telemetry tool_calls_total' : null,
+            requests: requests ? 'hivv_request_provenance.tool_names' : null,
+        },
+        tools: catalog.map((t) => {
+            const c = calls ? (calls[t.name] || { ok: 0, error: 0 }) : null;
+            const p = requests ? (requests[t.name] || null) : null;
+            return {
+                name: t.name,
+                description: t.description,
+                capability: t.capability,
+                tier: t.tier,
+                default_verdict: t.default_verdict,
+                advertised: t.advertised,
+                runs_on: t.runs_on,
+                aliases: t.aliases,
+                // null = no data on that axis; never a zero we did not measure
+                calls: c,
+                requests: p,
+            };
+        }),
+    });
+});
 
 router.get('/:tool/invoke', handleInvoke);
 router.post('/:tool/invoke', express.json({ limit: '1mb' }), handleInvoke);

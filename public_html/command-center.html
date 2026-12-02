@@ -229,7 +229,9 @@
     <div class="nav-item" data-view="costs">💰 Costs</div>
     <div class="nav-item" data-view="network">🌐 Network</div>
     <div class="nav-item" data-view="guard">🛡️ GUARD</div>
+    <div class="nav-item" data-view="bench">🧪 Benchmarks</div>
     <div class="nav-section">Tools</div>
+    <div class="nav-item" data-view="tools">🧰 Toolkit</div>
     <div class="nav-item" data-view="chat">💬 Chat</div>
     <div class="nav-item" data-view="addai">➕ Add AI</div>
     <div class="nav-item" data-view="settings">⚙️ Settings</div>
@@ -533,6 +535,106 @@
       </div>
     </div>
 
+
+
+    <!-- ═══ TOOLS VIEW (the toolkit catalog + how much it is used) ═══
+         Two truths side by side, never merged: what the hive HAS (the
+         catalog, always known) and how much it is USED (measured). The
+         window travels with every number — "since gateway start" is not
+         "all time", and a tool with no durable history says so rather
+         than showing a zero it never measured. -->
+    <div id="view-tools" style="display:none">
+      <div class="metric-row">
+        <div class="metric-card green"><div class="label">Tools in Catalog</div><div class="value" id="tl-total">--</div><div class="sub">the hive's whole toolkit</div></div>
+        <div class="metric-card blue"><div class="label">Advertised to Models</div><div class="value" id="tl-advertised">--</div><div class="sub">visible in a model's tool list</div></div>
+        <div class="metric-card purple"><div class="label">Calls This Boot</div><div class="value" id="tl-calls">--</div><div class="sub" id="tl-calls-sub">measured by telemetry</div></div>
+        <div class="metric-card orange"><div class="label">Allow-Tier</div><div class="value" id="tl-allow">--</div><div class="sub">run without asking a human</div></div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-header">
+          <h3>🧰 The Toolkit <span style="color:var(--text-dim);font-weight:400;font-size:.72rem">what every bee and every AI can reach — with its measured usage</span></h3>
+          <button class="btn btn-outline" id="tl-refresh">↻ refresh</button>
+        </div>
+        <div class="panel-body"><div id="tl-list">loading…</div></div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-header"><h3>📖 How to use them <span style="color:var(--text-dim);font-weight:400;font-size:.72rem">the same catalog, from the CLI</span></h3></div>
+        <div class="panel-body" style="font-size:.82rem;line-height:1.7;color:var(--text-dim)">
+          <div><code>hivv tools list</code> — every tool, its capability and its verdict</div>
+          <div><code>hivv call &lt;tool&gt; --json '{...}'</code> — invoke any of them</div>
+          <div><code>hivv tools status</code> — the local tool server</div>
+          <div style="margin-top:8px">A tool marked <b>ask</b> mints a pending grant the first time; approve it with
+          <code>hivv approve</code>. Denials and approvals are audited — the policy gate is the only door.</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ═══ BENCHMARKS VIEW (HIVV-EVAL — the model quality benchmark) ═══
+         Live testing: pick a SUITE and a MODEL, run it, see every case.
+         Grading happens on the HUB (api/lib/eval-grade.js), never here —
+         a third copy of the graders in this page would be a spec nobody
+         could keep honest. Cases the model cannot honestly be asked are
+         skipped WITH A REASON and leave the rate (null is not 0). -->
+    <div id="view-bench" style="display:none">
+      <div class="metric-row">
+        <div class="metric-card green"><div class="label">Suites Ready</div><div class="value" id="bn-suites">--</div><div class="sub">committed specs the hub will run</div></div>
+        <div class="metric-card blue"><div class="label">Runs Recorded</div><div class="value" id="bn-runs">--</div><div class="sub">in the quality ledger</div></div>
+        <div class="metric-card purple"><div class="label">Models Measured</div><div class="value" id="bn-models">--</div><div class="sub">with at least one benchmark run</div></div>
+        <div class="metric-card orange"><div class="label">Top Model</div><div class="value" id="bn-best" style="font-size:.95rem">--</div><div class="sub" id="bn-best-sub">best overall, Wilson-ranked</div></div>
+      </div>
+
+      <!-- LIVE TEST -->
+      <div class="panel">
+        <div class="panel-header">
+          <h3>🧪 Run a benchmark <span style="color:var(--text-dim);font-weight:400;font-size:.72rem">the hub runs and grades it — deterministic graders, no judge model</span></h3>
+        </div>
+        <div class="panel-body">
+          <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end;margin-bottom:12px">
+            <label style="display:flex;flex-direction:column;gap:4px;font-size:.72rem;color:var(--text-dim)">
+              SUITE
+              <select id="bn-suite" style="min-width:230px"></select>
+            </label>
+            <label style="display:flex;flex-direction:column;gap:4px;font-size:.72rem;color:var(--text-dim)">
+              MODEL (pin, or Auto to let the hive choose)
+              <select id="bn-model" style="min-width:230px"></select>
+            </label>
+            <label style="display:flex;flex-direction:column;gap:4px;font-size:.72rem;color:var(--text-dim)">
+              CASES
+              <select id="bn-limit">
+                <option value="5">first 5</option>
+                <option value="10" selected>first 10</option>
+                <option value="40">all (max 40)</option>
+              </select>
+            </label>
+            <button class="btn btn-primary" id="bn-go">▶ Run</button>
+            <label style="display:flex;gap:6px;align-items:center;font-size:.75rem;color:var(--text-dim)">
+              <input type="checkbox" id="bn-record" checked> record to the ledger
+            </label>
+          </div>
+          <p id="bn-hint" style="color:var(--text-dim);font-size:.75rem;margin:0 0 8px"></p>
+          <div id="bn-summary" style="display:none;margin-bottom:10px"></div>
+          <ul id="bn-results" class="lb-rows" style="list-style:none;margin:0;padding:0"></ul>
+        </div>
+      </div>
+
+      <!-- THE MODEL BOARD -->
+      <div class="panel">
+        <div class="panel-header">
+          <h3>🧠 Model rankings <span style="color:var(--text-dim);font-weight:400;font-size:.72rem">measured, not rated — quality ranks on the Wilson lower bound</span></h3>
+          <button class="btn btn-outline" id="bn-refresh">↻ refresh</button>
+        </div>
+        <div class="panel-body"><div id="bn-board">loading…</div></div>
+      </div>
+
+      <!-- RECENT RUNS -->
+      <div class="panel">
+        <div class="panel-header"><h3>📜 Recent runs <span style="color:var(--text-dim);font-weight:400;font-size:.72rem">who measured what, and when</span></h3></div>
+        <div class="panel-body"><div id="bn-recent">loading…</div></div>
+      </div>
+    </div>
+
     <!-- ═══ NETWORK VIEW ═══ -->
     <div id="view-network" style="display:none">
       <div class="panel">
@@ -689,6 +791,8 @@ document.querySelectorAll('.nav-item').forEach(el => {
     // refreshGuard lives in /js/hivv-guard-panel.js (loaded at the end of the
     // body); the typeof check keeps a missing file from throwing on click.
     if (view === 'guard' && typeof refreshGuard === 'function') refreshGuard();
+    if (view === 'bench' && typeof refreshBench === 'function') refreshBench();
+    if (view === 'tools' && typeof refreshTools === 'function') refreshTools();
   });
 });
 
@@ -1657,5 +1761,7 @@ init();
   <script src="/js/hivv-nav.js"></script>
   <script src="/js/hivv-suggest.js"></script>
   <script src="/js/hivv-guard-panel.js"></script>
+  <script src="/js/hivv-bench-panel.js"></script>
+  <script src="/js/hivv-tools-panel.js"></script>
 </body>
 </html>

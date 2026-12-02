@@ -24,6 +24,8 @@
   ],
   "api": [
    "tests/test_eval_bench.py",
+   "tests/test_eval_parity.py",
+   "tests/test_eval_routes.py",
    "tests/test_free_pools.py",
    "tests/test_leaderboard.py",
    "tests/test_memory.py",
@@ -88,6 +90,9 @@
   ],
   "api/lib/embed.js": [
    "api/tests/match.test.js"
+  ],
+  "api/lib/eval-grade.js": [
+   "tests/test_eval_parity.py"
   ],
   "api/lib/eval-runs.js": [
    "tests/test_eval_bench.py"
@@ -419,6 +424,7 @@
   ],
   "eval-suites": [
    "tests/test_eval_bench.py",
+   "tests/test_eval_routes.py",
    "tests/test_llm_factory.py"
   ],
   "hivv_init_node.sh": [
@@ -506,6 +512,8 @@
    "tests/test_dreams.py",
    "tests/test_eval_bench.py",
    "tests/test_eval_harness.py",
+   "tests/test_eval_parity.py",
+   "tests/test_eval_routes.py",
    "tests/test_events_cli.py",
    "tests/test_failure_diagnostics.py",
    "tests/test_fallback.py",
@@ -593,6 +601,9 @@
    "tests/test_leaderboard.py",
    "tests/test_models_page.py",
    "tests/test_observatory.py"
+  ],
+  "public_html/js/hivv-tools-panel.js": [
+   "tests/test_toolkit.py"
   ],
   "public_html/js/models.js": [
    "api/tests/models-page.test.js",
@@ -1101,6 +1112,16 @@
   "tests/test_eval_harness.py": [
    "public_html/hivv-cli.py"
   ],
+  "tests/test_eval_parity.py": [
+   "api",
+   "api/lib/eval-grade.js",
+   "public_html/hivv-cli.py"
+  ],
+  "tests/test_eval_routes.py": [
+   "api",
+   "eval-suites",
+   "public_html/hivv-cli.py"
+  ],
   "tests/test_events_cli.py": [
    "public_html/hivv-cli.py"
   ],
@@ -1396,7 +1417,8 @@
   ],
   "tests/test_tool_loop.py": [],
   "tests/test_toolkit.py": [
-   "api"
+   "api",
+   "public_html/js/hivv-tools-panel.js"
   ],
   "tests/test_tools_test_cmd.py": [
    "public_html/hivv-cli.py"

@@ -865,5 +865,105 @@ class TestLiveGateway(unittest.TestCase):
             self.assertTrue(body.get("data"), f"approved call returned no data: {body}")
 
 
+class ToolUsageDoor(unittest.TestCase):
+    """GET /api/tools/usage — the catalog AND its measured usage.
+
+    "Keep track of all the tools we can use" needs both halves: what the
+    hive HAS (always known) and how much it is USED (measured, windowed).
+    The windows are the point — a number without one is a rumour.
+    """
+
+    def _usage(self, pool_null=True):
+        pool = "null" if pool_null else "null"
+        script = f"""
+        const express = require('express');
+        const ToolRoutes = require('./routes/tool-routes.js');
+        const telemetry = require('./lib/telemetry');
+        telemetry.counter('tool_calls_total', {{tool:'calculator',status:'ok'}});
+        telemetry.counter('tool_calls_total', {{tool:'calculator',status:'ok'}});
+        telemetry.counter('tool_calls_total', {{tool:'web_search',status:'error'}});
+        ToolRoutes.inject(null, null, {pool});
+        const app = express();
+        app.use('/api/tools', ToolRoutes);
+        const srv = app.listen(0, async () => {{
+          const r = await fetch('http://127.0.0.1:' + srv.address().port
+                               + '/api/tools/usage');
+          const j = await r.json();
+          console.log(JSON.stringify({{ s: r.status, j }}));
+          srv.close(); process.exit(0);
+        }});
+        """
+        return _node(script)
+
+    def test_the_door_answers_200_with_the_whole_catalog(self):
+        out = self._usage()
+        self.assertEqual(out["s"], 200)
+        j = out["j"]
+        self.assertGreater(j["total"], 0)
+        self.assertEqual(len(j["tools"]), j["total"])
+        for t in j["tools"]:
+            for field in ("name", "description", "capability", "tier",
+                          "default_verdict", "advertised", "runs_on",
+                          "calls", "requests"):
+                self.assertIn(field, t, t.get("name"))
+
+    def test_calls_are_measured_and_windowed(self):
+        """A counter that fired twice reads 2 — a MEASURED number, and its
+        window travels with it so nobody reads it as all-time."""
+        j = self._usage()["j"]
+        self.assertEqual(j["window"]["calls"], "since gateway start")
+        calc = next(t for t in j["tools"] if t["name"] == "calculator")
+        self.assertEqual(calc["calls"]["ok"], 2)
+        self.assertEqual(calc["calls"]["error"], 0)
+        ws = next(t for t in j["tools"] if t["name"] == "web_search")
+        self.assertEqual(ws["calls"]["error"], 1)
+
+    def test_no_counter_entry_is_a_measured_zero_not_null(self):
+        """The counter increments on EVERY call, so absence since boot IS a
+        measured zero — unlike a missing database, which is no data at all.
+        The two absences must read differently."""
+        j = self._usage()["j"]
+        mem = next(t for t in j["tools"] if t["name"] == "memory")
+        self.assertEqual(mem["calls"], {"ok": 0, "error": 0})
+
+    def test_no_database_means_null_requests_never_zero(self):
+        """pool === null -> requests must be null, NOT {requests: 0}. A
+        database-free gateway that printed zeros would be claiming it
+        measured nothing happening rather than admitting it cannot see."""
+        j = self._usage()["j"]
+        self.assertIsNone(j["window"]["requests"])
+        self.assertIsNone(j["sources"]["requests"])
+        for t in j["tools"]:
+            self.assertIsNone(t["requests"],
+                              t["name"] + " must not invent a zero")
+
+    def test_the_door_is_registered_before_the_catch_all(self):
+        """router.get('/:tool') would swallow 'usage' as a tool name if it
+        were declared first — the ordering IS the feature."""
+        src = (API / "routes" / "tool-routes.js").read_text(encoding="utf-8")
+        self.assertLess(src.index("router.get('/usage'"),
+                        src.index("router.get('/:tool'"),
+                        "/usage must be declared before the /:tool catch-all")
+
+    def test_pool_arrives_by_inject_not_by_requireing_server(self):
+        """require('../server') inside a handler BOOTED the whole gateway
+        in a test process (discovery, warm probes, timers) and the process
+        then never exited. Injected, the door is testable in isolation."""
+        src = (API / "routes" / "tool-routes.js").read_text(encoding="utf-8")
+        door = src[src.index("router.get('/usage'"):]
+        self.assertNotIn("require('../server')", door)
+        self.assertIn("pool = pgPool || pool", src)
+        server = (API / "server.js").read_text(encoding="utf-8")
+        self.assertIn("ToolRoutes.inject(orch, router, pool)", server)
+
+    def test_usage_is_declared_public_by_the_page(self):
+        """The console law: the panel fetches a door that answers an
+        anonymous caller, so it can never be the source of a 401."""
+        panel = (REPO / "public_html" / "js" / "hivv-tools-panel.js")
+        self.assertTrue(panel.exists(), "the tools panel must exist")
+        src = panel.read_text(encoding="utf-8")
+        self.assertIn("/api/tools/usage", src)
+
+
 if __name__ == "__main__":
-    unittest.main(verbosity=2)
+    unittest.main()

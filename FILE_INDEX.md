@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**716 files** · **677 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**721 files** · **682 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -163,6 +163,7 @@ _the engines — router, policy gate, toolkit, honey, telemetry, task queue, cli
 - `api/lib/dream.js` — api/lib/dream.js — the African login notice.
 - `api/lib/embed.js` — api/lib/embed.js — THE OPTIONAL NEURAL LAYER (HIVV_MATCH_PLAN.md §4).
 - `api/lib/error-log.js` — api/lib/error-log.js — structured, queryable error log.
+- `api/lib/eval-grade.js` — api/lib/eval-grade.js — the deterministic graders, in JS.
 - `api/lib/eval-runs.js` — api/lib/eval-runs.js — THE QUALITY LEDGER: measured benchmark results.
 - `api/lib/fast-scan.js` — api/lib/fast-scan.js — deterministic, AI-free source screening.
 - `api/lib/file-extract.js` — api/lib/file-extract.js — one place that knows how to turn bytes into text.
@@ -696,6 +697,7 @@ _stylesheets for the dashboard and older pages_
 _shared page components — the ONE nav, the ONE live-stats binding, suggestion chips_
 
 - `public_html/js/aihub.js` — HIVV AI Hub — the provider & bee management console composer.
+- `public_html/js/hivv-bench-panel.js` — js/hivv-bench-panel.js — the Command Center's 🧪 BENCHMARKS view.
 - `public_html/js/hivv-cadence.js` — HIVV Cadence — the tiered refresh framework.
 - `public_html/js/hivv-dashboard.js` — HIVV Dashboard - Core JavaScript Library
 - `public_html/js/hivv-guard-panel.js` — js/hivv-guard-panel.js — the Command Center's 🛡️ HIVV-GUARD view.
@@ -705,6 +707,7 @@ _shared page components — the ONE nav, the ONE live-stats binding, suggestion 
 - `public_html/js/hivv-particles.js` — HIVV Particles — live network connections with moving particles.
 - `public_html/js/hivv-sign.js` — public_html/js/hivv-sign.js — browser-side Ed25519 for the proposal funnel.
 - `public_html/js/hivv-suggest.js` — suggestion-chip component shared by every chat surface
+- `public_html/js/hivv-tools-panel.js` — js/hivv-tools-panel.js — the Command Center's 🧰 TOOLKIT view.
 - `public_html/js/models.js` — HIVV MODELS — the model discovery hub (/models/).
 - `public_html/js/observatory.js` — HIVV Observatory — the five capability doors (HIVV_OBSERVATORY_PLAN.md).
 - `public_html/js/shared.js` — HIVV.org Shared Utilities
@@ -970,6 +973,8 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_dreams.py` — hivv dream — the terminal half of the Dream Wall.
 - `tests/test_eval_bench.py` — HIVV-EVAL — the model quality benchmark (the ask: "a model quality
 - `tests/test_eval_harness.py` — Regression tests: the eval study bench (hivv eval run).
+- `tests/test_eval_parity.py` — Python <-> JS GRADER PARITY — one law, two languages, zero drift.
+- `tests/test_eval_routes.py` — The eval HTTP surface — suite store, live-run door, rate-limit classes.
 - `tests/test_events_cli.py` — tests/test_events_cli.py — hivv events: the C2 leftover, finally built.
 - `tests/test_failure_diagnostics.py` — Failure forensics on upgrade reports: the specific problem, not prose.
 - `tests/test_fallback.py` — The escape hatch: hivv.org is a single point of failure, and GitHub must

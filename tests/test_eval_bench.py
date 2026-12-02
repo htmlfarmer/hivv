@@ -527,9 +527,19 @@ class RoutesAndMount(unittest.TestCase):
         self.assertIn("delete out.principal", src)
 
     def test_write_door_has_a_per_ip_limiter(self):
-        """A flooder can rotate a header, never an IP (mind-routes lesson)."""
+        """A flooder can rotate a header, never an IP (mind-routes lesson).
+
+        The call also names its CLASS ('write') — reads, writes and runs
+        keep separate budgets, because sharing one counter let a page that
+        listed suites starve its own run budget (found live, pinned in
+        test_eval_routes.py). An unnamed class would rejoin the shared
+        bucket this exists to prevent.
+        """
         src = _src("api/routes/eval-routes.js")
-        self.assertIn("_limited(_ip(req), WRITE_MAX)", src)
+        self.assertIn("_limited(_ip(req), WRITE_MAX, 'write')", src)
+        # and no call may be left unnamed
+        bare = re.findall(r"_limited\(_ip\(req\),\s*\w+\)", src)
+        self.assertEqual(bare, [], f"limiter call without a class: {bare}")
 
     def test_migration_exists_and_is_idempotent(self):
         m = MIGRATIONS / "049_hivv_eval_runs.sql"

@@ -4351,13 +4351,13 @@ MemoryRoutes.inject({ pool, keyScopes: keyScopesOf });
 // by CLI bees and browsers alike; identity is a VERIFIED scope (recorded,
 // never believed from the body), reads are public and drop `principal`.
 const EvalRoutes = require('./routes/eval-routes');
-EvalRoutes.inject({ pool, keyScopes: keyScopesOf });
+EvalRoutes.inject({ pool, keyScopes: keyScopesOf, router });
 // K3/K4: prefs read/write the caller's VERIFIED scopes (same identity the
 // chat path uses) and refresh the router's in-memory config after a write.
 PrefsRoutes.inject({ pool, router, keyScopes: keyScopesOf, orchestrator: orch });
 PolicyRoutes.inject(orch);
 DatabaseRoutes.inject(pool);
-ToolRoutes.inject(orch, router);
+ToolRoutes.inject(orch, router, pool);
 app.use('/api/capabilities', CapabilityRoutes);
 // HIVV FREE POOLS — the registry, the quota headroom, the observatory.
 // The agent-facing subset is at /v1/free/providers + /v1/free/models
