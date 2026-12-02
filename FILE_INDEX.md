@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**742 files** · **703 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**747 files** · **708 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -233,7 +233,9 @@ _the engines — router, policy gate, toolkit, honey, telemetry, task queue, cli
 - `api/lib/request-provenance.js` — api/lib/request-provenance.js — record EVERY HIVV request with rich,
 - `api/lib/review-provenance.js` — api/lib/review-provenance.js — rich, privacy-aware review provenance.
 - `api/lib/review-registry.js` — api/lib/review-registry.js — private, operator-side record of who reviewed
+- `api/lib/route-bucket.js` — api/lib/route-bucket.js — WHAT KIND of request is this, for zero AI calls.
 - `api/lib/route-factors.js` — api/lib/route-factors.js — the routing factor vector.
+- `api/lib/route-wisdom.js` — api/lib/route-wisdom.js — p_wise's evidence store.
 - `api/lib/router.js` — HIVV FREE POOLS - the registry, the quota book, the health ledger.
 - `api/lib/salah.js` — api/lib/salah.js — regional prayer times: pure solar math, no deps, no
 - `api/lib/sandbox.js` — api/lib/sandbox.js — isolated execution backend for the `coding.execute`
@@ -317,6 +319,7 @@ _SQL schema — numbered and idempotent; 007 honey/perf/relay, 008 capabilities/
 - `api/migrations/049_hivv_eval_runs.sql` — 049_hivv_eval_runs.sql — THE QUALITY LEDGER: measured model benchmark results.
 - `api/migrations/050_hivv_graph_edges.sql` — 050_hivv_graph_edges.sql — K5.1: THE KNOWLEDGE GRAPH, v1 (edges only).
 - `api/migrations/051_hivv_contribution_kinds.sql` — 051_hivv_contribution_kinds.sql — the HIVV AI CONTRIBUTION SCORE, typed.
+- `api/migrations/052_hivv_route_wisdom.sql` — 052_hivv_route_wisdom.sql — p_wise's evidence: what the hive has observed
 
 ## `api/routes/`
 
@@ -437,8 +440,10 @@ _live-gateway test suite (node:test — needs a running gateway)_
 - `api/tests/quarantine-recovery.test.js` — THE FAILURE THIS GUARDS AGAINST
 - `api/tests/request-provenance.test.js` — api/tests/request-provenance.test.js — privacy + SQL-shape contract tests.
 - `api/tests/ritual.test.js` — api/tests/ritual.test.js — pins the ritual layer's foundations:
+- `api/tests/route-bucket.test.js` — api/tests/route-bucket.test.js — the zero-call classifier.
 - `api/tests/route-factors.test.js` — api/tests/route-factors.test.js — the routing factor vector.
 - `api/tests/route-prefs.test.js` — K3/K4 — per-principal route defaults + privacy 'self'
+- `api/tests/route-wisdom.test.js` — api/tests/route-wisdom.test.js — p_wise's evidence store.
 - `api/tests/salah.test.js` — api/tests/salah.test.js — the salah SURFACE: attendance math + the route.
 - `api/tests/suggestions.test.js` — api/tests/suggestions.test.js — pins the ONE suggestions engine.
 - `api/tests/system-metrics.test.js` — api/tests/system-metrics.test.js — the hub box's own metric history.

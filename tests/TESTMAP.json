@@ -284,10 +284,16 @@
    "api/tests/provenance-schema.test.js",
    "api/tests/request-provenance.test.js"
   ],
+  "api/lib/route-bucket.js": [
+   "api/tests/route-bucket.test.js"
+  ],
   "api/lib/route-factors.js": [
    "api/tests/free-pools.test.js",
    "api/tests/hivv-net-factor.test.js",
    "api/tests/route-factors.test.js"
+  ],
+  "api/lib/route-wisdom.js": [
+   "api/tests/route-wisdom.test.js"
   ],
   "api/lib/router.js": [
    "api/tests/embed-model.test.js",
@@ -978,12 +984,18 @@
    "api/lib/moon.js",
    "api/lib/salah.js"
   ],
+  "api/tests/route-bucket.test.js": [
+   "api/lib/route-bucket.js"
+  ],
   "api/tests/route-factors.test.js": [
    "api/lib/route-factors.js",
    "api/lib/router.js"
   ],
   "api/tests/route-prefs.test.js": [
    "api/lib/router.js"
+  ],
+  "api/tests/route-wisdom.test.js": [
+   "api/lib/route-wisdom.js"
   ],
   "api/tests/salah.test.js": [
    "api/lib/attendance.js",

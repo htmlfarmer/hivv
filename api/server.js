@@ -4425,6 +4425,18 @@ EvalRoutes.inject({ pool, keyScopes: keyScopesOf, router });
 // is stale. Fire-and-forget: a ledger that is slow or absent must not delay
 // gateway startup, and route-factors treats the empty map as inert anyway.
 require('./lib/eval-snapshot').refresh().catch(() => { /* inert by design */ });
+// p_wise's evidence (HIVV_QUALITY_ROUTING_PLAN Phase B): seed the
+// unbucketed prior from provenance — the ONLY data that exists on day 1,
+// because raw prompts are never stored and so history cannot be bucketed —
+// then start the 30s decay tick. Both are fire-and-forget: a ledger that is
+// slow or absent must not delay gateway startup, and route-wisdom reads
+// 'no database' as humility (p = 0.5) rather than as an error.
+const routeWisdom = require('./lib/route-wisdom');
+routeWisdom.init(pool);
+routeWisdom.backfill(30).then((r) => {
+  if (r && r.ok) console.log('[WISDOM] seeded ' + r.rows + ' unbucketed prior rows from ' + r.days + 'd of provenance');
+}).catch(() => { /* inert by design */ });
+routeWisdom.start();
 // K3/K4: prefs read/write the caller's VERIFIED scopes (same identity the
 // chat path uses) and refresh the router's in-memory config after a write.
 PrefsRoutes.inject({ pool, router, keyScopes: keyScopesOf, orchestrator: orch });

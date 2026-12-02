@@ -217,9 +217,34 @@ The signals the plan chose, mapped to code that already exists:
 | 4 | scout `pick_index` | **deferred** — there is no scout yet (§1 Tier 1) |
 | 5 | explicit 👎 | **deferred** — weight 0 until UI ships, as the plan says |
 
-So Phase B ships **signals 1 and 2** — the two that need no new AI calls. Each updates alpha or beta
-for the winning/failed triple. Every update is **hub-side from observed truth**, never
-node-self-reported (the honey law, applied to routing).
+**STATUS (recorded during implementation, 2026-12-02): signals 1 and 2 are DEFERRED, and the
+reason is worth keeping.**
+
+Assessing them against the actual code turned up a problem with the plan as written:
+
+* **Signal 2 is redundant.** "Failover fired after a candidate errored" records *transport*
+  success — and the router already has a `reliability` factor (perf's ok-rate) plus
+  provenance's success flag, which is also what backfill reads. Writing it into the Bayes term
+  would make `p_wise` ≈ reliability with extra steps, not wisdom.
+* **Signal 1 is the only bucket-level CORRECTNESS source available without a judge**, and it is
+  the complex one: it needs a ring of recent answers keyed by question digest, a hook on
+  response teardown to notice an abort, and a 60s retry window. That is surgery on the response
+  path of the hottest code in the gateway.
+
+So Phase B ships the **substrate only** — table, classifier, store, backfill, decay — which is
+exactly what §9 already promised it would do (*"nothing changes for ranking yet; it only
+records"*). Recording starts with backfill, because backfill is the one signal that exists on
+day 1.
+
+**What this means for Phase C, honestly:** with signals deferred, the Bayes term is seeded from
+transport-level provenance and bucketed rows start empty (falling back to `'*'`). The
+*correctness* in the product therefore comes from **Phase A's eval term** — which is why the
+plan keeps it (C2) rather than assuming `bayes` alone carries the meaning. A `p_wise` built
+only from transport signals would be a dressed-up reliability factor, and shipping it as
+"wisdom" would be the kind of overclaim this project keeps refusing.
+
+**Revisit when:** signal 1 (abort/retry) ships, or §1 Tier 2's judge arrives — either gives the
+Bayes term something it cannot already get from provenance.
 
 ### B4. Backfill — why day-1 is not a cold start
 
