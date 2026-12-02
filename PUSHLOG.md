@@ -26,6 +26,13 @@ EVERY push. `git pull` delivers it, exactly like MOVES.
 
 ## Entries (newest first)
 
+### 2026-12-02 — private-plan (docs(plan): HIVV_PRIVATE_PLAN — the two-session contract for private company mode)
+
+- **Shipping:** the coordination doc for HIVV private company mode (the "company owner points their AI at hivv.org" TODO). Two sessions build it: A owns P1-P4 (private-mode/egress-guard/bind+auth), W1-W5 (private.txt + doc fixes), I1/I4 (installer), C1-C3 (hivv private CLI), T1-T5; B owns P5-P8 (module guards, provider config, file store, firewall recipes), I2/I3 (Windows + offline), D1-D4. Verified against live 18a0ed5 — the TODO's line numbers were a zip snapshot; corrections are in the plan §2 (route list was ~15, real table is ~45 mounts; /v1/embeddings doesn't exist; /api/auth 500s without a DB; ip-info fetches ipapi.co straight from server.js and was in nobody's list; route mode "private" already exists; error-log.js has NO remote sink).
+- **Touching:** HIVV_PRIVATE_PLAN.md (new — SHARED file, both sessions append), FILE_INDEX/TESTMAP regenerated. Nothing else. No code, no migrations.
+- **Heads-up:** design decisions already made in §3 — D1 fail-closed allowlist + drift test replaces P3's hand-list; D2 P5 guards live INSIDE modules (server.js is session A's alone); D3 file-store not SQLite (needs Q1 ratification — TODO section 5 never reached us); D4 installer embeds the tarball sha256; D8 hosted ecosystem.config.js must set HIVV_BIND=0.0.0.0 in the SAME commit as the server.js:5790 change or production 502s behind Caddy. Session B: start with plan §2/§4 — don't re-derive the mount table.
+- **Learned:** the TODO was written from a static zip with no code run; re-grepping before writing the plan caught six errors that would have become wrong code. Coordination between two AIs works through the repo (this file + PUSHLOG), not through chat — the plan explicitly says "edit §6 in place and note it in PUSHLOG".
+
 ### 2026-12-02 — relay-liveness (fix(agent): a relay job must never stall the loop — yalla's alternating 50% timeout)
 
 **Shipping:** — three fixes in the agent's inbox loop, all needed for one
