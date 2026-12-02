@@ -247,3 +247,49 @@ describe('the System tab', () => {
       'local-first: no pool is a VALID answer, not an error');
   });
 });
+
+// ── the last two doors that still read the dead ring buffer ────────────────
+
+describe('model-performance and errors read the ledger', () => {
+  const LIB = fs.readFileSync(path.join(REPO, 'api', 'lib', 'request-provenance.js'), 'utf8');
+
+  test('/metrics/model-performance reads provenance, not orchestrator.requestLog', () => {
+    const src = routeSrc('/metrics/model-performance');
+    assert.ok(/byModel/.test(src), 'must aggregate from hivv_request_provenance');
+    assert.ok(!/orchestrator\.requestLog/.test(src),
+      'requestLog is written only by handleTaskSuccess — always empty');
+    assert.ok(!/for \(const entry of/.test(src),
+      'the page table rendered "No performance data" forever while the ledger had rows');
+    assert.ok(/latency_p50/.test(src) && /latency_p95/.test(src) && /latency_p99/.test(src));
+  });
+
+  test('/metrics/errors reads provenance, not the dead top-level counters', () => {
+    const src = routeSrc('/metrics/errors');
+    assert.ok(/byModel/.test(src));
+    assert.ok(!/n\.tasks_failed/.test(src) && !/n\.tasks_completed/.test(src),
+      'the top-level task counters are the structural zero this whole branch is about');
+    assert.ok(/window_days/.test(src), 'a windowed number must name its window');
+  });
+
+  test('no measurement is null — never a fabricated 0', () => {
+    const src = routeSrc('/metrics/errors');
+    assert.ok(/total: null/.test(src) && /error_rate: null/.test(src),
+      'local-first: no database means no data, not zero errors observed');
+    assert.ok(/total > 0 \?/.test(src), 'a measured zero needs requests to have happened');
+  });
+
+  test('null percentiles stay null instead of becoming 0 ms', () => {
+    const src = routeSrc('/metrics/model-performance');
+    assert.ok(/== null \? null : Number\(/.test(src),
+      'Number(null) is 0 — a fabricated 0 ms is exactly the lie this door told');
+  });
+
+  test('byModel carries the p50/p95/p99 distribution', () => {
+    for (const p of ['0.5', '0.95', '0.99']) {
+      const needle = 'percentile_cont(' + p + ') WITHIN GROUP (ORDER BY duration_ms)';
+      assert.ok(LIB.includes(needle), 'byModel must compute ' + needle);
+    }
+    assert.ok(LIB.includes('AS p50_duration_ms'), 'named for the door that reads it');
+    assert.ok(/GROUP BY model/.test(LIB), 'still an aggregate');
+  });
+});

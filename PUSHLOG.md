@@ -26,6 +26,15 @@ EVERY push. `git pull` delivers it, exactly like MOVES.
 
 ## Entries (newest first)
 
+### 2026-12-02 — control-metrics-p2 (fix(control): the last two dead-source doors — Model Performance and e)
+
+- **Shipping:** Shipping: the LAST two doors on the Control Center still reading the dead counter generation. Sweeping every metric the page fetches after the first two fixes turned up (a) /metrics/model-performance iterated orchestrator.requestLog — written only by handleTaskSuccess — so the Model Performance table rendered "No performance data" forever while hivv_request_provenance held 6,300+ measured rows, and (b) /metrics/errors summed the top-level n.tasks_failed / n.tasks_completed — also only written by that path — so it answered 0/0/0 with error_rate 0 over a hive that had real failures. Both now read prov.byModel() (ONE window, ONE query, two doors). byModel gained percentile_cont p50/p95/p99 over duration_ms, following the exact pattern provenance.stats already documents (percentile_cont skips nulls; ::bigint keeps whole ms) — so the page gets real percentiles instead of a hand-rolled sort over an empty array. Added window_days to /metrics/errors because a windowed number must name its window, and error_rate is null when total is 0 (no data) but a real 0 when requests happened with no failures. Null percentiles stay null: Number(null) is 0, and a fabricated 0 ms is exactly the lie this door used to tell.
+- **Touching:** api/lib/request-provenance.js, api/routes/control-routes.js, api/tests/control-metrics.test.js
+- **Heads-up:** tier 2 · no migration
+
+Touching: api/lib/request-provenance.js (byModel + three percentile columns), api/routes/control-routes.js (_byModelWindow helper + /metrics/errors + /metrics/model-performance rewritten), api/tests/control-metrics.test.js (+5 pins -> 19 total).
+Heads-up: tier 2 · NO migration · DEPLOY NEEDED — production still serves the old code, so Model Performance stays empty until this lands. Gates on this base: 68 node + targeted pytest green; deploy.sh gate is the backstop. The first two rounds of this branch already shipped (deploy: OK at 117f885, 2377 passed).
+Learned: "all our metrics work" is a SWEEP, not a spot-check — fixing the two numbers the user reported left two more doors on the same page reading the same dead source, and only a full pass over every fetch refreshAll() makes found them. Also: byModel is now the single per-model aggregate for counts, cost, outcomes AND latency distribution; adding a column there is cheaper than a second query, and the leak pin in models-page.test.js slices from byModel to module.exports, so anything added below that point inherits the no-principal/no-ip law for free.
 ### 2026-12-02 — yalla-routing (feat(stats): time windows and per-bee detail on hivv stats (min/hour/t)
 
 - **Shipping:** feat(stats): hivv stats WINDOW + --detail — min|hour|today|week|month|year|all|<days>, --from/--to for custom ranges.
