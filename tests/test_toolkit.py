@@ -965,5 +965,29 @@ class ToolUsageDoor(unittest.TestCase):
         self.assertIn("/api/tools/usage", src)
 
 
+    def test_the_provenance_query_handles_jsonb(self):
+        """tool_names is JSONB. unnest(jsonb) does not exist — it threw
+        "function unnest(jsonb) does not exist", and the catch then reported
+        the failure as 'no database'. A QUERY BUG dressed as absent
+        infrastructure is the worst kind of wrong answer: the gateway has a
+        database, it just could not read it. Pinned so the cast cannot
+        quietly come back."""
+        src = (API / "routes" / "tool-routes.js").read_text(encoding="utf-8")
+        door = src[src.index("router.get('/usage'"):]
+        self.assertIn("jsonb_array_elements_text(tool_names)", door)
+        self.assertNotIn("unnest(tool_names)", door)
+        # and the failure reason must reach the client, not vanish
+        self.assertIn("requests_note", door)
+
+    def test_an_empty_tool_name_is_not_a_tool(self):
+        """The live ledger carries 32 rows whose tool name is '' — those are
+        not a tool called nothing, so the aggregate must drop them rather
+        than publish a blank row."""
+        src = (API / "routes" / "tool-routes.js").read_text(encoding="utf-8")
+        # the quotes are backslash-escaped in the JS source (single-quoted
+        # string) — strip the escapes and match the operator as written
+        self.assertIn("t <> ''", src.replace("\\", ""))
+
+
 if __name__ == "__main__":
     unittest.main()

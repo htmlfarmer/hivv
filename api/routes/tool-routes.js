@@ -369,15 +369,23 @@ router.get('/usage', async (req, res) => {
 
     // 2 · durable provenance (survives restarts; null without a database)
     let requests = null;
+    let requestsError = null;
     try {
         if (pool) {
+            // tool_names is JSONB, not a text[] — unnest() does not exist for
+            // it and threw "function unnest(jsonb) does not exist", which the
+            // catch below then reported as "no database". A QUERY BUG dressed
+            // as absent infrastructure is the worst kind of wrong answer, so
+            // the reason is carried out now instead of swallowed.
             const r = await pool.query(
                 'SELECT t AS tool, count(*)::int AS requests, '
                 + '       count(*) FILTER (WHERE success)::int AS ok '
                 + '  FROM hivv_request_provenance, '
-                + '       LATERAL unnest(tool_names) AS t '
+                + '       LATERAL jsonb_array_elements_text(tool_names) AS t '
                 + ' WHERE created_at > NOW() - ($1 || \' days\')::interval '
                 + '   AND tool_names IS NOT NULL '
+                + '   AND jsonb_typeof(tool_names) = \'array\' '
+                + '   AND t <> \'\' '   // 32 rows carry an empty name — not a tool
                 + ' GROUP BY t ORDER BY requests DESC LIMIT 200',
                 [String(days)]);
             requests = Object.create(null);
@@ -385,8 +393,12 @@ router.get('/usage', async (req, res) => {
                 requests[row.tool] = { requests: row.requests, ok: row.ok };
             }
         }
-    } catch (_e) {
-        requests = null;         // table absent -> null, never zeros
+    } catch (e) {
+        requests = null;
+        // Distinguish "no database" (expected, local-first) from "the query
+        // broke" (a bug). Both render null, but only one is honest about why.
+        requestsError = pool ? ('query failed: ' + String(e.message || e).slice(0, 160))
+                             : 'no database on this gateway';
     }
 
     res.set('Cache-Control', 'public, max-age=30');
@@ -396,6 +408,9 @@ router.get('/usage', async (req, res) => {
         window: {
             calls: telemetryWindow,
             requests: requests ? days + ' days' : null,
+            // why the durable window is absent — never a bare null that a
+            // reader has to guess at
+            requests_note: requestsError,
         },
         sources: {
             catalog: 'api/lib/toolkit.js',

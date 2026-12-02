@@ -67,7 +67,10 @@
         + rok + ' ok \u00b7 30d</span>');
     } else {
       // null is NO DATA — a database-free gateway must not print 0 here.
-      parts.push('<span style="color:var(--text-dim)">no durable history</span>');
+      // When the hub knows WHY it is absent it says so; a bare "no history"
+      // over a broken query would be a bug dressed as missing infrastructure.
+      parts.push('<span style="color:var(--text-dim)">'
+        + esc((window.__tlNote) || 'no durable history') + '</span>');
     }
     return '<span style="display:flex;flex-direction:column;gap:3px">'
       + parts.join('') + '</span>';
@@ -111,6 +114,11 @@
       return;
     }
 
+    // Why the durable window is absent, if the hub knows. Stored for the
+    // per-row fallback so a broken query never masquerades as "no history".
+    window.__tlNote = (data.window && data.window.requests_note)
+      || 'no durable history';
+
     setText('tl-total', data.total);
     var adv = data.tools.filter(function (t) { return t.advertised !== false; });
     setText('tl-advertised', adv.length);
@@ -147,7 +155,7 @@
       +   'line-height:1.5">Usage windows: <b>calls</b> = '
       +   esc((data.window && data.window.calls) || 'unavailable')
       +   ' \u00b7 <b>req</b> = '
-      +   esc((data.window && data.window.requests) || 'no database on this gateway')
+      +   esc((data.window && data.window.requests) || window.__tlNote)
       +   '. Sources: ' + esc((data.sources && data.sources.catalog) || '')
       +   ' \u00b7 ' + esc((data.sources && data.sources.calls) || '—')
       +   ' \u00b7 ' + esc((data.sources && data.sources.requests) || '—')
