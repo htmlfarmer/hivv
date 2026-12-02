@@ -142,6 +142,19 @@ async function _authorize(principal, what) {
 // ── http ────────────────────────────────────────────────────────────────────
 
 async function _gh(method, p, body) {
+  // K1.8: GitHub operations were invisible to telemetry — no counter, no
+  // duration, anywhere. Purely additive (this file is a PROTECTED path):
+  // the counter records OUTCOME only, labelled by HTTP METHOD plus a status
+  // class — never the URL, because /repos/... paths carry repo names and
+  // issue numbers, one series each.
+  const _ghStarted = Date.now();
+  const _count = (status) => {
+    try {
+      const t = require('./telemetry');
+      t.counter('github_ops_total', { method: String(method || 'GET'), status });
+      t.histogram('github_op_ms', { method: String(String(method || 'GET')) }, Date.now() - _ghStarted);
+    } catch (_e) { /* telemetry must never break a GitHub call */ }
+  };
   const res = await fetch(API + p, {
     method,
     headers: {
@@ -161,8 +174,10 @@ async function _gh(method, p, body) {
     const msg = (json && json.message) ? json.message : ('GitHub said ' + res.status);
     const err = new Error(msg);
     err.status = res.status;
+    _count(res.status >= 500 ? 'error' : 'denied');
     throw err;
   }
+  _count('ok');
   return json;
 }
 

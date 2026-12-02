@@ -424,6 +424,14 @@ async function settle(matchId, success, source, chosen) {
   if (docKey) {
     await bumpWeight(weightKey(bucket, docKey), !!success);
   }
+  // K1.5: settles are the ground truth K2 aggregates — counted at the
+  // moment of truth, split by HOW we learned (a click vs provenance).
+  try {
+    require('./telemetry').counter('match_settles_total', {
+      outcome: success ? 'success' : 'failure',
+      source: source || 'unknown',
+    });
+  } catch (_e) { /* ignore */ }
   if (pool) {
     try {
       const r = await pool.query(
@@ -619,6 +627,14 @@ async function match(opts = {}) {
       engine, principal: opts.principal, bucket,
     });
   }
+  // K1.5: the intelligence layer was INVISIBLE to telemetry — zero counters
+  // in mind/mem/match/net/pulse/guard. Search volume by engine is the
+  // denominator every relevance rate later divides by.
+  try {
+    const t = require('./telemetry');
+    t.counter('match_searches_total', { engine: engine || 'unknown' });
+    t.histogram('match_search_ms', { engine: engine || 'unknown' }, Date.now() - started);
+  } catch (_e) { /* telemetry must never break a search */ }
   return out;
 }
 

@@ -85,6 +85,9 @@
   "api/lib/degenerate.js": [
    "api/tests/degenerate.test.js"
   ],
+  "api/lib/edge.js": [
+   "api/tests/edge.test.js"
+  ],
   "api/lib/embed.js": [
    "api/tests/match.test.js"
   ],
@@ -284,6 +287,7 @@
    "api/tests/task-queue.test.js"
   ],
   "api/lib/telemetry.js": [
+   "api/tests/edge.test.js",
    "api/tests/telemetry.test.js",
    "tests/test_obs_events.py"
   ],
@@ -726,6 +730,10 @@
   ],
   "api/tests/dream-routes.test.js": [
    "api/routes/party-routes.js"
+  ],
+  "api/tests/edge.test.js": [
+   "api/lib/edge.js",
+   "api/lib/telemetry.js"
   ],
   "api/tests/embed-model.test.js": [
    "api/lib/capabilities.js",

@@ -173,7 +173,14 @@ function timedFetch(url) {
     // gateway has ever run on, and a hung remote must never hang our route.
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), FETCH_TIMEOUT_MS);
-    return ssrf.safeFetch(url, { signal: ctrl.signal })
+    // K1.3: hive-to-hive fetches carry the trace (a peer's spans join ours).
+    // Deliberately NOT on ssrf.safeFetch generally — web_fetch to an
+    // arbitrary site must not leak our trace ids to third parties.
+    const traceparent = edge.currentTraceparent();
+    return ssrf.safeFetch(url, {
+        signal: ctrl.signal,
+        headers: traceparent ? { traceparent } : {},
+    })
         .finally(() => clearTimeout(timer));
 }
 
@@ -634,6 +641,7 @@ setInterval(() => samplePeerPulses().catch(() => {}), PEER_PULSE_MS).unref();
 
 const taskQueue = require('../lib/task-queue');
 const telemetry = require('../lib/telemetry');
+const edge = require('../lib/edge'); // K1.3: outbound traceparent on peer fetches
 
 const MAX_HOPS = 3;
 const HIVE_NAME = 'hivv.org';

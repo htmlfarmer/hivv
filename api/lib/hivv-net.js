@@ -356,17 +356,39 @@ function selectCombo(needs, opts) {
   };
 }
 
+// K1.5: the model's LIVE state as gauges (last-value is the right
+// primitive — "is it loaded right now", not "how many times asked").
+// A refresh receipt is counted ONCE per finished_at: state() runs on every
+// dry-run, and counting reads would fake a refresh storm.
+let _countedRefreshAt = null;
+function _observeNetState(out) {
+  try {
+    const t = require('./telemetry');
+    t.gauge('hivv_net_state', { state: out.state }, out.state === 'loaded' ? 1 : 0);
+    if (out.state === 'loaded' && Number.isFinite(out.age_days)) {
+      t.gauge('hivv_net_age_days', {}, out.age_days);
+    }
+    const fin = out.refresh && out.refresh.finished_at;
+    if (fin && fin !== _countedRefreshAt) {
+      _countedRefreshAt = fin;
+      t.counter('hivv_net_refresh_total', { outcome: out.refresh.ok ? 'ok' : 'error' });
+    }
+  } catch (_e) { /* telemetry must never break a state read */ }
+}
+
 /** Everything the dry-run needs to explain HIVV-NET's state (never throws). */
 function state(opts) {
   try {
     const c = load(opts);
     if (!c) {
-      return { state: 'absent', source: 'absent', factor: 'affinity',
+      const absent = { state: 'absent', source: 'absent', factor: 'affinity',
                formula: '(cos+1)/2', error: lastError, graph_hash: null,
                trained_at: null, metrics: null, homes: null, refresh: null };
+      _observeNetState(absent);
+      return absent;
     }
     const m = c.manifest;
-    return {
+    const out = {
       state: 'loaded', source: 'file', factor: 'affinity', formula: '(cos+1)/2',
       error: null,
       graph_hash: m.graph_hash,
@@ -377,10 +399,14 @@ function state(opts) {
       homes: m.counts ? m.counts.homes : null,
       refresh: c.refresh || null,
     };
+    _observeNetState(out);
+    return out;
   } catch (e) {
-    return { state: 'absent', source: 'absent', factor: 'affinity',
+    const failed = { state: 'absent', source: 'absent', factor: 'affinity',
              formula: '(cos+1)/2', error: e.message, graph_hash: null,
              trained_at: null, metrics: null, homes: null, refresh: null };
+    _observeNetState(failed);
+    return failed;
   }
 }
 

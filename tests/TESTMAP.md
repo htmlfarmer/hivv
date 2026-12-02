@@ -31,6 +31,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/lib/crypto-utils.js` | `api/tests/crypto-utils.test.js` |
 | `api/lib/db-analysis.js` | `tests/test_database_analysis.py` |
 | `api/lib/degenerate.js` | `api/tests/degenerate.test.js` |
+| `api/lib/edge.js` | `api/tests/edge.test.js` |
 | `api/lib/embed.js` | `api/tests/match.test.js` |
 | `api/lib/fast-scan.js` | `api/tests/fast-scan.test.js`, `tests/test_fast_scan_parity.py` |
 | `api/lib/free-health.js` | `api/tests/free-pools.test.js` |
@@ -83,7 +84,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/lib/suggestions.js` | `api/tests/suggestions.test.js` |
 | `api/lib/system-metrics.js` | `api/tests/system-metrics.test.js` |
 | `api/lib/task-queue.js` | `api/tests/task-queue.test.js` |
-| `api/lib/telemetry.js` | `api/tests/telemetry.test.js`, `tests/test_obs_events.py` |
+| `api/lib/telemetry.js` | `api/tests/edge.test.js`, `api/tests/telemetry.test.js`, `tests/test_obs_events.py` |
 | `api/lib/toolkit.js` | `api/tests/place-tz.test.js`, `api/tests/polite.test.js`, `api/tests/tool-profiles.test.js`, `api/tests/warm-cache.test.js` |
 | `api/lib/trust.js` | `api/tests/trust.test.js` |
 | `api/lib/version-date.js` | `api/tests/version-date.test.js` |
@@ -192,6 +193,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/tests/dashboard.test.js` | *(no static source reference — part of the full suite)* |
 | `api/tests/degenerate.test.js` | `api/lib/degenerate.js` |
 | `api/tests/dream-routes.test.js` | `api/routes/party-routes.js` |
+| `api/tests/edge.test.js` | `api/lib/edge.js`, `api/lib/telemetry.js` |
 | `api/tests/embed-model.test.js` | `api/lib/capabilities.js`, `api/lib/model-kind.js`, `api/lib/router.js` |
 | `api/tests/fast-scan.test.js` | `api/lib/fast-scan.js` |
 | `api/tests/file-permissions.test.js` | *(no static source reference — part of the full suite)* |
@@ -377,6 +379,7 @@ Editing one of these has no dedicated test — the full suite is your gate.
 - `api/lib/memory.js`
 - `api/lib/node-auth.js`
 - `api/lib/node-privacy.js`
+- `api/lib/obs-emit.js`
 - `api/lib/omni-engine.js`
 - `api/lib/place-tz-data.js`
 - `api/lib/proposal-study.js`

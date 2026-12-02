@@ -52,6 +52,7 @@
 'use strict';
 
 const ssrf = require('./ssrf');
+const edge = require('./edge'); // K1.3: outbound traceparent (null outside a request)
 
 // The protocol version we offer. The SERVER's answer wins — we never fail a
 // handshake over a version mismatch, we adapt.
@@ -110,12 +111,16 @@ async function rpc(url, message, opts = {}) {
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     let res;
     try {
+        // K1.3: a trace that leaves this hive keeps its id — the peer's
+        // spans become children of ours instead of a second, blind story.
+        const traceparent = edge.currentTraceparent();
         res = await fetch(url, {
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json',
                 'Accept': 'application/json, text/event-stream',
                 'MCP-Protocol-Version': opts.protocolVersion || CLIENT_PROTOCOL_VERSION,
+                ...(traceparent ? { traceparent } : {}),
                 ...(opts.headers || {}),
             },
             body: JSON.stringify(message),

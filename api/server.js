@@ -236,6 +236,12 @@ app.use(compression({
     }
 }));
 
+// THE EDGE (K1.1/K1.2) — mints trace + request id ONCE for this request and
+// records http_requests_total / http_request_duration_ms / the root span.
+// Mounted BEFORE express.json so even a body-parse failure is measured.
+// See api/lib/edge.js for the laws (distinct metric names, one id).
+app.use(require('./lib/edge').middleware);
+
 // Validate required environment variables in production.
 //
 // LOCAL-FIRST MODE: a `git clone` install must boot with NO database and NO
@@ -2606,8 +2612,11 @@ app.post('/v1/chat/completions', async (req, res) => {
                     ...osOpts,
                     // DEEPER TELEMETRY: the caller's trace travels with the
                     // request, so a trace that started at a peer hive stays
-                    // ONE story across the crossing.
-                    traceparent: req.headers.traceparent || null,
+                    // ONE story across the crossing. The edge has already
+                    // inherited any inbound traceparent, so its formatted
+                    // value carries the SAME trace id plus this request's
+                    // span as parent — http.request → hive.chat, one waterfall.
+                    traceparent: req.hivvTraceparent || req.headers.traceparent || null,
                     timeout: max_tokens ? Math.min(max_tokens * 100, 120000) : 120000
                 });
                 if (!data.ok) break;
@@ -2665,7 +2674,7 @@ app.post('/v1/chat/completions', async (req, res) => {
             // Durable provenance: WHO asked, which model/node answered, when,
             // how long, what it cost. Fire-and-forget — never blocks the reply.
             requestProvenance.recordAsync({
-                request_id: crypto.randomUUID(),
+                request_id: req.hivvRequestId || crypto.randomUUID(),
                 endpoint: '/v1/chat/completions',
                 method: req.method,
                 feature: 'chat',
@@ -2902,7 +2911,7 @@ app.post('/v1/chat/completions', async (req, res) => {
         // same row shape as the non-stream branch, but with the real
         // first-token time captured by the res.write stamp above.
         requestProvenance.recordAsync({
-            request_id: crypto.randomUUID(),
+            request_id: req.hivvRequestId || crypto.randomUUID(),
             endpoint: '/v1/chat/completions',
             method: req.method,
             feature: 'chat',
@@ -3134,7 +3143,7 @@ app.post(['/api/chat', '/v1/chat/stream'], async (req, res) => {
             tps = Math.round(outTok * 1000 / completed * 100) / 100;
         }
         requestProvenance.recordAsync({
-            request_id: crypto.randomUUID(),
+            request_id: req.hivvRequestId || crypto.randomUUID(),
             endpoint: '/api/chat',
             method: req.method,
             feature: 'chat',
@@ -3205,7 +3214,7 @@ app.post(['/api/chat', '/v1/chat/stream'], async (req, res) => {
                 const data = await router.chatCompletion(msgList, {
                     model, provider, userId, apiUrl: targetApiUrl, stream: false, tools: effectiveTools, ...osOpts,
                     intent: hivvIntent,   // HIVV-MATCH: semantic ranking
-                    traceparent: req.headers.traceparent || null
+                    traceparent: req.hivvTraceparent || req.headers.traceparent || null
                 });
                 lastAnsweredBy = data.answeredBy || null;
                 if (!data.ok) {
@@ -3444,7 +3453,10 @@ app.post('/api/chat/continue', async (req, res) => {
 
     try {
         const data = await router.chatCompletion(msgList, {
-            model, provider, stream: false, tools: effectiveTools
+            model, provider, stream: false, tools: effectiveTools,
+            // K1.2: continue the request's OWN trace — this used to mint a
+            // fresh one, splitting one HTTP exchange across two waterfalls.
+            traceparent: req.hivvTraceparent || null
         });
         if (!data.ok) return res.status(503).json({ error: { message: data.error } });
 
@@ -4487,6 +4499,10 @@ app.use('/api/telemetry', TelemetryRoutes);
 const taskQueueLib = require('./lib/task-queue');
 taskQueueLib.start(pool);
 telemetryLib.start(pool);
+// K1.4: the canonical event store had ZERO producers AND no pool — events
+// would have lived only in the ring. obs-store.init is idempotent and
+// null-safe (local-first: no pool → ring only).
+try { require('./lib/obs-store').init(pool); } catch (e) { console.warn('[OBS] store init failed:', e.message); }
 
 // ═══════════════════════════════════════════════════════════════════════════
 // A2A (Agent2Agent v1.0) — HIVV as an A2A SERVER.

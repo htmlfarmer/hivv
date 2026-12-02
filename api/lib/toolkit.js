@@ -1707,11 +1707,19 @@ function catalog() {
 // HERE, where a tool has genuinely run: policy denials are not tool
 // failures, so they stay out (an availability SLO that counts every
 // approval prompt as downtime would read 99% as an outage).
-function _countToolCall(toolName, status) {
+function _countToolCall(toolName, status, durationMs) {
     try {
         const telemetry = require('./telemetry');
         telemetry.counter('tool_calls_total', {
             tool: String(toolName || 'unknown'), status });
+        // K1.6: the counter said HOW MANY, never HOW LONG — a tool that
+        // hangs for 30s and a calculator were indistinguishable. Duration
+        // rides the same call so the two can never disagree about whether
+        // a tool ran.
+        if (Number.isFinite(durationMs)) {
+            telemetry.histogram('tool_duration_ms', {
+                tool: String(toolName || 'unknown'), status }, durationMs);
+        }
     } catch (_e) {
         // telemetry is optional — local-first must survive its absence
     }
@@ -1772,6 +1780,7 @@ async function execute(name, args = {}, ctx = {}) {
     }
 
     // ── run it ──────────────────────────────────────────────────────────────
+    const _toolStarted = Date.now();
     try {
         const r = await tool.handler(args || {}, ctx || {});
         if (!r || r.ok !== true) {
@@ -1781,13 +1790,13 @@ async function execute(name, args = {}, ctx = {}) {
             for (const k of ['refused', 'verdict', 'grant_id']) {
                 if (r && r[k] !== undefined) extra[k] = r[k];
             }
-            _countToolCall(tool.name, 'error');
+            _countToolCall(tool.name, 'error', Date.now() - _toolStarted);
             return { ...envelope, ...extra, ok: false, error: (r && r.error) || 'the tool failed', data: r && r.data };
         }
-        _countToolCall(tool.name, 'ok');
+        _countToolCall(tool.name, 'ok', Date.now() - _toolStarted);
         return { ...envelope, ok: true, data: r.data };
     } catch (e) {
-        _countToolCall(tool.name, 'error');
+        _countToolCall(tool.name, 'error', Date.now() - _toolStarted);
         console.warn(`[TOOLKIT] ${tool.name} threw:`, e.message);
         return { ...envelope, ok: false, error: `the tool failed: ${e.message}` };
     }

@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**701 files** · **662 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**705 files** · **666 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -58,6 +58,7 @@ _repository root — guides, plans, entry scripts_
 - `HIVV_DIRECTION.md` — HIVV.org — Direction Notes
 - `HIVV_FREE_POOLS_PLAN.md` — HIVV FREE POOLS — the plan
 - `HIVV_GUARD_PLAN.md` — HIVV-GUARD — Trust & Anomaly Intelligence
+- `HIVV_KNOWLEDGE_OBSERVATORY_PLAN.md` — HIVV-KNOWLEDGE OBSERVATORY — making the hive wiser over time
 - `HIVV_LLM_FACTORY_PLAN.md` — HIVV LLM FACTORY PLAN — the machinery to build our own LLMs
 - `HIVV_MATCH_PLAN.md` — HIVV-MATCH — Capability Discovery (Semantic Intelligence)
 - `HIVV_MEMORY_PLAN.md` — HIVV-MEMORY — Universal Persistent Memory for Humans and Artificial Intelligence
@@ -161,6 +162,7 @@ _the engines — router, policy gate, toolkit, honey, telemetry, task queue, cli
 - `api/lib/db-analysis.js` — api/lib/db-analysis.js — the engine behind /api/database/analysis.
 - `api/lib/degenerate.js` — api/lib/degenerate.js — deterministic garbage detector for model output.
 - `api/lib/dream.js` — api/lib/dream.js — the African login notice.
+- `api/lib/edge.js` — api/lib/edge.js — THE EDGE: one request, one id, one measurement.
 - `api/lib/embed.js` — api/lib/embed.js — THE OPTIONAL NEURAL LAYER (HIVV_MATCH_PLAN.md §4).
 - `api/lib/error-log.js` — api/lib/error-log.js — structured, queryable error log.
 - `api/lib/fast-scan.js` — api/lib/fast-scan.js — deterministic, AI-free source screening.
@@ -200,6 +202,7 @@ _the engines — router, policy gate, toolkit, honey, telemetry, task queue, cli
 - `api/lib/node-auth.js` — api/lib/node-auth.js — per-node shared secret: bee ↔ hub.
 - `api/lib/node-privacy.js` — api/lib/node-privacy.js — explicit public/private node profiles.
 - `api/lib/obs-advice.js` — api/lib/obs-advice.js — the RECOMMENDATION engine (plan §8 phase 8 ·
+- `api/lib/obs-emit.js` — api/lib/obs-emit.js — the producer half of the canonical event layer.
 - `api/lib/obs-event.js` — api/lib/obs-event.js — THE canonical HIVV event schema and the standard
 - `api/lib/obs-health.js` — api/lib/obs-health.js — the SYSTEM health registry and evaluator
 - `api/lib/obs-store.js` — api/lib/obs-store.js — the SHARED observability service
@@ -371,6 +374,7 @@ _live-gateway test suite (node:test — needs a running gateway)_
 - `api/tests/dashboard.test.js` — node:test suite for the dashboard API
 - `api/tests/degenerate.test.js` — Degenerate-output guard — the HUB twin of the CLI's `_looks_degenerate`.
 - `api/tests/dream-routes.test.js` — The dream wall routes — big wild ideas, honestly stored.
+- `api/tests/edge.test.js` — api/tests/edge.test.js — THE EDGE (K1.1/K1.2/K1.3 of
 - `api/tests/embed-model.test.js` — An EMBEDDING model is not a chat candidate — hub side.
 - `api/tests/fast-scan.test.js` — api/tests/fast-scan.test.js — deterministic AI-free scanner.
 - `api/tests/file-permissions.test.js` — api/tests/file-permissions.test.js — a page the web server cannot read is

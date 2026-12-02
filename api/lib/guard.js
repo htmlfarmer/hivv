@@ -1352,6 +1352,7 @@ async function refreshTrustAll() {
 // ---- the sweep -------------------------------------------------------------
 async function sweepOnce() {
   if (!pool || !orch) return { skipped: true };
+  const _sweepStarted = Date.now();
   if (!(await ensureSchema())) return { skipped: true, reason: 'schema' };
   await expireStale();
   const db = await fetchAggregates();
@@ -1388,6 +1389,14 @@ async function sweepOnce() {
   if (edgeRows) await saveEdges(edgeRows);
   await refreshTrustAll();
   await saveBaselines();
+  // K1.5: sweep cadence + cost. Guard had ZERO telemetry — a sweep that
+  // silently slowed (or stopped) was unobservable from /api/telemetry.
+  try {
+    const t = require('./telemetry');
+    t.counter('guard_sweeps_total', { outcome: 'ok' });
+    t.histogram('guard_sweep_ms', {}, Date.now() - _sweepStarted);
+    if (signalCount) t.counter('guard_signals_total', { source: 'sweep' }, signalCount);
+  } catch (_e) { /* telemetry must never break a sweep */ }
   return { nodes: orch.nodes.size, signals: signalCount, incidents: incidentCount };
 }
 

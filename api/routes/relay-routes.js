@@ -106,8 +106,11 @@ router.get('/jobs/:id', (req, res) => {
 });
 
 router.post('/jobs/:id/result', express.json({ limit: '64kb' }), (req, res) => {
-  const { secret, result, error } = req.body || {};
-  const out = relay.completeJob(req.params.id, { secret, result, error });
+  const { secret, result, error, traceparent } = req.body || {};
+  // K1.3: a bee may echo the traceparent it was given (or its own inbound
+  // header) so its work joins the creating request's waterfall.
+  const echoed = traceparent || req.headers.traceparent || null;
+  const out = relay.completeJob(req.params.id, { secret, result, error, traceparent: echoed });
   if (out.error) return res.status(out.error === 'job not found' ? 404 : 400).json({ error: out.error });
   res.json({ ok: true, status: out.job.status });
 });

@@ -22,6 +22,7 @@ const trustLib = require('./trust');
 const identityLib = require('./identity');
 const horizonLib = require('./horizon');
 const liveBus = require('./live-bus'); // the SSE broadcast behind GET /api/live/stream (public-safe fields only)
+const { emitObs } = require('./obs-emit'); // K1.4: routing decisions → the canonical event store
 
 // ── token budgeting ────────────────────────────────────────────────────────
 //
@@ -2350,6 +2351,11 @@ class AIRouter {
                 const routeModel = AIRouter._prettyModel(modelName || local.model || 'local');
                 options.onRoute?.({ node: routeNode, model: routeModel, via: 'direct' });
                 liveBus.emitRouting({ node: routeNode, model: routeModel, via: 'direct', mode: options.route && options.route.mode });
+                emitObs({
+                    kind: 'routing.decided', source: 'router',
+                    ids: options.trace ? { trace_id: options.trace.trace_id, span_id: options.trace.span_id } : {},
+                    attrs: { via: 'direct', node: routeNode, model: routeModel, route_mode: (options.route && options.route.mode) || undefined },
+                });
 
                 streamToRes.setHeader('X-AI-Provider', local.model || local.name);
                 streamToRes.setHeader('X-Hivv-Answered-By', `${routeNode}/${routeModel} (direct)`);
@@ -2810,6 +2816,11 @@ class AIRouter {
             streamToRes.end();
 
             liveBus.emitRouting({ node: 'local-custom', via: 'local' });
+            emitObs({
+                kind: 'routing.decided', source: 'router',
+                ids: options.trace ? { trace_id: options.trace.trace_id, span_id: options.trace.span_id } : {},
+                attrs: { via: 'local', node: 'local-custom' },
+            });
             return { ok: true, provider: 'local-custom', tokensPerSec, totalTokens };
         } catch (err) {
             return { ok: false, error: err.message };
@@ -2874,6 +2885,10 @@ class AIRouter {
             const relayMessages = [...sysMsgs, ...turnMsgs.slice(-6)];
             const created = this.relay.createJob({
                 nodeId: node.node_id,
+                // K1.3: the trace rides the job — a bee that echoes it in
+                // its result POST joins this waterfall instead of starting
+                // a blind one. Old bees omit it; nothing breaks.
+                traceparent: require('./edge').currentTraceparent(),
                 request: {
                     // First model this bee can actually CHAT with. The old
                     // code took the FIRST entry's `name` field — but heartbeats
@@ -2961,6 +2976,11 @@ class AIRouter {
                     } catch (_e) { /* telemetry must never break a completion */ }
                     options.onRoute?.({ node: nodeName, model, via: 'relay' });
                     liveBus.emitRouting({ node: nodeName, model, via: 'relay', mode: options.route && options.route.mode });
+                    emitObs({
+                        kind: 'routing.decided', source: 'router',
+                        ids: options.trace ? { trace_id: options.trace.trace_id, span_id: options.trace.span_id } : {},
+                        attrs: { via: 'relay', node: nodeName, model, route_mode: (options.route && options.route.mode) || undefined },
+                    });
                     // The bee SERVED this request (through its inbox) — credit it,
                     // so a relay-only bee is not invisible in the traffic table.
                     this._creditAnswer(node, { tokens: approxTokens, transport: 'relay', model });
@@ -3018,6 +3038,11 @@ class AIRouter {
                         freeQuota.noteTokens(provider.name, modelUsed, used);
                     }
                     liveBus.emitRouting({ node: provider.name, model: preferredModel, via: 'cloud', mode: options.route && options.route.mode });
+                    emitObs({
+                        kind: 'routing.decided', source: 'router',
+                        ids: options.trace ? { trace_id: options.trace.trace_id, span_id: options.trace.span_id } : {},
+                        attrs: { via: 'cloud', node: provider.name, model: preferredModel, route_mode: (options.route && options.route.mode) || undefined },
+                    });
                     return { ...res, provider: provider.name };
                 }
 

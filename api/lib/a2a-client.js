@@ -46,6 +46,7 @@
 'use strict';
 
 const ssrf = require('./ssrf');
+const edge = require('./edge'); // K1.3: outbound traceparent (null outside a request)
 
 const CFG = {
     timeoutMs: 30000,
@@ -126,10 +127,13 @@ async function _fetch(url, opts = {}) {
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     let res;
     try {
+        // K1.3: carry the trace across the A2A crossing (see edge.js).
+        const traceparent = edge.currentTraceparent();
         res = await fetch(url, {
             method: opts.method || 'GET',
             headers: {
                 Accept: 'application/json, text/event-stream',
+                ...(traceparent ? { traceparent } : {}),
                 ...(opts.headers || {}),
             },
             body: opts.body,

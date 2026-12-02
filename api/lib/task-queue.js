@@ -54,6 +54,9 @@
 'use strict';
 
 const crypto = require('crypto');
+// K1.4: lifecycle events for the canonical event store. Fire-and-forget —
+// see obs-emit.js (ids come from the edge context; never throws).
+const { emitObs } = require('./obs-emit');
 
 // ── configuration ───────────────────────────────────────────────────────────
 
@@ -213,6 +216,14 @@ function submit(spec = {}) {
     tasks.set(id, task);
     _evict();
     _persist(task);
+    emitObs({
+        kind: task.state === 'rejected' ? 'task.rejected' : 'task.submitted',
+        source: 'task-queue',
+        outcome: task.state === 'rejected' ? 'denied' : 'ok',
+        severity: task.state === 'rejected' ? 'warn' : 'info',
+        ids: { task_id: task.id, trace_id: task.trace_id || undefined },
+        attrs: { kind: task.kind, origin: task.origin || undefined, state: task.state },
+    });
     return { task: _public(task), created: true };
 }
 
@@ -281,6 +292,12 @@ function claim(opts = {}) {
             expires_at_ms: now + _clampInt(opts.lease_s !== undefined ? opts.lease_s * 1000 : CFG.defaultLeaseMs, 1000, CFG.maxLeaseMs, CFG.defaultLeaseMs),
         };
         _persist(t);
+        emitObs({
+            kind: 'task.claimed',
+            source: 'task-queue',
+            ids: { task_id: t.id, trace_id: t.trace_id || undefined },
+            attrs: { kind: t.kind, worker, state: 'running' },
+        });
         return _public(t);
     }
     return null;
@@ -314,6 +331,12 @@ function claimId(id, opts = {}) {
         expires_at_ms: now + _clampInt(opts.lease_s !== undefined ? opts.lease_s * 1000 : CFG.defaultLeaseMs, 1000, CFG.maxLeaseMs, CFG.defaultLeaseMs),
     };
     _persist(t);
+    emitObs({
+        kind: 'task.claimed',
+        source: 'task-queue',
+        ids: { task_id: t.id, trace_id: t.trace_id || undefined },
+        attrs: { kind: t.kind, worker: t.lease.worker, state: 'running' },
+    });
     return _public(t);
 }
 
@@ -366,6 +389,14 @@ function complete(id, opts = {}) {
         t.usage.duration_ms = now - t.started_at_ms;
     }
     _persist(t);
+    emitObs({
+        kind: 'task.completed',
+        source: 'task-queue',
+        outcome: 'ok',
+        ids: { task_id: t.id, trace_id: t.trace_id || undefined },
+        attrs: { kind: t.kind, state: 'done' },
+        duration_ms: t.usage.duration_ms || undefined,
+    });
     return { ok: true, task: _public(t) };
 }
 
@@ -396,12 +427,29 @@ function fail(id, opts = {}) {
         // Exponential-ish backoff, capped.
         t.not_before_ms = now + Math.min(30000, 500 * Math.pow(2, t.attempts));
         _persist(t);
+        emitObs({
+            kind: 'task.retried',
+            source: 'task-queue',
+            outcome: 'error',
+            severity: 'warn',
+            ids: { task_id: t.id, trace_id: t.trace_id || undefined },
+            attrs: { kind: t.kind, error_class: err.class, state: 'queued' },
+        });
         return { ok: true, requeued: true, task: _public(t) };
     }
     t.state = 'failed';
     t.completed_at_ms = now;
     if (t.started_at_ms) t.usage.duration_ms = now - t.started_at_ms;
     _persist(t);
+    emitObs({
+        kind: 'task.failed',
+        source: 'task-queue',
+        outcome: 'error',
+        severity: 'error',
+        ids: { task_id: t.id, trace_id: t.trace_id || undefined },
+        attrs: { kind: t.kind, error_class: err.class, state: 'failed' },
+        duration_ms: t.usage.duration_ms || undefined,
+    });
     return { ok: true, requeued: false, task: _public(t) };
 }
 
@@ -417,6 +465,14 @@ function cancel(id, opts = {}) {
     t.updated_at_ms = now;
     t.completed_at_ms = now;
     _persist(t);
+    emitObs({
+        kind: 'task.canceled',
+        source: 'task-queue',
+        outcome: 'cancelled',
+        severity: 'warn',
+        ids: { task_id: t.id, trace_id: t.trace_id || undefined },
+        attrs: { kind: t.kind, state: 'canceled' },
+    });
     return { ok: true, task: _public(t) };
 }
 

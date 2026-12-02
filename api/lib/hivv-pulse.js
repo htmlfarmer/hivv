@@ -126,22 +126,44 @@ function load(opts = {}) {
 
 // ---- reads ------------------------------------------------------------------
 
+// K1.5: PULSE's live state as gauges — same law as hivv-net: last-value
+// for "is it loaded / is the forecast still valid", and a refresh receipt
+// counted ONCE per finished_at (state() runs on every dry-run).
+let _countedRefreshAt = null;
+function _observePulseState(out) {
+  try {
+    const t = require('./telemetry');
+    t.gauge('hivv_pulse_state', { state: out.state }, out.state === 'loaded' ? 1 : 0);
+    if (out.state === 'loaded') {
+      t.gauge('hivv_pulse_forecast_valid', {}, out.forecast_valid ? 1 : 0);
+      if (Number.isFinite(out.age_days)) t.gauge('hivv_pulse_age_days', {}, out.age_days);
+    }
+    const fin = out.refresh && out.refresh.finished_at;
+    if (fin && fin !== _countedRefreshAt) {
+      _countedRefreshAt = fin;
+      t.counter('hivv_pulse_refresh_total', { outcome: out.refresh.ok ? 'ok' : 'error' });
+    }
+  } catch (_e) { /* telemetry must never break a state read */ }
+}
+
 function state(opts = {}) {
   const c = load(opts);
   if (!c) {
-    return {
+    const absent = {
       state: 'absent', source: 'absent', error: lastError || 'unknown',
       model: null, series_hash: null, trained_at_ms: null, age_days: null,
       forecast_valid: false, forecast_origin_ms: null, forecast_valid_ms: null,
       metrics: null, refresh: null, timezone: 'UTC',
     };
+    _observePulseState(absent);
+    return absent;
   }
   const p = c.profiles;
   const now = opts.now_ms || Date.now();
   const origin = (p.forecast && p.forecast.origin_ms) || null;
   const valid = (p.forecast && p.forecast.valid_ms) || null;
   const ageDays = Math.round((now - p.generated_at_ms) / 86_400_000 * 100) / 100;
-  return {
+  const out = {
     state: 'loaded', source: 'file', error: null,
     model: p.model, series_hash: p.series_hash,
     trained_at_ms: p.trained_at_ms, generated_at_ms: p.generated_at_ms,
@@ -155,6 +177,8 @@ function state(opts = {}) {
     refresh: c.refresh,
     timezone: 'UTC',
   };
+  _observePulseState(out);
+  return out;
 }
 
 function profileOf(nodeId, opts = {}) {
