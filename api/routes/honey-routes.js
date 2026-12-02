@@ -10,6 +10,7 @@ const honey = require('../lib/honey');
 const perf = require('../lib/perf');
 const { buildBrainBoard } = require('../lib/brainboard');
 const leaderboard = require('../lib/leaderboard');
+const modelBoard = require('../lib/model-board');
 
 let orchestrator = null;
 let usageTracker = null;
@@ -118,6 +119,22 @@ router.get('/ai-leaderboard', async (req, res) => {
       honeyRows = await honey.leaderboard({ window: 'all', limit: 20 });
     } catch (_e) { /* honey down → collaborative notes honestly */ }
     const data = leaderboard.build({ samples, brains, honeyRows, ...extra });
+    // THE MODEL BOARD — the same nine-honest-laws treatment for MODELS
+    // instead of bees, fed by hivv_eval_runs (quality), provenance (cost,
+    // reliability) and perf (local speed). A SECOND array, never a mutation
+    // of `categories`: tests/test_leaderboard.py pins those nine keys in
+    // order as the bee board's contract, and a reader looking for "who is
+    // fastest" should not have to scroll past model quality to find it.
+    try {
+      const modelData = await modelBoard.gather(pool);
+      data.model_categories = modelBoard.build({
+        ...modelData, samples,
+      }).categories;
+    } catch (e) {
+      // One unhappy source must not take the bee board down with it.
+      data.model_categories = [];
+      data.model_error = e.message;
+    }
     _aiLbCache = { data, ts: Date.now() };
     res.set('Cache-Control', 'public, max-age=15');
     res.json(data);

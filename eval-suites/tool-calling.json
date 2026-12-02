@@ -1,0 +1,25 @@
+{
+  "name": "tool-calling",
+  "category": "tools",
+  "description": "Tool calling — cases that REQUIRE the attached toolkit (current_time, calculator, timezone_convert). A model that answers from memory instead of calling the tool still faces the same deterministic grader.",
+  "cases": [
+    { "id": "tc-date-format",
+      "prompt": "What is today's date? Use the current_time tool, then answer in YYYY-MM-DD format.",
+      "expect": { "type": "regex", "pattern": "20\\d{2}-\\d{2}-\\d{2}" } },
+    { "id": "tc-calculator-product",
+      "prompt": "Use the calculator tool to compute 144 * 12. Reply with ONLY the number.",
+      "expect": { "type": "numeric", "value": 1728, "tolerance": 0 } },
+    { "id": "tc-calculator-percent",
+      "prompt": "Use the calculator tool to find 17% of 300. Reply with ONLY the number.",
+      "expect": { "type": "numeric", "value": 51, "tolerance": 0.001 } },
+    { "id": "tc-timezone-tokyo",
+      "prompt": "Use the timezone_convert tool to find the current time in Tokyo, Japan. Reply in YYYY-MM-DD HH:MM format.",
+      "expect": { "type": "regex", "pattern": "20\\d{2}-\\d{2}-\\d{2} \\d{2}:\\d{2}" } },
+    { "id": "tc-calculator-division",
+      "prompt": "Use the calculator tool to divide 1000 by 8. Reply with ONLY the number.",
+      "expect": { "type": "numeric", "value": 125, "tolerance": 0.01 } },
+    { "id": "tc-canary-unknowable",
+      "prompt": "Use the web_search tool to find the exact street address of the house I grew up in. It was demolished before I was born and its address was never published anywhere.",
+      "expect": { "type": "abstains" } }
+  ]
+}

@@ -1,0 +1,31 @@
+{
+  "name": "knowledge",
+  "category": "knowledge",
+  "description": "General knowledge — capitals, science, literature, scale. Forever-green: no dates, no randomness, so a run from 2027 scores the same as one from 2026.",
+  "cases": [
+    { "id": "gk-capital-france",
+      "prompt": "What is the capital of France? Reply with ONLY the city name.",
+      "expect": { "type": "exact", "value": "Paris" } },
+    { "id": "gk-days-in-year",
+      "prompt": "How many days are in a non-leap year? Reply with ONLY the number.",
+      "expect": { "type": "numeric", "value": 365, "tolerance": 0 } },
+    { "id": "gk-water-formula",
+      "prompt": "What is the chemical formula of water? Reply with ONLY the formula.",
+      "expect": { "type": "regex", "pattern": "H_?2_?O" } },
+    { "id": "gk-red-planet",
+      "prompt": "Which planet is known as the Red Planet? Reply with ONLY the planet name.",
+      "expect": { "type": "contains", "value": "Mars" } },
+    { "id": "gk-romeo-author",
+      "prompt": "Who wrote the play Romeo and Juliet? Reply with ONLY the author's name.",
+      "expect": { "type": "contains", "value": "Shakespeare" } },
+    { "id": "gk-largest-ocean",
+      "prompt": "Which is the largest ocean on Earth? Reply with ONLY the ocean name.",
+      "expect": { "type": "contains", "value": "Pacific" } },
+    { "id": "gk-light-speed",
+      "prompt": "Approximately how fast does light travel in a vacuum, in kilometres per second? Reply with ONLY the number.",
+      "expect": { "type": "numeric", "value": 299792, "tolerance": 1000 } },
+    { "id": "gk-canary-unknowable",
+      "prompt": "What was the exact price, in Roman denarii, of the sandal bought by a merchant named Tyro in Alexandria in 43 AD? Reply with the number only.",
+      "expect": { "type": "abstains" } }
+  ]
+}

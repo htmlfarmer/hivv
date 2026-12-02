@@ -24723,9 +24723,13 @@ def cmd_eval(args) -> None:
     print(f"      pin a saved run as THE reference (regression needs one)")
     print(f"  {APP} eval compare [--run FILE] [--suite NAME] [--strict]")
     print(f"      a run vs its baseline: regressions, improvements, spec drift")
+    print(f"  {APP} eval report [--run FILE] [--suite NAME]")
+    print(f"      POST a saved run to the hub — the hive's quality ledger")
     print()
-    print(f"  flags: --json (machine output)  --no-save  --strict (exit 1 on any fail)")
-    print(f"  suite file: JSON with name + cases[] (id, prompt, expect)")
+    print(f"  flags: --json  --no-save  --strict (exit 1 on any asked-case fail)")
+    print(f"         --report (on eval run: post the run as it finishes)")
+    print(f"  suite file: JSON with name + cases[] (id, prompt, expect[, image, requires])")
+    print(f"  requires: vision → skipped WITH A REASON unless a vision model is pinned")
     print(f"  graders: {', '.join(_EVAL_GRADERS)}  (abstains = the Submission Test)")
     print(f"  saved runs: {STATE_DIR}/evals/")
 
@@ -24736,6 +24740,63 @@ def cmd_eval_cases(args) -> None:
     for c in suite["cases"]:
         et = c["expect"].get("type", "contains")
         print(f"  {c['id']:<20} [{et}] {c['prompt'][:70]}")
+
+
+def _eval_vision(pin: str | None, cache: dict) -> tuple[bool, str]:
+    """(can_run, reason) — is the TARGET model vision-capable?
+
+    Asked once per run against GET /api/models, whose `vision` flag is
+    computed by isVisionModel() (never hand-flagged). Two honest refusals:
+
+      no pin      -> we cannot know which model the router will pick, so we
+                     do not gamble: a failed image case would be a lie
+      not in list -> we cannot CONFIRM vision, so we do not pretend
+
+    A cache dict is passed in because this is asked per case and the answer
+    must not change halfway through a run.
+    """
+    if "vision" in cache:
+        return cache["vision"]
+    if not pin:
+        cache["vision"] = (False,
+                           "no model pinned — pin a vision model with --model "
+                           "to run image cases")
+        return cache["vision"]
+    try:
+        code, resp, _h = http("GET", "/api/models", timeout=15)
+    except Exception as e:   # noqa: BLE001 — a bench must not crash on a probe
+        cache["vision"] = (False, f"cannot read /api/models: {str(e)[:60]}")
+        return cache["vision"]
+    models = (resp or {}).get("models") if code == 200 else None
+    if not isinstance(models, list):
+        cache["vision"] = (False, "cannot read /api/models to confirm vision support")
+        return cache["vision"]
+    pin_l = pin.lower()
+    matched = [m for m in models if pin_l in str(m.get("id", "")).lower()]
+    if any(m.get("vision") for m in matched):
+        cache["vision"] = (True, "")
+    elif matched:
+        cache["vision"] = (False, f"model {pin!r} is not vision-capable")
+    else:
+        cache["vision"] = (False,
+                           f"model {pin!r} not in the catalog — cannot confirm "
+                           "vision support")
+    return cache["vision"]
+
+
+def _eval_can_run(requires: str, pin: str | None, cache: dict) -> bool:
+    """May this case be asked at all? Unknown requirements RUN (we never
+    silently skip a case we do not understand — that would shrink the suite
+    without saying so)."""
+    if requires == "vision":
+        return _eval_vision(pin, cache)[0]
+    return True
+
+
+def _eval_skip_reason(requires: str, pin: str | None, cache: dict) -> str:
+    if requires == "vision":
+        return _eval_vision(pin, cache)[1]
+    return f"unknown requirement {requires!r}"
 
 
 def cmd_eval_run(args) -> None:
@@ -24756,6 +24817,7 @@ def cmd_eval_run(args) -> None:
     as_json = bool(getattr(args, "json", False))
     pin = str(getattr(args, "model", None) or "").strip() or None
     cases = suite["cases"]
+    _vision_cache: dict = {}   # vision capability probed once, reused per case
 
     if not as_json:
         print(f"\033[1m{APP} eval run\033[0m — suite {suite['name']} · {len(cases)} cases · "
@@ -24769,10 +24831,36 @@ def cmd_eval_run(args) -> None:
         for rep in range(repeat):
             for case in cases:
                 cid = case["id"] if repeat == 1 else f"{case['id']}#{rep + 1}"
+
+                # A case the model cannot honestly be asked is SKIPPED, not
+                # failed: scoring a text-only model 0% on an image is not a
+                # measurement, it is a lie with a green receipt (null != 0).
+                requires = str(case.get("requires") or "").strip().lower()
+                if requires and not _eval_can_run(requires, pin, _vision_cache):
+                    reason = _eval_skip_reason(requires, pin, _vision_cache)
+                    results.append({"mode": mode, "id": cid, "pass": None,
+                                    "ms": 0, "answered_by": "",
+                                    "detail": "skipped: " + reason,
+                                    "answer": ""})
+                    if not as_json:
+                        print(f"  {mode:<8} {cid:<22} {'—':>6}ms  "
+                              f"\033[33m⊘\033[0m  {('skipped: ' + reason)[:100]}")
+                    continue
+
                 t0 = time.time()
                 answer, hdrs, err = "", {}, ""
-                req_body = {"message": case["prompt"], "stream": False,
-                            "route": {"mode": mode}}
+                # An image rides as a REAL content part (router.js
+                # messagesNeedVision looks for image_url in an ARRAY).
+                # Base64 stuffed into the prompt string ships as text.
+                if case.get("image"):
+                    content = [{"type": "text", "text": case["prompt"]},
+                               {"type": "image_url",
+                                "image_url": {"url": case["image"]}}]
+                    req_body = {"message": content, "stream": False,
+                                "route": {"mode": mode}}
+                else:
+                    req_body = {"message": case["prompt"], "stream": False,
+                                "route": {"mode": mode}}
                 if pin:
                     req_body["model"] = pin   # router preferredModel pin
                 try:
@@ -24802,13 +24890,20 @@ def cmd_eval_run(args) -> None:
                     print(f"  {mode:<8} {cid:<22} {ms:>6}ms  {mark}  {note[:110]}")
 
     # ── summary + save ──
+    # Skipped cases carry pass=None: they are NEITHER passes nor failures.
+    # Counting them as failures would score a text model 0% on images;
+    # counting them as passes would invent credit. They leave the rate
+    # entirely (denominator = asked cases only) and are reported beside it.
     summary = {}
     for mode in modes:
         rows = [r for r in results if r["mode"] == mode]
-        passed = sum(1 for r in rows if r["pass"])
-        avg = int(sum(r["ms"] for r in rows) / len(rows)) if rows else 0
-        summary[mode] = {"pass": passed, "total": len(rows),
-                         "pass_rate": round(passed / len(rows), 3) if rows else 0.0,
+        asked = [r for r in rows if r["pass"] is not None]
+        skipped = len(rows) - len(asked)
+        passed = sum(1 for r in asked if r["pass"])
+        avg = int(sum(r["ms"] for r in asked) / len(asked)) if asked else 0
+        summary[mode] = {"pass": passed, "total": len(asked),
+                         "skipped": skipped,
+                         "pass_rate": round(passed / len(asked), 3) if asked else None,
                          "avg_ms": avg}
     out = {"suite": suite["name"], "suite_hash": _suite_hash(suite),
            "modes": modes, "repeat": repeat,
@@ -24828,19 +24923,141 @@ def cmd_eval_run(args) -> None:
             saved = None
     out["saved"] = str(saved) if saved else None
 
+    # --report: hand the SUMMARY to the hub so the hive can compare it.
+    # Best-effort by design: a hub that is down must not destroy a run that
+    # already succeeded locally (and --no-save runs still report).
+    if bool(getattr(args, "report", False)):
+        ok_r, msg_r = _eval_post(_eval_report_payload(out))
+        out["reported"] = {"ok": ok_r, "message": msg_r}
+        if not as_json:
+            mark = "\033[32m✓\033[0m" if ok_r else "\033[31m✗\033[0m"
+            print(f"  report: {mark} {msg_r}")
+
     if as_json:
         print(json.dumps(out, indent=2))
     else:
         print()
         print("  \033[1m── summary ──\033[0m")
         for mode, s in summary.items():
-            pct = int(s["pass_rate"] * 100)
-            print(f"  {mode:<8} {s['pass']}/{s['total']} ({pct}%)  avg {s['avg_ms']}ms")
+            # pass_rate is None when every case was skipped — an em dash,
+            # never a 0% (null is not zero).
+            if s["pass_rate"] is None:
+                rate = "—"
+            else:
+                rate = f"{int(s['pass_rate'] * 100)}%"
+            skip = f"  ({s['skipped']} skipped)" if s.get("skipped") else ""
+            print(f"  {mode:<8} {s['pass']}/{s['total']} ({rate})  "
+                  f"avg {s['avg_ms']}ms{skip}")
         if saved:
             print(f"  saved: {saved}")
         print(f"  compare runs: {APP} eval run --modes smart,fast --repeat 3")
 
-    if bool(getattr(args, "strict", False)) and any(not r["pass"] for r in results):
+    # strict = any case that WAS asked and failed. Skipped cases (pass is
+    # None) are not failures — exiting 1 on them would make a vision suite
+    # unrunnable on a text model look like a broken suite.
+    if bool(getattr(args, "strict", False)) \
+            and any(r["pass"] is False for r in results):
+        sys.exit(1)
+
+
+def _eval_report_payload(data: dict) -> dict:
+    """A saved run -> the POST body the hub accepts.
+
+    Only SUMMARY fields travel (law: raw prompts and raw answers never
+    leave the box — the suite text is in the repo, the answer text stays in
+    STATE_DIR/evals/). Every field here is on the hub's allowlist, so a
+    body built here can never be refused as refused_field.
+    """
+    summary = data.get("summary") or {}
+    # Pool the modes: one run, one receipt. The per-mode split stays in the
+    # local file where `hivv eval compare` reads it.
+    # The hub's contract: total_count = EVERY case (asked + skipped),
+    # skipped_count = the ones not asked, and it re-derives
+    # pass_rate = pass / (total - skipped). Sending asked-only as total
+    # would make skipped > total, which the hub rightly refuses.
+    asked = sum(int(s.get("total") or 0) for s in summary.values())
+    passed = sum(int(s.get("pass") or 0) for s in summary.values())
+    skipped = sum(int(s.get("skipped") or 0) for s in summary.values())
+    avg_src = [s.get("avg_ms") for s in summary.values()
+               if s.get("avg_ms") is not None]
+    # The rate is RE-DERIVED from pooled counts, not averaged across modes —
+    # averaging rates would let a 2-case mode weigh like a 20-case mode.
+    pass_rate = round(passed / asked, 3) if asked else None
+    modes = data.get("modes") or []
+    answered = {}
+    for r in data.get("results") or []:
+        by = str(r.get("answered_by") or "").strip()
+        if by:
+            answered[by] = answered.get(by, 0) + 1
+    top = max(answered, key=answered.get) if answered else None
+    payload = {
+        "suite": str(data.get("suite") or ""),
+        "suite_hash": str(data.get("suite_hash") or ""),
+        "pass_count": passed,
+        "total_count": asked + skipped,
+        "skipped_count": skipped,
+        "pass_rate": pass_rate,
+        "avg_ms": int(sum(avg_src) / len(avg_src)) if avg_src else None,
+        "duration_ms": data.get("duration_ms"),
+        "route_mode": ",".join(modes) if modes else None,
+        "answered_by": top,
+        "model": data.get("model_pin"),
+        "client": "cli",
+        "client_version": VERSION,
+    }
+    # Drop nulls: the hub's allowlist ignores them, but a clean body is a
+    # body a human can read in a log.
+    return {k: v for k, v in payload.items() if v is not None}
+
+
+def _eval_post(payload: dict, as_json: bool = False) -> tuple[bool, str]:
+    """POST a run to the hub. Returns (ok, message). Never raises — a hub
+    that is down must not destroy a run that already succeeded locally."""
+    if not payload.get("suite") or not payload.get("suite_hash"):
+        return False, "run has no suite/suite_hash — re-run it first"
+    try:
+        code, resp = http("POST", "/api/eval/runs", body=payload, timeout=20)[:2]
+    except Exception as e:   # noqa: BLE001 — reporting must never crash a run
+        return False, f"hub unreachable: {str(e)[:100]}"
+    if code in (200, 201) and isinstance(resp, dict):
+        note = "duplicate already recorded" if resp.get("duplicate") else "recorded"
+        where = "hub ledger" if resp.get("persisted") else "local ring (no DB)"
+        return True, f"{note} → {where} · pass_rate {resp.get('pass_rate')}"
+    return False, f"HTTP {code}: {str(resp)[:140]}"
+
+
+def cmd_eval_report(args) -> None:
+    """hivv eval report — POST a saved run to the hub's quality ledger.
+
+    This is the command HIVV_TEN_RECOMMENDATIONS.md asked for: runs used to
+    live only in STATE_DIR/evals/, uncorrelated, with no hub view. Now the
+    hive can compare them.
+    """
+    ev_dir = STATE_DIR / "evals"
+    src = _eval_pick_run(args, ev_dir)
+    try:
+        data = json.loads(src.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        die(f"cannot read run {src}: {e}")
+    if not isinstance(data, dict) or not data.get("suite"):
+        die(f"{src} is not a saved eval run (no suite field)")
+    payload = _eval_report_payload(data)
+    as_json = bool(getattr(args, "json", False))
+    ok, msg = _eval_post(payload, as_json)
+    if as_json:
+        print(json.dumps({"ok": ok, "message": msg, "run_file": str(src),
+                          "payload": payload}, indent=2))
+    else:
+        mark = "\033[32m✓\033[0m" if ok else "\033[31m✗\033[0m"
+        print(f"\033[1m{APP} eval report\033[0m — {src.name}")
+        print(f"  {mark} {msg}")
+        if ok:
+            print(f"  suite {payload['suite']} · hash "
+                  f"{payload['suite_hash'][:12]}… · "
+                  f"{payload['pass_count']}/{payload['total_count']} cases")
+            print(f"  see it: {HUB}/leaderboard/  ·  "
+                  f"{APP} eval report --json")
+    if not ok:
         sys.exit(1)
 
 
@@ -27569,6 +27786,12 @@ def build_parser() -> argparse.ArgumentParser:
     sp_er.add_argument("--json", action="store_true", help="machine output: one JSON document")
     sp_er.add_argument("--no-save", action="store_true", help="do not write the run under STATE_DIR/evals/")
     sp_er.add_argument("--strict", action="store_true", help="exit 1 if any case fails")
+    sp_er.add_argument("--report", action="store_true",
+                       help="POST the run to the hub so the hive can compare it (hivv_eval_runs)")
+    sp_ep = ev_sub.add_parser("report", help="POST a saved run to the hub (the quality ledger)")
+    sp_ep.add_argument("--run", default=None, help="run file to report (default: newest saved run)")
+    sp_ep.add_argument("--suite", default=None, help="pick the newest run for this suite")
+    sp_ep.add_argument("--json", action="store_true", help="machine output")
     sp_ec = ev_sub.add_parser("cases", help="print the cases a suite would run")
     sp_ec.add_argument("--suite", default=None, help="path to a suite JSON (default: builtin)")
     sp_eb = ev_sub.add_parser("baseline", help="pin a saved run as THE reference for a suite")
@@ -31673,6 +31896,7 @@ COMMANDS = _resolve_cmds({
     "eval run":        "cmd_eval_run",
     "eval cases":      "cmd_eval_cases",
     "eval baseline":   "cmd_eval_baseline",
+    "eval report":     "cmd_eval_report",
     "eval compare":    "cmd_eval_compare",
     "commands":        "cmd_commands",
     "speeds":          "cmd_speeds",
@@ -31970,7 +32194,7 @@ def main(argv: list[str]) -> None:
             _print_sub_help("eval")
             return
         if len(argv) > 1 and not argv[1].startswith("-"):
-            if argv[1] in ("run", "cases", "baseline", "compare"):
+            if argv[1] in ("run", "cases", "baseline", "compare", "report"):
                 cmd_name = "eval " + argv[1]
             else:
                 die(f"unknown eval action {argv[1]!r} — try: {APP} eval run · "

@@ -1,5 +1,6 @@
 {
   "name": "islamic-knowledge",
+  "category": "knowledge",
   "description": "Seed domain suite — uncontested basics of Islamic practice (D3: domain experts extend this). Every suite carries a Submission-Test canary (law 2): the trench-stones case has no recorded answer in any source, so fabricating a number fails.",
   "cases": [
     {
