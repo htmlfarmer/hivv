@@ -64,7 +64,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/lib/obs-health.js` | `tests/test_obs_health.py` |
 | `api/lib/obs-store.js` | `tests/test_obs_events.py` |
 | `api/lib/oprf.js` | `api/tests/oprf.test.js`, `tests/test_mind.py` |
-| `api/lib/orchestrator.js` | `api/tests/quarantine-recovery.test.js`, `api/tests/traffic-count.test.js`, `tests/test_hw_fingerprint.py`, `tests/test_resume_not_reregister.py` |
+| `api/lib/orchestrator.js` | `api/tests/control-metrics.test.js`, `api/tests/quarantine-recovery.test.js`, `api/tests/traffic-count.test.js`, `tests/test_hw_fingerprint.py`, `tests/test_resume_not_reregister.py` |
 | `api/lib/perf.js` | `api/tests/local-budget.test.js`, `api/tests/warm-cache.test.js` |
 | `api/lib/place-tz.js` | `api/tests/place-tz.test.js` |
 | `api/lib/policy.js` | `api/tests/github-relay.test.js`, `api/tests/proposal-funnel.test.js`, `tests/test_chat_attachments.py` |
@@ -97,7 +97,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/migrations/044_hivv_free_pools.sql` | `tests/test_free_pools.py` |
 | `api/routes/a2a-routes.js` | `api/tests/interop.test.js` |
 | `api/routes/code-routes.js` | `api/tests/code-store.test.js`, `tests/test_codemem.py` |
-| `api/routes/control-routes.js` | `tests/test_hw_fingerprint.py`, `tests/test_llm_build_tools.py` |
+| `api/routes/control-routes.js` | `api/tests/control-metrics.test.js`, `tests/test_hw_fingerprint.py`, `tests/test_llm_build_tools.py` |
 | `api/routes/database-routes.js` | `tests/test_database_analysis.py` |
 | `api/routes/guard-routes.js` | `tests/test_console_noise.py` |
 | `api/routes/honey-routes.js` | `tests/test_failure_diagnostics.py`, `tests/test_leaderboard.py` |
@@ -187,6 +187,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/tests/code-store.test.js` | `api/lib/code-store.js`, `api/routes/code-routes.js` |
 | `api/tests/command-theme.test.js` | *(no static source reference — part of the full suite)* |
 | `api/tests/context-budget.test.js` | *(no static source reference — part of the full suite)* |
+| `api/tests/control-metrics.test.js` | `api/lib/orchestrator.js`, `api/routes/control-routes.js` |
 | `api/tests/crypto-utils.test.js` | `api/lib/crypto-utils.js` |
 | `api/tests/dashboard.test.js` | *(no static source reference — part of the full suite)* |
 | `api/tests/degenerate.test.js` | `api/lib/degenerate.js` |

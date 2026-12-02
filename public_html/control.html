@@ -328,9 +328,13 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:var(--green);b
       <div class="card">
         <h3>Request Logs <span class="badge" id="log-total-count">0</span></h3>
         <div class="form-inline" style="margin-bottom:12px">
-          <div><input type="text" id="log-search" placeholder="Search..."></div>
-          <select id="log-status-filter"><option value="">All Statuses</option><option value="completed">Completed</option><option value="failed">Failed</option><option value="running">Running</option><option value="pending">Pending</option></select>
-          <select id="log-type-filter"><option value="">All Types</option><option value="inference">Inference</option><option value="streaming">Streaming</option><option value="transcription">Transcription</option><option value="chat-completion">Chat</option></select>
+          <div><input type="text" id="log-search" placeholder="Search (id, model, node, endpoint)..."></div>
+          <!-- Options are the LEDGER's own vocabulary (hivv_request_provenance),
+               not invented task states: status is success|error, and the only
+               endpoints that have ever recorded a row are these two. A filter
+               that can never match is a dead control. -->
+          <select id="log-status-filter"><option value="">All Statuses</option><option value="completed">Completed</option><option value="failed">Failed</option></select>
+          <select id="log-type-filter"><option value="">All Types</option><option value="chat">chat</option><option value="/api/chat">/api/chat</option><option value="/v1/chat/completions">/v1/chat/completions</option></select>
           <button class="btn" onclick="refreshLogs()">Refresh</button>
         </div>
         <div class="table-wrap" id="log-table"></div>
@@ -440,7 +444,7 @@ async function apiPut(path, body) {
 
 // ====== REFRESH CYCLE ======
 async function refreshAll() {
-  const [globalStats, nodes, lbConfig, cbSummary, alerts, logs, costs, streaming, modelPerf, throughput] = await Promise.all([
+  const [globalStats, nodes, lbConfig, cbSummary, alerts, logs, costs, streaming, modelPerf, throughput, system] = await Promise.all([
     apiGet('/control/metrics/global'),
     apiGet('/control/nodes'),
     apiGet('/control/load-balancing'),
@@ -450,10 +454,11 @@ async function refreshAll() {
     apiGet('/control/costs/summary'),
     apiGet('/control/streaming'),
     apiGet('/control/metrics/model-performance'),
-    apiGet('/control/metrics/throughput')
+    apiGet('/control/metrics/throughput'),
+    apiGet('/control/system')
   ]);
 
-  lastData = { globalStats, nodes, lbConfig, cbSummary, alerts, logs, costs, streaming, modelPerf, throughput };
+  lastData = { globalStats, nodes, lbConfig, cbSummary, alerts, logs, costs, streaming, modelPerf, throughput, system };
 
   renderDashboard(globalStats, nodes, cbSummary, alerts);
   renderNodes(nodes);
@@ -463,6 +468,9 @@ async function refreshAll() {
   renderStreaming(streaming);
   renderAlerts(alerts);
   renderLogs(logs);
+  // The System tab's three cards were markup with NO writer anywhere in
+  // public_html — sys-gateway / sys-memory / sys-db stayed blank forever.
+  renderSystem(system);
 }
 
 // ====== RENDER FUNCTIONS ======
@@ -739,6 +747,59 @@ function renderLogs(logs) {
       </tr>
     `).join('')}
     </table>`;
+}
+
+// ====== SYSTEM TAB ======
+//
+// sys-gateway / sys-memory / sys-db appeared ONLY in the markup and were
+// written by no script anywhere in public_html — the tab rendered as three
+// empty boxes no matter how healthy the gateway was. One writer, three cards,
+// every value sourced from /api/control/system.
+function sysRow(label, value) {
+  return '<div style="display:flex;justify-content:space-between;padding:6px 0;border-bottom:1px solid var(--border)"><span class="text-dim">'
+    + label + '</span><span>' + value + '</span></div>';
+}
+
+function fmtBytes(b) {
+  if (b === undefined || b === null) return '-';
+  const u = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let i = 0, v = Number(b);
+  while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
+  return v.toFixed(v >= 100 || i === 0 ? 0 : 1) + ' ' + u[i];
+}
+
+function renderSystem(sys) {
+  if (!sys) return;   // a failed fetch leaves the last good render standing
+  const m = sys.memory || {};
+  const env = sys.environment || {};
+  const db = env.database || {};
+  const heapPct = m.heapTotal ? ((m.heapUsed / m.heapTotal) * 100).toFixed(1) : null;
+  const status = db.status === 'connected' ? '<span class="text-green">connected</span>'
+    : db.status === 'error' ? '<span class="text-red">error</span>'
+    : '<span class="text-dim">disabled (local-first)</span>';
+
+  document.getElementById('sys-gateway').innerHTML = [
+    sysRow('Uptime', fmtUptime(sys.uptime || 0)),
+    sysRow('PID', sys.pid ?? '-'),
+    sysRow('Node', sys.node_version || '-'),
+    sysRow('Environment', env.node_env || '-'),
+    sysRow('Port', env.port ?? '-'),
+    sysRow('Bees registered', sys.node_count ?? 0),
+    sysRow('Queued tasks', sys.task_queue_depth ?? 0)
+  ].join('');
+
+  document.getElementById('sys-memory').innerHTML = [
+    sysRow('RSS', fmtBytes(m.rss)),
+    sysRow('Heap used', fmtBytes(m.heapUsed)),
+    sysRow('Heap total', fmtBytes(m.heapTotal)),
+    sysRow('Heap full', heapPct === null ? '-' : heapPct + '%'),
+    sysRow('External', fmtBytes(m.external))
+  ].join('');
+
+  document.getElementById('sys-db').innerHTML = [
+    sysRow('Postgres', status),
+    sysRow('Probe', db.latency_ms !== undefined ? db.latency_ms + 'ms' : '-')
+  ].join('');
 }
 
 // ====== ACTION HANDLERS ======

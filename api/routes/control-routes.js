@@ -9,6 +9,12 @@ let orchestrator = null;
 
 router.inject = (orch) => { orchestrator = orch; };
 
+// Test seam: the provenance-row → legacy-log adapter. The mapping is small
+// but a wrong `timestamp` (a Date where the page wants epoch ms) renders
+// "Invalid Date" in every row without ever throwing, so it is pinned rather
+// than left to be noticed by eye.
+router.provRowToLog = (row) => provRowToLog(row);
+
 // Auth middleware for sensitive control routes
 // Requires either:
 //   - X-Control-Token header matching the control token, or
@@ -152,7 +158,13 @@ router.get('/nodes', async (req, res) => {
     // bee 'stale', and 'status !== offline' counted it as alive — the site
     // then published "6 online" when three could answer.
     online: all.filter(n => (typeof orchestrator.isLive === 'function' ? orchestrator.isLive(n) : n.status !== 'offline')).length,
-    nodes: all.map(n => ({
+    nodes: all.map(n => {
+      // ONE chain (orchestrator.servedCounters) — the same truth /metrics/global
+      // and /metrics/throughput read. The old `n.tasks_completed` here was the
+      // job-dispatch counter the chat path never writes, so the "Tasks Done"
+      // column was 0 for every bee on the hive.
+      const c = orchestrator.servedCounters(n);
+      return ({
       id: n.node_id, name: n.name, ip: n.ip, lan_ip: n.lan_ip,
       // Tailscale IPv4 — the address a peer dials when the tunnel is up
       // (see _dial_ip in the CLI). null = no VPN, which is the normal case.
@@ -188,11 +200,12 @@ router.get('/nodes', async (req, res) => {
         uptime_seconds: n.uptime_seconds || 0, available_capacity: n.max_concurrent_jobs - (n.active_tasks || 0)
       },
       stats: {
-        tasks_completed: n.tasks_completed, tasks_failed: n.tasks_failed,
-        total_tokens_processed: n.total_tokens_processed || 0, total_cost: n.total_cost || 0,
+        tasks_completed: c.requests, tasks_failed: c.failed,
+        total_tokens_processed: c.tokens, total_cost: c.cost,
         tokens_per_sec: tpsMap[n.node_id] || 0
       }
-    }))
+      });
+    })
   };
   _nodesCache.data = payload;
   _nodesCache.ts = Date.now();
@@ -618,12 +631,22 @@ router.get('/metrics/nodes/:id/live', (req, res) => {
 });
 
 // Token throughput across cluster
+//
+// Reads the SAME chain as /metrics/global (orchestrator.servedCounters).
+// This endpoint used to sum only the top-level `total_tokens_processed`,
+// which handleTaskSuccess() writes and the chat path never touches — so the
+// Command Center's "Metric | Value" table published "total tokens all time:
+// 0 / avg tokens per second: 0.0" while the panel beside it showed 22663.
 router.get('/metrics/throughput', (req, res) => {
-  const totalTokens = Array.from(orchestrator.nodes.values()).reduce((s, n) => s + (n.total_tokens_processed || 0), 0);
-  const totalUptime = Array.from(orchestrator.nodes.values()).reduce((s, n) => s + (n.uptime_seconds || 0), 1);
+  const nodes = Array.from(orchestrator.nodes.values());
+  // ALL registered bees, not just the online ones: this is an ALL-TIME
+  // figure and a bee that went offline still served the traffic it served.
+  const totalTokens = nodes.reduce((s, n) => s + orchestrator.servedCounters(n).tokens, 0);
+  const totalUptime = nodes.reduce((s, n) => s + (n.uptime_seconds || 0), 0);
   res.json({
     total_tokens_all_time: totalTokens,
-    avg_tokens_per_second: (totalTokens / totalUptime).toFixed(1),
+    // toFixed returns a STRING — kept, the page renders it verbatim.
+    avg_tokens_per_second: totalUptime > 0 ? (totalTokens / totalUptime).toFixed(1) : '0.0',
     today_tokens: orchestrator.quotas?.totalTokensToday || 0,
     today_requests: orchestrator.quotas?.totalRequestsToday || 0
   });
@@ -800,17 +823,83 @@ router.post('/circuit-breakers/trip', (req, res) => {
 // 8. REQUEST LOGS (8 items)
 // ============================================
 
-router.get('/logs', (req, res) => {
-  const options = {};
-  if (req.query.status) options.filter = options.filter || {};
-  if (req.query.status) options.filter.status = req.query.status;
-  if (req.query.type) options.filter = { ...options.filter, type: req.query.type };
-  if (req.query.model) options.filter = { ...options.filter, model: req.query.model };
-  if (req.query.node) options.filter = { ...options.filter, node: req.query.node };  // orchestrator supports it; the route just never passed it
-  if (req.query.search) options.search = req.query.search;
-  if (req.query.limit) options.limit = parseInt(req.query.limit);
-  if (req.query.offset) options.offset = parseInt(req.query.offset);
-  res.json({ logs: orchestrator.getRequestLogs(options), total: orchestrator.getTotalRequestCount() });
+// Map ONE ledger row onto the shape control.html and /track/ already render.
+// The shape is a contract: both pages read `id`, `timestamp`, `type`,
+// `model`, `assigned_node`, `status`, `latency_ms`, `tokens_in`,
+// `tokens_out` and `error`. Only the SOURCE changed, never the shape.
+function provRowToLog(row) {
+  const failed = row.success === false || row.status === 'error';
+  return {
+    id: row.request_id,
+    // renderLogs() runs `new Date(log.timestamp)` — epoch milliseconds.
+    timestamp: row.created_at
+      ? new Date(row.created_at).getTime()
+      : (Number(row.started_at_ms) || Date.now()),
+    // endpoint first: `feature` is 'chat' on every row, so it would render an
+    // identical column. /api/chat vs /v1/chat/completions is the distinction
+    // an operator actually wants (internal door vs OpenAI-compatible door).
+    type: row.endpoint || row.feature || '-',
+    model: row.model || null,
+    assigned_node: row.answered_by_node || null,
+    // The page colours 'completed' green and 'failed' red.
+    status: failed ? 'failed' : 'completed',
+    latency_ms: Number(row.duration_ms) || 0,
+    tokens_in: Number(row.input_tokens) || 0,
+    tokens_out: Number(row.output_tokens) || 0,
+    // `public` projection carries no error MESSAGE (that is operator-only),
+    // so this is the coarse status — never error_message, which can quote
+    // upstream URLs and internals.
+    error: failed ? (row.status || 'error') : null,
+  };
+}
+
+// Request logs — the DURABLE ledger, not the orchestrator's ring buffer.
+//
+// WHY THIS CHANGED: orchestrator.requestLog is written ONLY by logRequest(),
+// which ONLY handleTaskSuccess()/handleTaskFailure() call — the internal
+// job-dispatch path ordinary chat never goes near. So this door answered
+// {"logs":[],"total":0} forever while hivv_request_provenance held thousands
+// of real rows. control.html AND /track/ read this door, so the legacy shape
+// above is preserved exactly — the source moved, the contract did not.
+router.get('/logs', async (req, res) => {
+  const prov = require('../lib/request-provenance');
+  const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 100, 1), 500);
+  const offset = Math.max(parseInt(req.query.offset, 10) || 0, 0);
+
+  // The page's filter speaks 'completed'/'failed'/'running'/'pending'; the
+  // ledger speaks 'success'/'error'. The ledger only records COMPLETED
+  // requests, so 'running' and 'pending' genuinely have nothing to show —
+  // an honest empty table, not an error.
+  const STATUS = { completed: 'success', failed: 'error' };
+  const rawStatus = req.query.status || '';
+  if (rawStatus && !(rawStatus in STATUS)) {
+    return res.json({ source: 'provenance', logs: [], total: 0 });
+  }
+
+  try {
+    const out = await prov.listRequests({
+      status: STATUS[rawStatus] || undefined,
+      type: req.query.type,
+      model: req.query.model,
+      answered_by_node: req.query.node,   // ?node= — /track/ passes this
+      search: req.query.search,
+      limit, offset,
+      wantTotal: true,
+    }, 'public');
+    if (!out.ok) {
+      // No database (local-first) or no schema: an honest empty ledger.
+      // NEVER a 500 — a log panel that throws takes the whole tab with it.
+      return res.json({ source: 'provenance', logs: [], total: 0, error: out.error });
+    }
+    res.json({
+      source: 'provenance',
+      total: out.total ?? out.rows.length,
+      logs: out.rows.map(provRowToLog),
+    });
+  } catch (err) {
+    console.error('[control/logs] provenance read failed:', err.message);
+    res.json({ source: 'provenance', logs: [], total: 0 });
+  }
 });
 
 router.get('/logs/top-nodes', (req, res) => {
@@ -893,16 +982,40 @@ router.put('/streaming', (req, res) => {
 // 11. SYSTEM STATUS (4 items)
 // ============================================
 
-router.get('/system', (req, res) => {
+// Gateway process / memory / database — the System tab's three cards.
+//
+// This used to answer `db_connected: true` with the comment
+// "placeholder — check actual DB status": a green light that had never
+// checked anything. The probe below is real, and it MEASURES itself — a
+// database that answers slowly is a different truth from one that answers.
+router.get('/system', async (req, res) => {
+  const mem = process.memoryUsage();
+  let database = { status: 'disabled' };   // local-first: no pool is VALID
+  const { pool } = require('../server');
+  if (pool) {
+    const t0 = Date.now();
+    try {
+      await pool.query('SELECT 1');
+      database = { status: 'connected', latency_ms: Date.now() - t0 };
+    } catch (err) {
+      database = { status: 'error', latency_ms: Date.now() - t0, detail: err.message };
+    }
+  }
   res.json({
     uptime: process.uptime(),
-    memory: { rss: process.memoryUsage().rss, heapTotal: process.memoryUsage().heapTotal, heapUsed: process.memoryUsage().heapUsed },
+    pid: process.pid,
+    node_version: process.version,
+    memory: {
+      rss: mem.rss, heapTotal: mem.heapTotal, heapUsed: mem.heapUsed,
+      external: mem.external, arrayBuffers: mem.arrayBuffers
+    },
     node_count: orchestrator.nodes.size,
     task_queue_depth: orchestrator.tasks.size,
     environment: {
       node_env: process.env.NODE_ENV || 'development',
       port: process.env.PORT || 3011,
-      db_connected: true // placeholder — check actual DB status
+      db_connected: database.status === 'connected',
+      database
     }
   });
 });

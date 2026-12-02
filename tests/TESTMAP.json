@@ -202,6 +202,7 @@
    "tests/test_mind.py"
   ],
   "api/lib/orchestrator.js": [
+   "api/tests/control-metrics.test.js",
    "api/tests/quarantine-recovery.test.js",
    "api/tests/traffic-count.test.js",
    "tests/test_hw_fingerprint.py",
@@ -330,6 +331,7 @@
    "tests/test_codemem.py"
   ],
   "api/routes/control-routes.js": [
+   "api/tests/control-metrics.test.js",
    "tests/test_hw_fingerprint.py",
    "tests/test_llm_build_tools.py"
   ],
@@ -711,6 +713,10 @@
   ],
   "api/tests/command-theme.test.js": [],
   "api/tests/context-budget.test.js": [],
+  "api/tests/control-metrics.test.js": [
+   "api/lib/orchestrator.js",
+   "api/routes/control-routes.js"
+  ],
   "api/tests/crypto-utils.test.js": [
    "api/lib/crypto-utils.js"
   ],
