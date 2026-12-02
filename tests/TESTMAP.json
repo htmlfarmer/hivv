@@ -101,7 +101,11 @@
    "tests/test_eval_parity.py"
   ],
   "api/lib/eval-runs.js": [
+   "api/tests/eval-snapshot.test.js",
    "tests/test_eval_bench.py"
+  ],
+  "api/lib/eval-snapshot.js": [
+   "api/tests/eval-snapshot.test.js"
   ],
   "api/lib/fast-scan.js": [
    "api/tests/fast-scan.test.js",
@@ -202,6 +206,7 @@
    "api/tests/mind.test.js"
   ],
   "api/lib/model-board.js": [
+   "api/tests/eval-snapshot.test.js",
    "tests/test_eval_bench.py"
   ],
   "api/lib/model-kind.js": [
@@ -286,6 +291,7 @@
   ],
   "api/lib/router.js": [
    "api/tests/embed-model.test.js",
+   "api/tests/eval-snapshot.test.js",
    "api/tests/hivv-net-factor.test.js",
    "api/tests/key-isolation.test.js",
    "api/tests/local-budget.test.js",
@@ -801,6 +807,12 @@
   "api/tests/embed-model.test.js": [
    "api/lib/capabilities.js",
    "api/lib/model-kind.js",
+   "api/lib/router.js"
+  ],
+  "api/tests/eval-snapshot.test.js": [
+   "api/lib/eval-runs.js",
+   "api/lib/eval-snapshot.js",
+   "api/lib/model-board.js",
    "api/lib/router.js"
   ],
   "api/tests/fast-scan.test.js": [

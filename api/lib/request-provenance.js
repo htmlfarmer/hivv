@@ -833,6 +833,16 @@ async function byModel(days = 7) {
               avg(duration_ms)::bigint AS avg_duration_ms,
               avg(ttfb_ms)::bigint AS avg_ttfb_ms,
               avg(tokens_per_sec)::numeric AS avg_tokens_per_sec,
+              -- DURABLE latency distribution — the Control Center's Model
+              -- Performance table reads these. That table used to iterate
+              -- orchestrator.requestLog (written only by handleTaskSuccess),
+              -- so it ALWAYS rendered "No performance data" while this ledger
+              -- held thousands of measured rows. percentile_cont skips nulls
+              -- (the same verified behaviour provenance.stats documents) and
+              -- ::bigint keeps whole milliseconds for the page to print.
+              percentile_cont(0.5) WITHIN GROUP (ORDER BY duration_ms)::bigint AS p50_duration_ms,
+              percentile_cont(0.95) WITHIN GROUP (ORDER BY duration_ms)::bigint AS p95_duration_ms,
+              percentile_cont(0.99) WITHIN GROUP (ORDER BY duration_ms)::bigint AS p99_duration_ms,
               count(*) FILTER (WHERE tool_call_count > 0)::int AS tool_requests,
               count(*) FILTER (WHERE tool_call_count > 0 AND success = TRUE)::int AS tool_successes,
               COALESCE(sum(input_tokens),0)::bigint AS input_tokens,

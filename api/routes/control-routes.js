@@ -734,36 +734,61 @@ router.get('/metrics/throughput', async (req, res) => {
   });
 });
 
+// ── these two doors read the DURABLE ledger, not the orchestrator ring ──────
+//
+// orchestrator.requestLog is written ONLY by logRequest(), which only
+// handleTaskSuccess()/handleTaskFailure() call — the internal job-dispatch
+// path ordinary chat never uses. BOTH doors below read it (or the dead
+// top-level task counters beside it), so /metrics/errors always answered
+// 0/0/0 and the Model Performance table always rendered "No performance
+// data" while hivv_request_provenance held thousands of measured rows.
+//
+// One window, one query, two doors. byModel() covers every row — 0 of the
+// ledger's rows lack a model — so summing its successes/failures is exact.
+async function _byModelWindow(req) {
+  const prov = require('../lib/request-provenance');
+  const days = Math.min(Math.max(parseInt(req.query.days, 10) || 30, 1), 365);
+  const out = await prov.byModel(days).catch(() => ({ ok: false }));
+  return { days, rows: (out && out.ok) ? (out.rows || []) : null };
+}
+
 // Error rate summary
-router.get('/metrics/errors', (req, res) => {
-  const failed = Array.from(orchestrator.nodes.values()).reduce((s, n) => s + (n.tasks_failed || 0), 0);
-  const completed = Array.from(orchestrator.nodes.values()).reduce((s, n) => s + (n.tasks_completed || 0), 0);
-  const total = failed + completed;
+router.get('/metrics/errors', async (req, res) => {
+  const { days, rows } = await _byModelWindow(req);
+  if (rows === null) {
+    // local-first: no database means NO MEASUREMENT — null, never a 0 that
+    // would read as "we observed zero errors".
+    return res.json({ total_failures: null, total_successes: null,
+                      total: null, error_rate: null, window_days: days });
+  }
+  const successes = rows.reduce((s, r) => s + (Number(r.successes) || 0), 0);
+  const failures = rows.reduce((s, r) => s + (Number(r.failures) || 0), 0);
+  const total = successes + failures;
   res.json({
-    total_failures: failed, total_successes: completed, total: total,
-    error_rate: total > 0 ? ((failed / total) * 100).toFixed(2) : 0
+    total_failures: failures,
+    total_successes: successes,
+    total,
+    // total === 0 means no requests in the window: no data (null).
+    // failures === 0 WITH requests present IS a measured zero.
+    error_rate: total > 0 ? Number(((failures / total) * 100).toFixed(2)) : null,
+    window_days: days,
   });
 });
 
-// Model performance (latency by model)
-router.get('/metrics/model-performance', (req, res) => {
-  // Aggregate from request log
-  const byModel = {};
-  for (const entry of orchestrator.requestLog) {
-    if (entry.model && entry.latency_ms) {
-      if (!byModel[entry.model]) byModel[entry.model] = { latencies: [], requests: 0 };
-      byModel[entry.model].latencies.push(entry.latency_ms);
-      byModel[entry.model].requests++;
-    }
-  }
-  const summary = Object.entries(byModel).map(([model, data]) => {
-    const sorted = data.latencies.sort((a, b) => a - b);
-    const p50 = sorted[Math.floor(sorted.length * 0.5)];
-    const p95 = sorted[Math.floor(sorted.length * 0.95)];
-    const p99 = sorted[Math.floor(sorted.length * 0.99)];
-    return { model, requests: data.requests, latency_p50: p50, latency_p95: p95, latency_p99: p99 };
-  }).sort((a, b) => b.requests - a.requests);
-  res.json(summary);
+// Model performance (latency by model) — renders the page's table, which
+// expects an ARRAY of {model, requests, latency_p50, latency_p95, latency_p99}.
+router.get('/metrics/model-performance', async (req, res) => {
+  const { rows } = await _byModelWindow(req);
+  if (rows === null) return res.json([]);
+  res.json(rows.map((r) => ({
+    model: r.model,
+    requests: Number(r.requests) || 0,
+    // bigint arrives from pg as a STRING. Keep null as null — Number(null)
+    // is 0, and a fabricated 0 ms is exactly the lie this door used to tell.
+    latency_p50: r.p50_duration_ms == null ? null : Number(r.p50_duration_ms),
+    latency_p95: r.p95_duration_ms == null ? null : Number(r.p95_duration_ms),
+    latency_p99: r.p99_duration_ms == null ? null : Number(r.p99_duration_ms),
+  })));
 });
 
 // ============================================

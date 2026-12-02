@@ -4420,6 +4420,11 @@ MemoryRoutes.inject({ pool, keyScopes: keyScopesOf });
 // never believed from the body), reads are public and drop `principal`.
 const EvalRoutes = require('./routes/eval-routes');
 EvalRoutes.inject({ pool, keyScopes: keyScopesOf, router });
+// Warm the eval snapshot at boot so the FIRST routed request already has
+// measured quality instead of waiting for its own get() to notice the map
+// is stale. Fire-and-forget: a ledger that is slow or absent must not delay
+// gateway startup, and route-factors treats the empty map as inert anyway.
+require('./lib/eval-snapshot').refresh().catch(() => { /* inert by design */ });
 // K3/K4: prefs read/write the caller's VERIFIED scopes (same identity the
 // chat path uses) and refresh the router's in-memory config after a write.
 PrefsRoutes.inject({ pool, router, keyScopes: keyScopesOf, orchestrator: orch });

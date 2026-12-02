@@ -53,9 +53,18 @@ let dataDir = null;
 
 function init(pgPool, opts) {
   const o = opts || {};
+  const nextDir = o.dataDir !== undefined ? o.dataDir : localMode.dataDir();
+  // Switching to a DIFFERENT dataDir means a different store — the old ring
+  // belongs to the old one. Without this, init({dataDir: fresh}) found no
+  // file to load, took the "first run" catch path, and quietly KEPT the
+  // previous directory's runs: state leaked between stores (found by a test
+  // whose ledger grew from 1 model to 3 across cases). Same dir → keep the
+  // ring: _loadLocal below refreshes it from the file when one exists, and
+  // a RAM ring we cannot yet persist is worth more than an empty one.
+  if (nextDir !== dataDir) ring = [];
   pool = pgPool || null;
   schemaReady = false;
-  dataDir = o.dataDir !== undefined ? o.dataDir : localMode.dataDir();
+  dataDir = nextDir;
   if (!pool) _loadLocal();
 }
 

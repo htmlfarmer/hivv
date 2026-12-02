@@ -12,6 +12,7 @@ const { looksDegenerate } = require('./degenerate');
 // The scoring vector: every candidate gets the same factors, a mode is a
 // weight table over them. See HIVV_ROUTING_PLAN.md §7.
 const routeFactors = require('./route-factors');
+const evalSnapshot = require('./eval-snapshot');
 const matchLib = require('./match');       // HIVV-MATCH: intent → semantic factor
 const hivvNet = require('./hivv-net');   // HIVV-NET graph affinity (HIVV_NET_PLAN §6)
 const hivvPulse = require('./hivv-pulse'); // HIVV-PULSE predictions (HIVV_PULSE_PLAN §6) — state only, never a factor
@@ -720,6 +721,11 @@ class AIRouter {
     static DEFAULT_ROUTE_CFG = {
         jitter: 8,
         unknown_tps: 8,
+        // MEASURED QUALITY (HIVV_QUALITY_ROUTING_PLAN D5, recommendation #2).
+        // When false the eval ledger is not even read and qualityFactor
+        // returns the name-tier prior — byte-identical to the router before
+        // the benchmark existed. One config write, no deploy, no rollback.
+        measured_quality: true,
         // Starvation floor — TWO knobs with two separate jobs, and the first
         // version got the first one wrong.
         //
@@ -845,6 +851,26 @@ class AIRouter {
         // Then the size: a small model may not keep a tier that is really a
         // statement about its family's flagship.
         return Math.min(best, AIRouter._sizeCapTier(AIRouter._paramBillions(modelStr)));
+    }
+
+    // WHAT THE HIVE HAS MEASURED about this model — the eval ledger's Wilson
+    // lower bound, or null when there is no evidence (HIVV_QUALITY_ROUTING_PLAN
+    // A1). _qualityOf answers "how good is this family?" from a name; this
+    // answers "how good has it proved to be?" from benchmark runs.
+    //
+    // Null is the inert case, and it is the COMMON case: an unmeasured model
+    // routes exactly as it did before the benchmark existed. The kill switch
+    // short-circuits before the snapshot is even touched, so flipping it off
+    // is not "set the factor to neutral" — it is "never look".
+    _qualityMeasured(modelStr) {
+        if (!this._routeCfg || this._routeCfg.measured_quality === false) return null;
+        try {
+            return evalSnapshot.get(modelStr);
+        } catch (_e) {
+            // A snapshot problem must never take down scoring — the prior
+            // alone is a complete, correct answer.
+            return null;
+        }
     }
 
     // Model families known to emit OpenAI tool_calls through /v1/chat/completions.
@@ -1276,6 +1302,9 @@ class AIRouter {
                 relayActive: node ? (this._relayActiveFor(node) ?? 0) : null,
                 okRate,
                 qualityScore: this._qualityOf(t.model),
+                // measured quality (eval ledger Wilson bound) — null when
+                // unmeasured, which leaves the prior untouched (plan A2)
+                qualityMeasured: this._qualityMeasured(t.model),
                 free: isLocal || isPeer,
                 priceUsd,
                 isLocal, isPeer,
@@ -2000,6 +2029,10 @@ class AIRouter {
                 tps: null, unknownTps: (this._routeCfg && this._routeCfg.unknown_tps) || 8,
                 okRate: this._cloudOkRate(c.name),
                 qualityScore: this._qualityOf(c.model),
+                // cloud candidates carry measured quality too — a priced
+                // model that benchmarks badly must not outrank a donated
+                // one that benchmarks well (plan A2)
+                qualityMeasured: this._qualityMeasured(c.model),
                 free: this._isFreeCloud(c.name, c.model),
                 priceUsd: this._cloudPriceUsd(c.name),
                 isLocal: false, isPeer: false, isPublicPeer: false,
