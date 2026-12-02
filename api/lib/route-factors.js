@@ -212,9 +212,42 @@ function reliabilityFactor({ okRate } = {}) {
 // Mapped onto [0.5, 1.0] so "unknown model" reads as neutral, not as the worst
 // thing in the hive. Task-specific quality is the `capability` factor below;
 // when `p_wise` (HIVV_ROUTING_PLAN §2) ships it replaces this term wholesale.
-function qualityFactor({ qualityScore } = {}) {
+// The model-quality factor: the NAME tier (a cold-start prior) adjusted by
+// what the hive has MEASURED about this model (the eval ledger).
+//
+//   quality = clamp01( prior × measured )
+//   prior    = clamp01(0.5 + (q - 5)/10)      q = _qualityOf()'s 0..10 tier
+//   measured = 1.0            when there is no evidence  → byte-identical to today
+//            = 0.5 + wilson   when there is              → in [0.5, 1.5]
+//
+// WHY measured IS NOT THE RAW PASS RATE, and why its neutral value is 0.5
+// and not 1.0 (HIVV_QUALITY_ROUTING_PLAN D1):
+//
+//   A multiplier's neutral value is its CEILING when the multiplier can only
+//   shrink. With absent → 1.0 and a rate that can never exceed 1.0, every
+//   UNMEASURED model would outrank every measured one — a measured 90%
+//   (Wilson 0.765) would lose to an unmeasured flagship at 1.0, so evidence
+//   could only ever demote. That is the inversion law #1 of this file exists
+//   to prevent: "no data must never beat or lose to measured".
+//
+//   Centring on 0.5 fixes it and gives two correct behaviours for free:
+//     · absent == measured-average (both → 1.0): a model scoring 50% tells
+//       us nothing an unmeasured model does not, so it must not move;
+//     · a max-prior flagship can be DEMOTED but not promoted — it was
+//       already at the ceiling, so measurement confirms or punishes, and no
+//       candidate ever loses rank by being measured well.
+//
+// The rate itself is the WILSON LOWER BOUND, computed once upstream (see
+// eval-snapshot.js) so the router and /leaderboard/ can never disagree
+// about what "measured quality" means. Below the evidence floor the
+// snapshot returns null, which lands here as "no evidence" — noise must not
+// move traffic.
+function qualityFactor({ qualityScore, qualityMeasured } = {}) {
   const q = firstFinite(qualityScore) ?? 5;
-  return clamp01(0.5 + (q - 5) / 10);
+  const prior = clamp01(0.5 + (q - 5) / 10);
+  const m = firstFinite(qualityMeasured);
+  if (m == null) return prior;              // absent → inert, exactly as before
+  return clamp01(prior * (0.5 + clamp01(m)));
 }
 
 // COST — actual price or donated quota. Local and peer bees are DONATED

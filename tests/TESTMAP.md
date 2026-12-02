@@ -34,7 +34,8 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/lib/edge.js` | `api/tests/edge.test.js` |
 | `api/lib/embed.js` | `api/tests/match.test.js` |
 | `api/lib/eval-grade.js` | `tests/test_eval_parity.py` |
-| `api/lib/eval-runs.js` | `tests/test_eval_bench.py` |
+| `api/lib/eval-runs.js` | `api/tests/eval-snapshot.test.js`, `tests/test_eval_bench.py` |
+| `api/lib/eval-snapshot.js` | `api/tests/eval-snapshot.test.js` |
 | `api/lib/fast-scan.js` | `api/tests/fast-scan.test.js`, `tests/test_fast_scan_parity.py` |
 | `api/lib/free-health.js` | `api/tests/free-pools.test.js` |
 | `api/lib/free-pools-adapters.js` | `api/tests/free-pools.test.js` |
@@ -62,7 +63,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/lib/match.js` | `api/tests/match.test.js`, `api/tests/mind.test.js` |
 | `api/lib/mcp-client.js` | `api/tests/interop.test.js` |
 | `api/lib/mind.js` | `api/tests/match.test.js`, `api/tests/mind.test.js` |
-| `api/lib/model-board.js` | `tests/test_eval_bench.py` |
+| `api/lib/model-board.js` | `api/tests/eval-snapshot.test.js`, `tests/test_eval_bench.py` |
 | `api/lib/model-kind.js` | `api/tests/embed-model.test.js`, `tests/test_chat_attachments.py` |
 | `api/lib/moon.js` | `api/tests/ritual.test.js` |
 | `api/lib/obs-advice.js` | `tests/test_obs_advice.py` |
@@ -84,7 +85,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/lib/relay.js` | `api/tests/observatory.test.js`, `tests/test_codemem.py` |
 | `api/lib/request-provenance.js` | `api/tests/provenance-schema.test.js`, `api/tests/request-provenance.test.js` |
 | `api/lib/route-factors.js` | `api/tests/free-pools.test.js`, `api/tests/hivv-net-factor.test.js`, `api/tests/route-factors.test.js` |
-| `api/lib/router.js` | `api/tests/embed-model.test.js`, `api/tests/hivv-net-factor.test.js`, `api/tests/key-isolation.test.js`, `api/tests/local-budget.test.js`, `api/tests/route-factors.test.js`, `api/tests/route-prefs.test.js`, `api/tests/traffic-count.test.js`, `api/tests/warm-cache.test.js`, `tests/test_chat_attachments.py`, `tests/test_ship_event.py` |
+| `api/lib/router.js` | `api/tests/embed-model.test.js`, `api/tests/eval-snapshot.test.js`, `api/tests/hivv-net-factor.test.js`, `api/tests/key-isolation.test.js`, `api/tests/local-budget.test.js`, `api/tests/route-factors.test.js`, `api/tests/route-prefs.test.js`, `api/tests/traffic-count.test.js`, `api/tests/warm-cache.test.js`, `tests/test_chat_attachments.py`, `tests/test_ship_event.py` |
 | `api/lib/routes/hivv-routes.js` | `api/tests/hivv-ownership.test.js` |
 | `api/lib/salah.js` | `api/tests/ritual.test.js`, `api/tests/salah.test.js` |
 | `api/lib/ssrf.js` | `api/tests/interop.test.js`, `api/tests/key-donation.test.js`, `tests/test_muhasabah.py` |
@@ -209,6 +210,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/tests/dream-routes.test.js` | `api/routes/party-routes.js` |
 | `api/tests/edge.test.js` | `api/lib/edge.js`, `api/lib/telemetry.js` |
 | `api/tests/embed-model.test.js` | `api/lib/capabilities.js`, `api/lib/model-kind.js`, `api/lib/router.js` |
+| `api/tests/eval-snapshot.test.js` | `api/lib/eval-runs.js`, `api/lib/eval-snapshot.js`, `api/lib/model-board.js`, `api/lib/router.js` |
 | `api/tests/fast-scan.test.js` | `api/lib/fast-scan.js` |
 | `api/tests/file-permissions.test.js` | *(no static source reference — part of the full suite)* |
 | `api/tests/free-pools.test.js` | `api/lib/free-health.js`, `api/lib/free-pools-adapters.js`, `api/lib/free-pools.js`, `api/lib/free-probe.js`, `api/lib/free-quota.js`, `api/lib/key-donation.js`, `api/lib/providers.js`, `api/lib/route-factors.js` |

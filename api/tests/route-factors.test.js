@@ -705,3 +705,101 @@ test('semantic: NO intent (all-neutral) preserves the old ordering exactly', () 
   const orderAfter = rf.scoreWith(w, fa) > rf.scoreWith(w, fb);
   assert.strictEqual(orderAfter, orderBefore, 'neutral semantic must not reorder anything');
 });
+
+
+// ═══════════════════════════════════════════════════════════════════════════
+// A2) MEASURED QUALITY — the eval ledger enters the factor (plan A2/D1)
+//     HIVV_QUALITY_ROUTING_PLAN.md
+// ═══════════════════════════════════════════════════════════════════════════
+
+test('quality measured: absent is byte-identical to the router before the benchmark', () => {
+  // The whole point of the design — an unmeasured model must route exactly
+  // as it did when the only signal was a model NAME.
+  for (const q of [0, 3, 5, 7, 9, 10]) {
+    assert.strictEqual(
+      rf.qualityFactor({ qualityScore: q, qualityMeasured: null }),
+      rf.qualityFactor({ qualityScore: q }),
+      'null measured must be inert at prior=' + q);
+    assert.strictEqual(
+      rf.qualityFactor({ qualityScore: q }),
+      rf.qualityFactor({ qualityScore: q, qualityMeasured: undefined }),
+      'undefined measured must be inert at prior=' + q);
+    assert.strictEqual(
+      rf.qualityFactor({ qualityScore: q }),
+      rf.qualityFactor({ qualityScore: q, qualityMeasured: NaN }),
+      'NaN measured must be inert at prior=' + q);
+  }
+});
+
+test('quality measured: a 50% rate means NO INFORMATION, same as absent', () => {
+  // D1's second property: a model scoring half its cases tells us nothing an
+  // unmeasured model does not — so it must not move the factor at all.
+  for (const q of [0, 5, 7, 10]) {
+    assert.strictEqual(
+      rf.qualityFactor({ qualityScore: q, qualityMeasured: 0.5 }),
+      rf.qualityFactor({ qualityScore: q }),
+      'measured-average must equal absent at prior=' + q);
+  }
+});
+
+test('quality measured: good promotes, bad demotes, and it is monotone', () => {
+  const q = 7;
+  const base = rf.qualityFactor({ qualityScore: q });
+  assert.ok(rf.qualityFactor({ qualityScore: q, qualityMeasured: 0.9 }) > base,
+    'a strong measurement must promote');
+  assert.ok(rf.qualityFactor({ qualityScore: q, qualityMeasured: 0.1 }) < base,
+    'a weak measurement must demote');
+  // monotone across the whole range — a better measurement can never score lower
+  const seq = [0, 0.1, 0.25, 0.5, 0.75, 0.9, 1]
+    .map(m => rf.qualityFactor({ qualityScore: q, qualityMeasured: m }));
+  for (let i = 1; i < seq.length; i++) {
+    assert.ok(seq[i] >= seq[i - 1], 'not monotone at ' + i + ': ' + seq.join(','));
+  }
+});
+
+test('quality measured: THE INVERSION CANNOT RETURN — unmeasured never beats measured-good at equal prior', () => {
+  // This is the failure mode that made us reject recommendation #2's
+  // "neutral 1.0". With neutral at the ceiling, every unmeasured model
+  // outranks every measured one and evidence can only ever demote.
+  const prior = 7;
+  const unmeasured = rf.qualityFactor({ qualityScore: prior });
+  const measuredGood = rf.qualityFactor({ qualityScore: prior, qualityMeasured: 0.765 });
+  assert.ok(measuredGood > unmeasured,
+    'a measured 90% must beat the unmeasured case at equal prior — got '
+    + measuredGood + ' vs ' + unmeasured);
+  // and a measured-BAD model must lose to unmeasured, not tie it
+  const measuredBad = rf.qualityFactor({ qualityScore: prior, qualityMeasured: 0.05 });
+  assert.ok(measuredBad < unmeasured, 'a measured failure must lose to no evidence');
+});
+
+test('quality measured: a max-prior flagship can be demoted but not promoted', () => {
+  // No headroom above 1.0 — measurement confirms (stays) or punishes (drops).
+  // This is documented behaviour, not a clamp accident: a flagship was
+  // already at the ceiling from its name, so there is nothing to promote.
+  const top = rf.qualityFactor({ qualityScore: 10 });
+  assert.strictEqual(top, 1);
+  assert.strictEqual(rf.qualityFactor({ qualityScore: 10, qualityMeasured: 0.9 }), 1,
+    'measuring a flagship well must not push it past 1');
+  assert.ok(rf.qualityFactor({ qualityScore: 10, qualityMeasured: 0.05 }) < top,
+    'measuring a flagship badly MUST demote it');
+});
+
+test('quality measured: wilson 0 is evidence of failure, not absence', () => {
+  // A model that scored 0/N has evidence — the factor must halve, not stay
+  // put. Confusing "measured zero" with "no measurement" is the exact error
+  // this whole plan is built to avoid (null != 0).
+  const q = 7;
+  const absent = rf.qualityFactor({ qualityScore: q, qualityMeasured: null });
+  const zero = rf.qualityFactor({ qualityScore: q, qualityMeasured: 0 });
+  assert.ok(zero < absent, 'a measured 0% must demote below the absent case');
+  assert.ok(zero > 0, 'but never all the way to zero — the prior still speaks');
+});
+
+test('quality measured: computeFactors passes the input through untouched', () => {
+  const a = rf.computeFactors({ qualityScore: 7 });
+  const b = rf.computeFactors({ qualityScore: 7, qualityMeasured: 0.9 });
+  assert.ok(b.factors.quality > a.factors.quality,
+    'computeFactors must forward qualityMeasured to qualityFactor');
+  const c = rf.computeFactors({ qualityScore: 7, qualityMeasured: null });
+  assert.strictEqual(c.factors.quality, a.factors.quality);
+});

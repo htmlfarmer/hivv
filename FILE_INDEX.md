@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**739 files** · **700 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**742 files** · **703 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -71,6 +71,7 @@ _repository root — guides, plans, entry scripts_
 - `HIVV_PERSONAL_MODELS_PLAN.md` — HIVV — Personal Models & Scoped Access: YOUR gemma, YOUR muse, free, and only when YOU talk
 - `HIVV_PLAN.md` — HIVV.org — Plan: Fun · Easy · Helpful
 - `HIVV_PULSE_PLAN.md` — HIVV-PULSE — Predictive Intelligence
+- `HIVV_QUALITY_ROUTING_PLAN.md` — HIVV_QUALITY_ROUTING_PLAN — measured quality enters the router
 - `HIVV_RITUAL_PLAN.md` — HIVV_RITUAL_PLAN.md — the soul document: what we built, what we planned, what stays private
 - `HIVV_ROADMAP.md` — HIVV.org — Roadmap v0.3 (verified against the tree)
 - `HIVV_ROUTING_PLAN.md` — HIVV.org — The Route Brain: evaluate-then-answer routing + HRP (Hive Route Protocol)
@@ -167,6 +168,7 @@ _the engines — router, policy gate, toolkit, honey, telemetry, task queue, cli
 - `api/lib/error-log.js` — api/lib/error-log.js — structured, queryable error log.
 - `api/lib/eval-grade.js` — api/lib/eval-grade.js — the deterministic graders, in JS.
 - `api/lib/eval-runs.js` — api/lib/eval-runs.js — THE QUALITY LEDGER: measured benchmark results.
+- `api/lib/eval-snapshot.js` — api/lib/eval-snapshot.js — the eval ledger as the ROUTER sees it.
 - `api/lib/fast-scan.js` — api/lib/fast-scan.js — deterministic, AI-free source screening.
 - `api/lib/file-extract.js` — api/lib/file-extract.js — one place that knows how to turn bytes into text.
 - `api/lib/file-store.js` — api/lib/file-store.js — the hub's document store (the upload shelf).
@@ -388,6 +390,7 @@ _live-gateway test suite (node:test — needs a running gateway)_
 - `api/tests/dream-routes.test.js` — The dream wall routes — big wild ideas, honestly stored.
 - `api/tests/edge.test.js` — api/tests/edge.test.js — THE EDGE (K1.1/K1.2/K1.3 of
 - `api/tests/embed-model.test.js` — An EMBEDDING model is not a chat candidate — hub side.
+- `api/tests/eval-snapshot.test.js` — api/tests/eval-snapshot.test.js — the eval ledger as the ROUTER sees it.
 - `api/tests/fast-scan.test.js` — api/tests/fast-scan.test.js — deterministic AI-free scanner.
 - `api/tests/file-permissions.test.js` — api/tests/file-permissions.test.js — a page the web server cannot read is
 - `api/tests/free-pools.test.js` — api/tests/free-pools.test.js — the HIVV FREE POOLS laws.
