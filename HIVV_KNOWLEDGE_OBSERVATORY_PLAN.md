@@ -407,6 +407,16 @@ not prediction.
 
 ## 12. What ships when
 
+**ALL FIVE PHASES SHIPPED 2026-12-01** — branch `ai-knowledge-obs`,
+commits `6467e9d` (K1) · `66282f8` (K2) · `b3b121b` (K3+K4) · `19e6601` (K5),
+ff to main; gate 2487 pytest + 278 node green; the status table below is
+the plan AS WRITTEN (pre-build), kept for the ordering rationale it
+still teaches. One deviation recorded at §9.3: the WHY reads are
+depth-layered BFS over indexed fetches, not recursive CTEs — one
+implementation for both the SQL and local-first paths so they cannot
+drift. Migration 050; a concurrent session's collision renumbered theirs
+to 051 (contiguity intact).
+
 | | |
 |---|---|
 | **K1 — Emitters** | edge middleware + one id end-to-end · obs-event producers for task/routing/identity/orchestrator · intelligence counters (law 4) · toolkit duration + relay latency histograms · outbound `traceparent` · **read `hivv_mem_feedback`** · policy decision counter |

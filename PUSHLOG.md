@@ -26,6 +26,11 @@ EVERY push. `git pull` delivers it, exactly like MOVES.
 
 ## Entries (newest first)
 
+### 2026-12-02 — ai-knowledge-obs (docs(shipped): the knowledge observatory K1-K5 entry + plan status)
+
+- **Shipping:** Knowledge & Intelligence Observatory close-out: SHIPPED.md entry + HIVV_KNOWLEDGE_OBSERVATORY_PLAN section 12 marked shipped (5 commits 6467e9d..19e6601, ff to main earlier today). Touching: docs/SHIPPED.md, the plan, generated FILE_INDEX/DATA_CATALOG. Heads-up: docs-only tier; production deploy of the CODE (migration 050) runs right after this push via scripts/deploy.sh. Learned: gen_testmap maps only tracked files — refresh after commit too.
+- **Touching:** FILE_INDEX.md, HIVV_DATA_CATALOG.md, HIVV_KNOWLEDGE_OBSERVATORY_PLAN.md, docs/SHIPPED.md
+- **Heads-up:** tier 1 · no migration
 ### 2026-12-02 — bench-contribution (feat(contribution): the HIVV AI CONTRIBUTION SCORE — honey read by kind)
 
 - **Shipping:** Phase 3 — the contribution score. honey has always been ONE number per bee, so "how much" had an answer and "WHAT was contributed" did not: a bee serving eight models and one sharing none looked identical when their totals matched. Now NINE kinds in one place (honey.js HONEY_PER): the original four (minute · job · tokens_served · proposal_merged) plus **model_shared · tool_shared · benchmark · key_donated · knowledge** — covering the ask's Compute · Models · API access · Benchmarks · Research/Documentation · Improvements. Two shapes kept apart: EVENTS are counted when they happen (benchmark on a recorded run, key_donated at the donate door, knowledge on a MIND publish); STATES are nothing happening at all — a bee continuously serves N models — so the sweep DIFFS the announced count against new cursors seen_models/seen_tools, exactly as it already diffs tasks_completed against seen_jobs, with Math.max(0,…) so a shrinking count awards nothing rather than clawing back honey. honey.breakdown() returns amount + share + events per kind plus earned_kinds/known_kinds; GET /api/hive/contribution/:node_id publishes it (public GET) and /track/ renders a contribution-mix row of chips. Migration **051** (renumbered — see Learned). Gate: 770 passed / 11 skipped · tests/test_contribution.py 18 · track 13.
