@@ -299,6 +299,10 @@
       trust: '/api/identity/trust/' + encodeURIComponent(id),
       caps: '/api/capabilities/node/' + encodeURIComponent(id),
       honey: '/api/hive/honey/' + encodeURIComponent(id),
+      // THE CONTRIBUTION SCORE — honey broken down by WHAT it was earned
+      // from, so a bee's total says what it is made of rather than only
+      // how big it is. Public door, same cache, same identity as honey.
+      contribution: '/api/hive/contribution/' + encodeURIComponent(id),
       incidents: '/api/control/incidents?node_id=' + encodeURIComponent(id) + '&limit=5',
       prov: '/api/provenance/requests?node=' + encodeURIComponent(id) + '&limit=200&view=public',
       pulse: '/api/pulse/node/' + encodeURIComponent(id),
@@ -545,6 +549,23 @@
     else {
       var honey = d.honey.data;
       if (honey && honey.honey != null) tRows += kv('contribution', '<b>' + esc(honey.rank || '—') + '</b> <span class="tr-dim">' + num(honey.honey) + ' honey</span>');
+    }
+    // WHAT the contribution was made of — the score read by kind. A kind
+    // this bee has never earned is ABSENT from the list, never a zero:
+    // never having run a benchmark is not a measurement of zero benchmarks.
+    var mix = d.contribution && d.contribution.data;
+    if (mix && mix.ok && mix.kinds && mix.kinds.length) {
+      var chips = mix.kinds.map(function (k) {
+        return '<span class="tr-chip" title="' + esc(k.events) + ' event(s) · '
+          + esc(Math.round((k.share || 0) * 1000) / 10) + '% of total honey">'
+          + esc(k.kind) + ' <b>' + num(k.amount) + '</b></span>';
+      }).join(' ');
+      tRows += kv('contribution mix', chips
+        + ' <span class="tr-dim">· ' + mix.earned_kinds + ' of '
+        + mix.known_kinds + ' kinds earned</span>');
+    } else if (mix && mix.ok === false) {
+      tRows += kv('contribution mix', '<span class="tr-dim">'
+        + esc(mix.reason || 'unavailable') + '</span>');
     }
     tRows += kv('policy compliance', '<span class="tr-dim">the audit chain is principal-scoped, not bee-scoped (Phase 3)</span>');
     cats.push(cat('Trust', tRows));

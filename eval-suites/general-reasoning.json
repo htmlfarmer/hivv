@@ -1,5 +1,6 @@
 {
   "name": "general-reasoning",
+  "category": "reasoning",
   "description": "Deterministic reasoning beyond the builtin suite — logic, units, strings, structured output — plus a Submission-Test canary (law 2: every suite carries one).",
   "cases": [
     {

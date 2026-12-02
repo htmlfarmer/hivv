@@ -243,9 +243,38 @@ router.get('/match/log', async (req, res) => {
     const rows = pool ? await _sqlRecent(limit)
       : matchLib._memLog().slice(0, limit).map(_publicRow);
     const weights = await _topWeights(20);
-    return res.json({ matches: rows, weights, count: rows.length });
+    // K2.1: the aggregate nobody computed — rows without a rate is a
+    // ledger, not an evaluation. Same window law: rate carries n, null at 0.
+    const stats = await matchLib.settleStats({ days: Number(req.query.days) || 30 });
+    return res.json({ matches: rows, weights, stats, count: rows.length });
   } catch (e) {
     return res.status(500).json({ error: e.message });
+  }
+});
+
+// K2.1: the settle rate ALONE — small enough for a panel or a CLI line,
+// without shipping 200 rows. Operator-gated like its parent (per-query
+// detail sits behind the same door).
+router.get('/match/settle-stats', async (req, res) => {
+  if (!_isAdmin(req)) return res.status(403).json({ error: 'operator only' });
+  try {
+    res.json(await matchLib.settleStats({ days: Number(req.query.days) || 30 }));
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+// K2.8: precision/recall@k against the LABELED fixture (eval-suites/
+// retrieval/labeled.json). Operator-only: it exposes which docs rank for which
+// query — query text never travels (the fixture lives on disk), but the
+// ranking shape is operator detail, not a public projection.
+router.get('/match/retrieval-eval', async (req, res) => {
+  if (!_isAdmin(req)) return res.status(403).json({ error: 'operator only' });
+  try {
+    const out = await matchLib.retrievalEval({ k: Number(req.query.k) || undefined });
+    res.json(out);
+  } catch (e) {
+    res.status(500).json({ ok: false, error: e.message });
   }
 });
 

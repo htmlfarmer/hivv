@@ -854,6 +854,48 @@ async function byModel(days = 7) {
   }
 }
 
+/**
+ * K2.7 — ROUTING OUTCOME ROLLUP: did the mode that chose get answers?
+ *
+ * route_mode is recorded per request; nobody ever grouped by it. This is
+ * the honest first version — outcome rates per mode with n attached.
+ * NOT counterfactual (Scout is unbuilt): it says how each mode performed,
+ * never "mode X would have beaten mode Y".
+ *
+ * @param {number} days window (default 14)
+ * @returns {Promise<object>} {ok, window_days, modes:{mode:{n,rate,...}}, n}
+ */
+async function routeOutcomes(days = 14) {
+  if (!_pool) return { ok: false, error: 'provenance not started' };
+  if (!(await ensureSchema())) return { ok: false, error: 'schema unavailable' };
+  const d = Math.min(Math.max(parseInt(days, 10) || 14, 1), 365);
+  try {
+    const r = await _pool.query(
+      `SELECT COALESCE(route_mode, 'unspecified') AS mode,
+              count(*)::int AS n,
+              count(*) FILTER (WHERE success = TRUE)::int AS successes,
+              count(*) FILTER (WHERE success = FALSE)::int AS failures,
+              avg(duration_ms)::bigint AS avg_duration_ms
+         FROM ${TABLE}
+        WHERE created_at > NOW() - ($1 || ' days')::interval
+        GROUP BY 1 ORDER BY n DESC`, [String(d)]);
+    const modes = {};
+    for (const row of r.rows) {
+      const n = Number(row.n) || 0;
+      const successes = Number(row.successes) || 0;
+      modes[row.mode] = {
+        n, successes, failures: Number(row.failures) || 0,
+        rate: n > 0 ? Math.round((successes / n) * 1000) / 1000 : null,
+        avg_duration_ms: row.avg_duration_ms == null ? null : Number(row.avg_duration_ms),
+      };
+    }
+    const total = Object.values(modes).reduce((s, m) => s + m.n, 0);
+    return { ok: true, window_days: d, n: total, modes,
+             law: 'outcome rates, not counterfactuals — this never says another mode would have won' };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+}
 module.exports = {
   TABLE,
   STATS_TABLE,
@@ -867,6 +909,7 @@ module.exports = {
   getRequest,
   stats,
   byModel,
+  routeOutcomes,
   project,
   buildRow,
   normalizePrivacy,

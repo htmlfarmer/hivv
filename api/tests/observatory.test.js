@@ -33,6 +33,14 @@ const fs = require('fs');
 const path = require('path');
 const express = require('express');
 
+// The neural layer is OFF for tests by default — the same reasoning as
+// match.test.js: these must be deterministic (and fast) on ANY box. On a
+// host whose embedder answers /v1/models but hangs on /v1/embeddings, every
+// retrieval search pays EMBED_TIMEOUT_MS (1.5s × 11 cases = 16.5s per
+// /models call, measured) while the engine falls back to deterministic
+// anyway — the cost buys nothing. Individual tests may opt in.
+process.env.HIVV_MATCH_EMBED = '0';
+
 const REPO = path.resolve(__dirname, '..', '..');
 const PAGE = path.join(REPO, 'public_html', 'observatory', 'index.html');
 const JS = path.join(REPO, 'public_html', 'js', 'observatory.js');
@@ -113,9 +121,9 @@ test('manifest names all five capabilities and the read-only law', async () => {
   assert.deepEqual(
     body.capabilities.map((c) => c.id),
     ['see', 'understand', 'predict', 'improve', 'measure', 'system', 'network',
-     'code', 'workflow', 'governance', 'intelligence', 'recommendations',
-     'control'],
-    'every phase of the roadmap, in order');
+     'code', 'workflow', 'governance', 'intelligence', 'models',
+     'recommendations', 'control'],
+    'every phase of the roadmap, in order — models is K2.6 of the knowledge observatory');
   for (const c of body.capabilities) {
     assert.match(c.door, /^GET \/api\/observatory\//, c.id + ' names its door');
     assert.ok(c.question, c.id + ' states the question it answers');
@@ -144,6 +152,7 @@ test('every door answers ok:true with a sources map (law 9)', async () => {
     ['/workflow', ['queue', 'router', 'tools', 'traces']],
     ['/governance', ['policy', 'audit', 'trust', 'delegations']],
     ['/intelligence', ['memory', 'knowledge', 'models']],
+    ['/models', ['hivv_net', 'match', 'guard', 'memory', 'pulse', 'orbit', 'code']],
     ['/recommendations', ['advice', 'in_flight']],
     ['/control', ['defaults', 'stats', 'audit']],
   ];
@@ -544,6 +553,99 @@ test('relay availability is EVALUATED once jobs actually flow', async () => {
   assert.ok(av.actual < 1, 'the failed job must cost availability, got ' + av.actual);
   assert.equal(av.status, 'breach', '1/2 served breaches a 99% target');
   assert.ok(body.reliability.relay.failed >= 1, 'the relay ledger counts it too');
+});
+
+// ══════════════════════════════════════════════════════════════════════════
+// K2.6 — THE NEURAL OBSERVATORY registry (/models)
+// ══════════════════════════════════════════════════════════════════════════
+test('the models registry answers with all seven components on eleven fields', async () => {
+  const { status, body } = await call('/models');
+  assert.equal(status, 200, 'the door must not 500');
+  assert.equal(body.ok, true);
+  assert.equal(body.capability, 'models');
+  const expected = ['HIVV-NET', 'HIVV-MATCH', 'HIVV-GUARD', 'HIVV-MEMORY',
+                    'HIVV-PULSE', 'HIVV-ORBIT', 'HIVV-CODE'];
+  assert.equal(body.rows.length, expected.length, 'one row per component');
+  for (const name of expected) {
+    const row = body.rows.find((r) => r.component === name);
+    assert.ok(row, 'missing row: ' + name);
+    for (const f of body.fields) {
+      assert.ok(f in row, name + ' must carry field ' + f);
+      const v = row[f];
+      assert.ok(v && typeof v === 'object' && v.state,
+        name + '.' + f + ' must carry a state, got ' + JSON.stringify(v));
+      assert.ok(['measured', 'unknown', 'not_applicable', 'insufficient_data'].includes(v.state),
+        name + '.' + f + ' state must be a known vocabulary: ' + v.state);
+    }
+  }
+  assert.match(body.law, /never authorize/,
+    'the door states the predictions-never-authorize law');
+  for (const [k, v] of Object.entries(body.sources)) {
+    assert.ok(['ok', 'absent', 'degraded'].includes(v),
+      'source ' + k + ' health must be a known state, got ' + v);
+  }
+});
+
+test('law 8: an unmeasured field says WHY, never a plausible guess', async () => {
+  const { body } = await call('/models');
+  for (const row of body.rows) {
+    for (const f of body.fields) {
+      const v = row[f];
+      if (v.state === 'unknown' || v.state === 'not_applicable') {
+        assert.ok(v.reason && v.reason.length > 3,
+          row.component + '.' + f + ' is ' + v.state + ' and must carry a reason');
+      }
+      if (v.state === 'measured' && typeof v.value === 'number'
+          && /rate/.test(v.metric || '') && v.n == null) {
+        assert.fail(row.component + '.' + f + ' is a measured rate without n (law 2)');
+      }
+    }
+  }
+});
+
+test('the registry never claims a false-positive rate it cannot defend', async () => {
+  const { body } = await call('/models');
+  const guard = body.rows.find((r) => r.component === 'HIVV-GUARD');
+  assert.ok(guard, 'guard row exists');
+  const fp = guard.false_positives;
+  if (fp.state === 'measured') {
+    assert.match(fp.label, /NOT false-positive/,
+      'guard must call it dismiss_rate and say what it is not');
+    assert.match(fp.law, /human judgement/,
+      'and carry the law line explaining the difference');
+    assert.ok(fp.n != null, 'a rate carries its n');
+  } else {
+    // absent database → honest unknown, never a number
+    assert.ok(['unknown', 'insufficient_data'].includes(fp.state),
+      'without data the field must be unknown, got ' + fp.state);
+  }
+});
+
+test('a throwing sub-metric never deletes a registry row (found in prod)', async () => {
+  // Live 2026-12-02: a bare `vectors` ReferenceError inside servingQuality
+  // made the whole HIVV-NET row vanish as 'degraded' — the row is the
+  // contract, the metric is an extra. Force loaded + force the crash.
+  const net = require('../lib/hivv-net');
+  const origState = net.state;
+  const origSQ = net.servingQuality;
+  net.state = () => ({ state: 'loaded', graph_hash: 'f'.repeat(64),
+                       trained_at: new Date().toISOString() });
+  net.servingQuality = () => { throw new Error('synthetic serving-quality crash'); };
+  try {
+    const { status, body } = await call('/models');
+    assert.equal(status, 200);
+    const row = body.rows.find((r) => r.component === 'HIVV-NET');
+    assert.ok(row, 'the NET row must survive a throwing sub-metric');
+    assert.equal(body.sources.hivv_net, 'ok',
+      'the source caught it — the row is present, the metric is unknown');
+    assert.equal(row.calibration.state, 'unknown');
+    assert.match(row.calibration.reason, /synthetic serving-quality crash/,
+      'the hover says WHAT threw, not a generic shrug');
+    assert.equal(row.status.value, 'loaded');
+  } finally {
+    net.state = origState;
+    net.servingQuality = origSQ;
+  }
 });
 
 test('an unknown door 404s with the list of real ones', async () => {

@@ -48,6 +48,7 @@ PUBLIC_DOORS = {
     "/api/provenance/by-model",
     "/v1/free/observatory/models",
     "/api/capabilities/route/dry-run",
+    "/api/eval/board",
 }
 
 

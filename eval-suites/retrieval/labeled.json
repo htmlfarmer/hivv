@@ -1,0 +1,19 @@
+{
+  "schema": "hivv.retrieval.v1",
+  "description": "LABELED retrieval set for HIVV-MATCH precision/recall@k (K2.8 of HIVV_KNOWLEDGE_OBSERVATORY_PLAN.md). Queries point at STABLE docs — toolkit tools and registry capabilities are code-defined, so the labels survive card churn. A case whose relevant keys are all absent from the index is SKIPPED and reported (n counts evaluated cases only): a renamed tool must fail loudly as missing, never quietly as low precision. Small on purpose — n is a field, and a 12-case set claims nothing it has not measured.",
+  "k": 5,
+  "cases": [
+    { "id": "q-time", "query": "what time is it right now", "relevant": ["tool:current_time"] },
+    { "id": "q-timezone", "query": "convert 3pm UTC to the karachi timezone", "relevant": ["tool:timezone_convert"] },
+    { "id": "q-translate", "query": "translate this sentence into french", "relevant": ["tool:translate"] },
+    { "id": "q-calc", "query": "calculate 15 percent of 240", "relevant": ["tool:calculator"] },
+    { "id": "q-websearch", "query": "search the web for today's news", "relevant": ["tool:web_search"] },
+    { "id": "q-fetch", "query": "fetch the content of this url", "relevant": ["tool:web_fetch", "capability:web.fetch"] },
+    { "id": "q-code", "query": "run this python code in a sandbox", "relevant": ["tool:code_interpreter", "capability:coding.execute"] },
+    { "id": "q-fileread", "query": "read the contents of this file", "relevant": ["tool:file_read"] },
+    { "id": "q-filefind", "query": "find files matching a pattern", "relevant": ["tool:file_search"] },
+    { "id": "q-parse", "query": "parse this json text", "relevant": ["tool:text_parser"] },
+    { "id": "q-remember", "query": "remember this between chats", "relevant": ["tool:memory", "capability:data.memory"] },
+    { "id": "q-advertise", "query": "publish a knowledge card to other homes", "relevant": ["capability:knowledge.advertise"] }
+  ]
+}

@@ -356,17 +356,39 @@ function selectCombo(needs, opts) {
   };
 }
 
+// K1.5: the model's LIVE state as gauges (last-value is the right
+// primitive — "is it loaded right now", not "how many times asked").
+// A refresh receipt is counted ONCE per finished_at: state() runs on every
+// dry-run, and counting reads would fake a refresh storm.
+let _countedRefreshAt = null;
+function _observeNetState(out) {
+  try {
+    const t = require('./telemetry');
+    t.gauge('hivv_net_state', { state: out.state }, out.state === 'loaded' ? 1 : 0);
+    if (out.state === 'loaded' && Number.isFinite(out.age_days)) {
+      t.gauge('hivv_net_age_days', {}, out.age_days);
+    }
+    const fin = out.refresh && out.refresh.finished_at;
+    if (fin && fin !== _countedRefreshAt) {
+      _countedRefreshAt = fin;
+      t.counter('hivv_net_refresh_total', { outcome: out.refresh.ok ? 'ok' : 'error' });
+    }
+  } catch (_e) { /* telemetry must never break a state read */ }
+}
+
 /** Everything the dry-run needs to explain HIVV-NET's state (never throws). */
 function state(opts) {
   try {
     const c = load(opts);
     if (!c) {
-      return { state: 'absent', source: 'absent', factor: 'affinity',
+      const absent = { state: 'absent', source: 'absent', factor: 'affinity',
                formula: '(cos+1)/2', error: lastError, graph_hash: null,
                trained_at: null, metrics: null, homes: null, refresh: null };
+      _observeNetState(absent);
+      return absent;
     }
     const m = c.manifest;
-    return {
+    const out = {
       state: 'loaded', source: 'file', factor: 'affinity', formula: '(cos+1)/2',
       error: null,
       graph_hash: m.graph_hash,
@@ -377,10 +399,14 @@ function state(opts) {
       homes: m.counts ? m.counts.homes : null,
       refresh: c.refresh || null,
     };
+    _observeNetState(out);
+    return out;
   } catch (e) {
-    return { state: 'absent', source: 'absent', factor: 'affinity',
+    const failed = { state: 'absent', source: 'absent', factor: 'affinity',
              formula: '(cos+1)/2', error: e.message, graph_hash: null,
              trained_at: null, metrics: null, homes: null, refresh: null };
+    _observeNetState(failed);
+    return failed;
   }
 }
 
@@ -391,5 +417,116 @@ function reset() {
   lastAttemptMs = 0;
 }
 
+// ==========================================================================
+// K2.5 — SERVING-QUALITY SIGNAL (advisory, beside the frozen metrics)
+// ==========================================================================
+// The manifest metrics (h1_val_auc, h2_val) are TRAINING-TIME and go stale
+// silently — only age_days says so. This answers a serving question
+// instead: of the traffic the hub actually served recently, how much of it
+// landed on homes the GRAPH KNOWS (so affinity could have spoken at all),
+// and did those homes answer as well as the ones it does not know?
+//
+// THE HONEST LIMIT, stated in the payload: this is an ASSOCIATION, not a
+// causal effect — known homes may differ from unknown ones for reasons
+// that have nothing to do with the graph. It says whether the graph
+// COVERS the traffic and whether its coverage tracks outcomes; it does
+// not prove the factor helped. Per-request affinity joins need the factor
+// to ride the decision (it is dropped after ordering today) — future work.
+//
+// Advisory by law (plan section 0 law 1): this number informs, it never
+// authorizes. Law 2: every rate carries n; null at n=0.
+
+let _pool = null;
+/** Wire the pool (local-first: null -> honest refusal, never a fake 0). */
+function init(pgPool) { _pool = pgPool || null; }
+
+/**
+ * @param {object} opts {days} window over provenance (default 14)
+ * @returns {object} {ok, coverage, known, unknown, ...} | {ok:false, need}
+ */
+function servingQuality(opts = {}) {
+  const days = Math.max(1, Math.min(Number(opts.days) || 14, 90));
+  if (!_pool) {
+    return { ok: false, state: 'absent', need: 'database',
+             error: 'no database — serving quality reads provenance outcomes' };
+  }
+  const c = load(opts);
+  if (!c) {
+    return { ok: false, state: 'absent', need: 'artifacts',
+             error: lastError || 'artifacts absent' };
+  }
+  const knownNodes = new Set();
+  // embeddings keys are '<kind>:<id>' and answering homes live under
+  // 'home:' (build_snapshot's keying — the SAME prefix affinityOf reads).
+  // The vectors map belongs to the CACHE: a bare `vectors` ReferenceError
+  // (module-local inside load()) shipped this to production once, visible
+  // only on the pool+artifacts path that local-first tests cannot reach —
+  // hence the fixture test in hivv-net-factor.test.js.
+  for (const k of c.vectors.keys()) {
+    if (k.startsWith('home:')) knownNodes.add(k.slice(5));
+  }
+  const sql = [
+    'SELECT answered_by_node AS node_id,',
+    '       count(*)::int AS requests,',
+    '       count(*) FILTER (WHERE success = TRUE)::int AS successes',
+    '  FROM hivv_request_provenance',
+    ' WHERE created_at > NOW() - ($1 || \' days\')::interval',
+    '   AND answered_by_node IS NOT NULL',
+    ' GROUP BY answered_by_node',
+  ].join('\n');
+  return _pool.query(sql, [String(days)]).then((r) => {
+    let totalReq = 0;
+    let knownReq = 0;
+    let knownOk = 0;
+    let unknownReq = 0;
+    let unknownOk = 0;
+    const byNode = [];
+    for (const row of r.rows) {
+      const req = Number(row.requests) || 0;
+      const ok = Number(row.successes) || 0;
+      const known = knownNodes.has(String(row.node_id));
+      totalReq += req;
+      if (known) { knownReq += req; knownOk += ok; }
+      else { unknownReq += req; unknownOk += ok; }
+      byNode.push({ node_id: row.node_id, known, requests: req, successes: ok,
+                    rate: req > 0 ? Math.round((ok / req) * 1000) / 1000 : null });
+    }
+    if (!totalReq) {
+      return { ok: false, state: "insufficient_data", n: 0,
+               error: 'no answered requests in the window', need: 'provenance rows',
+               window_days: days };
+    }
+    byNode.sort((a, b) => b.requests - a.requests);
+    return {
+      ok: true, state: "ok",
+      window_days: days,
+      n: totalReq,
+      // how much traffic affinity COULD have ranked at all
+      coverage: Math.round((knownReq / totalReq) * 1000) / 1000,
+      coverage_n: knownReq,
+      known: {
+        requests: knownReq, successes: knownOk,
+        rate: knownReq > 0 ? Math.round((knownOk / knownReq) * 1000) / 1000 : null,
+        n: knownReq,
+      },
+      unknown: {
+        requests: unknownReq, successes: unknownOk,
+        rate: unknownReq > 0 ? Math.round((unknownOk / unknownReq) * 1000) / 1000 : null,
+        n: unknownReq,
+      },
+      graph_nodes: knownNodes.size,
+      nodes: byNode.slice(0, 25),
+      trained_at: c.manifest.trained_at || null,
+      graph_hash: c.manifest.graph_hash || null,
+      age_days: c.manifest.trained_at
+        ? Math.round((Date.now() - Date.parse(c.manifest.trained_at)) / 86400000 * 10) / 10
+        : null,
+      law: "association, not causation — known homes may differ for reasons beyond the graph; advisory only, never authorization",
+    };
+  }).catch((e) => ({
+    ok: false, state: 'error', need: 'database',
+    error: 'query failed: ' + e.message,
+  }));
+}
 module.exports = { load, encode, affinity, affinityOf, homeVector, selectCombo,
-                   state, reset, MANIFEST_SCHEMA, WEIGHTS_SCHEMA, EMBEDDINGS_SCHEMA };
+                   state, reset, servingQuality, init, MANIFEST_SCHEMA, WEIGHTS_SCHEMA, EMBEDDINGS_SCHEMA };

@@ -126,22 +126,44 @@ function load(opts = {}) {
 
 // ---- reads ------------------------------------------------------------------
 
+// K1.5: PULSE's live state as gauges — same law as hivv-net: last-value
+// for "is it loaded / is the forecast still valid", and a refresh receipt
+// counted ONCE per finished_at (state() runs on every dry-run).
+let _countedRefreshAt = null;
+function _observePulseState(out) {
+  try {
+    const t = require('./telemetry');
+    t.gauge('hivv_pulse_state', { state: out.state }, out.state === 'loaded' ? 1 : 0);
+    if (out.state === 'loaded') {
+      t.gauge('hivv_pulse_forecast_valid', {}, out.forecast_valid ? 1 : 0);
+      if (Number.isFinite(out.age_days)) t.gauge('hivv_pulse_age_days', {}, out.age_days);
+    }
+    const fin = out.refresh && out.refresh.finished_at;
+    if (fin && fin !== _countedRefreshAt) {
+      _countedRefreshAt = fin;
+      t.counter('hivv_pulse_refresh_total', { outcome: out.refresh.ok ? 'ok' : 'error' });
+    }
+  } catch (_e) { /* telemetry must never break a state read */ }
+}
+
 function state(opts = {}) {
   const c = load(opts);
   if (!c) {
-    return {
+    const absent = {
       state: 'absent', source: 'absent', error: lastError || 'unknown',
       model: null, series_hash: null, trained_at_ms: null, age_days: null,
       forecast_valid: false, forecast_origin_ms: null, forecast_valid_ms: null,
       metrics: null, refresh: null, timezone: 'UTC',
     };
+    _observePulseState(absent);
+    return absent;
   }
   const p = c.profiles;
   const now = opts.now_ms || Date.now();
   const origin = (p.forecast && p.forecast.origin_ms) || null;
   const valid = (p.forecast && p.forecast.valid_ms) || null;
   const ageDays = Math.round((now - p.generated_at_ms) / 86_400_000 * 100) / 100;
-  return {
+  const out = {
     state: 'loaded', source: 'file', error: null,
     model: p.model, series_hash: p.series_hash,
     trained_at_ms: p.trained_at_ms, generated_at_ms: p.generated_at_ms,
@@ -155,6 +177,8 @@ function state(opts = {}) {
     refresh: c.refresh,
     timezone: 'UTC',
   };
+  _observePulseState(out);
+  return out;
 }
 
 function profileOf(nodeId, opts = {}) {
@@ -409,8 +433,138 @@ function reset() {
   lastAttemptMs = 0;
 }
 
+// ==========================================================================
+// K2.4 — REALIZED-ACCURACY BACKTEST (forecast vs what actually happened)
+// ==========================================================================
+// forecast_fit (export.py) is TRAINING-TIME: it says how the model fit the
+// test window on the day it was trained. Nobody ever compared yesterday's
+// p50 to today's reality — which is the only number that says whether the
+// forecast is still worth reading.
+//
+// The comparison uses the SAME demand source the series builder trains on
+// (usage_logs per hour), and the same dark-hour law: an hour the hub never
+// observed is SKIPPED (unknown), never counted as a zero.
+//
+// Law 2: every accuracy number carries n; no elapsed hours -> insufficient
+// data with the reason, never a fabricated score. Advisory by law — this
+// number may inform, it never authorizes (plan section 0 law 1).
+
+let _pool = null;
+/** Wire the pool (local-first: null -> the backtest honestly refuses). */
+function init(pgPool) { _pool = pgPool || null; }
+
+/**
+ * Compare the DATED forecast against realized demand for hours that have
+ * already elapsed.
+ *
+ * @param {object} opts {steps} max horizon steps to score (default 24)
+ * @returns {object} {ok, n, mae, mape, within_band, ...} or
+ *                   {ok:false, error, need} — never throws
+ */
+function backtest(opts = {}) {
+  const maxSteps = Math.max(1, Math.min(Number(opts.steps) || 24, 168));
+  if (!_pool) {
+    return { ok: false, error: 'no database — the backtest needs realized demand',
+             state: 'absent', need: 'database' };
+  }
+  const c = load(opts);
+  if (!c) return { ok: false, error: lastError || 'artifacts absent', state: 'absent', need: 'artifacts' };
+  const f = c.profiles.forecast || {};
+  const origin = f.origin_ms;
+  const block = f.demand_requests;
+  if (!origin || !block || !Array.isArray(block.p50) || !block.p50.length) {
+    return { ok: false, error: 'no dated demand forecast to score',
+             state: 'absent', need: 'forecast' };
+  }
+  const now = Date.now();
+  const p50 = block.p50;
+  const p10 = Array.isArray(block.p10) ? block.p10 : null;
+  const p90 = Array.isArray(block.p90) ? block.p90 : null;
+
+  // Only ELAPSED hours have a reality to compare against.
+  let elapsed = 0;
+  for (let i = 0; i < Math.min(p50.length, maxSteps); i++) {
+    if (origin + (i + 1) * HOUR_MS <= now) elapsed = i + 1;
+  }
+  if (!elapsed) {
+    return { ok: false, state: 'insufficient_data',
+             error: 'no forecast hour has elapsed yet', need: 'elapsed hours',
+             origin_ms: origin, steps_forecast: Math.min(p50.length, maxSteps) };
+  }
+
+  const fromMs = origin;
+  const toMs = origin + elapsed * HOUR_MS;
+  // Observed hours: the hub was alive (online_minute) — the series
+  // builder's own definition of "not dark".
+  const sql = [
+    "SELECT extract(epoch from date_trunc('hour', e.h))::bigint * 1000 AS h_ms,",
+    '       (SELECT count(*)::int FROM usage_logs u',
+    "         WHERE u.created_at >= e.h AND u.created_at < e.h + interval '1 hour') AS requests",
+    '  FROM generate_series(to_timestamp($1 / 1000.0), to_timestamp($2 / 1000.0),',
+    "                       interval '1 hour') AS h",
+    '  JOIN LATERAL (SELECT count(*) AS n FROM hivv_honey_events ev',
+    "                  WHERE ev.kind = 'online_minute'",
+    '                    AND ev.created_at >= h',
+    "                    AND ev.created_at < h + interval '1 hour') e ON TRUE",
+    ' WHERE e.n > 0',
+    ' ORDER BY 1',
+  ].join('\n');
+  return _pool.query(sql, [fromMs, toMs]).then((r) => {
+    let absSum = 0;
+    let pctSum = 0;
+    let pctN = 0;
+    let inBand = 0;
+    let bandN = 0;
+    const rows = [];
+    for (const row of r.rows) {
+      const idx = Math.floor((Number(row.h_ms) - origin) / HOUR_MS);
+      if (idx < 0 || idx >= p50.length) continue;
+      const predicted = Number(p50[idx]);
+      if (!Number.isFinite(predicted)) continue;         // dark forecast hour
+      const realized = Number(row.requests);
+      if (!Number.isFinite(realized)) continue;          // dark realized hour
+      const err = Math.abs(predicted - realized);
+      absSum += err;
+      if (realized > 0) { pctSum += err / realized; pctN++; }
+      if (p10 && p90) {
+        bandN++;
+        const lo = Number(p10[idx]);
+        const hi = Number(p90[idx]);
+        if (Number.isFinite(lo) && Number.isFinite(hi)
+            && realized >= lo && realized <= hi) inBand++;
+      }
+      rows.push({ hour_ms: Number(row.h_ms), predicted: Math.round(predicted * 100) / 100,
+                  realized, mae: Math.round(err * 100) / 100 });
+    }
+    const n = rows.length;
+    if (!n) {
+      return { ok: false, state: 'insufficient_data',
+               error: 'elapsed hours exist but none were observed (dark window)',
+               need: 'observed hours', origin_ms: origin, elapsed_hours: elapsed };
+    }
+    return {
+      ok: true, state: 'ok',
+      n, elapsed_hours: elapsed,
+      mae: Math.round((absSum / n) * 100) / 100,
+      mape: pctN ? Math.round((pctSum / pctN) * 1000) / 1000 : null,
+      mape_n: pctN,
+      // band coverage = CALIBRATION: how often reality fell inside p10..p90
+      within_band: bandN ? Math.round((inBand / bandN) * 1000) / 1000 : null,
+      band_n: bandN,
+      origin_ms: origin, window_ms: [fromMs, toMs],
+      metric: 'demand_requests', unit: 'requests/hour',
+      series_hash: c.profiles.series_hash || null,
+      generated_at_ms: c.profiles.generated_at_ms || null,
+      rows,
+      law: 'backtest compares elapsed forecast hours to observed reality; dark hours are skipped, never zeroed',
+    };
+  }).catch((e) => ({
+    ok: false, error: 'query failed: ' + e.message, state: 'error', need: 'database',
+  }));
+}
+
 module.exports = {
-  load, state, profileOf, forecast, schedule, reset, hourOfWeek,
+  load, state, profileOf, forecast, schedule, reset, hourOfWeek, backtest, init,
   baseDir, dataDir,
   // constants the tests pin
   RETRY_MS, PARAM_MAX_AGE_DAYS, HOUR_MS, SCHEMA_PROFILES, SCHEMA_MANIFEST,

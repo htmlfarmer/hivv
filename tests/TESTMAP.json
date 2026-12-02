@@ -23,7 +23,13 @@
    "tests/test_ship_event.py"
   ],
   "api": [
+   "tests/test_contribution.py",
+   "tests/test_eval_bench.py",
+   "tests/test_eval_parity.py",
+   "tests/test_eval_routes.py",
    "tests/test_free_pools.py",
+   "tests/test_graph.py",
+   "tests/test_knowledge_observatory.py",
    "tests/test_leaderboard.py",
    "tests/test_memory.py",
    "tests/test_mind.py",
@@ -85,8 +91,17 @@
   "api/lib/degenerate.js": [
    "api/tests/degenerate.test.js"
   ],
+  "api/lib/edge.js": [
+   "api/tests/edge.test.js"
+  ],
   "api/lib/embed.js": [
    "api/tests/match.test.js"
+  ],
+  "api/lib/eval-grade.js": [
+   "tests/test_eval_parity.py"
+  ],
+  "api/lib/eval-runs.js": [
+   "tests/test_eval_bench.py"
   ],
   "api/lib/fast-scan.js": [
    "api/tests/fast-scan.test.js",
@@ -111,6 +126,10 @@
    "api/tests/github-relay.test.js",
    "api/tests/proposal-funnel.test.js"
   ],
+  "api/lib/graph.js": [
+   "api/tests/graph.test.js",
+   "tests/test_graph.py"
+  ],
   "api/lib/guard.js": [
    "api/tests/guard.test.js",
    "api/tests/observatory.test.js",
@@ -125,10 +144,14 @@
    "api/tests/memory.test.js"
   ],
   "api/lib/hivv-net.js": [
-   "api/tests/hivv-net-factor.test.js"
+   "api/tests/hivv-net-factor.test.js",
+   "api/tests/observatory.test.js"
   ],
   "api/lib/hivv-pulse.js": [
    "api/tests/pulse.test.js"
+  ],
+  "api/lib/honey.js": [
+   "tests/test_contribution.py"
   ],
   "api/lib/horizon.js": [
    "api/tests/horizon.test.js"
@@ -178,6 +201,9 @@
    "api/tests/match.test.js",
    "api/tests/mind.test.js"
   ],
+  "api/lib/model-board.js": [
+   "tests/test_eval_bench.py"
+  ],
   "api/lib/model-kind.js": [
    "api/tests/embed-model.test.js",
    "tests/test_chat_attachments.py"
@@ -188,13 +214,21 @@
   "api/lib/obs-advice.js": [
    "tests/test_obs_advice.py"
   ],
+  "api/lib/obs-correlate.js": [
+   "api/tests/obs-correlate.test.js"
+  ],
+  "api/lib/obs-deps.js": [
+   "api/tests/obs-correlate.test.js"
+  ],
   "api/lib/obs-event.js": [
    "tests/test_obs_events.py"
   ],
   "api/lib/obs-health.js": [
+   "api/tests/obs-correlate.test.js",
    "tests/test_obs_health.py"
   ],
   "api/lib/obs-store.js": [
+   "api/tests/graph.test.js",
    "tests/test_obs_events.py"
   ],
   "api/lib/oprf.js": [
@@ -284,6 +318,7 @@
    "api/tests/task-queue.test.js"
   ],
   "api/lib/telemetry.js": [
+   "api/tests/edge.test.js",
    "api/tests/telemetry.test.js",
    "tests/test_obs_events.py"
   ],
@@ -301,6 +336,9 @@
   ],
   "api/lib/warmer.js": [
    "api/tests/warm-cache.test.js"
+  ],
+  "api/migrations": [
+   "tests/test_eval_bench.py"
   ],
   "api/migrations/001_initial_schema.sql": [
    "tests/test_system_activity.py"
@@ -323,6 +361,12 @@
   "api/migrations/044_hivv_free_pools.sql": [
    "tests/test_free_pools.py"
   ],
+  "api/migrations/049_hivv_eval_runs.sql": [
+   "tests/test_eval_bench.py"
+  ],
+  "api/migrations/050_hivv_graph_edges.sql": [
+   "tests/test_graph.py"
+  ],
   "api/routes/a2a-routes.js": [
    "api/tests/interop.test.js"
   ],
@@ -338,10 +382,16 @@
   "api/routes/database-routes.js": [
    "tests/test_database_analysis.py"
   ],
+  "api/routes/eval-routes.js": [
+   "tests/test_contribution.py",
+   "tests/test_eval_bench.py"
+  ],
   "api/routes/guard-routes.js": [
    "tests/test_console_noise.py"
   ],
   "api/routes/honey-routes.js": [
+   "tests/test_contribution.py",
+   "tests/test_eval_bench.py",
    "tests/test_failure_diagnostics.py",
    "tests/test_leaderboard.py"
   ],
@@ -350,6 +400,9 @@
   ],
   "api/routes/memory-routes.js": [
    "api/tests/memory.test.js"
+  ],
+  "api/routes/mind-routes.js": [
+   "tests/test_contribution.py"
   ],
   "api/routes/observatory-routes.js": [
    "api/tests/observatory.test.js",
@@ -379,7 +432,10 @@
    "tests/test_api_contract.py",
    "tests/test_board.py",
    "tests/test_chat_attachments.py",
+   "tests/test_contribution.py",
+   "tests/test_eval_bench.py",
    "tests/test_file_index.py",
+   "tests/test_graph.py",
    "tests/test_hw_fingerprint.py",
    "tests/test_location_independence.py",
    "tests/test_measure.py",
@@ -400,6 +456,8 @@
    "tests/test_ship_event.py"
   ],
   "eval-suites": [
+   "tests/test_eval_bench.py",
+   "tests/test_eval_routes.py",
    "tests/test_llm_factory.py"
   ],
   "hivv_init_node.sh": [
@@ -478,6 +536,7 @@
    "tests/test_cli_parser.py",
    "tests/test_cli_spinner.py",
    "tests/test_codemem.py",
+   "tests/test_contribution.py",
    "tests/test_contributors.py",
    "tests/test_dev_tools.py",
    "tests/test_dial_setup.py",
@@ -485,7 +544,10 @@
    "tests/test_direct_messaging.py",
    "tests/test_direct_tool_loop.py",
    "tests/test_dreams.py",
+   "tests/test_eval_bench.py",
    "tests/test_eval_harness.py",
+   "tests/test_eval_parity.py",
+   "tests/test_eval_routes.py",
    "tests/test_events_cli.py",
    "tests/test_failure_diagnostics.py",
    "tests/test_fallback.py",
@@ -574,6 +636,9 @@
    "tests/test_leaderboard.py",
    "tests/test_models_page.py",
    "tests/test_observatory.py"
+  ],
+  "public_html/js/hivv-tools-panel.js": [
+   "tests/test_toolkit.py"
   ],
   "public_html/js/models.js": [
    "api/tests/models-page.test.js",
@@ -698,6 +763,7 @@
    "api/lib/activity-feed.js"
   ],
   "api/tests/agent-fleet-truth.test.js": [],
+  "api/tests/bench-panels.test.js": [],
   "api/tests/blocked-friendly.test.js": [],
   "api/tests/brainboard.test.js": [
    "api/lib/brainboard.js"
@@ -728,6 +794,10 @@
   "api/tests/dream-routes.test.js": [
    "api/routes/party-routes.js"
   ],
+  "api/tests/edge.test.js": [
+   "api/lib/edge.js",
+   "api/lib/telemetry.js"
+  ],
   "api/tests/embed-model.test.js": [
    "api/lib/capabilities.js",
    "api/lib/model-kind.js",
@@ -750,6 +820,10 @@
   "api/tests/github-relay.test.js": [
    "api/lib/github-relay.js",
    "api/lib/policy.js"
+  ],
+  "api/tests/graph.test.js": [
+   "api/lib/graph.js",
+   "api/lib/obs-store.js"
   ],
   "api/tests/guard.test.js": [
    "api/lib/guard.js"
@@ -827,8 +901,14 @@
   "api/tests/node-auth.test.js": [],
   "api/tests/node-name-xss.test.js": [],
   "api/tests/node-registration.test.js": [],
+  "api/tests/obs-correlate.test.js": [
+   "api/lib/obs-correlate.js",
+   "api/lib/obs-deps.js",
+   "api/lib/obs-health.js"
+  ],
   "api/tests/observatory.test.js": [
    "api/lib/guard.js",
+   "api/lib/hivv-net.js",
    "api/lib/relay.js",
    "api/routes/observatory-routes.js",
    "api/server.js"
@@ -1025,6 +1105,15 @@
    "public_html/css/command.css",
    "public_html/js/hivv-guard-panel.js"
   ],
+  "tests/test_contribution.py": [
+   "api",
+   "api/lib/honey.js",
+   "api/routes/eval-routes.js",
+   "api/routes/honey-routes.js",
+   "api/routes/mind-routes.js",
+   "api/server.js",
+   "public_html/hivv-cli.py"
+  ],
   "tests/test_contributors.py": [
    "api/lib/contributors.js",
    "public_html/hivv-cli.py"
@@ -1067,7 +1156,29 @@
    "public_html/hivv-cli.py",
    "public_html/js/hivv-nav.js"
   ],
+  "tests/test_eval_bench.py": [
+   "api",
+   "api/lib/eval-runs.js",
+   "api/lib/model-board.js",
+   "api/migrations",
+   "api/migrations/049_hivv_eval_runs.sql",
+   "api/routes/eval-routes.js",
+   "api/routes/honey-routes.js",
+   "api/server.js",
+   "eval-suites",
+   "public_html/hivv-cli.py"
+  ],
   "tests/test_eval_harness.py": [
+   "public_html/hivv-cli.py"
+  ],
+  "tests/test_eval_parity.py": [
+   "api",
+   "api/lib/eval-grade.js",
+   "public_html/hivv-cli.py"
+  ],
+  "tests/test_eval_routes.py": [
+   "api",
+   "eval-suites",
    "public_html/hivv-cli.py"
   ],
   "tests/test_events_cli.py": [
@@ -1112,6 +1223,12 @@
   "tests/test_git_verbs.py": [
    "public_html/hivv-cli.py"
   ],
+  "tests/test_graph.py": [
+   "api",
+   "api/lib/graph.js",
+   "api/migrations/050_hivv_graph_edges.sql",
+   "api/server.js"
+  ],
   "tests/test_guard_deep.py": [
    "api/lib/guard.js",
    "scripts/guard-train.py"
@@ -1153,6 +1270,9 @@
    "public_html/install-hivv.sh"
   ],
   "tests/test_isolation_fixes.py": [],
+  "tests/test_knowledge_observatory.py": [
+   "api"
+  ],
   "tests/test_leaderboard.py": [
    "api",
    "api/lib/leaderboard.js",
@@ -1368,7 +1488,8 @@
   ],
   "tests/test_tool_loop.py": [],
   "tests/test_toolkit.py": [
-   "api"
+   "api",
+   "public_html/js/hivv-tools-panel.js"
   ],
   "tests/test_tools_test_cmd.py": [
    "public_html/hivv-cli.py"

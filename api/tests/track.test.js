@@ -127,6 +127,9 @@ test('the console law: /track/ never fires a request that can only 401 in a brow
   const ALLOWED = new Set([
     '/api/control/nodes', '/api/control/incidents', '/api/control/logs',
     '/api/hive/perf', '/api/hive/leaderboard', '/api/hive/honey',
+    // THE CONTRIBUTION SCORE — public GET, no gate: honey's ledger is
+    // already public and this only regroups it by kind.
+    '/api/hive/contribution',
     '/api/identity', '/api/identity/trust',
     '/api/capabilities/node',
     '/api/provenance/requests',          // view=public is appended

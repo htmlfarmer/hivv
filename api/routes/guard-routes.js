@@ -134,6 +134,21 @@ router.get('/signals', requireOperator, async (req, res) => {
   }
 });
 
+// ---- GET /api/guard/dismiss-stats ----------------------------------------
+// K2.2: per-detector outcome rates — dismissed vs detected was never counted,
+// so detector quality was unmeasurable. Operator-only (it names kinds and
+// counts per detector; bands stay public, detail does not). The payload
+// carries the law line: a DISMISS RATE is not a false-positive rate.
+router.get('/dismiss-stats', requireOperator, async (req, res) => {
+  try {
+    const data = await guard.dismissStats({ days: Number(req.query.days) || 30 });
+    if (!data.ok) return res.status(503).json(data);
+    res.json(data);
+  } catch (e) {
+    res.status(500).json({ ok: false, error: e.message });
+  }
+});
+
 // ---- POST /api/guard/signals/:id/dismiss ----------------------------------
 // An operator looking at a signal and saying "this bee is fine" — trust
 // recovers immediately (dismissal never touches the policy gate).

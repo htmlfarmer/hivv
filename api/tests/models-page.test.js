@@ -48,6 +48,7 @@ const PUBLIC_DOORS = new Set([
   '/api/provenance/by-model',        // ?view=public is appended — asserted below
   '/v1/free/observatory/models',
   '/api/capabilities/route/dry-run',
+  '/api/eval/board',
 ]);
 
 // ── run the REAL composer in a bare node process ───────────────────────────

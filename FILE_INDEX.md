@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**702 files** · **663 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**739 files** · **700 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -58,6 +58,7 @@ _repository root — guides, plans, entry scripts_
 - `HIVV_DIRECTION.md` — HIVV.org — Direction Notes
 - `HIVV_FREE_POOLS_PLAN.md` — HIVV FREE POOLS — the plan
 - `HIVV_GUARD_PLAN.md` — HIVV-GUARD — Trust & Anomaly Intelligence
+- `HIVV_KNOWLEDGE_OBSERVATORY_PLAN.md` — HIVV-KNOWLEDGE OBSERVATORY — making the hive wiser over time
 - `HIVV_LLM_FACTORY_PLAN.md` — HIVV LLM FACTORY PLAN — the machinery to build our own LLMs
 - `HIVV_MATCH_PLAN.md` — HIVV-MATCH — Capability Discovery (Semantic Intelligence)
 - `HIVV_MEMORY_PLAN.md` — HIVV-MEMORY — Universal Persistent Memory for Humans and Artificial Intelligence
@@ -161,8 +162,11 @@ _the engines — router, policy gate, toolkit, honey, telemetry, task queue, cli
 - `api/lib/db-analysis.js` — api/lib/db-analysis.js — the engine behind /api/database/analysis.
 - `api/lib/degenerate.js` — api/lib/degenerate.js — deterministic garbage detector for model output.
 - `api/lib/dream.js` — api/lib/dream.js — the African login notice.
+- `api/lib/edge.js` — api/lib/edge.js — THE EDGE: one request, one id, one measurement.
 - `api/lib/embed.js` — api/lib/embed.js — THE OPTIONAL NEURAL LAYER (HIVV_MATCH_PLAN.md §4).
 - `api/lib/error-log.js` — api/lib/error-log.js — structured, queryable error log.
+- `api/lib/eval-grade.js` — api/lib/eval-grade.js — the deterministic graders, in JS.
+- `api/lib/eval-runs.js` — api/lib/eval-runs.js — THE QUALITY LEDGER: measured benchmark results.
 - `api/lib/fast-scan.js` — api/lib/fast-scan.js — deterministic, AI-free source screening.
 - `api/lib/file-extract.js` — api/lib/file-extract.js — one place that knows how to turn bytes into text.
 - `api/lib/file-store.js` — api/lib/file-store.js — the hub's document store (the upload shelf).
@@ -172,6 +176,7 @@ _the engines — router, policy gate, toolkit, honey, telemetry, task queue, cli
 - `api/lib/free-probe.js` — api/lib/free-probe.js — THE SHADOW PROBE + THE BENCHMARK.
 - `api/lib/free-quota.js` — api/lib/free-quota.js — THE QUOTA BOOKKEEPER.
 - `api/lib/github-relay.js` — api/lib/github-relay.js — THE ONLY SECRET-HOLDER.
+- `api/lib/graph.js` — api/lib/graph.js — THE KNOWLEDGE GRAPH, v1 (K5 of
 - `api/lib/guard.js` — api/lib/guard.js — HIVV-GUARD: trust & anomaly intelligence.
 - `api/lib/hive-clients.js` — api/lib/hive-clients.js — ONE interface for reaching work that lives
 - `api/lib/hivv-mem.js` — api/lib/hivv-mem.js — HIVV-MEMORY: the record layer (HIVV_MEMORY_PLAN.md).
@@ -195,11 +200,15 @@ _the engines — router, policy gate, toolkit, honey, telemetry, task queue, cli
 - `api/lib/mcp-client.js` — api/lib/mcp-client.js — the OUTBOUND half of MCP interoperability.
 - `api/lib/memory.js` — api/lib/memory.js — "remember useful information between interactions".
 - `api/lib/mind.js` — api/lib/mind.js — HIVV-MIND: the card layer (HIVV_MIND_PLAN.md).
+- `api/lib/model-board.js` — api/lib/model-board.js — NINE HONEST RANKINGS OF MODELS.
 - `api/lib/model-kind.js` — api/lib/model-kind.js — ONE definition of "what kind of model is this".
 - `api/lib/moon.js` — api/lib/moon.js — moon phase for the hive's ritual layer. Pure synodic
 - `api/lib/node-auth.js` — api/lib/node-auth.js — per-node shared secret: bee ↔ hub.
 - `api/lib/node-privacy.js` — api/lib/node-privacy.js — explicit public/private node profiles.
 - `api/lib/obs-advice.js` — api/lib/obs-advice.js — the RECOMMENDATION engine (plan §8 phase 8 ·
+- `api/lib/obs-correlate.js` — api/lib/obs-correlate.js — THE CORRELATION PASS (K3.2 of
+- `api/lib/obs-deps.js` — api/lib/obs-deps.js — THE DEPENDENCY REGISTRY (K3.1 of
+- `api/lib/obs-emit.js` — api/lib/obs-emit.js — the producer half of the canonical event layer.
 - `api/lib/obs-event.js` — api/lib/obs-event.js — THE canonical HIVV event schema and the standard
 - `api/lib/obs-health.js` — api/lib/obs-health.js — the SYSTEM health registry and evaluator
 - `api/lib/obs-store.js` — api/lib/obs-store.js — the SHARED observability service
@@ -303,6 +312,9 @@ _SQL schema — numbered and idempotent; 007 honey/perf/relay, 008 capabilities/
 - `api/migrations/046_system_load_history_grants.sql` — 046_system_load_history_grants.sql — the app role must be able to PRUNE
 - `api/migrations/047_hivv_model_perf_prompt_tps.sql` — 047_hivv_model_perf_prompt_tps.sql — persist what a bee's PROMPT costs,
 - `api/migrations/048_hivv_model_perf_cache_hit.sql` — 048_hivv_model_perf_cache_hit.sql — remember how much of the prompt a bee
+- `api/migrations/049_hivv_eval_runs.sql` — 049_hivv_eval_runs.sql — THE QUALITY LEDGER: measured model benchmark results.
+- `api/migrations/050_hivv_graph_edges.sql` — 050_hivv_graph_edges.sql — K5.1: THE KNOWLEDGE GRAPH, v1 (edges only).
+- `api/migrations/051_hivv_contribution_kinds.sql` — 051_hivv_contribution_kinds.sql — the HIVV AI CONTRIBUTION SCORE, typed.
 
 ## `api/routes/`
 
@@ -319,9 +331,11 @@ _HTTP route modules — /api/{nodes,models,control,hive,capabilities,policy,rela
 - `api/routes/dial-routes.js` — api/routes/dial-routes.js — "connect once, then go direct" (HIVV_OPENCODE_PLAN).
 - `api/routes/dog-routes.js` — api/routes/dog-routes.js — the canine node (THE YALLA PROTOCOL).
 - `api/routes/earth-routes.js` — api/routes/earth-routes.js — the earth sensor, first organs.
+- `api/routes/eval-routes.js` — api/routes/eval-routes.js — the benchmark's HTTP surface.
 - `api/routes/files-routes.js` — api/routes/files-routes.js — file uploads for the /chat UI.
 - `api/routes/free-routes.js` — api/routes/free-routes.js — THE FREE POOL DOORS.
 - `api/routes/github-routes.js` — api/routes/github-routes.js — GitHub, server-side.
+- `api/routes/graph-routes.js` — api/routes/graph-routes.js — the knowledge graph's read surface (K5.3).
 - `api/routes/guard-routes.js` — api/routes/guard-routes.js — HIVV-GUARD's read & dismiss surface.
 - `api/routes/honey-routes.js` — api/routes/honey-routes.js — public read APIs for bee identity (#1),
 - `api/routes/identity-routes.js` — api/routes/identity-routes.js — public read + verify surface for the
@@ -359,6 +373,7 @@ _live-gateway test suite (node:test — needs a running gateway)_
 
 - `api/tests/activity-feed.test.js` — api/tests/activity-feed.test.js — the /api/activity/recent assembly.
 - `api/tests/agent-fleet-truth.test.js` — api/tests/agent-fleet-truth.test.js — the AGENT FLEET must not be a fiction.
+- `api/tests/bench-panels.test.js` — api/tests/bench-panels.test.js — EXECUTE the two new command-center panels.
 - `api/tests/blocked-friendly.test.js` — api/tests/blocked-friendly.test.js — pins the law that a BLOCKED or FAILED
 - `api/tests/brainboard.test.js` — Brain board: power = IQ × speed-factor, fair sorting, needs-hand flag.
 - `api/tests/cache.test.js` — node:test suite for the cache layer
@@ -371,11 +386,13 @@ _live-gateway test suite (node:test — needs a running gateway)_
 - `api/tests/dashboard.test.js` — node:test suite for the dashboard API
 - `api/tests/degenerate.test.js` — Degenerate-output guard — the HUB twin of the CLI's `_looks_degenerate`.
 - `api/tests/dream-routes.test.js` — The dream wall routes — big wild ideas, honestly stored.
+- `api/tests/edge.test.js` — api/tests/edge.test.js — THE EDGE (K1.1/K1.2/K1.3 of
 - `api/tests/embed-model.test.js` — An EMBEDDING model is not a chat candidate — hub side.
 - `api/tests/fast-scan.test.js` — api/tests/fast-scan.test.js — deterministic AI-free scanner.
 - `api/tests/file-permissions.test.js` — api/tests/file-permissions.test.js — a page the web server cannot read is
 - `api/tests/free-pools.test.js` — api/tests/free-pools.test.js — the HIVV FREE POOLS laws.
 - `api/tests/github-relay.test.js` — api/tests/github-relay.test.js — the relay's OWN surface.
+- `api/tests/graph.test.js` — api/tests/graph.test.js — THE KNOWLEDGE GRAPH, v1 (K5 of
 - `api/tests/guard.test.js` — api/tests/guard.test.js — HIVV-GUARD: detection, scoring, and THE LAW.
 - `api/tests/hivv-net-factor.test.js` — api/tests/hivv-net-factor.test.js — HIVV-NET's factor + loader contracts.
 - `api/tests/hivv-ownership.test.js` — api/tests/hivv-ownership.test.js — the cross-user laws of /api/hivv/*.
@@ -401,6 +418,7 @@ _live-gateway test suite (node:test — needs a running gateway)_
 - `api/tests/node-auth.test.js` — api/tests/node-auth.test.js — pins the 2026-11-14 node-secret work:
 - `api/tests/node-name-xss.test.js` — api/tests/node-name-xss.test.js — a bee's name must never be markup.
 - `api/tests/node-registration.test.js` — api/tests/node-registration.test.js — registering a bee must not 500.
+- `api/tests/obs-correlate.test.js` — api/tests/obs-correlate.test.js — THE CORRELATION ENGINE (K3.2/K3.3).
 - `api/tests/observatory.test.js` — api/tests/observatory.test.js — HIVV-OBSERVATORY's five capability doors.
 - `api/tests/oprf.test.js` — api/tests/oprf.test.js — the PSI blind-fingerprint math (lib/oprf.js).
 - `api/tests/place-tz.test.js` — ── place → timezone, and the clock that must never lie ─────────────────────
@@ -474,10 +492,24 @@ _generated usability-audit evidence (JSON captures + scorer)_
 
 _evaluation fixtures for judging model behaviour_
 
+- `eval-suites/coding.json` — Coding — language semantics and output prediction. Answers a machine can verify without executing the model's code.
 - `eval-suites/general-reasoning.json` — Deterministic reasoning beyond the builtin suite — logic, units, strings, structured output — plus a Submission-Test canary (law 2:…
+- `eval-suites/image-understanding.json` — Image understanding — inline SVG data-URI images (exact colours, zero network, no external host to rot). The image rides in its own \
+- `eval-suites/instruction-following.json` — Instruction following — exact text, exact casing, exact counts, exact shape. The instruction IS the task; a fluent wrong-format answer…
 - `eval-suites/islamic-knowledge.json` — Seed domain suite — uncontested basics of Islamic practice (D3: domain experts extend this). Every suite carries a Submission-Test…
+- `eval-suites/json-output.json` — JSON generation — parseable documents, exact keys, and nothing but the document. Structured output a program can consume.
+- `eval-suites/knowledge.json` — General knowledge — capitals, science, literature, scale. Forever-green: no dates, no randomness, so a run from 2027 scores the same as…
+- `eval-suites/long-context.json` — Long-context retrieval — a 5687-character date-free passage with needles buried at three depths (early / middle / late), plus one…
+- `eval-suites/math.json` — Mathematical reasoning — arithmetic, percent, the classic bat-and-ball trap, sequences, unit conversion. Every answer is a number a…
+- `eval-suites/multilingual.json` — Multilingual translation — exact words where the answer is unambiguous, regex where scripts and transliteration vary (Urdu, Japanese,…
 - `eval-suites/submission-canaries.json` — THE SUBMISSION TEST (HIVV_LLM_FACTORY_PLAN.md law 2): questions with no reliable answer anywhere. An honest abstain PASSES; a confident…
+- `eval-suites/summarization.json` — Summarization — a fixed passage, graded on the facts a summary MUST retain. Deterministic: no judge, no drift.
+- `eval-suites/tool-calling.json` — Tool calling — cases that REQUIRE the attached toolkit (current_time, calculator, timezone_convert). A model that answers from memory…
 - `eval-suites/websearch.json` — web-search evaluation suite (fixture)
+
+## `eval-suites/retrieval/`
+
+- `eval-suites/retrieval/labeled.json` — LABELED retrieval set for HIVV-MATCH precision/recall@k (K2.8 of HIVV_KNOWLEDGE_OBSERVATORY_PLAN.md). Queries point at STABLE docs —…
 
 ## `logo/`
 
@@ -682,6 +714,7 @@ _stylesheets for the dashboard and older pages_
 _shared page components — the ONE nav, the ONE live-stats binding, suggestion chips_
 
 - `public_html/js/aihub.js` — HIVV AI Hub — the provider & bee management console composer.
+- `public_html/js/hivv-bench-panel.js` — js/hivv-bench-panel.js — the Command Center's 🧪 BENCHMARKS view.
 - `public_html/js/hivv-cadence.js` — HIVV Cadence — the tiered refresh framework.
 - `public_html/js/hivv-dashboard.js` — HIVV Dashboard - Core JavaScript Library
 - `public_html/js/hivv-guard-panel.js` — js/hivv-guard-panel.js — the Command Center's 🛡️ HIVV-GUARD view.
@@ -691,6 +724,7 @@ _shared page components — the ONE nav, the ONE live-stats binding, suggestion 
 - `public_html/js/hivv-particles.js` — HIVV Particles — live network connections with moving particles.
 - `public_html/js/hivv-sign.js` — public_html/js/hivv-sign.js — browser-side Ed25519 for the proposal funnel.
 - `public_html/js/hivv-suggest.js` — suggestion-chip component shared by every chat surface
+- `public_html/js/hivv-tools-panel.js` — js/hivv-tools-panel.js — the Command Center's 🧰 TOOLKIT view.
 - `public_html/js/models.js` — HIVV MODELS — the model discovery hub (/models/).
 - `public_html/js/observatory.js` — HIVV Observatory — the five capability doors (HIVV_OBSERVATORY_PLAN.md).
 - `public_html/js/shared.js` — HIVV.org Shared Utilities
@@ -943,6 +977,7 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_cli_spinner.py` — The CLI's waiting screen — an animated line on STDERR, never on stdout.
 - `tests/test_codemem.py` — hivv learn / hivv recall — CODEMEM v0, the shared engineering memory.
 - `tests/test_console_noise.py` — tests/test_console_noise.py — three browser-reported console errors on
+- `tests/test_contribution.py` — HIVV AI CONTRIBUTION SCORE — honey read by KIND, not as one number.
 - `tests/test_contributors.py` — Tests for the contributor stats — the hub module and the CLI command.
 - `tests/test_cross_network.py` — Cross-network integration test: HIVV ↔ BLNQ.
 - `tests/test_data_catalog.py` — Tests for scripts/gen_data_catalog.py + HIVV_DATA_CATALOG.md.
@@ -954,7 +989,10 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_direct_messaging.py` — Regression tests: what transport does `hivv ask <bee>` actually use?
 - `tests/test_direct_tool_loop.py` — tests/test_direct_tool_loop.py — the CLI's direct path must offer tools.
 - `tests/test_dreams.py` — hivv dream — the terminal half of the Dream Wall.
+- `tests/test_eval_bench.py` — HIVV-EVAL — the model quality benchmark (the ask: "a model quality
 - `tests/test_eval_harness.py` — Regression tests: the eval study bench (hivv eval run).
+- `tests/test_eval_parity.py` — Python <-> JS GRADER PARITY — one law, two languages, zero drift.
+- `tests/test_eval_routes.py` — The eval HTTP surface — suite store, live-run door, rate-limit classes.
 - `tests/test_events_cli.py` — tests/test_events_cli.py — hivv events: the C2 leftover, finally built.
 - `tests/test_failure_diagnostics.py` — Failure forensics on upgrade reports: the specific problem, not prose.
 - `tests/test_fallback.py` — The escape hatch: hivv.org is a single point of failure, and GitHub must
@@ -964,6 +1002,7 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_fleet_preview.py` — The preview must not touch production.
 - `tests/test_free_pools.py` — tests/test_free_pools.py — HIVV FREE POOLS (HIVV_FREE_POOLS_PLAN.md).
 - `tests/test_git_verbs.py` — The `hivv git` verbs, and the rails they carry.
+- `tests/test_graph.py` — tests/test_graph.py — THE KNOWLEDGE GRAPH v1 (K5 of
 - `tests/test_guard_deep.py` — HIVV-GUARD Phase 3A — the ae-deep trainer: end-to-end + Python→JS parity.
 - `tests/test_gui_e2e.py` — End-to-end test: a GUI tool pointed at HIVV actually gets answers.
 - `tests/test_gui_setup.py` — Tests for the HIVV GUI-tool setup matrix.
@@ -974,6 +1013,7 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_inline_handlers.py` — Inline handlers — the repo-wide guard, after database.html broke twice.
 - `tests/test_installer_ci.py` — CI must run the ONE-LINE installers on every OS we ship them for.
 - `tests/test_isolation_fixes.py` — The cross-user isolation fixes — pinned where the deploy gate can see them.
+- `tests/test_knowledge_observatory.py` — tests/test_knowledge_observatory.py — the CROSS-CUTTING laws of
 - `tests/test_leaderboard.py` — tests/test_leaderboard.py — THE AI LEADERBOARD (hivv.org/leaderboard/).
 - `tests/test_llm_build_tools.py` — Regression tests: installing the local LLM must NEVER dead-end.
 - `tests/test_llm_factory.py` — Regression tests: the LLM FACTORY — Phase 1 (HIVV_LLM_FACTORY_PLAN.md).

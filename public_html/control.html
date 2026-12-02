@@ -621,7 +621,7 @@ function showNodeDetail(nodeId) {
 function renderMonitoring(modelPerf, throughput) {
   if (!throughput) return;
   document.getElementById('monitor-stats').innerHTML = `
-    <div class="stat"><div class="value">${throughput.avg_tokens_per_second||0}</div><div class="label">Avg Tokens/sec</div></div>
+    <div class="stat"><div class="value">${throughput.avg_tokens_per_second ?? '—'}</div><div class="label">Avg Tokens/sec</div></div>
     <div class="stat"><div class="value">${throughput.today_requests||0}</div><div class="label">Today's Requests</div></div>
     <div class="stat"><div class="value">${throughput.today_tokens||0}</div><div class="label">Today's Tokens</div></div>
   `;
@@ -636,7 +636,7 @@ function renderMonitoring(modelPerf, throughput) {
   document.getElementById('error-summary').innerHTML = `
     <div class="table-wrap"><table>
       <tr><th>Metric</th><th>Value</th></tr>
-      ${Object.entries(lastData.throughput||{}).map(([k,v])=>`<tr><td>${k.replace(/_/g,' ')}</td><td>${v}</td></tr>`).join('')}
+      ${Object.entries(lastData.throughput||{}).map(([k,v])=>`<tr><td>${k.replace(/_/g,' ')}</td><td>${v === null || v === undefined ? '<span class="text-dim">—</span>' : v}</td></tr>`).join('')}
     </table></div>
   `;
 }

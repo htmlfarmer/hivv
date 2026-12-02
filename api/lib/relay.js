@@ -80,7 +80,7 @@ function _jobPublic(j, { withSecret = false } = {}) {
   return out;
 }
 
-function createJob({ nodeId, request, requester = null, ttlMs = null }) {
+function createJob({ nodeId, request, requester = null, ttlMs = null, traceparent = null }) {
   const err = _validateRequest(request);
   if (err) return { error: err };
   if (!orchRef) return { error: 'orchestrator not ready' };
@@ -96,6 +96,9 @@ function createJob({ nodeId, request, requester = null, ttlMs = null }) {
   const secret = crypto.randomBytes(16).toString('hex');
   const job = {
     id, secret, node_id: nodeId, status: 'queued', requester,
+    // K1.3: the creating request's trace, so a result carrying it back
+    // joins one waterfall. Free-form on purpose: it is validated on READ.
+    traceparent: typeof traceparent === 'string' && traceparent.length <= 128 ? traceparent : null,
     request: { ...request, max_tokens: Math.min(request.max_tokens || CFG.defaultTokens, CFG.maxTokens) },
     result: null, error: null,
     created_at: Date.now(), expires_at: Date.now() + (_clampInt(ttlMs, 15000, 600000, CFG.ttlMs)), completed_at: null,
@@ -113,6 +116,7 @@ function createJob({ nodeId, request, requester = null, ttlMs = null }) {
     return { error: 'node inbox not available' };
   }
   _relayCount({});                      // accepted: the SLO's total
+  _queueGauge();
   return { job: _jobPublic(job, { withSecret: true }) };
 }
 
@@ -136,7 +140,7 @@ function timingSafeEq(a, b) {
   } catch { return false; }
 }
 
-function completeJob(id, { secret, result, error } = {}) {
+function completeJob(id, { secret, result, error, traceparent = null } = {}) {
   const j = store.get(id);
   if (!j) return { error: 'job not found' };
   if (!timingSafeEq(secret, j.secret)) return { error: 'bad secret' };
@@ -152,8 +156,28 @@ function completeJob(id, { secret, result, error } = {}) {
                               finish_reason: (!error && result && result.finish_reason) || null };
   j.error = error ? String(error).slice(0, 500) : null;
   j.completed_at = Date.now();
+  // K1.3: a bee that echoes the traceparent joins the creating waterfall.
+  if (typeof traceparent === 'string' && /^[0-9a-f]{2}-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$/i.test(traceparent)) {
+    j.traceparent_echo = traceparent;
+  }
+  // K1.7: how long a relayed job actually took — the panel had counts,
+  // never a duration. Label by OUTCOME only: node_id would be one series
+  // per bee against the shared counter budget.
+  try {
+    telemetry.histogram('relay_job_duration_ms', { status: error ? 'error' : 'ok' },
+      j.completed_at - j.created_at);
+  } catch (_e) { /* telemetry must never break a job */ }
   _relayCount({ status: error ? 'error' : 'ok' });
+  _queueGauge();
   return { job: _jobPublic(j) };
+}
+
+// K1.7: queue depth as a GAUGE (the shape telemetry.test.js already pins:
+// queue_depth{queue:'relay'}) — recorded on every state change, not polled.
+function _queueGauge() {
+  let queued = 0;
+  for (const j of store.values()) if (j.status === 'queued') queued++;
+  try { telemetry.gauge('queue_depth', { queue: 'relay' }, queued); } catch (_e) { /* ignore */ }
 }
 
 // expiry sweep
@@ -180,6 +204,7 @@ function stats() {
     else if (j.status === 'done') done++;
     else failed++;
   }
+  _queueGauge();
   return { queued, running, done, failed, total: store.size };
 }
 

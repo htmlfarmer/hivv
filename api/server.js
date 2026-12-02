@@ -236,6 +236,12 @@ app.use(compression({
     }
 }));
 
+// THE EDGE (K1.1/K1.2) — mints trace + request id ONCE for this request and
+// records http_requests_total / http_request_duration_ms / the root span.
+// Mounted BEFORE express.json so even a body-parse failure is measured.
+// See api/lib/edge.js for the laws (distinct metric names, one id).
+app.use(require('./lib/edge').middleware);
+
 // Validate required environment variables in production.
 //
 // LOCAL-FIRST MODE: a `git clone` install must boot with NO database and NO
@@ -2606,8 +2612,11 @@ app.post('/v1/chat/completions', async (req, res) => {
                     ...osOpts,
                     // DEEPER TELEMETRY: the caller's trace travels with the
                     // request, so a trace that started at a peer hive stays
-                    // ONE story across the crossing.
-                    traceparent: req.headers.traceparent || null,
+                    // ONE story across the crossing. The edge has already
+                    // inherited any inbound traceparent, so its formatted
+                    // value carries the SAME trace id plus this request's
+                    // span as parent — http.request → hive.chat, one waterfall.
+                    traceparent: req.hivvTraceparent || req.headers.traceparent || null,
                     timeout: max_tokens ? Math.min(max_tokens * 100, 120000) : 120000
                 });
                 if (!data.ok) break;
@@ -2665,7 +2674,7 @@ app.post('/v1/chat/completions', async (req, res) => {
             // Durable provenance: WHO asked, which model/node answered, when,
             // how long, what it cost. Fire-and-forget — never blocks the reply.
             requestProvenance.recordAsync({
-                request_id: crypto.randomUUID(),
+                request_id: req.hivvRequestId || crypto.randomUUID(),
                 endpoint: '/v1/chat/completions',
                 method: req.method,
                 feature: 'chat',
@@ -2902,7 +2911,7 @@ app.post('/v1/chat/completions', async (req, res) => {
         // same row shape as the non-stream branch, but with the real
         // first-token time captured by the res.write stamp above.
         requestProvenance.recordAsync({
-            request_id: crypto.randomUUID(),
+            request_id: req.hivvRequestId || crypto.randomUUID(),
             endpoint: '/v1/chat/completions',
             method: req.method,
             feature: 'chat',
@@ -3134,7 +3143,7 @@ app.post(['/api/chat', '/v1/chat/stream'], async (req, res) => {
             tps = Math.round(outTok * 1000 / completed * 100) / 100;
         }
         requestProvenance.recordAsync({
-            request_id: crypto.randomUUID(),
+            request_id: req.hivvRequestId || crypto.randomUUID(),
             endpoint: '/api/chat',
             method: req.method,
             feature: 'chat',
@@ -3205,7 +3214,7 @@ app.post(['/api/chat', '/v1/chat/stream'], async (req, res) => {
                 const data = await router.chatCompletion(msgList, {
                     model, provider, userId, apiUrl: targetApiUrl, stream: false, tools: effectiveTools, ...osOpts,
                     intent: hivvIntent,   // HIVV-MATCH: semantic ranking
-                    traceparent: req.headers.traceparent || null
+                    traceparent: req.hivvTraceparent || req.headers.traceparent || null
                 });
                 lastAnsweredBy = data.answeredBy || null;
                 if (!data.ok) {
@@ -3444,7 +3453,10 @@ app.post('/api/chat/continue', async (req, res) => {
 
     try {
         const data = await router.chatCompletion(msgList, {
-            model, provider, stream: false, tools: effectiveTools
+            model, provider, stream: false, tools: effectiveTools,
+            // K1.2: continue the request's OWN trace — this used to mint a
+            // fresh one, splitting one HTTP exchange across two waterfalls.
+            traceparent: req.hivvTraceparent || null
         });
         if (!data.ok) return res.status(503).json({ error: { message: data.error } });
 
@@ -4095,6 +4107,24 @@ app.post('/api/keys/donate', async (req, res) => {
         await router.loadProviders();
         await router.loadKeys();
 
+        // API ACCESS is a contribution kind of its own — the ask named it
+        // separately from compute, and it is the rarest one to give away.
+        // Credited only when the donor IS a bee (principal 'node:<id>'):
+        // honey is node-keyed, and inventing an account for a browser
+        // principal would put a phantom bee on the leaderboard. A human
+        // donor's credit still shows on the contributors page.
+        // A reward must never fail the donation that earned it.
+        try {
+          if (boundPrincipal && boundPrincipal.startsWith('node:')) {
+            const honeyLib = require('./lib/honey');
+            await honeyLib.award(
+              boundPrincipal.slice('node:'.length),
+              honeyLib.HONEY_PER.key_donated, 'key_donated');
+          }
+        } catch (rewardErr) {
+          console.warn('[KEYS] key_donated award skipped:', rewardErr.message);
+        }
+
         console.log(`[KEYS] ${isPersonal ? 'personal key' : 'key donated'}: ${plan.provider} (${keyName})${boundPrincipal ? ` → ${boundPrincipal}` : ' → hive-wide'}`);
 
         res.json({
@@ -4347,12 +4377,17 @@ MindRoutes.inject({ pool, orchestrator: orch, keyScopes: keyScopesOf });
 // scopes (prefs/mind law) and gates every door itself.
 const MemoryRoutes = require('./routes/memory-routes');
 MemoryRoutes.inject({ pool, keyScopes: keyScopesOf });
+// HIVV EVAL — the quality ledger (the model benchmark). Runs are submitted
+// by CLI bees and browsers alike; identity is a VERIFIED scope (recorded,
+// never believed from the body), reads are public and drop `principal`.
+const EvalRoutes = require('./routes/eval-routes');
+EvalRoutes.inject({ pool, keyScopes: keyScopesOf, router });
 // K3/K4: prefs read/write the caller's VERIFIED scopes (same identity the
 // chat path uses) and refresh the router's in-memory config after a write.
 PrefsRoutes.inject({ pool, router, keyScopes: keyScopesOf, orchestrator: orch });
 PolicyRoutes.inject(orch);
 DatabaseRoutes.inject(pool);
-ToolRoutes.inject(orch, router);
+ToolRoutes.inject(orch, router, pool);
 app.use('/api/capabilities', CapabilityRoutes);
 // HIVV FREE POOLS — the registry, the quota headroom, the observatory.
 // The agent-facing subset is at /v1/free/providers + /v1/free/models
@@ -4363,6 +4398,7 @@ FreeRoutes.inject({ pool, router, keyScopes: keyScopesOf });
 app.use('/api', MatchRoutes);   // /api/match, /api/match/:id/feedback, /api/match/ontology, /api/match/log
 app.use('/api', MindRoutes);    // /api/mind/cards, /search, /similar, /links, /dedupe, /topics
 app.use('/api/memory', MemoryRoutes); // HIVV-MEMORY: remember/search/context/verify/share/…
+app.use('/api/eval', EvalRoutes);     // HIVV-EVAL: submit/runs/board/suites (the quality ledger)
 app.use('/api/prefs', PrefsRoutes);
 app.use('/api/policy', PolicyRoutes);
 app.use('/api/database', DatabaseRoutes);
@@ -4379,6 +4415,9 @@ const ObservatoryRoutes = require('./routes/observatory-routes');
 // that cannot reach its subject must say "unknown" rather than guess.
 ObservatoryRoutes.inject(orch, router, keyScopesOf, pool);
 app.use('/api/observatory', ObservatoryRoutes);
+// K5.3: WHY + change-impact walks over the knowledge graph (read-only;
+// the projector writes from its own timer, never from a GET).
+app.use('/api/graph', require('./routes/graph-routes'));
 // The instant LIVE door: SSE request/routing/result events (public-safe fields only).
 const LiveRoutes = require('./routes/live-routes');
 app.use('/api/live', LiveRoutes);
@@ -4487,6 +4526,20 @@ app.use('/api/telemetry', TelemetryRoutes);
 const taskQueueLib = require('./lib/task-queue');
 taskQueueLib.start(pool);
 telemetryLib.start(pool);
+// K1.4: the canonical event store had ZERO producers AND no pool — events
+// would have lived only in the ring. obs-store.init is idempotent and
+// null-safe (local-first: no pool → ring only).
+try { require('./lib/obs-store').init(pool); } catch (e) { console.warn('[OBS] store init failed:', e.message); }
+// K2.4: the PULSE backtest needs realized demand (local-first: null pool →
+// it refuses honestly instead of scoring nothing).
+try { require('./lib/hivv-pulse').init(pool); } catch (e) { console.warn('[PULSE] init failed:', e.message); }
+// K2.5: NET serving-quality reads provenance outcomes (same local-first
+// refusal as PULSE's backtest when there is no pool).
+try { require('./lib/hivv-net').init(pool); } catch (e) { console.warn('[HIVV-NET] init failed:', e.message); }
+// K5.2: the knowledge-graph projector — obs-events + provenance → edges,
+// one pass a minute (unref'd), first pass shortly after boot. Local-first:
+// with no pool it projects events into the ring/file and says so.
+try { require('./lib/graph').start(pool); } catch (e) { console.warn('[GRAPH] start failed:', e.message); }
 
 // ═══════════════════════════════════════════════════════════════════════════
 // A2A (Agent2Agent v1.0) — HIVV as an A2A SERVER.

@@ -2,6 +2,9 @@
 // Manages all distributed nodes, load balancing, circuit breakers, rate limits, cost tracking
 
 const crypto = require('crypto');
+// K1.4: node lifecycle → the canonical event store (fire-and-forget, ids
+// from the edge context — see obs-emit.js).
+const { emitObs } = require('./obs-emit');
 const fs = require('fs');
 const path = require('path');
 
@@ -476,6 +479,13 @@ class Orchestrator {
       console.log(`[ORCH] Node re-registered: ${nodeId}`);
     }
 
+    emitObs({
+      kind: isNew ? 'node.registered' : 'node.reregistered',
+      source: 'orchestrator',
+      ids: { node_id: qNode ? qNode.name || nodeId : nodeId },
+      attrs: { state: isNew ? 'new' : 'existing', version: String(nodeData.version || '').slice(0, 24) || undefined },
+    });
+
     this._saveNodes();
     return this.nodes.get(nodeId);
   }
@@ -612,7 +622,18 @@ class Orchestrator {
       };
     }
     node.active_tasks = data.jobs ?? m.active_jobs ?? 0;
+    const _prevStatus = node.status;
     node.status = this.getNodeStatus(node);
+    if (node.status !== _prevStatus) {
+      emitObs({
+        kind: 'node.status_changed',
+        source: 'orchestrator',
+        severity: node.status === 'offline' ? 'warn' : 'info',
+        outcome: node.status === 'offline' ? 'error' : 'ok',
+        ids: { node_id: node.name || node.node_id },
+        attrs: { state: node.status, reason: 'heartbeat' },
+      });
+    }
     if (data.work_status !== undefined) {
       node.work_status = data.work_status;
       node.last_status_update = Date.now();
@@ -1292,6 +1313,14 @@ class Orchestrator {
           node.offlined_at = now;
           if (oldStatus !== 'offline') {
             this.triggerAlert('node_offline', { nodeId: node.node_id, ip: node.ip });
+            emitObs({
+              kind: 'node.status_changed',
+              source: 'orchestrator',
+              severity: 'warn',
+              outcome: 'error',
+              ids: { node_id: node.name || node.node_id },
+              attrs: { state: 'offline', reason: 'heartbeat_timeout' },
+            });
           }
         }
       }

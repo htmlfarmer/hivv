@@ -42,6 +42,28 @@ const PROBES = [
 let state = { at: 0, found: null }; // found: {kind, base, model} | null
 let disabled = process.env.HIVV_MATCH_EMBED === '0';
 
+// THE PROBE CHECKS PRESENCE, NOT CAPABILITY (found 2026-12-01, building the
+// knowledge observatory): on the hub box ollama LISTED nomic-embed-text, so
+// the probe cached positive — but every embed call crashed with CUDA OOM,
+// so every search paid EMBED_TIMEOUT_MS (1.5s) for a guaranteed failure
+// before falling back to deterministic anyway. 11 searches = 16.5s of pure
+// tax, and the positive cache kept re-assessing nothing for 10 minutes.
+//
+// Three consecutive embed failures => COOL THE EMBEDDER DOWN for
+// PROBE_RETRY_MS: stop taxing searches, re-probe later (the GPU may have
+// freed). A success resets the count, so a flaky-but-usable embedder still
+// works — this only fires when embedding has stopped working entirely.
+let consecutiveFailures = 0;
+const FAIL_COOLDOWN_AFTER = 3;
+
+function _noteEmbedFailure() {
+  consecutiveFailures++;
+  if (consecutiveFailures >= FAIL_COOLDOWN_AFTER) {
+    consecutiveFailures = 0;
+    state = { at: Date.now(), found: null };  // negative cache: no probe, no embed
+  }
+}
+
 async function fetchJson(url, opts = {}, timeoutMs = EMBED_TIMEOUT_MS) {
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), timeoutMs);
@@ -118,23 +140,30 @@ async function embed(texts) {
   const found = await resolveEmbedder();
   if (!found || !Array.isArray(texts) || !texts.length) return null;
   try {
+    let vecs = null;
     if (found.kind === 'ollama') {
       const j = await fetchJson(`${found.base}/api/embed`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ model: found.model, input: texts }),
       });
-      const vecs = j.embeddings || (j.embedding ? [j.embedding] : null);
-      return Array.isArray(vecs) && vecs.length === texts.length ? vecs : null;
+      vecs = j.embeddings || (j.embedding ? [j.embedding] : null);
+    } else {
+      const j = await fetchJson(`${found.base}/v1/embeddings`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ model: found.model, input: texts }),
+      });
+      vecs = (j.data || []).map((d) => d.embedding);
     }
-    const j = await fetchJson(`${found.base}/v1/embeddings`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ model: found.model, input: texts }),
-    });
-    const vecs = (j.data || []).map((d) => d.embedding);
-    return vecs.length === texts.length ? vecs : null;
+    if (Array.isArray(vecs) && vecs.length === texts.length) {
+      consecutiveFailures = 0;          // it works — the flaky path is over
+      return vecs;
+    }
+    _noteEmbedFailure();                // answered, but not in shape: broken too
+    return null;
   } catch (_e) {
+    _noteEmbedFailure();                // timeout / HTTP error / crashed server
     return null; // law 1: silence, not failure
   }
 }
@@ -158,6 +187,7 @@ function status() {
 // tests
 function _reset() {
   state = { at: 0, found: null };
+  consecutiveFailures = 0;
   disabled = process.env.HIVV_MATCH_EMBED === '0';
 }
 function _setFound(f) { state = { at: Date.now(), found: f }; }

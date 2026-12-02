@@ -200,6 +200,23 @@ router.post('/mind/cards', express.json({ limit: '64kb' }), async (req, res) => 
     // law 1 rejects LOUDLY — refused_field is a 400, never a silent drop
     return res.status(400).json(out);
   }
+
+  // RESEARCH / DOCUMENTATION is a contribution kind: a published card is
+  // knowledge the hive gains. Credited to the publishing BEE only — honey is
+  // node-keyed, and a browser principal has no account to credit without
+  // inventing a phantom bee for the leaderboard. Awarded after the write
+  // succeeded and never allowed to fail it.
+  const pubNode = _nodeIdOf(g.scopes);
+  if (pubNode) {
+    try {
+      const honeyLib = require('../lib/honey');
+      await honeyLib.award(
+        pubNode, honeyLib.HONEY_PER.knowledge, 'knowledge');
+    } catch (rewardErr) {
+      console.warn('[MIND] knowledge award skipped:', rewardErr.message);
+    }
+  }
+
   res.status(201).json({
     ok: true,
     card_id: out.card.card_id,

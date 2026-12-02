@@ -702,7 +702,18 @@ function _contextBoost(item, opts) {
   return b;
 }
 
+// K1.5: which ENGINE answered, and how long it took — the denominator
+// behind every "search relevance" number K2 will aggregate. Never throws.
+function _countSearch(engine, startedMs) {
+  try {
+    const t = require('./telemetry');
+    t.counter('memory_searches_total', { engine: engine || 'unknown' });
+    t.histogram('memory_search_ms', { engine: engine || 'unknown' }, Date.now() - (startedMs || Date.now()));
+  } catch (_e) { /* telemetry must never break a search */ }
+}
+
 async function search(q, opts = {}) {
+  const _searchStarted = Date.now();
   const {
     principal = '', scopes = [], admin = false,
     scope = null, category = null, status = null, tag = null,
@@ -797,6 +808,7 @@ async function search(q, opts = {}) {
         terms: query ? _tokens(query).slice(0, 8) : [],
       },
     }));
+    _countSearch(engine, _searchStarted);
     return { ok: true, engine, query_digest: _digest(query), count: items.length, items };
   }
 
@@ -818,6 +830,7 @@ async function search(q, opts = {}) {
   }
   scored.sort((a, b) => b.raw - a.raw || String(b.item.updated_at).localeCompare(String(a.item.updated_at)));
   const cut = scored.slice(0, lim);
+  _countSearch('local', _searchStarted);
   return {
     ok: true, engine: 'local', query_digest: _digest(query), count: cut.length,
     items: cut.map((s) => ({
@@ -1088,6 +1101,7 @@ async function feedback(itemId, { useful = true, query = null, note = null } = {
        VALUES ($1,$2,$3,$4,$5) RETURNING feedback_id`,
       [itemId, actor, Boolean(useful), digest, noteS]);
     await _appendEvent(itemId, 'feedback', actor, { useful: Boolean(useful) });
+    _countFeedback(Boolean(useful));
     return { ok: true, feedback_id: f.rows[0].feedback_id };
   }
   _loadLocalOnce();
@@ -1098,7 +1112,15 @@ async function feedback(itemId, { useful = true, query = null, note = null } = {
   mem.feedback.push(fb);
   await _appendEvent(itemId, 'feedback', actor, { useful: Boolean(useful) });
   _saveLocal();
+  _countFeedback(Boolean(useful));
   return { ok: true, feedback_id: fb.feedback_id };
+}
+
+// K1.5: feedback VOLUME (the usefulness RATE is K2 — it needs n + a window).
+function _countFeedback(useful) {
+  try {
+    require('./telemetry').counter('memory_feedback_total', { outcome: useful ? 'useful' : 'not_useful' });
+  } catch (_e) { /* ignore */ }
 }
 
 async function events(itemId, opts = {}) {
@@ -1166,21 +1188,118 @@ async function stats(opts = {}) {
           ORDER BY e.at DESC LIMIT 20`, p);
       recent = rr.rows;
     }
+    // K1.9: THE READER FOR THE WRITE-ONLY STORE. hivv_mem_feedback had an
+    // INSERT and no query anywhere in the repo — usefulness was collected
+    // and dropped. Two laws hold here: (a) visibility — feedback counts
+    // only through items YOU can see, joined on the same predicate as every
+    // other read; (b) law 2 — the rate carries its n, and is null (never 0)
+    // when nothing was ever said.
+    let feedback = { useful: null, not_useful: null, total: null, rate: null, n: 0 };
+    try {
+      const fb = await pool.query(
+        `SELECT count(*)::int AS total,
+                count(*) FILTER (WHERE f.useful)::int AS useful
+           FROM hivv_mem_feedback f
+           JOIN hivv_mem_items i ON i.item_id = f.item_id
+          WHERE ${_visibleWhere()}`, p);
+      const total = Number(fb.rows[0].total) || 0;
+      const useful = Number(fb.rows[0].useful) || 0;
+      feedback = {
+        useful, not_useful: total - useful, total,
+        rate: total > 0 ? Math.round((useful / total) * 1000) / 1000 : null,
+        n: total,
+      };
+    } catch (_e) { /* feedback is an extra, never a failure */ }
+
+    // K2.3 — FRESHNESS & VERIFICATION. by_status already counts the
+    // lifecycle; what was missing is AGE (how long has the oldest unverified
+    // claim sat there?) and the verification RATE with its denominator.
+    // Law 2: rate null at n=0, age null when nothing is unverified.
+    let health = {
+      verification_rate: null, verification_n: 0,
+      unverified: null, oldest_unverified_days: null,
+      stale: null, superseded: null, expired_soon: null,
+    };
+    try {
+      const h = await pool.query(
+        `SELECT count(*)::int AS unverified,
+                count(*) FILTER (WHERE i.status = 'stale')::int AS stale,
+                count(*) FILTER (WHERE i.status = 'superseded')::int AS superseded,
+                count(*) FILTER (WHERE i.expires_at IS NOT NULL
+                                  AND i.expires_at < NOW() + interval '7 days')::int AS expiring,
+                EXTRACT(EPOCH FROM (NOW() - min(i.created_at) FILTER (
+                  WHERE i.status IN ('proposed','observed')))) / 86400 AS oldest_days
+           FROM hivv_mem_items i
+          WHERE ${_visibleWhere()}`, p);
+      const row = h.rows[0] || {};
+      const verified = (byStatus.rows.find((r) => r.status === 'verified') || {}).n || 0;
+      const accepted = (byStatus.rows.find((r) => r.status === 'accepted') || {}).n || 0;
+      const total = byScope.rows.reduce((s, r) => s + r.n, 0);
+      const judged = verified + accepted +
+        ((byStatus.rows.find((r) => r.status === 'rejected') || {}).n || 0);
+      health = {
+        // of the items a human has JUDGED, how many landed accepted/verified
+        verification_rate: judged > 0
+          ? Math.round(((verified + accepted) / judged) * 1000) / 1000 : null,
+        verification_n: judged,
+        unverified: Number(row.unverified) || 0,
+        oldest_unverified_days: row.oldest_days == null
+          ? null : Math.round(Number(row.oldest_days) * 10) / 10,
+        stale: Number(row.stale) || 0,
+        superseded: Number(row.superseded) || 0,
+        expired_soon: Number(row.expiring) || 0,
+        total,
+      };
+    } catch (_e) { /* health is an extra, never a failure */ }
+
     const total = byScope.rows.reduce((s, r) => s + r.n, 0);
     return {
       ok: true, identified, total,
       by_scope: Object.fromEntries(byScope.rows.map((r) => [r.scope, r.n])),
       by_category: Object.fromEntries(byCategory.rows.map((r) => [r.category, r.n])),
       by_status: Object.fromEntries(byStatus.rows.map((r) => [r.status, r.n])),
+      feedback,
+      health,
       recent, // empty for anonymous - the public projection (law 2)
     };
   }
   _loadLocalOnce();
   const visible = mem.items.filter((i) => _canRead(i, opts));
   const count = (key) => visible.reduce((m, i) => { m[i[key]] = (m[i[key]] || 0) + 1; return m; }, {});
+  const byStatus = count('status');
+  // K1.9 local-first twin: same reader, same laws, over the file store —
+  // feedback only counts on items YOU can see; rate is null at n=0.
+  const visibleIds = new Set(visible.map((i) => i.item_id));
+  const fbRows = (mem.feedback || []).filter((f) => visibleIds.has(f.item_id));
+  const fbUseful = fbRows.filter((f) => f.useful).length;
+  // K2.3 local twin: same health numbers, same null-at-no-data law.
+  const judged = (byStatus.verified || 0) + (byStatus.accepted || 0) + (byStatus.rejected || 0);
+  const unverifiedItems = visible.filter((i) => i.status === 'proposed' || i.status === 'observed');
+  const oldestMs = unverifiedItems.length
+    ? Date.now() - Math.min(...unverifiedItems.map((i) => Date.parse(i.created_at || Date.now())))
+    : null;
   return {
     ok: true, identified, total: visible.length,
-    by_scope: count('scope'), by_category: count('category'), by_status: count('status'),
+    by_scope: count('scope'), by_category: count('category'), by_status: byStatus,
+    feedback: {
+      useful: fbRows.length ? fbUseful : null,
+      not_useful: fbRows.length ? fbRows.length - fbUseful : null,
+      total: fbRows.length || null,
+      rate: fbRows.length ? Math.round((fbUseful / fbRows.length) * 1000) / 1000 : null,
+      n: fbRows.length,
+    },
+    health: {
+      verification_rate: judged > 0
+        ? Math.round((((byStatus.verified || 0) + (byStatus.accepted || 0)) / judged) * 1000) / 1000
+        : null,
+      verification_n: judged,
+      unverified: unverifiedItems.length || null,
+      oldest_unverified_days: oldestMs == null ? null : Math.round(oldestMs / 86400000 * 10) / 10,
+      stale: byStatus.stale || null,
+      superseded: byStatus.superseded || null,
+      expired_soon: null,   // local store has no expiry sweep — no data, not 0
+      total: visible.length,
+    },
     recent: identified ? mem.events.slice(-20).reverse().map((e) => ({
       action: e.action, at: e.at, detail: JSON.stringify(e.detail).slice(0, 200),
     })) : [],

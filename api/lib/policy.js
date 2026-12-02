@@ -249,6 +249,20 @@ async function _resolveDelegationChain(principal) {
   return { root, depth: path.length - 1, path: path.reverse() };
 }
 
+// K1.8: YES/MAYBE/NO as a TELEMETRY counter. policy already keeps an
+// in-memory tally and a hash-chained audit row — this is the third view,
+// the one /api/telemetry and the MEASURE tab can graph. A dry-run is a
+// PREVIEW (nothing was decided), so it never counts. Never throws: the
+// gate is the last thing that must survive an instrumentation bug.
+function _countDecision(verdict, dryRun) {
+  if (dryRun) return;
+  try {
+    require('./telemetry').counter('policy_decisions_total', {
+      policy_verdict: verdict === 'ask' ? 'ask' : (verdict === 'deny' ? 'deny' : 'allow'),
+    });
+  } catch (_e) { /* ignore */ }
+}
+
 async function gate(action, { dryRun = false } = {}) {
   const caps = require('./capabilities');
   await caps.loadRegistry();
@@ -256,6 +270,7 @@ async function gate(action, { dryRun = false } = {}) {
   // instance is a single-user gateway, so the default posture is ALLOW for
   // local compute and the caller still gets a receipt.
   if (!pool) {
+    _countDecision('allow', dryRun);
     return {
       verdict: 'allow',
       rule: 'local:offline',
@@ -268,6 +283,7 @@ async function gate(action, { dryRun = false } = {}) {
   // Fail-open guard: if the registry didn't load (DB blip) never block the hive —
   // chat keeps flowing; policy comes back online with the registry.
   if (!caps.registryValues().length) {
+    _countDecision('allow', dryRun);
     return { verdict: 'allow', rule: 'failopen:registry', risk: 0, tier: 'compute', key: action.capability || 'reasoning' };
   }
 
@@ -317,10 +333,12 @@ async function gate(action, { dryRun = false } = {}) {
       verdict = 'allow';
       rule = `grant:${grant.id}`;
       if (!dryRun) await audit({ actor: action.principal, action: { ..._brief(action), kind: 'grant_used', delegation_chain: actorChain.length > 1 ? actorChain : undefined }, verdict: 'allow', rule, risk, grantId: grant.id });
+      _countDecision('allow', dryRun);
       return { verdict: 'allow', rule, risk, tier, key, grant_id: grant.id, delegation_chain: actorChain.length > 1 ? actorChain : undefined };
     }
     const g = await requestGrant({ principal: effectivePrincipal, capability: key, argsSummary: _brief(action).args || {}, reason: action.reason, via: action.via, node: action.node || null });
     if (!dryRun) await audit({ actor: action.principal, action: { ..._brief(action), kind: 'ask', delegation_chain: actorChain.length > 1 ? actorChain : undefined }, verdict: 'ask', rule, risk, grantId: g.id });
+    _countDecision('ask', dryRun);
     return { verdict: 'ask', rule, risk, tier, key, grant_id: g.id, delegation_chain: actorChain.length > 1 ? actorChain : undefined, memo: 'human approval required — run: hivv approve ' + g.id };
   }
   // 4) deny + plain allow: audit anything above compute tier (chat stays silent & instant)
@@ -328,6 +346,7 @@ async function gate(action, { dryRun = false } = {}) {
     await audit({ actor: action.principal, action: { ..._brief(action), kind: verdict, delegation_chain: actorChain.length > 1 ? actorChain : undefined }, verdict, rule, risk });
   }
   if (verdict === 'allow') counters.fast_allow++;
+  _countDecision(verdict, dryRun);
   return { verdict, rule, risk, tier, key, memo, delegation_chain: actorChain.length > 1 ? actorChain : undefined };
 }
 
