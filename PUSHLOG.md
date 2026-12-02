@@ -36,6 +36,7 @@ EVERY push. `git pull` delivers it, exactly like MOVES.
 ### 2026-12-02 — relay-liveness (fix(agent): a relay job must never stall the loop — yalla's alternating 50% timeout)
 
 **Shipping:** three fixes in the agent's inbox loop, all needed for one
+**Shipping:** — three fixes in the agent's inbox loop, all needed for one
 symptom: `hivv ask yalla` over the relay answered exactly every OTHER request
 (ok/fail/ok/fail, successes ~60s apart). (1) a cycle that DELIVERED work now
 sleeps 1s instead of a full heartbeat — the old `HEARTBEAT_S - elapsed` slept
@@ -51,6 +52,10 @@ reports before its TTL.
 `tests/test_relay_liveness.py` (new, 15). Nothing else.
 
 **Heads-up:** pushed to main (`60e0737`) and live on the hub (served file
+**Touching:** — `public_html/hivv-cli.py` (agent loop · dispatch · relay job) ·
+`tests/test_relay_liveness.py` (new, 15). Nothing else.
+
+**Heads-up:** — pushed to main (`60e0737`) and live on the hub (served file
 matches). Verified on yalla: 3/5 with two 55s timeouts → **6/6 in 1–2s each**.
 No migration, no gateway restart needed (CLI only). Full suite not run to
 green this push — the gate is `deploy.sh`'s job per rule 6; targeted set
