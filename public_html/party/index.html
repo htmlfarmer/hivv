@@ -79,7 +79,7 @@
   .redline { color:#ff6b6b; font-weight:800; }
   footer { margin-top:30px; padding-top:16px; border-top:1px solid #1f1f2e; font-size:.82rem; color:#64748b; display:flex; gap:16px; flex-wrap:wrap; }
 </style>
-</head>
+<style>/* cross-page fade: the @view-transition opt-in must be INLINE in the page head — Chrome reads it while parsing head, so a JS-injected stylesheet (command.css) always arrived too late and every navigation aborted (tests/test_console_noise.py pins this). */@media (prefers-reduced-motion: no-preference){@view-transition{navigation:auto}}</style></head>
 <body>
 
 <!-- the swarm of floating funny things -->

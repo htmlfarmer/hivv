@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**699 files** · **660 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**701 files** · **662 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -366,6 +366,7 @@ _live-gateway test suite (node:test — needs a running gateway)_
 - `api/tests/code-store.test.js` — api/tests/code-store.test.js — the shared-memory door (CODEMEM Stage 1).
 - `api/tests/command-theme.test.js` — api/tests/command-theme.test.js — the shared design system, and the
 - `api/tests/context-budget.test.js` — api/tests/context-budget.test.js — the prompt-too-big path.
+- `api/tests/control-metrics.test.js` — api/tests/control-metrics.test.js — pins the Command Center's numbers.
 - `api/tests/crypto-utils.test.js` — node:test suite for key encryption
 - `api/tests/dashboard.test.js` — node:test suite for the dashboard API
 - `api/tests/degenerate.test.js` — Degenerate-output guard — the HUB twin of the CLI's `_looks_degenerate`.
@@ -941,6 +942,7 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_cli_parser.py` — Regression tests for the CLI argument parser.
 - `tests/test_cli_spinner.py` — The CLI's waiting screen — an animated line on STDERR, never on stdout.
 - `tests/test_codemem.py` — hivv learn / hivv recall — CODEMEM v0, the shared engineering memory.
+- `tests/test_console_noise.py` — tests/test_console_noise.py — three browser-reported console errors on
 - `tests/test_contributors.py` — Tests for the contributor stats — the hub module and the CLI command.
 - `tests/test_cross_network.py` — Cross-network integration test: HIVV ↔ BLNQ.
 - `tests/test_data_catalog.py` — Tests for scripts/gen_data_catalog.py + HIVV_DATA_CATALOG.md.

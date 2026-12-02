@@ -246,6 +246,34 @@ class Orchestrator {
     return node;
   }
 
+  // ---- ONE truth for a bee's served-traffic counters ------------------------
+  //
+  // WHY: `control.html` published "total tokens all time: 0" while the
+  // /metrics/global endpoint right beside it published 22663. Both were
+  // reading THE SAME hive — through different fallback chains.
+  //
+  // Three generations of counter live on a node, oldest first:
+  //
+  //   1. node.tasks_completed / node.total_tokens_processed (top-level)
+  //      — written ONLY by handleTaskSuccess(), the orchestrator's internal
+  //        job-dispatch path. Ordinary chat never goes near it, so for a
+  //        gateway that serves LLM traffic these are structural zeros.
+  //   2. node.stats.* from the bee's heartbeat delta — the bee's own tally,
+  //        which only ever saw RELAY work (see creditNodeAnswer above).
+  //   3. node.stats.routed_* — what THIS hub handed to the bee, both
+  //        transports. The truth, and the newest.
+  //
+  // Read them through ONE chain so no two surfaces can disagree again.
+  servedCounters(node) {
+    const s = (node && node.stats) || {};
+    return {
+      requests: s.routed_requests || s.tasks_completed || (node && node.tasks_completed) || 0,
+      failed:   s.tasks_failed || (node && node.tasks_failed) || 0,
+      tokens:   s.routed_tokens || s.total_tokens_processed || (node && node.total_tokens_processed) || 0,
+      cost:     s.total_cost || (node && node.total_cost) || 0,
+    };
+  }
+
   // ---- Node Management ----
 
   registerNode(nodeData) {
@@ -669,15 +697,14 @@ class Orchestrator {
     const totalModels = online.reduce((s, n) => s + (n.local_models?.length || 0), 0);
     const totalWorkers = online.reduce((s, n) => s + (n.max_concurrent_jobs || 0), 0);
     const activeJobs = online.reduce((s, n) => s + (n.active_tasks || 0), 0);
-    // Aggregate from node stats (updated by heartbeat)
     const stats = (n) => n.stats || {};
-    // routed_* = what the HUB handed to that bee (every transport). The
-    // bee-reported counters only see RELAY work, so they used to report a
-    // hive that served "1 completion" while it was serving hundreds.
-    const totalCompleted = online.reduce((s, n) => s + (stats(n).routed_requests || stats(n).tasks_completed || n.tasks_completed || 0), 0);
-    const totalFailed = online.reduce((s, n) => s + (stats(n).tasks_failed || n.tasks_failed || 0), 0);
-    const totalTokens = online.reduce((s, n) => s + (stats(n).routed_tokens || stats(n).total_tokens_processed || n.total_tokens_processed || 0), 0);
-    const totalCost = online.reduce((s, n) => s + (stats(n).total_cost || 0), 0);
+    // ONE chain (servedCounters). These four used to be hand-rolled here —
+    // which is how /metrics/throughput and /metrics/global came to publish
+    // different numbers for the same hive.
+    const totalCompleted = online.reduce((s, n) => s + this.servedCounters(n).requests, 0);
+    const totalFailed = online.reduce((s, n) => s + this.servedCounters(n).failed, 0);
+    const totalTokens = online.reduce((s, n) => s + this.servedCounters(n).tokens, 0);
+    const totalCost = online.reduce((s, n) => s + this.servedCounters(n).cost, 0);
     const totalRequests = online.reduce((s, n) => s + (stats(n).total_requests || 0), 0);
     // Sum uptime across online nodes to compute tokens/sec
     const totalUptimeS = online.reduce((s, n) => s + (n.metrics?.uptime_s || n.uptime_seconds || 0), 0);

@@ -67,7 +67,7 @@ h1{font-size:25px;margin:0 0 5px}
 .fwarn{color:var(--amber);font-size:13px;margin:6px 0}
 .err{color:var(--red)}
 a{color:var(--gold)}
-</style></head><body>
+</style><style>/* cross-page fade: the @view-transition opt-in must be INLINE in the page head — Chrome reads it while parsing head, so a JS-injected stylesheet (command.css) always arrived too late and every navigation aborted (tests/test_console_noise.py pins this). */@media (prefers-reduced-motion: no-preference){@view-transition{navigation:auto}}</style></head><body>
 <div class="wrap">
 
 <h1>📜 Proposals</h1>

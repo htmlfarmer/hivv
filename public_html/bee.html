@@ -17,7 +17,7 @@
     .login-card-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; align-items: start; }
     @media (max-width: 700px) { .login-card-grid { grid-template-columns: 1fr; } }
   </style>
-</head>
+<style>/* cross-page fade: the @view-transition opt-in must be INLINE in the page head — Chrome reads it while parsing head, so a JS-injected stylesheet (command.css) always arrived too late and every navigation aborted (tests/test_console_noise.py pins this). */@media (prefers-reduced-motion: no-preference){@view-transition{navigation:auto}}</style></head>
 <body class="bee-page">
 <div class="container">
 

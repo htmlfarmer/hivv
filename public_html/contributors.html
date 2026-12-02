@@ -9,7 +9,7 @@
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <link rel="icon" type="image/x-icon" href="/favicon.ico">
   <link rel="apple-touch-icon" href="/apple-touch-icon.png">
-</head>
+<style>/* cross-page fade: the @view-transition opt-in must be INLINE in the page head — Chrome reads it while parsing head, so a JS-injected stylesheet (command.css) always arrived too late and every navigation aborted (tests/test_console_noise.py pins this). */@media (prefers-reduced-motion: no-preference){@view-transition{navigation:auto}}</style></head>
 <body>
 <a class="skip-link" href="#main">Skip to main content</a>
 <div class="container">

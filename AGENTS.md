@@ -1,7 +1,7 @@
 # AGENTS.md — AI Guide for HIVV
 
 This file helps AI agents quickly understand the HIVV codebase.
-Last updated: 2026-11-28
+Last updated: 2026-12-01
 
 > **Pronunciation:** HIVV is pronounced **HIVE** (like a beehive — /haɪv/), not like the HIV virus.
 
@@ -1361,33 +1361,93 @@ no nav at all. *“Some pages are missing” was not a feeling: it was forty
 different navs.
 
 **`public_html/js/hivv-nav.js`** is now the ONLY nav. One component, one
-inventory, every page:
+inventory, every page — reorganised 2026-12-01 as the **HIVV // COMMAND**
+shell (the “living interface to distributed intelligence”):
 
-- **the primary row** — Map · Chat · Governance · Status · Live · Nodes ·
-  Install CLI · API Docs, then the **live bee pill** (real numbers from
+- **the primary row is the NINE SECTIONS** — 🌍 WORLD · ⚡ LIVE · 🧠 MODELS ·
+  🔌 PROVIDERS · 🖥 COMPUTE · 🕸 NETWORK · 📊 ANALYTICS · 🔭 OBSERVATORY ·
+  ⚙️ CONTROL (each door opens its best hub page today — `SECTIONS` in the
+  file; as real section hubs land, the href moves) — plus **Chat pinned**
+  beside a divider, then the **live bee pill** (real numbers from
   `/api/hivv/stats`, never a typed one) and the **“All pages”** button.
-- **the “All pages” panel** — **every page the site serves** (40 of
-  them), grouped by what it is FOR: *The Hive* · *Talk & Build* ·
-  *Governance* · *The Project*, each entry with one line saying what it is
-  for. It is **filterable** (type ‘privacy’, ‘yalla’, ‘api…) and it says
-  *“N of 40 pages”* as you type.
-- **it marks the page you are on** — the old navs mostly guessed, and one of
-  them was hard-coded to *Chat* on every page but one.
-- **the redirect stubs are not listed**: `watch.html` → `/live/`,
-  `account.html` → `/bee`, `hivv-page.html` → `/hivv-dashboard.html`. The
-  menu links to the TARGET, never to a page that immediately bounces.
-- **mobile**: the primary row scrolls sideways, but the pill and the menu
-  button are **pinned** — on a phone they used to scroll out of reach.
+- **the “All pages” panel** groups **every page the site serves** under
+  those nine sections + *Build & Docs* + *The Project* (11 groups; cyan and
+  violet accents on the aux pair), each entry with one line saying what it
+  is for. It is **filterable** (type ‘privacy’, ‘yalla’, ‘api…) and it says
+  *“N of M pages”* as you type. The panel head carries the identity:
+  **HIVV // COMMAND — the living interface to distributed intelligence**.
+- **it marks the page you are on**; **redirect stubs are never listed**
+  (their target is — `REDIRECT_STUBS` in `nav.test.js`); **mobile**: the
+  section row scrolls sideways, but the pill and menu button are pinned.
+- **the nav also ships the theme**: it injects one marked `<link>` to
+  **`public_html/css/command.css`** — THE palette (navy · charcoal ·
+  electric green · cyan · violet · amber · red · silver tokens, additive
+  only, tokens live on the nav roots in the nav's own CSS so nothing leaks
+  into a page's cascade), `color-scheme: dark`, green selection/focus, and
+  the **global `prefers-reduced-motion` guard**. One injection, every page,
+  one place to change the look. **The `@view-transition` cross-page fade
+  does NOT ride that link**: Chrome reads a page's opt-in while parsing its
+  `<head>`, and a JS-injected copy always arrives too late (every navigation
+  aborted with `ViewTransition opt-in disabled`) — the opt-in is INLINE in
+  each page's `<head>`, gated on `prefers-reduced-motion: no-preference`,
+  pinned by `tests/test_console_noise.py` (every page carries it;
+  `command.css` must not).
 
-**Every page now loads it** (`<script src="/js/hivv-nav.js"></script>`) and
+**Every page loads it** (`<script src="/js/hivv-nav.js"></script>`) and
 **every hand-written nav was deleted**, so there is exactly one inventory to
 maintain and nothing can be missing from it. The homepage keeps its own header
-shell (the brand logo + the live tok/s badge) and mounts the link row into it.
+shell (the brand mark now reads HIVV // COMMAND) and mounts the section row
+into it.
 
-**Tests**: `api/tests/nav.test.js` (8) — the component holds the only
+**Tests**: `api/tests/nav.test.js` (11) — the component holds the only
 inventory; the inventory lists **every** page the site serves; every href
 **resolves** (no dead links); no page carries a hand-written nav; no page
-links to `/hivv.html`; the pill is never a typed count.
+links to `/hivv.html`; the pill is never a typed count; **the nine
+sections in order** + the COMMAND identity/tagline + the 11-group panel.
+`api/tests/nav-boot.test.js` is the first test that actually EXECUTES the
+component under a DOM shim (a runtime error in `mount()` used to be able to
+ship silently).
+
+### HIVV-LIVE — the instant layer (SSE · cadence · the wire)
+
+Shipped 2026-12-01 (PRs #85 + follow-ups). The LIVE section promises
+requests and routing decisions **as they happen**, not on the next poll.
+
+- **`api/lib/live-bus.js`** — in-process bus, ring(200), and the
+  **allowlisted-primitive emit builders**: `emitRequest` /
+  `emitRouting` / `emitResult` take named primitives only, so a
+  principal, a prompt, an IP or an error MESSAGE can never ride an event
+  (only `error_class` — the closed taxonomy — never error text).
+  Publish points: `router.js` routeWithFailover **entry** (request) +
+  the four decision sites (direct · relay · local · cloud), and
+  `request-provenance.record()` **before** the pool gate (result — so a
+  local-first gateway with no database still broadcasts).
+- **`GET /api/live/stream`** (`api/routes/live-routes.js`) — SSE:
+  replays the ring first (a fresh page opens onto recent life), `: hb`
+  heartbeat every 15s, 64-stream cap, **public by construction** (the
+  events are public-safe fields only). `GET /api/live/recent` is the
+  JSON twin for pages/tests that don't hold a socket. SSE law: every
+  frame ends `\n\n`.
+- **`public_html/js/hivv-live-stream.js`** — ONE EventSource per page,
+  backoff 1s→30s, feed **pauses when the tab hides** and resumes fresh.
+- **`public_html/js/hivv-cadence.js`** — the tiered refresh framework:
+  a panel DECLARES `{name, mechanism:'sse'|'poll', intervalMs, run}`;
+  one shared timer per cadence bucket, everything pauses on
+  `visibilitychange` and runs once immediately on return, failures back
+  off exponentially (cap 5 min), and `HIVVcadence.report()` prints the
+  page's whole refresh contract. **'sse' panels never get a timer.**
+  Law: never poll faster than the data can honestly change — box
+  telemetry (/api/system/status, live sensors) is honest at 5s; a
+  heartbeat-backed roster is not, so it stays at 10s and says so.
+- **The wire** (`/live/`): instant request/routing/result lines written
+  with `textContent` only; the map pulses a bee's marker when a request
+  lands on it (rAF ripple, reduced-motion skips) and a click illuminates
+  its route to the hub.
+- **Tests**: `api/tests/live-stream.test.js` (11 — sanitizer with
+  hostile inputs, ring bounds, publish-point laws, SSE door law, client +
+  cadence functional, LIVE page contract) · `api/tests/command-theme.test.js`
+  (6 — the palette contract + FUNCTIONAL animated-counter tests against a
+  DOM shim: animate-on-change, byte-exact landing, reduced-motion).
 
 ### The AGENT FLEET was a fiction (2026-11-26)
 

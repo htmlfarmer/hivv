@@ -9,10 +9,14 @@
 // AUTH — the exact idiom every other view on the page uses: a plain
 // same-origin fetch, so the admin session cookie rides along (and localhost
 // counts as operator). There is no control-token handling anywhere in
-// command-center.html, so none is invented here. A 401 flips the panel to
-// PUBLIC mode: /overview?view=public (bands + counts, no node ids), the
-// per-signal log and dismiss buttons hide, and a quiet sticky note says
-// "operator view — run from the hub host for detail".
+// command-center.html, so none is invented here. The refresh asks
+// /overview?view=public FIRST (it answers every caller and carries an
+// `operator` flag), and only fires the gated overview when that flag says
+// it will open — a request that can only 401 is console noise, never
+// graceful degradation (console law, PR #68). Non-operators get PUBLIC
+// mode: bands + counts, no node ids, the per-signal log and dismiss
+// buttons hidden, and a quiet sticky note "operator view — run from the
+// hub host for detail".
 //
 // Loaded only by command-center.html; reuses that page's `API` and `_hEsc`.
 
@@ -300,49 +304,64 @@
     if (btn) { btn.disabled = false; btn.textContent = '✓ dismiss'; }
   }
 
-  // ── the refresh: operator overview first, public aggregates on 401 ──
+  // ── the refresh: PUBLIC door first (it answers everyone and carries
+  //    `operator`), the gated door only when it will actually open ──
+  //    The old probe-operator-first order fired a 401 on every refresh in
+  //    every non-operator browser: a failing request that serves no purpose
+  //    is noise, not graceful degradation (console law, PR #68).
   async function refreshGuard() {
-    var ov = await gFetch('/api/guard/overview');
+    var pub = await gFetch('/api/guard/overview?view=public');
 
-    if (ov && ov.ok && !ov._unauthorized) {
-      _mode = 'operator';
-      _renderBands(ov.bands);
-      _renderChips(ov.active_signals);
-      _renderLaw(ov.law);
-      _renderOperatorMetrics(ov.worst);
+    if (pub && pub.ok && pub.operator) {
+      // The public door just proved we ARE an operator — ask for the picture.
+      var ov = await gFetch('/api/guard/overview');
+      if (ov && ov.ok && !ov._unauthorized) {
+        _mode = 'operator';
+        _renderBands(ov.bands);
+        _renderChips(ov.active_signals);
+        _renderLaw(ov.law);
+        _renderOperatorMetrics(ov.worst);
 
-      var sg = await gFetch('/api/guard/signals?state=active&limit=50');
-      if (sg && sg.ok && !sg._unauthorized) {
-        _renderSignals(sg.signals || []);
-        _renderHubObserved(sg.signals);
-        _renderWorst(ov.worst || []);
-        _setNote('', null, true);
-      } else if (sg && sg._unauthorized) {
-        // session expired between the two calls — degrade like a 401
-        _publicDetail();
-        _setNote('operator view — run from the hub host for detail', null, true);
-      } else {
-        _renderWorst(ov.worst || []);
-        _setNote('signal log unreachable — worst bees still shown', 'var(--orange)', true);
+        var sg = await gFetch('/api/guard/signals?state=active&limit=50');
+        if (sg && sg.ok && !sg._unauthorized) {
+          _renderSignals(sg.signals || []);
+          _renderHubObserved(sg.signals);
+          _renderWorst(ov.worst || []);
+          _setNote('', null, true);
+        } else if (sg && sg._unauthorized) {
+          // session expired between the two calls — degrade like a 401
+          _publicDetail();
+          _setNote('operator view — run from the hub host for detail', null, true);
+        } else {
+          _renderWorst(ov.worst || []);
+          _setNote('signal log unreachable — worst bees still shown', 'var(--orange)', true);
+        }
+        return;
       }
+      // Flag said yes but the gated door still refused (session expired
+      // between the calls) — render the public data we already hold.
+      _mode = 'public';
+      _renderBands(pub.bands);
+      _renderChips(pub.active_signals);
+      _renderLaw(pub.law);
+      _publicDetail();
+      _setNote('operator view — run from the hub host for detail', null, true);
       return;
     }
 
-    // No operator access (401) or guard has no data → public aggregates.
-    _mode = 'public';
-    if (ov && ov._unauthorized) {
-      var pub = await gFetch('/api/guard/overview?view=public');
-      if (pub && pub.ok) {
-        _renderBands(pub.bands);
-        _renderChips(pub.active_signals);
-        _renderLaw(pub.law);
-        _publicDetail();
-        _setNote('operator view — run from the hub host for detail', null, true);
-        return;
-      }
+    // Public aggregates — the path every visitor gets, no 401 ever fired.
+    if (pub && pub.ok) {
+      _mode = 'public';
+      _renderBands(pub.bands);
+      _renderChips(pub.active_signals);
+      _renderLaw(pub.law);
+      _publicDetail();
+      _setNote('operator view — run from the hub host for detail', null, true);
+      return;
     }
-    if (ov && ov.ok === false && ov.reason) {
-      _setNote('guard unavailable: ' + ov.reason, 'var(--orange)', true);
+
+    if (pub && pub.ok === false && pub.reason) {
+      _setNote('guard unavailable: ' + pub.reason, 'var(--orange)', true);
     } else {
       _setNote('guard unreachable — the sweep may not have run yet', 'var(--orange)', true);
     }

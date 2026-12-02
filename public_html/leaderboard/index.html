@@ -53,7 +53,7 @@
     .lb-err { color: #ff6b6b; font-size: .85rem; }
     @media (max-width: 480px) { .lb-grid { grid-template-columns: 1fr; } }
   </style>
-</head>
+<style>/* cross-page fade: the @view-transition opt-in must be INLINE in the page head — Chrome reads it while parsing head, so a JS-injected stylesheet (command.css) always arrived too late and every navigation aborted (tests/test_console_noise.py pins this). */@media (prefers-reduced-motion: no-preference){@view-transition{navigation:auto}}</style></head>
 <body>
 <div class="lb-wrap">
   <div class="lb-head">

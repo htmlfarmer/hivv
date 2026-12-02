@@ -32,15 +32,19 @@ function _loadControlToken() {
 }
 const CONTROL_TOKEN = _loadControlToken();
 
-async function requireOperator(req, res, next) {
+// The operator check as a VALUE, so a public door can TELL a caller whether
+// the gated door would open — the caller asks once, gets 200, and never fires
+// a request that can only 401 (console law: a failing request that serves no
+// purpose is noise, not graceful degradation).
+async function isOperator(req) {
   const ip = req.ip || req.connection?.remoteAddress || '';
-  if (ip.includes('127.0.0.1') || ip.includes('::1') || ip.includes('localhost')) return next();
+  if (ip.includes('127.0.0.1') || ip.includes('::1') || ip.includes('localhost')) return true;
   const token = req.headers['x-control-token'] || req.query?.token;
   if (CONTROL_TOKEN && token) {
     try {
       const a = Buffer.from(CONTROL_TOKEN);
       const b = Buffer.from(token);
-      if (a.length === b.length && crypto.timingSafeEqual(a, b)) return next();
+      if (a.length === b.length && crypto.timingSafeEqual(a, b)) return true;
     } catch (_e) { /* fall through */ }
   }
   if (req.session?.userId) {
@@ -48,10 +52,15 @@ async function requireOperator(req, res, next) {
       const { pool } = require('../server');
       if (pool) {
         const r = await pool.query('SELECT role FROM users WHERE id = $1', [req.session.userId]);
-        if (['admin', 'owner'].includes(r.rows[0]?.role)) return next();
+        if (['admin', 'owner'].includes(r.rows[0]?.role)) return true;
       }
     } catch (_e) { /* fall through */ }
   }
+  return false;
+}
+
+async function requireOperator(req, res, next) {
+  if (await isOperator(req)) return next();
   return res.status(401).json({ error: 'Unauthorized — operator access required (localhost, X-Control-Token, or admin session)' });
 }
 
@@ -75,7 +84,10 @@ router.get('/overview', async (req, res) => {
     const data = await guard.overview();
     if (!data.ok) return res.status(503).json(data);
     if (req.query.view === 'public') {
-      return res.json({ ok: true, bands: data.bands, active_signals: data.active_signals, law: data.law });
+      // `operator` rides the door that already answers everyone, so the panel
+      // learns whether to ask for the full picture WITHOUT probing it first.
+      return res.json({ ok: true, operator: await isOperator(req),
+        bands: data.bands, active_signals: data.active_signals, law: data.law });
     }
     return requireOperator(req, res, () => res.json(data));
   } catch (e) {

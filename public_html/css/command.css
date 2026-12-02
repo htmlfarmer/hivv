@@ -45,11 +45,12 @@
   --blue: #74b9ff;        /* charts: the calm comparison series */
 }
 
-/* Cross-page motion: navigating between sections of the site cross-fades
- * where the browser supports it (Chrome's cross-document view transitions). * Progressive enhancement — unsupported browsers navigate normally. */
-@view-transition {
-  navigation: auto;
-}
+/* The cross-page fade opt-in (@view-transition) deliberately does NOT live
+ * here: command.css is injected by hivv-nav.js AFTER the page loads, but
+ * Chrome reads a page's opt-in while parsing its <head> — a late copy meant
+ * every navigation aborted with "ViewTransition opt-in disabled". The opt-in
+ * now rides INLINE in each page's <head>; tests/test_console_noise.py pins
+ * both halves (pages carry it, this file must not). */
 
 /* The base surface: the html element carries the navy so a page that sets
  * its own body background keeps it — nobody loses their skin, the default

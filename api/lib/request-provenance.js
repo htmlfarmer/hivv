@@ -610,15 +610,48 @@ async function listRequests(filters = {}, view = 'operator') {
   add('model = ?', filters.model);
   add('provider = ?', filters.provider);
   add('privacy_class = ?', filters.privacy_class);
+  // Status is 'success' | 'error' (buildRow) — the Command Center's log
+  // filter speaks 'completed'/'failed', so the CALLER translates; this door
+  // only ever takes the ledger's own vocabulary.
+  add('status = ?', filters.status);
+  // A "type" is either the declared feature ('chat') or the endpoint it
+  // arrived on — matching either keeps the filter useful whichever the row
+  // happens to carry.
+  if (filters.type) {
+    params.push(filters.type);
+    const p = `$${params.length}`;
+    where.push(`(feature = ${p} OR endpoint = ${p})`);
+  }
+  // Free text over IDENTIFIERS only — request id, model, node, endpoint.
+  // Never prompt text, never error_message: this runs against the same
+  // ledger whose raw bodies are barred from training input (HIVV_DATA_CATALOG).
+  if (filters.search) {
+    params.push(`%${String(filters.search).replace(/[%_\\]/g, '\\$&')}%`);
+    const p = `$${params.length}`;
+    where.push(`(request_id ILIKE ${p} OR model ILIKE ${p}
+                 OR answered_by_node ILIKE ${p} OR endpoint ILIKE ${p})`);
+  }
   if (filters.since) { params.push(filters.since); where.push(`created_at >= $${params.length}`); }
-  params.push(Math.min(Math.max(parseInt(filters.limit, 10) || 100, 1), 1000));
+  const limit = Math.min(Math.max(parseInt(filters.limit, 10) || 100, 1), 1000);
+  const offset = Math.max(parseInt(filters.offset, 10) || 0, 0);
   try {
+    const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
+    // The count shares WHERE with the page — a badge that says 6236 while the
+    // table shows 20 filtered rows would be two truths again.
+    let total = null;
+    if (filters.wantTotal) {
+      const c = await _pool.query(
+        `SELECT count(*)::int AS n FROM ${TABLE} ${whereSql}`, params);
+      total = c.rows[0]?.n || 0;
+    }
+    params.push(limit, offset);
     const r = await _pool.query(
-      `SELECT * FROM ${TABLE} ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
-       ORDER BY created_at DESC LIMIT $${params.length}`,
+      `SELECT * FROM ${TABLE} ${whereSql}
+       ORDER BY created_at DESC
+       LIMIT $${params.length - 1} OFFSET $${params.length}`,
       params
     );
-    return { ok: true, rows: r.rows.map((row) => project(row, view)) };
+    return { ok: true, rows: r.rows.map((row) => project(row, view)), total };
   } catch (err) {
     console.error('[request-provenance] list failed:', err.message);
     return { ok: false, error: err.message };
