@@ -417,8 +417,11 @@ test('C: the default cap clears the worst case, not yesterday\'s gap', async () 
   assert.ok(cfg.starvation > 100 + 45 + 8,
     'the cap must exceed a SATURATED leader (100) + sticky (45) + jitter (8)',
     );
-  assert.ok(cfg.starvation_ramp_ms >= 60 * 60 * 1000,
-    'a cap this large needs a ramp long enough to stay rare');
+  assert.ok(cfg.starvation_ramp_ms >= 60 * 60 * 1000
+            && cfg.starvation_ramp_ms <= 8 * 60 * 60 * 1000,
+    'the ramp must be measured in HOURS — it is the only thing standing '
+    + 'between a 200-point cap and one bee taking over the hive (got '
+    + cfg.starvation_ramp_ms + 'ms)');
 
   const model = 'gemma-4-E2B';
   // A leader with every factor at the ceiling, and a bee that is genuinely

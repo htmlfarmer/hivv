@@ -696,7 +696,18 @@ class AIRouter {
     //     applied after stickiness, so a warm principal still keeps its cache.
     // Full bonus after this much silence — overridden by
     // gateway_config.routing.starvation_ramp_ms (see _routeCfg).
-    static STARVATION_RAMP_MS = 4 * 60 * 60 * 1000;
+    //
+    // This is the SHARE knob, and it is worth being precise about what it
+    // controls: the floor grants a turn per TIME WINDOW, not per REQUEST. A
+    // pair becomes "due" after idle/ramp x cap exceeds the gap it must climb,
+    // takes one request, and starts over. So the same ramp reads as a big
+    // percentage on a quiet hive and a small one on a busy one.
+    //
+    // Measured 2026-12-01 with cap 200 and a ~33-point gap (yalla natural ~45,
+    // masjid ~78): a 4h ramp made yalla due every ~40 min, which was 25% of a
+    // hive doing 6 requests/hour — but would have been 2.5% at 60/hour. 2h
+    // halves that to ~20 min: ~50% while quiet, ~5% when busy.
+    static STARVATION_RAMP_MS = 2 * 60 * 60 * 1000;
 
     // THE routing defaults, in ONE place. The constructor copies this (the
     // quality_weights cloned), gateway_config.routing overlays the copy, and
@@ -724,16 +735,18 @@ class AIRouter {
         //   generous against the 21-point gap it was tuned on and still lost
         //   to a saturated leader; 200 clears 153 with room.
         //
-        //   starvation_ramp_ms is what makes a cap that big safe: a pair is
-        //   "due" once idle/ramp × cap exceeds the gap it must climb, so a
-        //   NEAR-TIE rotates often (it costs nothing — it is as good as the
-        //   leader) and a POOR pair rotates rarely. Large cap + long ramp =
-        //   guaranteed to fire, yet still only every couple of hours for a
-        //   bee that is genuinely behind.
+        //   starvation_ramp_ms is what makes a cap that big safe — and it is
+        //   the SHARE knob. A pair is "due" once idle/ramp x cap exceeds the
+        //   gap it must climb, takes ONE request, then starts over: a turn per
+        //   TIME WINDOW, never a percentage of requests. So a NEAR-TIE rotates
+        //   often (it costs nothing — it is as good as the leader) and a POOR
+        //   pair rotates rarely, and the same ramp reads very differently
+        //   depending on how busy the hive is (measured: 4h = 25% at 6 req/h
+        //   but 2.5% at 60; 2h halves the interval to ~20 min).
         //
         //   gateway_config.routing.starvation = 0 turns it off.
         starvation: 200,
-        starvation_ramp_ms: 4 * 60 * 60 * 1000,
+        starvation_ramp_ms: 2 * 60 * 60 * 1000,
         quality_weights: { 'gpt-4': 10, 'o1': 10, 'o3': 10, claude: 10, gemini: 9, llama: 8, qwen: 8, gemma: 7, mistral: 7, phi: 5 },
     };
 
