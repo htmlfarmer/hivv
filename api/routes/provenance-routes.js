@@ -132,11 +132,19 @@ router.get('/requests/:requestId', async (req, res) => {
 router.get('/stats', async (req, res) => {
   const view = await resolveView(req, res);
   if (!view) return;
-  const out = await prov.stats(req.query.days);
+  // ONE window, two spellings: `?days=7` (the original contract) or an
+  // explicit half-open range `?since=…&until=…`. The CLI's friendly names
+  // (hour / today / week / all) resolve to the second form before they get
+  // here, so there is exactly one place that decides what a window means.
+  const spec = (req.query.since || req.query.until)
+    ? { since: req.query.since, until: req.query.until }
+    : req.query.days;
+  const out = await prov.stats(spec);
   if (!out.ok) return res.status(500).json({ error: out.error });
   res.json({
     data: {
       view,
+      window: out.window,
       overall: out.overall,
       by_node: out.by_node,
       by_endpoint: out.by_endpoint,

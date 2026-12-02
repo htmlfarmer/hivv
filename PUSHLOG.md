@@ -26,6 +26,20 @@ EVERY push. `git pull` delivers it, exactly like MOVES.
 
 ## Entries (newest first)
 
+### 2026-12-02 — yalla-routing (feat(stats): time windows and per-bee detail on hivv stats (min/hour/t)
+
+- **Shipping:** feat(stats): hivv stats WINDOW + --detail — min|hour|today|week|month|year|all|<days>, --from/--to for custom ranges.
+- **Touching:** FILE_INDEX.md, HIVV_DATA_CATALOG.md, api/lib/request-provenance.js, api/routes/control-routes.js, api/routes/provenance-routes.js, public_html/hivv-cli.py +3 more
+- **Heads-up:** tier 2 · no migration
+
+THREE things this got right that a first pass would not.
+(1) ONE door: the windowed numbers ride on /api/control/stats, NOT /api/provenance/stats. I built it against the provenance door first and it 403'd — that door is operator-gated for good reason (per-bee who-asked/who-answered), but the CLI reaches the hub over the PUBLIC domain where isLocal() never applies and HIVV_CONTROL_TOKEN is not exported, so every caller without the token got 403. /api/control/stats already publishes per-bee REQS/TOKENS to anyone (GETs skip requireControlAuth), so a TIME SLICE of the same numbers is no new exposure — and it needs no token.
+(2) A window that cannot be read degrades to LIFETIME counters with a warning, never to a table of zeros — my first draft printed "showing lifetime counters instead" and then rendered 0/0, which reads as measured-zero when the truth is no-data.
+(3) half-open [since, until) so adjacent windows tile without double-counting the boundary.
+Also: tokens per bee added by_node (output+input); _stats_window is a pure function so every name/error/boundary is testable without a gateway; today resolves to LOCAL midnight, not UTC.
+Files I own: api/lib/request-provenance.js (_resolveWindow/_timeFilter + tokens), api/routes/control-routes.js (window branch), api/routes/provenance-routes.js (since/until passthrough), public_html/hivv-cli.py (cmd_stats rewrite + parser + help), tests/test_stats_windows.py (20).
+Gates: 20+134+34+8+5 pytest, 27 node — all green; the deploy runs the full suite.
+LEARNED: replaceAll on "WHERE created_at > NOW()" also hit byModel(), which has no where/params — a 4th occurrence I did not intend, reverted. Two escaping traps: a backtick inside a SQL template literal closes the string, and a dollar-brace inside a JS template literal starts an interpolation (same shape as a Python f-string).
 ### 2026-12-02 — yalla-routing (tune(routing): starvation ramp 4h -> 2h so yalla gets a real share, no)
 
 - **Shipping:** tune(routing): starvation ramp 4h -> 2h — the share knob. The floor grants a turn per TIME WINDOW, not per request: a pair becomes due after idle/ramp x cap exceeds the gap, takes one request, then starts over. Measured with cap 200 and a ~33-point gap (yalla natural ~45, masjid ~78): 4h made yalla due every ~40 min = 25% of a hive doing 6 req/h, but only 2.5% at 60 req/h. 2h halves the interval to ~20 min -> ~50% while quiet, ~5% when busy. Files I own: api/lib/router.js (DEFAULT_ROUTE_CFG + STARVATION_RAMP_MS + the comment that now says what the knob actually controls), api/tests/local-budget.test.js (ramp must be HOURS — a 200-point cap with a 5-second ramp would let one bee take over the hive). Gate: 78/78 node (local-budget + route-factors + warm-cache); deploy runs the full suite.

@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**701 files** · **662 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**702 files** · **663 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -1009,6 +1009,7 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_setup_scripts.py` — Regression tests for the setup/install scripts.
 - `tests/test_ship_event.py` — hivv ship + hivv event — the fast lane, and the dataset it feeds.
 - `tests/test_speeds_view.py` — Tests for `hivv speeds` VIEW FALLBACK — the ledger from any machine.
+- `tests/test_stats_windows.py` — hivv stats <window> — the time windows, and where the numbers come from.
 - `tests/test_submission.py` — Can you file a problem — from the CLI, from OpenCode — and ever get an answer?
 - `tests/test_sync_review.py` — Tests for `hivv sync` (the two-way GitHub check) and `hivv review-diff`
 - `tests/test_system_activity.py` — tests/test_system_activity.py — the two dead endpoints on /system.html.

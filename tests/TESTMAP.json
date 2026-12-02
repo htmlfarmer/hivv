@@ -518,6 +518,7 @@
    "tests/test_salah_cli.py",
    "tests/test_ship_event.py",
    "tests/test_speeds_view.py",
+   "tests/test_stats_windows.py",
    "tests/test_submission.py",
    "tests/test_sync_review.py",
    "tests/test_tailscale_install.py",
@@ -1323,6 +1324,9 @@
    "scripts/deploy.sh"
   ],
   "tests/test_speeds_view.py": [
+   "public_html/hivv-cli.py"
+  ],
+  "tests/test_stats_windows.py": [
    "public_html/hivv-cli.py"
   ],
   "tests/test_submission.py": [

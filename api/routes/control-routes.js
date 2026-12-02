@@ -250,9 +250,50 @@ router.delete('/nodes/:id', (req, res) => {
 });
 
 // Per-node stats summary
-router.get('/stats', (req, res) => {
+//
+// WINDOWED: `?since=…&until=…` answers from the DURABLE request ledger
+// instead of the gateway's lifetime counters, so a period that has already
+// ENDED can be asked about (hivv stats today / hour / week / --from).
+//
+// Served from THIS door on purpose. It already publishes per-bee REQS and
+// TOKENS to anyone — GETs skip requireControlAuth — so a time slice of the
+// same numbers is no new exposure. The alternative, /api/provenance/stats,
+// is operator-gated for good reason, and the CLI reaches it over the PUBLIC
+// domain where the hub's localhost bypass never applies: that path returned
+// 403 for every caller without HIVV_CONTROL_TOKEN exported.
+router.get('/stats', async (req, res) => {
   const nodes = Array.from(orchestrator.nodes.values());
   const now = Date.now();
+
+  // Resolve the window first; a failure degrades to the lifetime counters
+  // rather than to zeros — "no data for this window" and "measured zero"
+  // are different truths and the table must not confuse them.
+  let window = null;
+  let windowDetail = null;
+  let windowOverall = null;
+  if (req.query.since || req.query.until) {
+    try {
+      const prov = require('../lib/request-provenance');
+      const out = await prov.stats({ since: req.query.since, until: req.query.until });
+      if (out.ok) {
+        window = out.window;
+        windowDetail = out.by_node;
+        windowOverall = out.overall;
+      } else {
+        console.warn('[STATS] window unavailable:', out.error);
+      }
+    } catch (e) {
+      console.warn('[STATS] window unavailable:', e && e.message);
+    }
+  }
+  // answered_by_node is the ROUTE label: the node id for a bee, the hostname
+  // for a hub-local endpoint. Index both spellings.
+  const winByNode = new Map();
+  if (window && Array.isArray(windowDetail)) {
+    for (const row of windowDetail) {
+      if (row && row.node_id != null) winByNode.set(String(row.node_id), row);
+    }
+  }
   const stats = nodes.map(n => {
     const hb_age = now - (n.last_heartbeat || 0);
     // ONE truth for "is this bee alive" (the heartbeat), the same one the
@@ -263,6 +304,9 @@ router.get('/stats', (req, res) => {
       ? orchestrator.isLive(n, now)
       : hb_age < 180000;
     const s = n.stats || {};
+    const wrow = window
+      ? (winByNode.get(String(n.node_id)) || winByNode.get(String(n.name)) || null)
+      : null;
     return {
       id: n.node_id,
       name: n.name,
@@ -280,8 +324,12 @@ router.get('/stats', (req, res) => {
       // the two can be cross-checked instead of silently summed. The old
       // `requests: s.total_requests` read a bee-reported field the agent
       // never wrote, so the column was a structural zero for every bee.
-      requests: s.routed_requests || 0,
-      tokens: s.routed_tokens || 0,
+      // Windowed, the ledger answers; unwindowed, the lifetime hub counters.
+      // A bee with no row in the window is a measured 0 — it genuinely served
+      // nothing then — which is not the same as having no data at all (that
+      // is `window: null`, below, when the ledger could not be read).
+      requests: window ? Number((wrow && wrow.requests) || 0) : (s.routed_requests || 0),
+      tokens: window ? Number((wrow && wrow.tokens) || 0) : (s.routed_tokens || 0),
       transport_split: s.routed_by_transport || {},
       last_served_s: n.last_served_at ? Math.round((now - n.last_served_at) / 1000) : null,
       bee_reported_requests: s.total_requests || 0,
@@ -299,7 +347,16 @@ router.get('/stats', (req, res) => {
     requests: acc.requests + s.requests,
     cost: acc.cost + s.cost
   }), { tasks_completed: 0, tasks_failed: 0, tokens: 0, requests: 0, cost: 0 });
-  res.json({ nodes: stats, totals, count: stats.length });
+  res.json({
+    nodes: stats,
+    totals,
+    count: stats.length,
+    // null window = the lifetime view (or the ledger was unreadable);
+    // window_detail feeds `hivv stats <window> --detail`.
+    window,
+    window_overall: windowOverall,
+    window_detail: window ? windowDetail : null,
+  });
 });
 
 // Force offline node

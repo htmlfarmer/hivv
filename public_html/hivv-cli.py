@@ -14934,14 +14934,161 @@ def cmd_prefs(args) -> None:
         print()
 
 
+# ── which window did they ask for? ────────────────────────────────────────────
+#
+# Resolved HERE, as one pure function, so the friendly names are testable
+# without a gateway and the API only ever sees INSTANTS: one window, two
+# spellings (?days=N is the original contract, ?since=&until= is the range).
+# A window is half-open [since, until) — until=None means "up to now", so
+# adjacent windows tile without double-counting an event on the boundary.
+STATS_WINDOWS = ("min", "hour", "today", "week", "month", "year", "all")
+
+
+def _parse_iso(text):
+    """ISO-8601 -> aware datetime. 'Z' and a missing zone are both accepted
+    (naive is read as UTC) so a pasted timestamp never silently means
+    something else."""
+    from datetime import datetime, timezone
+    t = str(text).strip()
+    if t.endswith("Z"):
+        t = t[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(t)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt
+
+
+def _stats_window(spec=None, since=None, until=None, now=None):
+    """Return (since_iso, until_iso, label).
+
+    Raises ValueError with a usable message — a typo in a window must say
+    what the valid windows are, not fall through to a silent default.
+    """
+    from datetime import datetime, timedelta, timezone
+    now = now or datetime.now(timezone.utc)
+
+    if since or until:
+        s = _parse_iso(since) if since else None
+        u = _parse_iso(until) if until else None
+        if since and s is None:
+            raise ValueError("--from is not an ISO-8601 timestamp: " + repr(since))
+        if until and u is None:
+            raise ValueError("--to is not an ISO-8601 timestamp: " + repr(until))
+        if s and u and s >= u:
+            raise ValueError("--from must be before --to")
+        parts = []
+        if s:
+            parts.append("since " + s.astimezone().strftime("%Y-%m-%d %H:%M"))
+        if u:
+            parts.append("until " + u.astimezone().strftime("%Y-%m-%d %H:%M"))
+        return (_iso(s), _iso(u), " ".join(parts) or "all time")
+
+    key = str(spec or "").strip().lower()
+    if not key:
+        raise ValueError("empty window")
+
+    if key in ("min", "minute"):
+        return (_iso(now - timedelta(minutes=1)), None, "last minute")
+    if key == "hour":
+        return (_iso(now - timedelta(hours=1)), None, "last hour")
+    if key == "today":
+        local = now.astimezone()
+        midnight = local.replace(hour=0, minute=0, second=0, microsecond=0)
+        return (_iso(midnight), None,
+                "today (since " + midnight.strftime("%Y-%m-%d %H:%M %Z") + ")")
+    if key in ("week", "7d"):
+        return (_iso(now - timedelta(days=7)), None, "last 7 days")
+    if key in ("month", "30d"):
+        return (_iso(now - timedelta(days=30)), None, "last 30 days")
+    if key in ("year", "365d"):
+        return (_iso(now - timedelta(days=365)), None, "last 365 days")
+    if key == "all":
+        return (_iso(datetime(1970, 1, 1, tzinfo=timezone.utc)), None, "all time")
+
+    # a bare number of days, or "days:N"
+    days_part = key[5:] if key.startswith("days:") else key
+    if days_part.isdigit():
+        n = int(days_part)
+        if not 1 <= n <= 3650:
+            raise ValueError("a day count must be between 1 and 3650")
+        return (_iso(now - timedelta(days=n)), None,
+                "last " + str(n) + " day" + ("s" if n != 1 else ""))
+
+    raise ValueError(
+        "unknown window {!r} - use one of: {}, a day count, "
+        "--from/--to, or --json".format(spec, ", ".join(STATS_WINDOWS)))
+
+
+def _iso(dt):
+    from datetime import timezone
+    if dt is None:
+        return None
+    return dt.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def _tok(n):
+    n = int(n or 0)
+    if n >= 1000000:
+        return "{:.1f}M".format(n / 1000000)
+    if n >= 1000:
+        return "{:.1f}K".format(n / 1000)
+    return str(n)
+
+
 def cmd_stats(args) -> None:
-    """Show per-node stats and cluster totals."""
-    code, p = http("GET", "/api/control/stats")
+    """Show per-node stats and cluster totals — optionally for a window."""
+    spec = getattr(args, "stats_window", None)
+    since = getattr(args, "since", None)
+    until = getattr(args, "until", None)
+    detail = bool(getattr(args, "detail", False))
+
+    win = None
+    if spec or since or until:
+        try:
+            win = _stats_window(spec, since, until)
+        except ValueError as e:
+            die(str(e))
+        since_iso, until_iso, label = win
+    else:
+        since_iso, until_iso, label = None, None, None
+
+    # ONE request. The window rides along on the same door that already
+    # publishes per-bee REQS/TOKENS, so it needs no operator token — the
+    # provenance door is gated, and this CLI reaches the hub over the public
+    # domain where the hub's localhost bypass never applies (403).
+    url = "/api/control/stats"
+    if win:
+        q = []
+        if since_iso:
+            q.append("since=" + since_iso)
+        if until_iso:
+            q.append("until=" + until_iso)
+        url += "?" + "&".join(q)
+    code, p = http("GET", url)
     if code != 200 or not isinstance(p, dict):
         die(f"failed to fetch stats: {p}")
 
+    # Did the ledger actually answer? If not, the server fell back to the
+    # lifetime counters — say so, and render them as what they are rather
+    # than as a window full of zeros.
+    windowed = bool(win and p.get("window"))
+    if win and not windowed:
+        print("\033[33m  window unavailable - showing lifetime counters instead\033[0m")
+
+    by_node = {}
+    for row in (p.get("window_detail") or []):
+        by_node[str(row.get("node_id"))] = row
+
     if getattr(args, "json_output", False):
-        print(json.dumps(p, indent=2))
+        out = dict(p)
+        if win:
+            # The server already carries these; only the human label is ours.
+            out.setdefault("window", {"since": since_iso, "until": until_iso})
+            out["window_label"] = label
+        print(json.dumps(out, indent=2))
         return
 
     nodes = p.get("nodes", [])
@@ -14952,54 +15099,82 @@ def cmd_stats(args) -> None:
         print(f"  start an agent: {APP} start\n")
         return
 
-    print(f"\n\033[1m{APP} stats\033[0m\n")
+    print(f"\n\033[1m{APP} stats\033[0m"
+          + (f"  \033[36m· {label}\033[0m" if label else "") + "\n")
 
     # Table header
     print(f"  {'NODE':<15} {'STATUS':<8} {'MODELS':<7} {'TASKS':<8} {'TOKENS':<10} {'REQS':<7} {'CPU':<6} {'MEM':<6} {'UPTIME'}")
     print(f"  {'─'*15} {'─'*8} {'─'*7} {'─'*8} {'─'*10} {'─'*7} {'─'*6} {'─'*6} {'─'*10}")
 
+    shown_reqs = 0
+    shown_tokens = 0
     for n in nodes:
         name = n.get("name", "?")[:14]
         status = n.get("status", "?")
         status_str = f"\033[32m{status}\033[0m" if status == "online" else f"\033[31m{status}\033[0m"
         models = n.get("models", 0)
         tasks = n.get("tasks_completed", 0)
-        tokens = n.get("tokens", 0)
-        reqs = n.get("requests", 0)
         cpu = n.get("cpu", 0)
         mem = n.get("mem", 0)
         uptime = n.get("uptime_s", 0)
         uptime_str = f"{uptime//3600}h{(uptime%3600)//60}m" if uptime > 3600 else f"{uptime//60}m{uptime%60}s" if uptime > 60 else f"{uptime}s"
 
-        # Format tokens nicely
-        if tokens >= 1000000:
-            tok_str = f"{tokens/1000000:.1f}M"
-        elif tokens >= 1000:
-            tok_str = f"{tokens/1000:.1f}K"
-        else:
-            tok_str = str(tokens)
+        # The server already swapped these for the windowed ledger numbers
+        # when a window was given — one shape, no client-side re-merging.
+        tokens = n.get("tokens", 0)
+        reqs = n.get("requests", 0)
 
-        print(f"  {name:<15} {status_str:<18} {models:<7} {tasks:<8} {tok_str:<10} {reqs:<7} {cpu:<6} {mem:<6} {uptime_str}")
+        shown_reqs += int(reqs or 0)
+        shown_tokens += int(tokens or 0)
+        print(f"  {name:<15} {status_str:<18} {models:<7} {tasks:<8} {_tok(tokens):<10} {reqs:<7} {cpu:<6} {mem:<6} {uptime_str}")
 
     # Totals
     print(f"  {'─'*15} {'─'*8} {'─'*7} {'─'*8} {'─'*10} {'─'*7} {'─'*6} {'─'*6} {'─'*10}")
     t_tasks = totals.get("tasks_completed", 0)
-    t_tokens = totals.get("tokens", 0)
-    t_reqs = totals.get("requests", 0)
-    if t_tokens >= 1000000:
-        t_tok_str = f"{t_tokens/1000000:.1f}M"
-    elif t_tokens >= 1000:
-        t_tok_str = f"{t_tokens/1000:.1f}K"
-    else:
-        t_tok_str = str(t_tokens)
-    print(f"  {'TOTAL':<15} {'':8} {'':7} {t_tasks:<8} {t_tok_str:<10} {t_reqs:<7}")
+    t_tokens = shown_tokens if win else totals.get("tokens", 0)
+    t_reqs = shown_reqs if win else totals.get("requests", 0)
+    print(f"  {'TOTAL':<15} {'':8} {'':7} {t_tasks:<8} {_tok(t_tokens):<10} {t_reqs:<7}")
     print()
+
+    if windowed and detail:
+        # A second block rather than more columns: the main table is already
+        # near the width of a terminal, and these numbers are about the
+        # WINDOW while STATUS/CPU/UPTIME are about right now.
+        print(f"  \033[1mper-bee detail · {label}\033[0m")
+        rows = sorted(by_node.values(), key=lambda r: -int(r.get("requests") or 0))
+        if not rows:
+            print("    \033[2mno requests in this window\033[0m")
+        for row in rows:
+            reqs = int(row.get("requests") or 0)
+            ok = int(row.get("successes") or 0)
+            rate = "{:.0f}%".format(100.0 * ok / reqs) if reqs else "-"
+            avg = row.get("avg_duration_ms")
+            p50 = row.get("p50_duration_ms")
+            avg_s = "{:.1f}s".format(int(avg) / 1000) if avg else "-"
+            p50_s = "{:.1f}s".format(int(p50) / 1000) if p50 else "-"
+            cost = float(row.get("cost_usd") or 0)
+            print("    {:<20} {:>6} reqs  {:>8} tok  ok {:>5}  avg {:>6}  p50 {:>6}  ".format(
+                str(row.get("node_id"))[:20], reqs, _tok(row.get("tokens")),
+                rate, avg_s, p50_s) + "$" + "{:.4f}".format(cost))
+        overall = p.get("window_overall") or {}
+        unbilled = int(overall.get("requests") or 0) - shown_reqs
+        if unbilled > 0:
+            print("    \033[2m+ " + str(unbilled) + " request(s) with no bee attached "
+                  "(bypassed routing or cloud) - not in the table above\033[0m")
+        print()
+
     # LEGEND. The three middle columns used to be silently wrong (REQS was a
     # structural zero, TOKENS counted relay work only), so say exactly what
-    # each one measures — a number without a meaning is a rumour.
-    print(f"  \033[2mREQS = requests the hive routed to that bee (direct + relay)\n"
-          f"  TOKENS = tokens it generated · TASKS = jobs its own agent ran\n"
-          f"  --json carries the transport split and the bee's own tally\033[0m\n")
+    # each one measures - a number without a meaning is a rumour.
+    if windowed:
+        print(f"  \033[2mREQS/TOKENS = the request ledger for this window only\n"
+              f"  TASKS = jobs its own agent ran (lifetime) · CPU/MEM/UPTIME = right now\n"
+              f"  --detail adds latency, success rate and cost per bee\033[0m\n")
+    else:
+        print(f"  \033[2mREQS = requests the hive routed to that bee (direct + relay)\n"
+              f"  TOKENS = tokens it generated · TASKS = jobs its own agent ran\n"
+              f"  try: {APP} stats today · hour · week · all · --from/--to · --detail\n"
+              f"  --json carries the transport split and the bee's own tally\033[0m\n")
 
 def cmd_incidents(args) -> None:
     """List, summarize, or resolve network incidents."""
@@ -27442,6 +27617,15 @@ def build_parser() -> argparse.ArgumentParser:
     sp_p.add_argument("values", nargs="*",
                       help="set: <mode> · privacy: <localhost|hive|self|any|off> · self: <bee...>|off")
     sp_s = sub.add_parser("stats",      help="show per-node stats and cluster totals")
+    sp_s.add_argument("stats_window", nargs="?", metavar="WINDOW",
+                      help="min|hour|today|week|month|year|all, or a day count "
+                           "(default: lifetime totals)")
+    sp_s.add_argument("--from", dest="since", metavar="ISO",
+                      help="start of a custom window, ISO-8601 (overrides WINDOW)")
+    sp_s.add_argument("--to", dest="until", metavar="ISO",
+                      help="end of a custom window, ISO-8601")
+    sp_s.add_argument("--detail", action="store_true",
+                      help="per-bee latency, success rate and cost for the window")
     sp_s.add_argument("--json", dest="json_output", action="store_true", help="output raw JSON")
     sp_inc = sub.add_parser("incidents", help="list, summarize, or resolve network incidents")
     sp_inc_sub = sp_inc.add_subparsers(dest="incidents_sub")
@@ -32449,7 +32633,12 @@ def _print_sub_help(cmd: str) -> None:
         "swarm":     "swarm a question to multiple models + bee-judge synthesis 🧠\n  usage: hivv swarm <question>\n  alias: hive-mind\n  flag: --json   full JSON output\n  flag: --quiet  verdict only",
         "waggle":    "dance to check if a bee is reachable\n  usage: hivv waggle <name>\n  alias: reach",
         "drone":     "your volunteer status — are you a worker bee? 🐝\n  alias: volunteer status",
-        "stats":     "show per-node stats and cluster totals\n  flag: --json   output raw JSON",
+        "stats":     "show per-node stats and cluster totals\n"
+                     "  usage: hivv stats [min|hour|today|week|month|year|all|<days>]\n"
+                     "         hivv stats --from 2026-12-01T00:00:00Z --to 2026-12-02T00:00:00Z\n"
+                     "  flag: --detail   per-bee latency, success rate and cost for the window\n"
+                     "  flag: --json     output raw JSON\n"
+                     "  note: no window = lifetime hub counters · a window = the request ledger",
         "debug":     "full debug info: hub, agent, local AI, network nodes",
         "firewall":  "check firewall + binding + tailscale status\n  flag: --apply      apply firewall rules\n  flag: --mode X     lan (default), tailscale, or open\n  note: use 'hivv doctor --fix' to auto-fix all issues",
         "chat":      "ask the HIVE — POST /api/chat, any bee answers\n  usage: hivv chat 'hello world'\n  flag: --local    ONLY this machine's LLM — no peers, no hub, works offline\n  alias: hivv chat local MSG\n  note: to pin ONE bee use `hivv ask <bee> <msg>`",
