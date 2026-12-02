@@ -5169,6 +5169,10 @@ def cmd_agent(stop_event) -> None:
     cycle = 0
     while not stop_event.is_set():
         cycle += 1
+        # Set when this cycle's inbox poll DELIVERED work. A cycle that did
+        # work must go straight back to the long-poll instead of sleeping a
+        # full heartbeat — see the sleep at step 6.
+        got_msgs = False
         # 0. THE WATCHDOG TICK — the agent is already awake every 60s, so the
         # local services get supervised for free on every bee. It runs BEFORE
         # the heartbeat so a tool server we just restored is announced in this
@@ -5377,6 +5381,7 @@ def cmd_agent(stop_event) -> None:
             elif ic == 200 and isinstance(ipayload, dict):
                 msgs = ipayload.get("messages") or []
                 if msgs:
+                    got_msgs = True
                     print(f"[{time.strftime('%H:%M:%S')}] inbox: {len(msgs)} message(s)", file=log_path)
                     for msg in msgs:
                         _dispatch_inbox_message(msg, st, log_path)
@@ -5497,9 +5502,24 @@ def cmd_agent(stop_event) -> None:
                 except Exception as e:
                     print(f"[{time.strftime('%H:%M:%S')}] auto-update check failed: {e}", file=log_path)
 
-        # 6. interruptible sleep until next cycle (use remaining time after inbox)
-        elapsed = max(0, int(time.time()) - last_inbox_at) if last_inbox_at else 0
-        sleep_for = max(1, HEARTBEAT_S - elapsed)
+        # 6. interruptible sleep until next cycle
+        #
+        # THE BUG (yalla, 2026-12-02): this slept a full HEARTBEAT cycle even
+        # when the poll had just DELIVERED work. After answering a job the
+        # agent slept ~55s (60 − the few seconds dispatch took) before
+        # polling again — so the NEXT job waited ~56s, and a requester with
+        # a 55s timeout lost every other request by about one second. The
+        # alternating ok / fail / ok / fail was this exact resonance: one
+        # answer per heartbeat, everything in between timed out.
+        #
+        # A poll that returned nothing has ALREADY waited (the long-poll
+        # holds up to HB-5s), so a short sleep is right there. A poll that
+        # returned work must go straight back — the long-poll IS the wait.
+        if got_msgs:
+            sleep_for = 1          # drain the queue, don't spin (heartbeat runs at the top)
+        else:
+            elapsed = max(0, int(time.time()) - last_inbox_at) if last_inbox_at else 0
+            sleep_for = max(1, HEARTBEAT_S - elapsed)
         if stop_event.wait(sleep_for):
             break
 
@@ -5920,7 +5940,31 @@ def _dispatch_inbox_message(msg: dict, st: dict, log_path) -> None:
         print(f"[{ts}] [hub-log] {payload}", file=log_path)
 
     elif kind == "inference_job":
-        _run_relay_job(payload, log_path)
+        # Relay jobs run in a THREAD, exactly like the coding job below.
+        #
+        # THE BUG (yalla, 2026-12-02): this ran SYNCHRONOUSLY inside the
+        # inbox dispatch, so one relay job blocked the whole loop for as long
+        # as it took (up to the 70s budget). While blocked the agent does not
+        # heartbeat and does not poll its inbox — a second job waited, and the
+        # hub saw a node that had stopped answering. The coding job directly
+        # below already carried the comment "never block the heartbeat/inbox
+        # loop"; the relay job never got the same treatment, and a relay is
+        # far more common than a coding job.
+        #
+        # Duplicate suppression matters MORE here than for coding: the hub
+        # RE-DELIVERS an unclaimed message on every poll, so without an
+        # in-flight set one job would be answered several times and the
+        # node's counters would be inflated.
+        jid = str(payload.get("job_id") or "")
+        with _relay_jobs_lock:
+            if jid and jid in _relay_inflight:
+                print(f"[{ts}] [RELAY] {jid}: already in flight — skipping duplicate",
+                      file=log_path)
+            else:
+                if jid:
+                    _relay_inflight.add(jid)
+                threading.Thread(target=_relay_job_thread,
+                                 args=(payload, log_path, jid), daemon=True).start()
 
     elif kind == "coding_job":
         # Coding jobs run for minutes — never block the heartbeat/inbox loop
@@ -6141,6 +6185,25 @@ def _run_relay_job(payload: dict, log_path) -> None:
 
 # ── coding jobs (hivv code): opencode runs a task in a temp git worktree ──
 _PATCH_MAX_CHARS = 400000   # client-side cap on the patch we POST back
+# ── relay jobs: run OFF the inbox loop (mirrors the coding pair below) ────
+# A relay job can take up to _RELAY_JOB_BUDGET_S (70s). Running it inside
+# the dispatch blocked the heartbeat AND the inbox poll for that long, so a
+# second job waited and the hub saw a node that had stopped answering
+# (yalla 2026-12-02 — one answer per heartbeat, everything in between
+# timed out).
+_relay_inflight: set = set()           # job_ids currently running in this process
+_relay_jobs_lock = threading.Lock()
+
+
+def _relay_job_thread(payload: dict, log_path, jid: str) -> None:
+    try:
+        _run_relay_job(payload, log_path)
+    finally:
+        if jid:
+            with _relay_jobs_lock:
+                _relay_inflight.discard(jid)
+
+
 _coding_inflight: set = set()          # job_ids currently running in this process
 _coding_jobs_lock = threading.Lock()
 
