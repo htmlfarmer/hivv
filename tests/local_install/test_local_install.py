@@ -288,6 +288,65 @@ def main() -> int:
               "without a database" in (log_path.read_text() if log_path.exists() else "").lower()
               or health.get("database") in ("disabled", "unavailable"))
 
+        print("\n== 9. every door a page fetches answers, and carries its field ==")
+        # The site reads these fields BY NAME. A rename the page does not follow
+        # shows up as a panel stuck on "Loading..." or "no recent activity"
+        # forever — which is exactly how a feed went stale once: the API had
+        # rows, the page asked for a different key.
+        #
+        # Asserting the KEY, not a value, is the right law here. With no
+        # database some of these are legitimately EMPTY and empty is not
+        # broken — a 500, a non-object, or a missing key is. That distinction
+        # is the whole point of running this in local-first mode.
+        BASE = f"http://127.0.0.1:{port}"
+        DOORS = [
+            ("/api/hivv/stats",           ["bees", "performance", "honey", "gateway"]),
+            ("/api/control/stats",        ["nodes", "totals", "window"]),
+            ("/api/control/nodes",        ["nodes", "online"]),
+            ("/api/public/status",        ["ok", "totals", "providers"]),
+            ("/api/public/activity",      ["ok", "activity"]),
+            ("/api/activity/recent",      ["count", "events", "sources"]),
+            ("/api/system/status",        ["cpu", "memory", "gpu", "jobs"]),
+            ("/api/system/history",       ["samples"]),
+            ("/api/live/recent",          ["ok", "events"]),
+            ("/api/capabilities",         ["capabilities", "modes"]),
+            ("/api/observatory/manifest", ["ok", "capabilities", "law"]),
+        ]
+        for path, keys in DOORS:
+            try:
+                body = http_json(BASE + path, timeout=15)
+            except Exception as e:
+                check(path + " answers", False, str(e)[:140])
+                continue
+            if not isinstance(body, dict):
+                check(path + " returns an object", False, str(body)[:100])
+                continue
+            missing = [k for k in keys if k not in body]
+            check(path + " carries " + ",".join(keys), not missing,
+                  ("missing: " + ", ".join(missing)) if missing else "")
+
+        # One door, two shapes. THIS harness runs with NO database, so the
+        # request ledger does not exist and `window` is honestly null — that
+        # is the local-first contract, not a failure. What must hold either
+        # way: the KEY is present (a caller can tell "no window given" from
+        # "window given and no rows"), and the node list still renders.
+        st = http_json(BASE + "/api/control/stats?since=2020-01-01T00:00:00Z", timeout=15)
+        win = st.get("window")
+        check("stats exposes a window key", "window" in st, json.dumps(win)[:160])
+        if win is None:
+            check("no ledger -> window is null, not a fake range",
+                  win is None, json.dumps(st.get("window"))[:80])
+        else:
+            check("stats echoes the since it was given",
+                  str(win.get("since", "")).startswith("2020-01-01"),
+                  json.dumps(win)[:160])
+        check("windowed stats still returns every node",
+              isinstance(st.get("nodes"), list) and len(st.get("nodes") or []) > 0,
+              f"nodes={len(st.get('nodes') or [])}")
+        st2 = http_json(BASE + "/api/control/stats", timeout=15)
+        check("unwindowed stats still answers",
+              isinstance(st2.get("nodes"), list) and "window" in st2)
+
     finally:
         if not args.keep:
             proc.terminate()

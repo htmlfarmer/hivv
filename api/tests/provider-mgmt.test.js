@@ -211,6 +211,22 @@ test('the audience claims are DERIVED from the route code, not remembered', () =
   assert.ok(server.includes('is_anonymous: true'),
     '/api/quota must keep building an anonymous answer (that is its public tier)');
 
+  // CSRF tokens used to live only in a Map, so EVERY gateway restart landed
+  // on "Invalid CSRF token" for whoever had a form open. They now ride the
+  // same two-tier shape getSession() already used: a synchronous Map fast
+  // path plus a durable half through lib/cache (Redis when configured, the
+  // local layer otherwise) — which is also why local-first keeps working
+  // with no Redis at all.
+  assert.ok(/cache\.set\('csrf:' \+ token/.test(server),
+    'a minted token must be written to the durable half, not just the Map');
+  assert.ok(/await cache\.get\('csrf:' \+ token\)/.test(server),
+    'a cold Map must fall back to the durable half');
+  assert.ok(/async function validateCsrfToken/.test(server),
+    'the fallback is async — every call site must await it');
+  const awaits = (server.match(/await validateCsrfToken\(/g) || []).length;
+  assert.strictEqual(awaits, 2,
+    'both halves of the check (session + visitor) must await, got ' + awaits);
+
   const prov = readRepo('api/routes/provenance-routes.js');
   assert.ok(prov.includes("['public', 'partner', 'operator']"),
     'provenance view must still be an explicit three-way choice (default operator)');

@@ -76,6 +76,38 @@ describe('CacheLayer', () => {
         });
     });
 
+    describe('the PER-KEY ttl (not the layer default)', () => {
+        // get() used to compare every entry against this.ttl and ignore the
+        // ttl the caller passed, so cache.set(k, v, 15000) could still be
+        // served for 30s — twice as stale as asked. That is the argument's
+        // whole purpose, and it is what makes a 1-hour CSRF token possible
+        // on a layer whose default is 30 seconds.
+        it('honours a SHORTER per-key ttl than the layer default', async () => {
+            await cache.set('short-ttl', 'value', 20);
+            assert.strictEqual(await cache.get('short-ttl'), 'value');
+            await new Promise(r => setTimeout(r, 60));
+            assert.strictEqual(await cache.get('short-ttl'), null,
+                'the caller asked for 20ms; the layer default must not outlive it');
+        });
+
+        it('honours a LONGER per-key ttl than the layer default', async () => {
+            // cache.ttl is 100ms in this fixture — a 1-hour token would be
+            // dead in100ms without this.
+            await cache.set('long-ttl', 'value', 60000);
+            await new Promise(r => setTimeout(r, 150));
+            assert.strictEqual(await cache.get('long-ttl'), 'value',
+                'the layer default must not cut a longer ttl short');
+        });
+
+        it('expired entries are evicted, not just hidden', async () => {
+            await cache.set('evict-me', 'value', 20);
+            await new Promise(r => setTimeout(r, 60));
+            await cache.get('evict-me');
+            assert.strictEqual(cache.localCache.size, 0,
+                'a read past expiry must drop the entry');
+        });
+    });
+
     describe('invalidatePrefix', () => {
         it('should invalidate all keys with matching prefix', async () => {
             await cache.set('users:1', 'user1');
