@@ -4397,6 +4397,9 @@ const ObservatoryRoutes = require('./routes/observatory-routes');
 // that cannot reach its subject must say "unknown" rather than guess.
 ObservatoryRoutes.inject(orch, router, keyScopesOf, pool);
 app.use('/api/observatory', ObservatoryRoutes);
+// K5.3: WHY + change-impact walks over the knowledge graph (read-only;
+// the projector writes from its own timer, never from a GET).
+app.use('/api/graph', require('./routes/graph-routes'));
 // The instant LIVE door: SSE request/routing/result events (public-safe fields only).
 const LiveRoutes = require('./routes/live-routes');
 app.use('/api/live', LiveRoutes);
@@ -4515,6 +4518,10 @@ try { require('./lib/hivv-pulse').init(pool); } catch (e) { console.warn('[PULSE
 // K2.5: NET serving-quality reads provenance outcomes (same local-first
 // refusal as PULSE's backtest when there is no pool).
 try { require('./lib/hivv-net').init(pool); } catch (e) { console.warn('[HIVV-NET] init failed:', e.message); }
+// K5.2: the knowledge-graph projector — obs-events + provenance → edges,
+// one pass a minute (unref'd), first pass shortly after boot. Local-first:
+// with no pool it projects events into the ring/file and says so.
+try { require('./lib/graph').start(pool); } catch (e) { console.warn('[GRAPH] start failed:', e.message); }
 
 // ═══════════════════════════════════════════════════════════════════════════
 // A2A (Agent2Agent v1.0) — HIVV as an A2A SERVER.

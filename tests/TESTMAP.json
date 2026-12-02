@@ -27,6 +27,8 @@
    "tests/test_eval_parity.py",
    "tests/test_eval_routes.py",
    "tests/test_free_pools.py",
+   "tests/test_graph.py",
+   "tests/test_knowledge_observatory.py",
    "tests/test_leaderboard.py",
    "tests/test_memory.py",
    "tests/test_mind.py",
@@ -123,6 +125,10 @@
    "api/tests/github-relay.test.js",
    "api/tests/proposal-funnel.test.js"
   ],
+  "api/lib/graph.js": [
+   "api/tests/graph.test.js",
+   "tests/test_graph.py"
+  ],
   "api/lib/guard.js": [
    "api/tests/guard.test.js",
    "api/tests/observatory.test.js",
@@ -217,6 +223,7 @@
    "tests/test_obs_health.py"
   ],
   "api/lib/obs-store.js": [
+   "api/tests/graph.test.js",
    "tests/test_obs_events.py"
   ],
   "api/lib/oprf.js": [
@@ -352,6 +359,9 @@
   "api/migrations/049_hivv_eval_runs.sql": [
    "tests/test_eval_bench.py"
   ],
+  "api/migrations/050_hivv_graph_edges.sql": [
+   "tests/test_graph.py"
+  ],
   "api/routes/a2a-routes.js": [
    "api/tests/interop.test.js"
   ],
@@ -414,6 +424,7 @@
    "tests/test_chat_attachments.py",
    "tests/test_eval_bench.py",
    "tests/test_file_index.py",
+   "tests/test_graph.py",
    "tests/test_hw_fingerprint.py",
    "tests/test_location_independence.py",
    "tests/test_measure.py",
@@ -795,6 +806,10 @@
   "api/tests/github-relay.test.js": [
    "api/lib/github-relay.js",
    "api/lib/policy.js"
+  ],
+  "api/tests/graph.test.js": [
+   "api/lib/graph.js",
+   "api/lib/obs-store.js"
   ],
   "api/tests/guard.test.js": [
    "api/lib/guard.js"
@@ -1184,6 +1199,12 @@
   "tests/test_git_verbs.py": [
    "public_html/hivv-cli.py"
   ],
+  "tests/test_graph.py": [
+   "api",
+   "api/lib/graph.js",
+   "api/migrations/050_hivv_graph_edges.sql",
+   "api/server.js"
+  ],
   "tests/test_guard_deep.py": [
    "api/lib/guard.js",
    "scripts/guard-train.py"
@@ -1225,6 +1246,9 @@
    "public_html/install-hivv.sh"
   ],
   "tests/test_isolation_fixes.py": [],
+  "tests/test_knowledge_observatory.py": [
+   "api"
+  ],
   "tests/test_leaderboard.py": [
    "api",
    "api/lib/leaderboard.js",

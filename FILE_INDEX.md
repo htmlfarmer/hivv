@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**729 files** · **690 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**735 files** · **696 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -176,6 +176,7 @@ _the engines — router, policy gate, toolkit, honey, telemetry, task queue, cli
 - `api/lib/free-probe.js` — api/lib/free-probe.js — THE SHADOW PROBE + THE BENCHMARK.
 - `api/lib/free-quota.js` — api/lib/free-quota.js — THE QUOTA BOOKKEEPER.
 - `api/lib/github-relay.js` — api/lib/github-relay.js — THE ONLY SECRET-HOLDER.
+- `api/lib/graph.js` — api/lib/graph.js — THE KNOWLEDGE GRAPH, v1 (K5 of
 - `api/lib/guard.js` — api/lib/guard.js — HIVV-GUARD: trust & anomaly intelligence.
 - `api/lib/hive-clients.js` — api/lib/hive-clients.js — ONE interface for reaching work that lives
 - `api/lib/hivv-mem.js` — api/lib/hivv-mem.js — HIVV-MEMORY: the record layer (HIVV_MEMORY_PLAN.md).
@@ -312,6 +313,7 @@ _SQL schema — numbered and idempotent; 007 honey/perf/relay, 008 capabilities/
 - `api/migrations/047_hivv_model_perf_prompt_tps.sql` — 047_hivv_model_perf_prompt_tps.sql — persist what a bee's PROMPT costs,
 - `api/migrations/048_hivv_model_perf_cache_hit.sql` — 048_hivv_model_perf_cache_hit.sql — remember how much of the prompt a bee
 - `api/migrations/049_hivv_eval_runs.sql` — 049_hivv_eval_runs.sql — THE QUALITY LEDGER: measured model benchmark results.
+- `api/migrations/050_hivv_graph_edges.sql` — 050_hivv_graph_edges.sql — K5.1: THE KNOWLEDGE GRAPH, v1 (edges only).
 
 ## `api/routes/`
 
@@ -332,6 +334,7 @@ _HTTP route modules — /api/{nodes,models,control,hive,capabilities,policy,rela
 - `api/routes/files-routes.js` — api/routes/files-routes.js — file uploads for the /chat UI.
 - `api/routes/free-routes.js` — api/routes/free-routes.js — THE FREE POOL DOORS.
 - `api/routes/github-routes.js` — api/routes/github-routes.js — GitHub, server-side.
+- `api/routes/graph-routes.js` — api/routes/graph-routes.js — the knowledge graph's read surface (K5.3).
 - `api/routes/guard-routes.js` — api/routes/guard-routes.js — HIVV-GUARD's read & dismiss surface.
 - `api/routes/honey-routes.js` — api/routes/honey-routes.js — public read APIs for bee identity (#1),
 - `api/routes/identity-routes.js` — api/routes/identity-routes.js — public read + verify surface for the
@@ -387,6 +390,7 @@ _live-gateway test suite (node:test — needs a running gateway)_
 - `api/tests/file-permissions.test.js` — api/tests/file-permissions.test.js — a page the web server cannot read is
 - `api/tests/free-pools.test.js` — api/tests/free-pools.test.js — the HIVV FREE POOLS laws.
 - `api/tests/github-relay.test.js` — api/tests/github-relay.test.js — the relay's OWN surface.
+- `api/tests/graph.test.js` — api/tests/graph.test.js — THE KNOWLEDGE GRAPH, v1 (K5 of
 - `api/tests/guard.test.js` — api/tests/guard.test.js — HIVV-GUARD: detection, scoring, and THE LAW.
 - `api/tests/hivv-net-factor.test.js` — api/tests/hivv-net-factor.test.js — HIVV-NET's factor + loader contracts.
 - `api/tests/hivv-ownership.test.js` — api/tests/hivv-ownership.test.js — the cross-user laws of /api/hivv/*.
@@ -995,6 +999,7 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_fleet_preview.py` — The preview must not touch production.
 - `tests/test_free_pools.py` — tests/test_free_pools.py — HIVV FREE POOLS (HIVV_FREE_POOLS_PLAN.md).
 - `tests/test_git_verbs.py` — The `hivv git` verbs, and the rails they carry.
+- `tests/test_graph.py` — tests/test_graph.py — THE KNOWLEDGE GRAPH v1 (K5 of
 - `tests/test_guard_deep.py` — HIVV-GUARD Phase 3A — the ae-deep trainer: end-to-end + Python→JS parity.
 - `tests/test_gui_e2e.py` — End-to-end test: a GUI tool pointed at HIVV actually gets answers.
 - `tests/test_gui_setup.py` — Tests for the HIVV GUI-tool setup matrix.
@@ -1005,6 +1010,7 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_inline_handlers.py` — Inline handlers — the repo-wide guard, after database.html broke twice.
 - `tests/test_installer_ci.py` — CI must run the ONE-LINE installers on every OS we ship them for.
 - `tests/test_isolation_fixes.py` — The cross-user isolation fixes — pinned where the deploy gate can see them.
+- `tests/test_knowledge_observatory.py` — tests/test_knowledge_observatory.py — the CROSS-CUTTING laws of
 - `tests/test_leaderboard.py` — tests/test_leaderboard.py — THE AI LEADERBOARD (hivv.org/leaderboard/).
 - `tests/test_llm_build_tools.py` — Regression tests: installing the local LLM must NEVER dead-end.
 - `tests/test_llm_factory.py` — Regression tests: the LLM FACTORY — Phase 1 (HIVV_LLM_FACTORY_PLAN.md).
