@@ -1,5 +1,12 @@
 -- 051_hivv_contribution_kinds.sql — the HIVV AI CONTRIBUTION SCORE, typed.
 --
+-- RENUMBERED from 050: two sessions reached for the same number inside one
+-- window (the other landed 050_hivv_graph_edges.sql first, from the K-series
+-- already in main when this branch rebased). Whoever lands second renumbers —
+-- the 037/038/039 lesson — and the deploy gate caught it as three separate
+-- failures and rolled back cleanly. The objects below were already applied by
+-- that attempt; every statement is idempotent, so re-running is a no-op.
+--
 -- WHY: honey has always been ONE number per bee (minutes · jobs · tokens ·
 -- merged proposals). "How much did this bee contribute?" therefore had one
 -- answer, and it could not say WHAT was contributed — a bee serving eight
