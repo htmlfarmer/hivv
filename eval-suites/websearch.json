@@ -1,5 +1,6 @@
 {
   "name": "websearch",
+  "category": "research",
   "cases": [
     {
       "id": "search-btc",

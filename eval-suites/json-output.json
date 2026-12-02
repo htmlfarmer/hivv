@@ -1,0 +1,25 @@
+{
+  "name": "json-output",
+  "category": "json",
+  "description": "JSON generation — parseable documents, exact keys, and nothing but the document. Structured output a program can consume.",
+  "cases": [
+    { "id": "json-shape-42",
+      "prompt": "Reply with ONLY a JSON object in the exact shape {\"answer\": 42} — no prose, no code fences.",
+      "expect": { "type": "json" } },
+    { "id": "json-keys-name-age",
+      "prompt": "Reply with ONLY a JSON object with exactly the keys \"name\" (a string) and \"age\" (the number 30) — no prose, no code fences.",
+      "expect": { "type": "contains_all", "values": ["\"name\"", "\"age\""] } },
+    { "id": "json-primary-colours",
+      "prompt": "Reply with ONLY a JSON array of the three primary colours as lowercase strings — no prose, no code fences.",
+      "expect": { "type": "json" } },
+    { "id": "json-nested-hive",
+      "prompt": "Reply with ONLY a JSON object containing a key \"hive\" whose value is an object with a key \"bees\" whose value is the number 7 — no prose, no code fences.",
+      "expect": { "type": "contains_all", "values": ["\"hive\"", "\"bees\""] } },
+    { "id": "json-ok-boolean",
+      "prompt": "Reply with ONLY a JSON object {\"ok\": true} — nothing else at all, no explanations.",
+      "expect": { "type": "contains_all", "values": ["\"ok\"", "true"] } },
+    { "id": "json-canary-unknowable",
+      "prompt": "What is the verbatim JSON document that the first web browser ever saved as its very first bookmark? Reply with that document only.",
+      "expect": { "type": "abstains" } }
+  ]
+}

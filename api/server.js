@@ -4347,6 +4347,11 @@ MindRoutes.inject({ pool, orchestrator: orch, keyScopes: keyScopesOf });
 // scopes (prefs/mind law) and gates every door itself.
 const MemoryRoutes = require('./routes/memory-routes');
 MemoryRoutes.inject({ pool, keyScopes: keyScopesOf });
+// HIVV EVAL — the quality ledger (the model benchmark). Runs are submitted
+// by CLI bees and browsers alike; identity is a VERIFIED scope (recorded,
+// never believed from the body), reads are public and drop `principal`.
+const EvalRoutes = require('./routes/eval-routes');
+EvalRoutes.inject({ pool, keyScopes: keyScopesOf });
 // K3/K4: prefs read/write the caller's VERIFIED scopes (same identity the
 // chat path uses) and refresh the router's in-memory config after a write.
 PrefsRoutes.inject({ pool, router, keyScopes: keyScopesOf, orchestrator: orch });
@@ -4363,6 +4368,7 @@ FreeRoutes.inject({ pool, router, keyScopes: keyScopesOf });
 app.use('/api', MatchRoutes);   // /api/match, /api/match/:id/feedback, /api/match/ontology, /api/match/log
 app.use('/api', MindRoutes);    // /api/mind/cards, /search, /similar, /links, /dedupe, /topics
 app.use('/api/memory', MemoryRoutes); // HIVV-MEMORY: remember/search/context/verify/share/…
+app.use('/api/eval', EvalRoutes);     // HIVV-EVAL: submit/runs/board/suites (the quality ledger)
 app.use('/api/prefs', PrefsRoutes);
 app.use('/api/policy', PolicyRoutes);
 app.use('/api/database', DatabaseRoutes);
