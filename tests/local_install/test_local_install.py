@@ -159,6 +159,13 @@ def main() -> int:
         "HIVV_DATA_DIR": str(data_dir),
         "HIVV_PORT": str(port),
         "HIVV_HIVE_JOIN": "0",
+        # Hermetic: NODES_FILE defaults to <repo>/api/data/nodes.json — a
+        # gitignored file — so without this the harness reads the HOST'S bee
+        # roster. On CI that is an empty roster (and anything asserting on it
+        # is really asserting on the box); on a dev box it is that developer's
+        # real bees. HIVV_NODES_FILE is the seam the orchestrator already
+        # exposes for exactly this.
+        "HIVV_NODES_FILE": str(data_dir / "nodes.json"),
         "NODE_ENV": "production",
         # A local install must not reach the public hive.
         "HIVV_HIVE_URL": "http://127.0.0.1:1",
@@ -340,12 +347,21 @@ def main() -> int:
             check("stats echoes the since it was given",
                   str(win.get("since", "")).startswith("2020-01-01"),
                   json.dumps(win)[:160])
-        check("windowed stats still returns every node",
-              isinstance(st.get("nodes"), list) and len(st.get("nodes") or []) > 0,
-              f"nodes={len(st.get('nodes') or [])}")
+        # NOTE: "has rows" would be an assertion about the BOX, not the code —
+        # api/data/ is gitignored, so a fresh clone has ZERO registered bees
+        # while a dev box has its whole roster. The law that holds either way
+        # is that the ANSWER KEEPS ITS SHAPE: asking for a window must not
+        # give a caller a second code path to handle.
         st2 = http_json(BASE + "/api/control/stats", timeout=15)
         check("unwindowed stats still answers",
               isinstance(st2.get("nodes"), list) and "window" in st2)
+        check("windowed stats keeps the node list a list",
+              isinstance(st.get("nodes"), list),
+              f"nodes type={type(st.get('nodes')).__name__}")
+        check("windowed and unwindowed answers have the same shape",
+              sorted(st.keys()) == sorted(st2.keys()),
+              "windowed=" + ",".join(sorted(st.keys())) +
+              " unwindowed=" + ",".join(sorted(st2.keys())))
 
     finally:
         if not args.keep:
