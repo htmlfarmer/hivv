@@ -31,7 +31,15 @@ sys.path.insert(0, str(API))
 
 
 def _node(script: str):
-    """Run a node script and return its parsed JSON output."""
+    """Run a node script and return its parsed JSON output.
+
+    A required module may log to stdout before the script's own line, so on
+    a decode failure this walks the lines and takes the LAST one that parses
+    (the script always prints its result last). Falling back to the raw
+    string — as it used to — turned a stray log line into
+    "TypeError: string indices must be integers" at the assertion, which
+    named the wrong thing entirely and failed the deploy gate.
+    """
     proc = subprocess.run(
         ["node", "-e", script],
         cwd=str(API), capture_output=True, text=True, timeout=60,
@@ -44,7 +52,19 @@ def _node(script: str):
     try:
         return json.loads(out)
     except json.JSONDecodeError:
-        return out
+        pass
+    # a stray log line rode along — find the JSON the script actually wrote
+    for line in reversed(out.splitlines()):
+        line = line.strip()
+        if not line or line[0] not in "[{":
+            continue
+        try:
+            return json.loads(line)
+        except json.JSONDecodeError:
+            continue
+    raise AssertionError(
+        f"node printed no parseable JSON:\n{out[-2000:]}\n"
+        f"stderr: {proc.stderr[-1000:]}")
 
 
 def _strip_js_comments(src: str) -> str:
@@ -889,8 +909,11 @@ class ToolUsageDoor(unittest.TestCase):
           const r = await fetch('http://127.0.0.1:' + srv.address().port
                                + '/api/tools/usage');
           const j = await r.json();
-          console.log(JSON.stringify({{ s: r.status, j }}));
-          srv.close(); process.exit(0);
+          // stdout to a PIPE is async: process.exit() killed it mid-write and
+          // the JSON arrived truncated, which the old helper then handed back
+          // as a raw string. Exit only from the write's flush callback.
+          process.stdout.write(JSON.stringify({{ s: r.status, j }}),
+            () => {{ srv.close(); process.exit(0); }});
         }});
         """
         return _node(script)
