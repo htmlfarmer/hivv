@@ -1,4 +1,4 @@
--- 050_hivv_contribution_kinds.sql — the HIVV AI CONTRIBUTION SCORE, typed.
+-- 051_hivv_contribution_kinds.sql — the HIVV AI CONTRIBUTION SCORE, typed.
 --
 -- WHY: honey has always been ONE number per bee (minutes · jobs · tokens ·
 -- merged proposals). "How much did this bee contribute?" therefore had one

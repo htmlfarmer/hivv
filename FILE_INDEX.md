@@ -313,8 +313,8 @@ _SQL schema — numbered and idempotent; 007 honey/perf/relay, 008 capabilities/
 - `api/migrations/047_hivv_model_perf_prompt_tps.sql` — 047_hivv_model_perf_prompt_tps.sql — persist what a bee's PROMPT costs,
 - `api/migrations/048_hivv_model_perf_cache_hit.sql` — 048_hivv_model_perf_cache_hit.sql — remember how much of the prompt a bee
 - `api/migrations/049_hivv_eval_runs.sql` — 049_hivv_eval_runs.sql — THE QUALITY LEDGER: measured model benchmark results.
-- `api/migrations/050_hivv_contribution_kinds.sql` — 050_hivv_contribution_kinds.sql — the HIVV AI CONTRIBUTION SCORE, typed.
 - `api/migrations/050_hivv_graph_edges.sql` — 050_hivv_graph_edges.sql — K5.1: THE KNOWLEDGE GRAPH, v1 (edges only).
+- `api/migrations/051_hivv_contribution_kinds.sql` — 051_hivv_contribution_kinds.sql — the HIVV AI CONTRIBUTION SCORE, typed.
 
 ## `api/routes/`
 

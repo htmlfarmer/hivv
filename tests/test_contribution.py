@@ -114,7 +114,7 @@ class SweepStates(unittest.TestCase):
         self.assertIn("SET seen_models = $2, seen_tools = $3", honey)
 
     def test_migration_adds_both_cursors_and_the_index(self):
-        sql = _src("api/migrations/050_hivv_contribution_kinds.sql")
+        sql = _src("api/migrations/051_hivv_contribution_kinds.sql")
         self.assertIn("ADD COLUMN IF NOT EXISTS seen_models", sql)
         self.assertIn("ADD COLUMN IF NOT EXISTS seen_tools", sql)
         self.assertIn("hivv_honey_events_node_kind", sql)
