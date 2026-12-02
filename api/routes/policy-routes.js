@@ -229,6 +229,10 @@ router.get('/stats', async (req, res) => {
   try {
     const st = policy.stats();
     st.pending = await policy.pendingCount();
+    // `admin` rides the door that already answers everyone, so a browser can
+    // tell whether it may ask for the gated grants list BEFORE asking — a
+    // request that can only 401 is console noise, never graceful degradation.
+    st.admin = await _isAdmin(req);
     res.json(st);
   } catch (e) { res.status(500).json({ error: e.message }); }
 });

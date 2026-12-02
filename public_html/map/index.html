@@ -38,7 +38,7 @@ h1{font-size:23px;margin:0 0 2px}.sub{color:var(--dim);font-size:13.5px;margin:0
    the TILE PANE only — the bees, arcs and the hive ring live in the
    overlay pane, so they keep their own colours. */
 .leaflet-tile-pane.hivv-dark-tiles{filter:invert(1) hue-rotate(180deg) brightness(1.06) contrast(.88) saturate(.55)}
-</style></head><body>
+</style><style>/* cross-page fade: the @view-transition opt-in must be INLINE in the page head — Chrome reads it while parsing head, so a JS-injected stylesheet (command.css) always arrived too late and every navigation aborted (tests/test_console_noise.py pins this). */@media (prefers-reduced-motion: no-preference){@view-transition{navigation:auto}}</style></head><body>
 <div class="head">
 <h1>🗺 The whole hive, on one map</h1>
 <p class="sub">every bee, every connection, everything going on — refreshing itself <span class="pulse"></span></p>

@@ -14,7 +14,7 @@ ul{padding-left:20px}li{margin:7px 0}
 .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:18px;margin:14px 0}
 .small{color:var(--dim);font-size:13.5px}
 .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px}
-</style></head><body><div class="wrap">
+</style><style>/* cross-page fade: the @view-transition opt-in must be INLINE in the page head — Chrome reads it while parsing head, so a JS-injected stylesheet (command.css) always arrived too late and every navigation aborted (tests/test_console_noise.py pins this). */@media (prefers-reduced-motion: no-preference){@view-transition{navigation:auto}}</style></head><body><div class="wrap">
 <h1>🐝 Connect your hive</h1>
 <p class="sub">One command. No account, no port forwarding, no code changes on your side.</p>
 

@@ -70,7 +70,7 @@ p{margin-bottom:14px;color:#44403c}
 footer{text-align:center;color:var(--honey-dim);font-size:.85rem;padding-top:30px;border-top:1px solid #e7e5e4;margin-top:50px}
 footer a{color:var(--honey-dim)}
 </style>
-</head>
+<style>/* cross-page fade: the @view-transition opt-in must be INLINE in the page head — Chrome reads it while parsing head, so a JS-injected stylesheet (command.css) always arrived too late and every navigation aborted (tests/test_console_noise.py pins this). */@media (prefers-reduced-motion: no-preference){@view-transition{navigation:auto}}</style></head>
 <body>
 <style>.skip-link{position:absolute;top:-48px;left:0;background:#00ff88;color:#000;padding:10px 18px;z-index:1000;text-decoration:none;font-weight:700;border-radius:0 0 8px 0;transition:top .2s}.skip-link:focus{top:0}</style>
 <a class="skip-link" href="#main">Skip to main content</a>

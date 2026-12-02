@@ -1383,9 +1383,15 @@ shell (the “living interface to distributed intelligence”):
   **`public_html/css/command.css`** — THE palette (navy · charcoal ·
   electric green · cyan · violet · amber · red · silver tokens, additive
   only, tokens live on the nav roots in the nav's own CSS so nothing leaks
-  into a page's cascade), `color-scheme: dark`, green selection/focus, the
-  **global `prefers-reduced-motion` guard**, and `@view-transition`
-  cross-page fades. One injection, every page, one place to change the look.
+  into a page's cascade), `color-scheme: dark`, green selection/focus, and
+  the **global `prefers-reduced-motion` guard**. One injection, every page,
+  one place to change the look. **The `@view-transition` cross-page fade
+  does NOT ride that link**: Chrome reads a page's opt-in while parsing its
+  `<head>`, and a JS-injected copy always arrives too late (every navigation
+  aborted with `ViewTransition opt-in disabled`) — the opt-in is INLINE in
+  each page's `<head>`, gated on `prefers-reduced-motion: no-preference`,
+  pinned by `tests/test_console_noise.py` (every page carries it;
+  `command.css` must not).
 
 **Every page loads it** (`<script src="/js/hivv-nav.js"></script>`) and
 **every hand-written nav was deleted**, so there is exactly one inventory to

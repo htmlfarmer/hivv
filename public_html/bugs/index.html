@@ -13,7 +13,7 @@ h1{font-size:24px;margin:0 0 4px}.sub{color:var(--dim);margin:0 0 18px;font-size
 .meta{color:var(--dim);font-size:12.5px;margin-top:5px}
 .lbl{display:inline-block;font-size:11px;padding:1px 8px;border-radius:20px;border:1px solid var(--line);color:var(--dim);margin-right:6px}
 a{color:var(--gold)}
-</style></head><body>
+</style><style>/* cross-page fade: the @view-transition opt-in must be INLINE in the page head — Chrome reads it while parsing head, so a JS-injected stylesheet (command.css) always arrived too late and every navigation aborted (tests/test_console_noise.py pins this). */@media (prefers-reduced-motion: no-preference){@view-transition{navigation:auto}}</style></head><body>
 <div class="wrap">
 <h1>🪲 Bugs &amp; work in progress</h1>
 <p class="sub">open issues on <a href="https://github.com/htmlfarmer/hivv">github.com/htmlfarmer/hivv</a> · live from the GitHub API</p>

@@ -32,7 +32,7 @@ button:hover{border-color:var(--gold);color:var(--gold)}
 button.voted{border-color:var(--green);color:var(--green)}
 footer{color:var(--dim);font-size:12.5px;margin-top:34px;border-top:1px solid var(--line);padding-top:14px}
 a{color:var(--gold)}
-</style></head><body>
+</style><style>/* cross-page fade: the @view-transition opt-in must be INLINE in the page head — Chrome reads it while parsing head, so a JS-injected stylesheet (command.css) always arrived too late and every navigation aborted (tests/test_console_noise.py pins this). */@media (prefers-reduced-motion: no-preference){@view-transition{navigation:auto}}</style></head><body>
 <div class="wrap">
 <h1>✨ Style — the personality court of the hive</h1>
 <p class="sub">vote on how an AI <i>is</i>, not just what it knows · machine charter: <span style="font-family:ui-monospace">/style/charter.json</span></p>

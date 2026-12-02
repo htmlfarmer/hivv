@@ -19,7 +19,7 @@ a{color:var(--gold)}
 #seen{max-height:220px;overflow:auto;font-size:14px}
 #seen div{padding:5px 0;border-bottom:1px dashed #1a2130}
 .small{color:var(--dim);font-size:13px}
-</style></head><body>
+</style><style>/* cross-page fade: the @view-transition opt-in must be INLINE in the page head — Chrome reads it while parsing head, so a JS-injected stylesheet (command.css) always arrived too late and every navigation aborted (tests/test_console_noise.py pins this). */@media (prefers-reduced-motion: no-preference){@view-transition{navigation:auto}}</style></head><body>
 <div class="wrap">
 <h1>🐾 THE YALLA PROTOCOL</h1>
 <p class="sub">finding one dog with a whole hive — the high-tech hivv, pointed at what we love</p>

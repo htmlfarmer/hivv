@@ -30,7 +30,7 @@ button.voted{border-color:var(--green);color:var(--green)}
 .score span{font-size:12.5px;border:1px solid var(--line);border-radius:20px;padding:4px 12px;color:#c9d3e6}
 footer{color:var(--dim);font-size:12.5px;margin-top:34px;border-top:1px solid var(--line);padding-top:14px}
 a{color:var(--gold)}
-</style></head><body>
+</style><style>/* cross-page fade: the @view-transition opt-in must be INLINE in the page head — Chrome reads it while parsing head, so a JS-injected stylesheet (command.css) always arrived too late and every navigation aborted (tests/test_console_noise.py pins this). */@media (prefers-reduced-motion: no-preference){@view-transition{navigation:auto}}</style></head><body>
 <div class="wrap">
 <h1>🎵 The Music Tests</h1>
 <p class="sub">choose your AI by what it loves · vote on theirs · machine copy: <span style="font-family:ui-monospace">/music-test.json</span> · roster: <span style="font-family:ui-monophone"></span><span style="font-family:ui-monospace">/music-roster.json</span></p>

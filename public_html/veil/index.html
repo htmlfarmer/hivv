@@ -15,7 +15,7 @@
   code{background:#221b3d;padding:.1em .35em;border-radius:4px;font-size:.9em}
   ul{padding-left:1.2rem} li{margin:.35rem 0}
 </style>
-</head>
+<style>/* cross-page fade: the @view-transition opt-in must be INLINE in the page head — Chrome reads it while parsing head, so a JS-injected stylesheet (command.css) always arrived too late and every navigation aborted (tests/test_console_noise.py pins this). */@media (prefers-reduced-motion: no-preference){@view-transition{navigation:auto}}</style></head>
 <body><div class="wrap">
 
 <h1>You found the veil. 🐝</h1>
