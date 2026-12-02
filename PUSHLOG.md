@@ -26,6 +26,11 @@ EVERY push. `git pull` delivers it, exactly like MOVES.
 
 ## Entries (newest first)
 
+### 2026-12-02 — ai-knowledge-obs (fix(intelligence): servingQuality referenced a load()-local vectors ma)
+
+- **Shipping:** Prod find (2026-12-02): /api/observatory/models showed hivv_net degraded + 6 rows instead of 7. servingQuality() read bare vectors (module-local inside hivv-net load()) — ReferenceError on the pool+artifacts path ONLY, which local-first tests cannot reach (pool-null returns early; test state is always absent). Fixed: iterate c.vectors, key prefix is home: (build_snapshot keying, same as affinityOf). Defense: the /models net source now catches a throwing sub-metric so the ROW survives with calibration unknown+reason (the row is the contract, the metric is an extra). Touching: api/lib/hivv-net.js, api/routes/observatory-routes.js, api/tests/{observatory,hivv-net-factor}.test.js. Heads-up: two new pins — a fixture-artifacts+stub-pool servingQuality test (proves coverage/known/unknown math end to end) and a row-survival test; both fail on the old code. Gate: node 19+28 green; production deploy follows.
+- **Touching:** api/lib/hivv-net.js, api/routes/observatory-routes.js, api/tests/hivv-net-factor.test.js, api/tests/observatory.test.js
+- **Heads-up:** tier 2 · no migration
 ### 2026-12-02 — ai-knowledge-obs (docs(shipped): the knowledge observatory K1-K5 entry + plan status)
 
 - **Shipping:** Knowledge & Intelligence Observatory close-out: SHIPPED.md entry + HIVV_KNOWLEDGE_OBSERVATORY_PLAN section 12 marked shipped (5 commits 6467e9d..19e6601, ff to main earlier today). Touching: docs/SHIPPED.md, the plan, generated FILE_INDEX/DATA_CATALOG. Heads-up: docs-only tier; production deploy of the CODE (migration 050) runs right after this push via scripts/deploy.sh. Learned: gen_testmap maps only tracked files — refresh after commit too.

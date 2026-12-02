@@ -1089,7 +1089,14 @@ router.get('/models', async (req, res) => {
   await source(sources, 'hivv_net', async () => {
     const net = require('../lib/hivv-net');
     const st = net.state();
-    const q = st.state === 'loaded' ? await net.servingQuality({ days }) : null;
+    // A throwing SUB-METRIC must never delete the ROW (found live: a
+    // ReferenceError in servingQuality made the whole NET row vanish as
+    // 'degraded'). The row is the contract; the metric is an extra.
+    let q = null;
+    if (st.state === 'loaded') {
+      try { q = await net.servingQuality({ days }); }
+      catch (e) { q = { ok: false, state: 'unknown', error: 'serving-quality threw: ' + e.message }; }
+    }
     rows.push({
       component: 'HIVV-NET', question: 'relationship + network prediction',
       version: st.graph_hash ? { state: 'measured', value: st.graph_hash }
@@ -1118,7 +1125,8 @@ router.get('/models', async (req, res) => {
       calibration: q && q.ok
         ? { state: 'measured', label: 'coverage', value: q.coverage, n: q.n,
             note: 'association only — see serving.law' }
-        : UNKNOWN('serving-quality needs provenance rows'),
+        : UNKNOWN(q && (q.error || q.reason)
+            ? (q.error || q.reason) : 'serving-quality needs provenance rows'),
       last_eval: st.trained_at ? { state: 'measured', at: st.trained_at }
         : UNKNOWN('no trained_at'),
       status: { state: 'measured', value: st.state, reason: st.error || null },

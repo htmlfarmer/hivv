@@ -621,6 +621,33 @@ test('the registry never claims a false-positive rate it cannot defend', async (
   }
 });
 
+test('a throwing sub-metric never deletes a registry row (found in prod)', async () => {
+  // Live 2026-12-02: a bare `vectors` ReferenceError inside servingQuality
+  // made the whole HIVV-NET row vanish as 'degraded' — the row is the
+  // contract, the metric is an extra. Force loaded + force the crash.
+  const net = require('../lib/hivv-net');
+  const origState = net.state;
+  const origSQ = net.servingQuality;
+  net.state = () => ({ state: 'loaded', graph_hash: 'f'.repeat(64),
+                       trained_at: new Date().toISOString() });
+  net.servingQuality = () => { throw new Error('synthetic serving-quality crash'); };
+  try {
+    const { status, body } = await call('/models');
+    assert.equal(status, 200);
+    const row = body.rows.find((r) => r.component === 'HIVV-NET');
+    assert.ok(row, 'the NET row must survive a throwing sub-metric');
+    assert.equal(body.sources.hivv_net, 'ok',
+      'the source caught it — the row is present, the metric is unknown');
+    assert.equal(row.calibration.state, 'unknown');
+    assert.match(row.calibration.reason, /synthetic serving-quality crash/,
+      'the hover says WHAT threw, not a generic shrug');
+    assert.equal(row.status.value, 'loaded');
+  } finally {
+    net.state = origState;
+    net.servingQuality = origSQ;
+  }
+});
+
 test('an unknown door 404s with the list of real ones', async () => {
   const { status, body } = await call('/nonsense');
   assert.equal(status, 404);

@@ -410,3 +410,55 @@ test('routePreview carries a hivv_net block and per-candidate affinity', async (
     assert.ok(Number.isFinite(c.factors.affinity));
   }
 });
+
+// ── K2.5 serving quality: the pool+artifacts path (found broken in PROD) ──
+//
+// local-first tests cannot reach this path: pool-null returns early and test
+// state is always 'absent' — which is exactly how a bare `vectors`
+// ReferenceError (module-local inside load()) shipped to production and made
+// the whole NET registry row vanish as 'degraded'. This supplies BOTH: real
+// fixture artifacts and a stub pool.
+test('servingQuality joins provenance to graph-known homes (pool + artifacts)', async () => {
+  const dir = tmp();
+  writeArtifacts(dir);                      // vectors: home:a, home:b
+  const queries = [];
+  const stubPool = {
+    query: async (sql, args) => {
+      queries.push({ sql, args });
+      return { rows: [
+        { node_id: 'a', requests: 10, successes: 9 },        // graph-known
+        { node_id: 'stranger', requests: 5, successes: 2 },  // not in the graph
+      ] };
+    },
+  };
+  hivvNet.reset();
+  hivvNet.init(stubPool);
+  try {
+    const q = await hivvNet.servingQuality({ days: 7, dir });
+    assert.strictEqual(q.ok, true, 'must answer, not throw: ' + (q.error || ''));
+    assert.strictEqual(q.n, 15);
+    assert.strictEqual(q.coverage, 0.667, '10 of 15 requests hit a graph-known home');
+    assert.strictEqual(q.coverage_n, 10);
+    assert.strictEqual(q.known.n, 10);
+    assert.strictEqual(q.known.rate, 0.9, '9/10 succeeded on known homes');
+    assert.strictEqual(q.unknown.n, 5);
+    assert.strictEqual(q.unknown.rate, 0.4, '2/5 on unknown homes — split is honest');
+    assert.strictEqual(q.graph_nodes, 2, "both home: keys count, user:/model: keys don't");
+    assert.match(q.law, /association, not causation/);
+    assert.ok(queries.length >= 1, 'the provenance query actually ran');
+    assert.match(queries[0].sql, /hivv_request_provenance/);
+    assert.strictEqual(queries[0].args[0], '7', 'the window rides as a param');
+  } finally {
+    hivvNet.init(null);
+    hivvNet.reset();
+  }
+});
+
+test('servingQuality refuses honestly with no pool', async () => {
+  hivvNet.reset();
+  hivvNet.init(null);
+  const noPool = await hivvNet.servingQuality({ days: 7 });
+  assert.strictEqual(noPool.ok, false);
+  assert.strictEqual(noPool.need, 'database');
+  hivvNet.reset();
+});

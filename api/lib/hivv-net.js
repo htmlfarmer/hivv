@@ -456,8 +456,14 @@ function servingQuality(opts = {}) {
              error: lastError || 'artifacts absent' };
   }
   const knownNodes = new Set();
-  for (const k of vectors.keys()) {
-    if (k.startsWith('n:') || k.startsWith('node:')) knownNodes.add(k.replace(/^[a-z]+:/, ''));
+  // embeddings keys are '<kind>:<id>' and answering homes live under
+  // 'home:' (build_snapshot's keying — the SAME prefix affinityOf reads).
+  // The vectors map belongs to the CACHE: a bare `vectors` ReferenceError
+  // (module-local inside load()) shipped this to production once, visible
+  // only on the pool+artifacts path that local-first tests cannot reach —
+  // hence the fixture test in hivv-net-factor.test.js.
+  for (const k of c.vectors.keys()) {
+    if (k.startsWith('home:')) knownNodes.add(k.slice(5));
   }
   const sql = [
     'SELECT answered_by_node AS node_id,',
