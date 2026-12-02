@@ -29,6 +29,21 @@ router.get('/status', (req, res) => {
   }
 });
 
+// K2.4 — REALIZED ACCURACY: yesterday's p50 vs today's reality, plus the
+// band-coverage calibration number. Refusals answer 200 + {ok:false, need}
+// like every other PULSE door — an absent model is a state, not a fault.
+// Advisory by law: policy.gate() never reads this.
+router.get('/backtest', (req, res) => {
+  try {
+    const out = pulse.backtest({ steps: Number(req.query.steps) || 24 });
+    // backtest may return a Promise (pool path) or a plain object (refusals)
+    Promise.resolve(out).then((o) => res.json({ ok: o.ok !== false, ...o }))
+      .catch((e) => res.json({ ok: false, state: 'error', error: e.message }));
+  } catch (e) {
+    res.json({ ok: false, state: 'error', error: e.message });
+  }
+});
+
 router.get('/forecast', (req, res) => {
   try {
     const horizon = req.query.horizon;

@@ -343,7 +343,7 @@ async function list({ kind = null, limit = 25, scopes = [], admin = false } = {}
 // search — MATCH owns the scoring; mind owns the visibility filter (the
 // match engine skips hive cards unless the caller is identified)
 async function search(query, { topK = 10, principal = null, scopes = [], admin = false, log = true, cardKinds = null } = {}) {
-  return matchLib.match({
+  const out = await matchLib.match({
     query,
     topK,
     kinds: ['card'],
@@ -353,6 +353,15 @@ async function search(query, { topK = 10, principal = null, scopes = [], admin =
     log,
     identified: _identified({ scopes, admin }),
   });
+  // K2.1 AUTO-SETTLE: a search that returned NOTHING produced no usable
+  // output — settle it now. provenance may only touch pending rows, so a
+  // later human feedback still outranks this inference. A search WITH
+  // results stays pending until feedback arrives. No weight is bumped on a
+  // zero-result settle: there is no doc to blame (settle skips a null key).
+  if (out.match_id && Array.isArray(out.results) && !out.results.length) {
+    matchLib.settle(out.match_id, false, 'provenance').catch(() => {});
+  }
+  return out;
 }
 
 // similar — the SAME engine, the SAME index idf, so "search" and "similar"

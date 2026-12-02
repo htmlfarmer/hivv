@@ -264,6 +264,17 @@ const CAPABILITIES = [
     law: 'absent is a state with a reason, never a zero',
   },
   {
+    id: 'models', question: 'how well does each intelligent component actually perform?', icon: '🧬',
+    door: 'GET /api/observatory/models',
+    params: { days: '1…365 — the evaluation window (default 14)' },
+    interval_s: 300,
+    answers: ['rows', 'sources'],
+    sources: ['HIVV-NET state + serving quality', 'MATCH settleStats', 'GUARD dismissStats',
+              'MEMORY stats (feedback + health)', 'PULSE state + realized backtest',
+              'provenance routeOutcomes', 'proposal funnel stats', 'telemetry percentiles'],
+    law: 'predictions inform, never authorize — policy.gate() reads none of this',
+  },
+  {
     id: 'recommendations', question: 'what should change, and what is already in flight?', icon: '💡',
     door: 'GET /api/observatory/recommendations',
     params: {},
@@ -943,7 +954,22 @@ router.get('/intelligence', async (req, res) => {
 
   const models = await source(sources, 'models', async () => {
     const out = {};
-    try { out.hivv_net = require('../lib/hivv-net').state(); }
+    try {
+      const netLib = require('../lib/hivv-net');
+      out.hivv_net = netLib.state();
+      // K2.5: serving-quality AGGREGATE only — coverage + outcome rates with
+      // n. The per-node list stays out (law 8: node ids never ride a public
+      // door); the operator gets it from the K2.6 registry door.
+      if (out.hivv_net && out.hivv_net.state === 'loaded') {
+        try {
+          const q = await netLib.servingQuality({ days: 14 });
+          if (q) {
+            const { nodes: _drop, ...aggregate } = q;
+            out.hivv_net.quality = aggregate;
+          }
+        } catch (_e) { out.hivv_net.quality = { ok: false, state: 'error' }; }
+      }
+    }
     catch (_e) { out.hivv_net = null; }
     try { out.hivv_pulse = require('../lib/hivv-pulse').state(); }
     catch (_e) { out.hivv_pulse = null; }
@@ -995,6 +1021,311 @@ router.get('/recommendations', async (req, res) => {
 
 // ══════════════════════════════════════════════════════════════════════════
 // 13 · MEASURE — how fast, how much, and how reliably? (plan §8 phase 2)
+// ══════════════════════════════════════════════════════════════════════════
+// 14 · MODELS — THE NEURAL OBSERVATORY registry (K2.6)
+// ══════════════════════════════════════════════════════════════════════════
+// Every intelligence component on the SAME eleven fields. The point is
+// not that all eleven are always answerable — it is that a field nobody
+// measured says so (law 8: unknown with a reason, never a plausible
+// guess). A row of unknowns is an honest to-do list;
+// a row of invented numbers is a decoration.
+//
+// Advisory by law (plan section 0 law 1): nothing here routes, gates or
+// authorizes. policy.gate() reads none of it.
+
+const UNKNOWN = (reason) => ({ state: 'unknown', reason });
+const NA = (reason) => ({ state: 'not_applicable', reason });
+
+/** A percentile from an in-process histogram, or an honest unknown. */
+function _pct(metric, labels, p) {
+  try {
+    const t = require('../lib/telemetry');
+    const r = t.percentiles(metric, labels || {}, [p]);
+    if (!r || !r.count) return UNKNOWN('no samples in-process since restart');
+    return { state: 'measured', p, ms: r['p' + p], n: r.count, exact: r.exact === true };
+  } catch (_e) { return UNKNOWN('telemetry unavailable'); }
+}
+
+router.get('/models', async (req, res) => {
+  if (!_readDoor(req, res)) return;
+  const days = _num(req.query.days, 1, 365, 14);
+  const sources = {};
+  const rows = [];
+
+  // ── HIVV-NET — the graph brain ────────────────────────────────────────
+  await source(sources, 'hivv_net', async () => {
+    const net = require('../lib/hivv-net');
+    const st = net.state();
+    const q = st.state === 'loaded' ? await net.servingQuality({ days }) : null;
+    rows.push({
+      component: 'HIVV-NET', question: 'relationship + network prediction',
+      version: st.graph_hash ? { state: 'measured', value: st.graph_hash }
+        : UNKNOWN('no graph_hash — artifacts absent'),
+      training_data: st.trained_on ? { state: 'measured', value: st.trained_on }
+        : (st.homes ? { state: 'measured', value: st.homes + ' homes (snapshot counts)' }
+          : UNKNOWN('manifest carries no trained_on')),
+      eval_dataset: st.metrics ? { state: 'measured', value: st.metrics,
+        note: 'temporal split — oldest 80% train, newest 20% validate (H2)' }
+        : UNKNOWN('no metrics in manifest'),
+      training_history: st.refresh
+        ? { state: 'measured', ok: st.refresh.ok === true,
+            at: st.refresh.finished_at || null, stage: st.refresh.stage || null }
+        : UNKNOWN('no refresh receipt'),
+      inference_latency: UNKNOWN('affinity is arithmetic in the router — no per-call histogram yet'),
+      resources: UNKNOWN('artifacts not measured per-component'),
+      accuracy: st.metrics && st.metrics.h2_val != null
+        ? { state: 'measured', metric: 'h2_val_mrr', value: st.metrics.h2_val,
+            also: { h1_val_auc: st.metrics.h1_val_auc ?? null, h2_cold: st.metrics.h2_cold ?? null } }
+        : UNKNOWN('no h2_val in manifest'),
+      false_positives: NA('a ranker has no rejection to be wrong about — cold-start hit@k is the closest (h2_cold)'),
+      drift: st.age_days != null
+        ? { state: 'measured', age_days: st.age_days,
+            verdict: st.age_days > 14 ? 'stale' : 'fresh' }
+        : UNKNOWN('no trained_at'),
+      calibration: q && q.ok
+        ? { state: 'measured', label: 'coverage', value: q.coverage, n: q.n,
+            note: 'association only — see serving.law' }
+        : UNKNOWN('serving-quality needs provenance rows'),
+      last_eval: st.trained_at ? { state: 'measured', at: st.trained_at }
+        : UNKNOWN('no trained_at'),
+      status: { state: 'measured', value: st.state, reason: st.error || null },
+      serving: q || null,
+    });
+    return { ok: true, state: st.state };
+  });
+
+  // ── HIVV-MATCH — semantic discovery ───────────────────────────────────
+  await source(sources, 'match', async () => {
+    const matchLib = require('../lib/match');
+    const s = await matchLib.settleStats({ days });
+    rows.push({
+      component: 'HIVV-MATCH', question: 'matching accuracy + useful recommendations',
+      version: { state: 'measured', value: 'per-weight Beta posterior (no artifact version)',
+                 weights: 'hivv_match_weights' },
+      training_data: UNKNOWN('learns online from settles — no training set'),
+      eval_dataset: s.ok ? { state: 'measured', value: 'all settled matches in window',
+                             n: s.n, window_days: s.window_days }
+        : UNKNOWN('settleStats failed'),
+      training_history: { state: 'measured', value: 'cumulative — weights only grow',
+                           by_source: s.by_source || null },
+      inference_latency: _pct('match_search_ms', {}, 95),
+      resources: UNKNOWN('not measured per-component'),
+      accuracy: s.ok
+        ? { state: s.n > 0 ? 'measured' : 'insufficient_data', metric: 'settle_rate',
+            value: s.rate, n: s.n, success: s.success, failure: s.failure,
+            pending: s.pending, note: 'pending is NOT in the denominator' }
+        : UNKNOWN('settleStats failed'),
+      false_positives: NA('retrieval ranks, it does not reject'),
+      drift: UNKNOWN('weight movement is recorded per-weight, not as a drift metric yet'),
+      calibration: { state: 'unknown',
+        reason: 'posterior-at-decision is not stored, so prediction cannot be paired with realization' },
+      last_eval: s.ok ? { state: 'measured', window_days: s.window_days }
+        : UNKNOWN('no evaluation'),
+      status: { state: 'measured', value: 'learning' },
+    });
+    // K2.8: the LABELED fixture rides alongside the settle ledger — the
+    // ledger says "did users get answers", this says "does search find
+    // what it should". A slow/absent fixture must never fail the door.
+    try {
+      const ret = await matchLib.retrievalEval({ k: 5 });
+      const row = rows[rows.length - 1];
+      row.retrieval = ret && ret.ok
+        ? { state: 'measured', precision_at_k: ret.precision_at_k,
+            recall_at_k: ret.recall_at_k, hit_rate: ret.hit_rate,
+            n: ret.n, k: ret.k, skipped_missing: ret.skipped_missing,
+            fixture: ret.fixture, law: ret.law }
+        : { state: (ret && ret.state) || 'unknown',
+            reason: (ret && ret.error) || 'retrieval eval unavailable' };
+    } catch (e) {
+      rows[rows.length - 1].retrieval = { state: 'unknown', reason: e.message };
+    }
+    return s;
+  });
+
+  // ── HIVV-GUARD — anomaly detection ────────────────────────────────────
+  await source(sources, 'guard', async () => {
+    const guard = require('../lib/guard');
+    const d = await guard.dismissStats({ days });
+    rows.push({
+      component: 'HIVV-GUARD', question: 'detection quality + missed anomalies',
+      version: { state: 'measured', value: '8 detectors + linear AE (PCA), state in hivv_guard_models' },
+      training_data: UNKNOWN('baselines are per-node reservoirs, not a dataset'),
+      eval_dataset: d.ok ? { state: 'measured', value: 'signals raised in window',
+                             n: d.totals ? d.totals.n : 0, window_days: d.window_days }
+        : UNKNOWN('dismissStats failed or no database'),
+      training_history: { state: 'measured', value: 'Welford + EWMA baselines, refreshed per sweep' },
+      inference_latency: _pct('guard_sweep_ms', {}, 95),
+      resources: UNKNOWN('not measured per-component'),
+      accuracy: UNKNOWN('no labelled anomaly set — nothing here can claim a detection rate'),
+      false_positives: d.ok && d.totals
+        ? { state: d.totals.judged > 0 ? 'measured' : 'insufficient_data',
+            label: 'dismiss_rate (NOT false-positive rate)',
+            value: d.totals.dismiss_rate, n: d.totals.judged,
+            dismissed: d.totals.dismissed, active: d.totals.active,
+            law: d.law }
+        : UNKNOWN('no database'),
+      drift: UNKNOWN('relationship_drift (JSD) detects bee drift; MODEL drift is not measured'),
+      calibration: NA('a detector outputs severities, not probabilities'),
+      last_eval: d.ok ? { state: 'measured', window_days: d.window_days }
+        : UNKNOWN('no evaluation'),
+      status: { state: 'measured', value: d.ok ? 'sweeping' : 'absent', reason: d.reason || null },
+      detectors: d.detectors || null,
+    });
+    return d;
+  });
+
+  // ── HIVV-MEMORY — retrieval quality ───────────────────────────────────
+  await source(sources, 'memory', async () => {
+    const mem = require('../lib/hivv-mem');
+    const st = await mem.stats({ scopes: [], admin: false });
+    rows.push({
+      component: 'HIVV-MEMORY', question: 'retrieval quality + usefulness',
+      version: { state: 'measured', value: 'no model — FTS/trgm/ILIKE engines, law 9 receipts' },
+      training_data: NA('no model to train'),
+      eval_dataset: st.feedback && st.feedback.n
+        ? { state: 'measured', value: 'explicit usefulness feedback', n: st.feedback.n }
+        : UNKNOWN('no feedback rows yet'),
+      training_history: NA('no model to train'),
+      inference_latency: _pct('memory_search_ms', {}, 95),
+      resources: UNKNOWN('not measured per-component'),
+      accuracy: st.feedback && st.feedback.rate != null
+        ? { state: 'measured', metric: 'usefulness_rate', value: st.feedback.rate,
+            n: st.feedback.n, useful: st.feedback.useful, not_useful: st.feedback.not_useful }
+        : { state: 'insufficient_data', reason: 'no feedback recorded yet' },
+      false_positives: NA('retrieval ranks, it does not reject'),
+      drift: st.health
+        ? { state: 'measured', stale: st.health.stale, superseded: st.health.superseded,
+            oldest_unverified_days: st.health.oldest_unverified_days }
+        : UNKNOWN('no health block'),
+      calibration: NA('no probability is emitted'),
+      last_eval: st.feedback && st.feedback.n
+        ? { state: 'measured', n: st.feedback.n }
+        : UNKNOWN('never evaluated'),
+      status: { state: 'measured', value: 'serving', total: st.total ?? null },
+      health: st.health || null,
+    });
+    return st;
+  });
+
+  // ── HIVV-PULSE — prediction ────────────────────────────────────────────
+  await source(sources, 'pulse', async () => {
+    const pulse = require('../lib/hivv-pulse');
+    const st = pulse.state();
+    const bt = await Promise.resolve(pulse.backtest({ steps: 24 }));
+    rows.push({
+      component: 'HIVV-PULSE', question: 'workload + activity prediction',
+      version: st.series_hash ? { state: 'measured', value: st.series_hash }
+        : UNKNOWN('no series_hash'),
+      training_data: st.state === 'loaded'
+        ? { state: 'measured', value: 'honey online_minute + usage_logs + provenance + pulse samples' }
+        : UNKNOWN('artifacts absent'),
+      eval_dataset: st.forecast_fit
+        ? { state: 'measured', value: 'temporal test window (training-time)', fit: st.forecast_fit }
+        : UNKNOWN('no forecast_fit'),
+      training_history: st.refresh
+        ? { state: 'measured', ok: st.refresh.ok === true, at: st.refresh.finished_at || null }
+        : UNKNOWN('no refresh receipt'),
+      inference_latency: UNKNOWN('forecast slicing is arithmetic — no per-call histogram'),
+      resources: UNKNOWN('not measured per-component'),
+      accuracy: bt && bt.ok
+        ? { state: 'measured', metric: 'realized_mae', value: bt.mae, n: bt.n,
+            mape: bt.mape, unit: bt.unit, note: 'BACKTEST vs reality, not training fit' }
+        : { state: (bt && bt.state === 'insufficient_data') ? 'insufficient_data' : 'unknown',
+            reason: (bt && bt.error) || 'no backtest' },
+      false_positives: NA('forecasts intervals, it does not reject'),
+      drift: st.age_days != null
+        ? { state: 'measured', age_days: st.age_days,
+            forecast_valid: st.forecast_valid,
+            verdict: st.forecast_valid ? 'fresh' : 'expired' }
+        : UNKNOWN('no generated_at'),
+      calibration: bt && bt.ok && bt.within_band != null
+        ? { state: 'measured', label: 'p10-p90 band coverage', value: bt.within_band,
+            n: bt.band_n, note: 'calibration target ~0.80 for an 80% band' }
+        : UNKNOWN('backtest has no bands or no data'),
+      last_eval: bt && bt.ok ? { state: 'measured', n: bt.n, window: bt.window_ms }
+        : UNKNOWN('backtest refused: ' + ((bt && bt.error) || 'no data')),
+      status: { state: 'measured', value: st.state, reason: st.error || null },
+      backtest: bt || null,
+    });
+    return { ok: st.state === 'loaded', state: st.state };
+  });
+
+  // ── HIVV-ORBIT (the router) — allocation ──────────────────────────────
+  await source(sources, 'orbit', async () => {
+    const prov = require('../lib/request-provenance');
+    const outcomes = await prov.routeOutcomes(days);
+    rows.push({
+      component: 'HIVV-ORBIT', question: 'routing + allocation quality',
+      version: { state: 'measured', value: '14-factor vector, 6 mode weight tables (gateway_config)' },
+      training_data: UNKNOWN('weights are hand-set overlays, not trained'),
+      eval_dataset: outcomes.ok
+        ? { state: 'measured', value: 'provenance rows in window', n: outcomes.n,
+            window_days: outcomes.window_days }
+        : UNKNOWN('no provenance'),
+      training_history: { state: 'measured', value: 'perf EWMA (2h half-life) + starvation floor' },
+      inference_latency: _pct('request_duration_ms', {}, 95),
+      resources: UNKNOWN('not measured per-component'),
+      accuracy: outcomes.ok
+        ? { state: outcomes.n > 0 ? 'measured' : 'insufficient_data',
+            metric: 'answer_rate_by_mode', modes: outcomes.modes, n: outcomes.n,
+            law: outcomes.law }
+        : UNKNOWN('routeOutcomes failed'),
+      false_positives: NA('routing picks, it does not reject'),
+      drift: UNKNOWN('answered_by drift exists in hivv eval compare (chat suites) — not aggregated here yet'),
+      calibration: NA('scores are weights, not probabilities'),
+      last_eval: outcomes.ok ? { state: 'measured', window_days: outcomes.window_days }
+        : UNKNOWN('no evaluation'),
+      status: { state: 'measured', value: 'serving' },
+    });
+    return outcomes;
+  });
+
+  // ── HIVV-CODE — coding collaboration outcomes ─────────────────────────
+  await source(sources, 'code', async () => {
+    // The SAME population /improve counts (proposal has no stats(); list()
+    // + aggregate is the established shape — two doors must not disagree).
+    const all = proposal.list({ limit: 500 }).filter((p) => !p.red_team);
+    const counts = {};
+    for (const p of all) counts[p.state] = (counts[p.state] || 0) + 1;
+    const merged = (counts.merged || 0) + (counts.deployed || 0);
+    const terminal = merged + (counts.rejected || 0) + (counts.failed || 0);
+    const stats = { total: all.length, counts, merged, terminal,
+                    gates: proposal.GATE_ORDER };
+    rows.push({
+      component: 'HIVV-CODE', question: 'coding collaboration outcomes',
+      version: { state: 'measured', value: 'proposal pipeline v1 (G1-G5 gates)' },
+      training_data: NA('a pipeline, not a model'),
+      eval_dataset: { state: 'measured', value: 'proposals raised (non-red-team)',
+                      n: all.length },
+      training_history: NA('a pipeline, not a model'),
+      inference_latency: UNKNOWN('not measured per-gate'),
+      resources: UNKNOWN('not measured per-component'),
+      accuracy: terminal > 0
+        ? { state: 'measured', metric: 'merge_rate', value: Math.round((merged / terminal) * 1000) / 1000,
+            n: terminal, merged, counts, note: 'over TERMINAL proposals only — open ones are not failures' }
+        : { state: 'insufficient_data', reason: 'no terminal proposals yet', counts },
+      false_positives: NA('gates record outcomes, they do not classify'),
+      drift: UNKNOWN('spec drift is flagged per-run by hivv eval compare, not aggregated'),
+      calibration: NA('no probability is emitted'),
+      last_eval: all.length ? { state: 'measured' } : UNKNOWN('never evaluated'),
+      status: { state: 'measured', value: all.length ? 'gating' : 'idle' },
+      stats,
+    });
+    return { ok: true, ...stats };
+  });
+
+  res.set('Cache-Control', 'public, max-age=15');
+  res.json({
+    ok: true, capability: 'models',
+    fields: ['version', 'training_data', 'eval_dataset', 'training_history',
+             'inference_latency', 'resources', 'accuracy', 'false_positives',
+             'drift', 'calibration', 'last_eval', 'status'],
+    rows, sources,
+    law: 'predictions inform, never authorize — policy.gate() reads none of this',
+    ts: Date.now(),
+  });
+});
+
 // ══════════════════════════════════════════════════════════════════════════
 //
 // The numbers behind every other tab: latency · time to first token ·

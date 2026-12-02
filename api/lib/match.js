@@ -458,6 +458,77 @@ function topResultKey(row) {
   return res.length ? res[0].key : null;
 }
 
+/**
+ * K2.1 — THE AGGREGATE. settle() is per-row; nobody ever divided.
+ *
+ * Of the matches we settled, how many succeeded — and how did we LEARN it
+ * (an explicit click vs inferred from provenance)? Law 2 holds: the rate
+ * carries its n, and is null (never 0) when nothing has ever settled.
+ * pending is reported SEPARATELY: a pending row is not a failure, and
+ * folding it into the denominator would make an unlearned hive look broken.
+ *
+ * @param {object} opts {days}
+ * @returns {Promise<object>} window/total/settled/pending/success/failure/rate/n/by_source
+ */
+async function settleStats({ days = 30 } = {}) {
+  const windowDays = Math.max(1, Math.min(Number(days) || 30, 365));
+  const since = new Date(Date.now() - windowDays * 86400000);
+  let rows = [];
+  if (pool) {
+    try {
+      const r = await pool.query(
+        `SELECT outcome, outcome_source, count(*)::int AS n
+           FROM hivv_match_log
+          WHERE created_at >= $1
+          GROUP BY outcome, outcome_source`, [since]);
+      rows = r.rows;
+    } catch (e) {
+      console.warn('[MATCH] settleStats failed:', e.message);
+      return { ok: false, reason: 'query failed', window_days: windowDays,
+               total: null, settled: null, pending: null,
+               success: null, failure: null, rate: null, n: 0, by_source: null };
+    }
+  } else {
+    const cut = Date.now() - windowDays * 86400000;
+    const tally = new Map();
+    for (const m of memLog) {
+      if (Date.parse(m.created_at || 0) < cut) continue;
+      const k = `${m.outcome || 'pending'}|${m.outcome_source || ''}`;
+      tally.set(k, (tally.get(k) || 0) + 1);
+    }
+    for (const [k, n] of tally) {
+      const [outcome, source] = k.split('|');
+      rows.push({ outcome, outcome_source: source || null, n });
+    }
+  }
+
+  const count = (fn) => rows.filter(fn).reduce((s, r) => s + r.n, 0);
+  const total = rows.reduce((s, r) => s + r.n, 0);
+  const pending = count((r) => r.outcome === 'pending');
+  const success = count((r) => r.outcome === 'success');
+  const failure = count((r) => r.outcome === 'failure');
+  const n = success + failure;                 // the DENOMINATOR: settled only
+  const bySource = {};
+  for (const r of rows) {
+    if (r.outcome === 'pending') continue;
+    const src = r.outcome_source || 'unknown';
+    bySource[src] = bySource[src] || { success: 0, failure: 0, n: 0 };
+    bySource[src][r.outcome] = (bySource[src][r.outcome] || 0) + r.n;
+    bySource[src].n += r.n;
+  }
+  for (const v of Object.values(bySource)) {
+    v.rate = v.n > 0 ? Math.round((v.success / v.n) * 1000) / 1000 : null;
+  }
+  return {
+    ok: true,
+    window_days: windowDays,
+    total, settled: n, pending, success, failure,
+    rate: n > 0 ? Math.round((success / n) * 1000) / 1000 : null, // null = no data
+    n,
+    by_source: bySource,
+  };
+}
+
 // ── scoring ────────────────────────────────────────────────────────────────
 async function scoreDocs(query, docs, bucket, opts = {}) {
   const { concepts: qConcepts, tokens: qContent } = ont.resolve(query);
@@ -666,6 +737,103 @@ function intentOf(query) {
   };
 }
 
+/**
+ * K2.8 — LABELED RETRIEVAL EVAL: precision/recall@k against a fixture.
+ *
+ * The only end-to-end quality instrument in the repo was hivv eval (chat
+ * answers). Nothing measured whether SEARCH finds what it should. The
+ * fixture (eval-suites/retrieval.json) points at stable docs — toolkit
+ * tools and registry capabilities — so the labels survive card churn.
+ *
+ * Laws held here:
+ *   · n counts EVALUATED cases only — a case whose relevant keys are all
+ *     absent from the index is skipped and reported, never scored as a
+ *     miss (a renamed tool fails loudly as missing, not quietly as 0).
+ *   · no case at all -> insufficient_data, never a confident 0 (law 2).
+ *   · log:false — an eval run must not pollute the settle ledger with
+ *     outcomes nobody chose.
+ *
+ * @param {object} opts {k, fixture (object or path), nodes}
+ * @returns {Promise<object>} {ok, k, n, skipped_missing, precision_at_k,
+ *   recall_at_k, hit_rate, cases, fixture} | {ok:false, state, reason}
+ */
+async function retrievalEval(opts = {}) {
+  const fs = require('fs');
+  const path = require('path');
+  let fixture = opts.fixture;
+  let fixturePath = null;
+  try {
+    if (!fixture) {
+      fixturePath = path.join(__dirname, '..', '..', 'eval-suites', 'retrieval.json');
+      fixture = JSON.parse(fs.readFileSync(fixturePath, 'utf8'));
+    } else if (typeof fixture === 'string') {
+      fixturePath = fixture;
+      fixture = JSON.parse(fs.readFileSync(fixture, 'utf8'));
+    }
+  } catch (e) {
+    return { ok: false, state: 'absent', need: 'fixture',
+             error: 'fixture unreadable: ' + e.message };
+  }
+  if (!fixture || !Array.isArray(fixture.cases) || !fixture.cases.length) {
+    return { ok: false, state: 'insufficient_data', need: 'labeled cases',
+             error: 'fixture carries no cases' };
+  }
+  const k = Math.max(1, Math.min(Number(opts.k) || fixture.k || 5, 50));
+  const index = await ensureIndex(opts.nodes);
+  const indexKeys = new Set(index.docs.map((d) => d.key));
+
+  const cases = [];
+  let skipped = 0;
+  let precSum = 0;
+  let recSum = 0;
+  let hitsSum = 0;
+  for (const c of fixture.cases) {
+    const relevant = Array.isArray(c.relevant) ? c.relevant : [];
+    const present = relevant.filter((rk) => indexKeys.has(rk));
+    if (!present.length) {
+      skipped++;
+      cases.push({ id: c.id, state: "skipped_missing",
+                   reason: "none of the labeled keys exist in this index",
+                   relevant });
+      continue;
+    }
+    const out = await match({ query: c.query, topK: k, log: false,
+                              nodes: opts.nodes });
+    const top = (out.results || []).slice(0, k);
+    const topKeys = new Set(top.map((r) => r.key));
+    const hits = present.filter((rk) => topKeys.has(rk));
+    const precision = hits.length / k;
+    const recall = hits.length / present.length;
+    precSum += precision;
+    recSum += recall;
+    if (hits.length) hitsSum++;
+    cases.push({
+      id: c.id, state: "scored",
+      precision_at_k: Math.round(precision * 1000) / 1000,
+      recall_at_k: Math.round(recall * 1000) / 1000,
+      hit: hits.length > 0,
+      hits, relevant_present: present, k,
+      top: top.map((r) => ({ key: r.key, score: r.score })),
+    });
+  }
+  const n = cases.length - skipped;
+  if (!n) {
+    return { ok: false, state: "insufficient_data", n: 0, skipped_missing: skipped,
+             need: 'index entries matching the fixture labels',
+             fixture: fixturePath || "inline", cases };
+  }
+  return {
+    ok: true, state: "ok",
+    k, n, skipped_missing: skipped,
+    precision_at_k: Math.round((precSum / n) * 1000) / 1000,
+    recall_at_k: Math.round((recSum / n) * 1000) / 1000,
+    hit_rate: Math.round((hitsSum / n) * 1000) / 1000,
+    fixture: fixturePath || "inline",
+    fixture_total_cases: fixture.cases.length,
+    cases,
+    law: "n counts evaluated cases only — missing labels are skipped and reported, never scored as misses",
+  };
+}
 module.exports = {
   // constants (exported for the factor tests)
   DIM, WEIGHTS, MULTIPLIER_SPAN, MULT_MIN, MULT_MAX, WEIGHT_CAP, INDEX_TTL_MS,
@@ -674,7 +842,7 @@ module.exports = {
   weightKey,
   // lifecycle
   init, match, scoreNodes, intentOf, buildIndex, ensureIndex, invalidateIndex,
-  getWeights, bumpWeight, logMatch, getMatch, settle, ensureSchema, digest,
+  getWeights, bumpWeight, logMatch, getMatch, settle, settleStats, retrievalEval, ensureSchema, digest,
   // scoring, for MIND's similar door (one engine, one IDF space — plan §6)
   scoreDocs,
   // internals, for tests

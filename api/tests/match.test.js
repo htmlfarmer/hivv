@@ -499,3 +499,49 @@ test('the query vector uses the CORPUS idf (the indexCache.idf fix)', async () =
   match._reset();
   mind._reset();
 });
+// ══════════════════════════════════════════════════════════════════════════
+// K2.8 — LABELED RETRIEVAL EVAL (eval-suites/retrieval.json)
+// ══════════════════════════════════════════════════════════════════════════
+test('retrieval eval scores the real fixture with honest n', async () => {
+  const r = await match.retrievalEval({ k: 5 });
+  assert.equal(r.ok, true, 'the shipped fixture must score: ' + (r.error || ''));
+  assert.ok(r.n > 0, 'n must be positive');
+  assert.equal(r.n + r.skipped_missing, r.fixture_total_cases,
+    'n + skipped must equal the fixture size — nothing is silently dropped');
+  assert.ok(r.precision_at_k >= 0 && r.precision_at_k <= 1, 'precision in [0,1]');
+  assert.ok(r.recall_at_k >= 0 && r.recall_at_k <= 1, 'recall in [0,1]');
+  assert.ok(r.hit_rate >= 0 && r.hit_rate <= 1, 'hit rate in [0,1]');
+  assert.match(r.law, /skipped and reported/, 'the skip law travels with the numbers');
+  for (const c of r.cases) {
+    assert.ok(['scored', 'skipped_missing'].includes(c.state),
+      'case state must be a known vocabulary: ' + c.state);
+    if (c.state === 'skipped_missing') assert.ok(c.reason, 'a skipped case says why');
+  }
+});
+
+test('all labels missing -> insufficient_data, never a confident 0 (law 2)', async () => {
+  const r = await match.retrievalEval({
+    fixture: { cases: [{ id: 'ghost', query: 'nothing', relevant: ['tool:does_not_exist_xyz'] }] },
+  });
+  assert.equal(r.ok, false);
+  assert.equal(r.state, 'insufficient_data');
+  assert.equal(r.n, 0, 'n is 0, and the STATE is insufficient_data — not a 0% score');
+  assert.equal(r.skipped_missing, 1, 'the missing label is counted, not hidden');
+});
+
+test('an unreadable fixture is absent with the reason', async () => {
+  const r = await match.retrievalEval({ fixture: '/nonexistent/retrieval.json' });
+  assert.equal(r.ok, false);
+  assert.equal(r.state, 'absent');
+  assert.match(r.error, /unreadable/);
+});
+
+test('an eval run never pollutes the settle ledger (log:false)', async () => {
+  match._reset();
+  const before = match._memLog().length;
+  await match.retrievalEval({
+    fixture: { k: 1, cases: [{ id: 'quiet', query: 'calculator', relevant: ['tool:calculator'] }] },
+  });
+  assert.equal(match._memLog().length, before,
+    'retrievalEval must not write match_log rows — an eval is not a user choice');
+});

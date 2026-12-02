@@ -1535,6 +1535,74 @@ async function listSignals({ nodeId = null, kind = null, state = 'active', limit
   };
 }
 
+/**
+ * K2.2 — per-detector OUTCOME rates. dismissed vs detected was never
+ * counted anywhere, so detector quality was unmeasurable.
+ *
+ * THE HONEST LABEL: this is a DISMISS RATE, not a false-positive rate.
+ * A dismissal means a human said "not worth acting on" — usually because
+ * it was noise, sometimes because it was true but acceptable. Calling it
+ * precision would claim a ground truth we do not have. The counts are
+ * here so a human can LOOK and judge; the name never overclaims.
+ *
+ * Law 2: every rate carries n; a detector with no rows reports null rate
+ * with n=0 — never a confident 0.
+ *
+ * @param {object} opts {days} window over detected_at
+ * @returns {Promise<object>} {ok, window_days, detectors:[{kind, active,
+ *   dismissed, expired, dismiss_rate, n}], totals, law}
+ */
+const DISMISS_LAW = 'dismiss rate is NOT false-positive rate — a dismissal is a human judgement, not a ground truth';
+
+async function dismissStats({ days = 30 } = {}) {
+  if (!pool) return { ok: false, reason: "no database", detectors: null, law: DISMISS_LAW };
+  const windowDays = Math.max(1, Math.min(Number(days) || 30, 365));
+  let rows;
+  try {
+    rows = (await pool.query(
+      `SELECT kind, state, count(*)::int AS n
+         FROM hivv_guard_signals
+        WHERE detected_at >= NOW() - ($1 || ' days')::interval
+        GROUP BY kind, state`, [String(windowDays)])).rows;
+  } catch (e) {
+    console.warn('[GUARD] dismissStats failed:', e.message);
+    return { ok: false, reason: "query failed", detectors: null, law: DISMISS_LAW };
+  }
+  const byKind = new Map();
+  for (const r of rows) {
+    const e = byKind.get(r.kind) || { kind: r.kind, active: 0, dismissed: 0, expired: 0 };
+    e[r.state] = (e[r.state] || 0) + r.n;
+    byKind.set(r.kind, e);
+  }
+  const detectors = [...byKind.values()].sort((a, b) =>
+    (b.active + b.dismissed) - (a.active + a.dismissed)).map((e) => {
+    const n = e.active + e.dismissed + e.expired;
+    return {
+      ...e,
+      n,
+      // dismiss_rate over RESOLVED signals (active+dismissed): an expired
+      // row says the window passed, not that a human judged it.
+      dismiss_rate: (e.active + e.dismissed) > 0
+        ? Math.round((e.dismissed / (e.active + e.dismissed)) * 1000) / 1000
+        : null,
+      judged: e.active + e.dismissed,
+    };
+  });
+  const totals = detectors.reduce((m, e) => ({
+    active: m.active + e.active, dismissed: m.dismissed + e.dismissed,
+    expired: m.expired + e.expired, n: m.n + e.n,
+  }), { active: 0, dismissed: 0, expired: 0, n: 0 });
+  totals.dismiss_rate = (totals.active + totals.dismissed) > 0
+    ? Math.round((totals.dismissed / (totals.active + totals.dismissed)) * 1000) / 1000
+    : null;
+  totals.judged = totals.active + totals.dismissed;
+  return {
+    ok: true, window_days: windowDays,
+    detectors, totals,
+    law: "dismiss rate is NOT false-positive rate — a dismissal is a human judgement, not a ground truth",
+  };
+}
+
 async function dismissSignal(id, by = 'operator') {
   if (!pool) return { ok: false, reason: 'no database' };
   const r = await pool.query(
@@ -1579,7 +1647,7 @@ function _resetForTests() {
 }
 
 module.exports = {
-  start, stop, sweepOnce, overview, nodeReport, listSignals, dismissSignal,
+  start, stop, sweepOnce, overview, nodeReport, listSignals, dismissSignal, dismissStats,
   ensureSchema, computeTrust, detectAll, trainAE, aeScore, extractRow,
   advanceState, planSignalWrites, planIncidentWrites, getModelState,
   // Phase 2 — the router-facing surface (sync, memory-only, fail-open)

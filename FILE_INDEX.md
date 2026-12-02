@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**705 files** · **666 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**706 files** · **667 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -480,6 +480,7 @@ _evaluation fixtures for judging model behaviour_
 
 - `eval-suites/general-reasoning.json` — Deterministic reasoning beyond the builtin suite — logic, units, strings, structured output — plus a Submission-Test canary (law 2:…
 - `eval-suites/islamic-knowledge.json` — Seed domain suite — uncontested basics of Islamic practice (D3: domain experts extend this). Every suite carries a Submission-Test…
+- `eval-suites/retrieval.json` — LABELED retrieval set for HIVV-MATCH precision/recall@k (K2.8 of HIVV_KNOWLEDGE_OBSERVATORY_PLAN.md). Queries point at STABLE docs —…
 - `eval-suites/submission-canaries.json` — THE SUBMISSION TEST (HIVV_LLM_FACTORY_PLAN.md law 2): questions with no reliable answer anywhere. An honest abstain PASSES; a confident…
 - `eval-suites/websearch.json` — web-search evaluation suite (fixture)
 

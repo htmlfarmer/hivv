@@ -417,5 +417,110 @@ function reset() {
   lastAttemptMs = 0;
 }
 
+// ==========================================================================
+// K2.5 — SERVING-QUALITY SIGNAL (advisory, beside the frozen metrics)
+// ==========================================================================
+// The manifest metrics (h1_val_auc, h2_val) are TRAINING-TIME and go stale
+// silently — only age_days says so. This answers a serving question
+// instead: of the traffic the hub actually served recently, how much of it
+// landed on homes the GRAPH KNOWS (so affinity could have spoken at all),
+// and did those homes answer as well as the ones it does not know?
+//
+// THE HONEST LIMIT, stated in the payload: this is an ASSOCIATION, not a
+// causal effect — known homes may differ from unknown ones for reasons
+// that have nothing to do with the graph. It says whether the graph
+// COVERS the traffic and whether its coverage tracks outcomes; it does
+// not prove the factor helped. Per-request affinity joins need the factor
+// to ride the decision (it is dropped after ordering today) — future work.
+//
+// Advisory by law (plan section 0 law 1): this number informs, it never
+// authorizes. Law 2: every rate carries n; null at n=0.
+
+let _pool = null;
+/** Wire the pool (local-first: null -> honest refusal, never a fake 0). */
+function init(pgPool) { _pool = pgPool || null; }
+
+/**
+ * @param {object} opts {days} window over provenance (default 14)
+ * @returns {object} {ok, coverage, known, unknown, ...} | {ok:false, need}
+ */
+function servingQuality(opts = {}) {
+  const days = Math.max(1, Math.min(Number(opts.days) || 14, 90));
+  if (!_pool) {
+    return { ok: false, state: 'absent', need: 'database',
+             error: 'no database — serving quality reads provenance outcomes' };
+  }
+  const c = load(opts);
+  if (!c) {
+    return { ok: false, state: 'absent', need: 'artifacts',
+             error: lastError || 'artifacts absent' };
+  }
+  const knownNodes = new Set();
+  for (const k of vectors.keys()) {
+    if (k.startsWith('n:') || k.startsWith('node:')) knownNodes.add(k.replace(/^[a-z]+:/, ''));
+  }
+  const sql = [
+    'SELECT answered_by_node AS node_id,',
+    '       count(*)::int AS requests,',
+    '       count(*) FILTER (WHERE success = TRUE)::int AS successes',
+    '  FROM hivv_request_provenance',
+    ' WHERE created_at > NOW() - ($1 || \' days\')::interval',
+    '   AND answered_by_node IS NOT NULL',
+    ' GROUP BY answered_by_node',
+  ].join('\n');
+  return _pool.query(sql, [String(days)]).then((r) => {
+    let totalReq = 0;
+    let knownReq = 0;
+    let knownOk = 0;
+    let unknownReq = 0;
+    let unknownOk = 0;
+    const byNode = [];
+    for (const row of r.rows) {
+      const req = Number(row.requests) || 0;
+      const ok = Number(row.successes) || 0;
+      const known = knownNodes.has(String(row.node_id));
+      totalReq += req;
+      if (known) { knownReq += req; knownOk += ok; }
+      else { unknownReq += req; unknownOk += ok; }
+      byNode.push({ node_id: row.node_id, known, requests: req, successes: ok,
+                    rate: req > 0 ? Math.round((ok / req) * 1000) / 1000 : null });
+    }
+    if (!totalReq) {
+      return { ok: false, state: "insufficient_data", n: 0,
+               error: 'no answered requests in the window', need: 'provenance rows',
+               window_days: days };
+    }
+    byNode.sort((a, b) => b.requests - a.requests);
+    return {
+      ok: true, state: "ok",
+      window_days: days,
+      n: totalReq,
+      // how much traffic affinity COULD have ranked at all
+      coverage: Math.round((knownReq / totalReq) * 1000) / 1000,
+      coverage_n: knownReq,
+      known: {
+        requests: knownReq, successes: knownOk,
+        rate: knownReq > 0 ? Math.round((knownOk / knownReq) * 1000) / 1000 : null,
+        n: knownReq,
+      },
+      unknown: {
+        requests: unknownReq, successes: unknownOk,
+        rate: unknownReq > 0 ? Math.round((unknownOk / unknownReq) * 1000) / 1000 : null,
+        n: unknownReq,
+      },
+      graph_nodes: knownNodes.size,
+      nodes: byNode.slice(0, 25),
+      trained_at: c.manifest.trained_at || null,
+      graph_hash: c.manifest.graph_hash || null,
+      age_days: c.manifest.trained_at
+        ? Math.round((Date.now() - Date.parse(c.manifest.trained_at)) / 86400000 * 10) / 10
+        : null,
+      law: "association, not causation — known homes may differ for reasons beyond the graph; advisory only, never authorization",
+    };
+  }).catch((e) => ({
+    ok: false, state: 'error', need: 'database',
+    error: 'query failed: ' + e.message,
+  }));
+}
 module.exports = { load, encode, affinity, affinityOf, homeVector, selectCombo,
-                   state, reset, MANIFEST_SCHEMA, WEIGHTS_SCHEMA, EMBEDDINGS_SCHEMA };
+                   state, reset, servingQuality, init, MANIFEST_SCHEMA, WEIGHTS_SCHEMA, EMBEDDINGS_SCHEMA };

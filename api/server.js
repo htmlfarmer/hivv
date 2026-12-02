@@ -4503,6 +4503,12 @@ telemetryLib.start(pool);
 // would have lived only in the ring. obs-store.init is idempotent and
 // null-safe (local-first: no pool → ring only).
 try { require('./lib/obs-store').init(pool); } catch (e) { console.warn('[OBS] store init failed:', e.message); }
+// K2.4: the PULSE backtest needs realized demand (local-first: null pool →
+// it refuses honestly instead of scoring nothing).
+try { require('./lib/hivv-pulse').init(pool); } catch (e) { console.warn('[PULSE] init failed:', e.message); }
+// K2.5: NET serving-quality reads provenance outcomes (same local-first
+// refusal as PULSE's backtest when there is no pool).
+try { require('./lib/hivv-net').init(pool); } catch (e) { console.warn('[HIVV-NET] init failed:', e.message); }
 
 // ═══════════════════════════════════════════════════════════════════════════
 // A2A (Agent2Agent v1.0) — HIVV as an A2A SERVER.
