@@ -536,6 +536,7 @@
    "tests/test_cli_parser.py",
    "tests/test_cli_spinner.py",
    "tests/test_codemem.py",
+   "tests/test_contribution.py",
    "tests/test_contributors.py",
    "tests/test_dev_tools.py",
    "tests/test_dial_setup.py",
@@ -761,6 +762,7 @@
    "api/lib/activity-feed.js"
   ],
   "api/tests/agent-fleet-truth.test.js": [],
+  "api/tests/bench-panels.test.js": [],
   "api/tests/blocked-friendly.test.js": [],
   "api/tests/brainboard.test.js": [
    "api/lib/brainboard.js"
@@ -1108,7 +1110,8 @@
    "api/routes/eval-routes.js",
    "api/routes/honey-routes.js",
    "api/routes/mind-routes.js",
-   "api/server.js"
+   "api/server.js",
+   "public_html/hivv-cli.py"
   ],
   "tests/test_contributors.py": [
    "api/lib/contributors.js",

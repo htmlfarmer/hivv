@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**737 files** · **698 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**738 files** · **699 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -373,6 +373,7 @@ _live-gateway test suite (node:test — needs a running gateway)_
 
 - `api/tests/activity-feed.test.js` — api/tests/activity-feed.test.js — the /api/activity/recent assembly.
 - `api/tests/agent-fleet-truth.test.js` — api/tests/agent-fleet-truth.test.js — the AGENT FLEET must not be a fiction.
+- `api/tests/bench-panels.test.js` — api/tests/bench-panels.test.js — EXECUTE the two new command-center panels.
 - `api/tests/blocked-friendly.test.js` — api/tests/blocked-friendly.test.js — pins the law that a BLOCKED or FAILED
 - `api/tests/brainboard.test.js` — Brain board: power = IQ × speed-factor, fair sorting, needs-hand flag.
 - `api/tests/cache.test.js` — node:test suite for the cache layer

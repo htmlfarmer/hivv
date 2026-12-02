@@ -21060,12 +21060,35 @@ def cmd_honey(args) -> None:
     else:
         bar = "\n  \033[33m⬣⬣⬣⬣⬣⬣⬣⬣⬣⬣⬣⬣⬣⬣⬣⬣⬣⬣⬣⬣⬣⬣⬣⬣⬣\033[0m max rank — the hive salutes you 👑"
     motto = next((m for _, n, m in _RANKS if n == rank), "")
+
+    # THE CONTRIBUTION SCORE, on the card: honey broken down by WHAT it was
+    # earned from. A kind this bee has never earned is ABSENT from the line —
+    # never having run a benchmark is not a measurement of zero benchmarks —
+    # so the card never shows a row of zeros it did not measure.
+    mix_line = ""
+    try:
+        ccode, cp = http("GET", f"/api/hive/contribution/{node}", timeout=10)
+        kinds = cp.get("kinds") if ccode == 200 and isinstance(cp, dict) else []
+        if kinds:
+            parts = []
+            for k in kinds:
+                share = k.get("share")
+                pct = f"{round(share * 100)}%" if isinstance(share, (int, float)) else "—"
+                parts.append(f"{k.get('kind')} {int(k.get('amount') or 0):,} ({pct})")
+            mix_line = (
+                "\n  \033[1mmix:\033[0m     " + " · ".join(parts)
+                + f"\n  \033[2m{int(cp.get('earned_kinds') or 0)} of "
+                + f"{int(cp.get('known_kinds') or 0)} kinds earned\033[0m"
+            )
+    except Exception:   # noqa: BLE001 — a missing breakdown must not break the card
+        mix_line = ""
+
     print(f"""
 \033[1m  🐝 bee card — {node}\033[0m
   rank:    \033[33m{rank}\033[0m  (\033[2m{motto}\033[0m)
   honey:   \033[1m{honey:,}\033[0m total · {int(p.get('week_honey', 0)):,} this week · {int(p.get('month_honey', 0)):,} this month{bar}
   streak:  \033[1m{int(p.get('streak_days', 0))}\033[0m days online (\033[2mbest: {int(p.get('best_streak_days', 0))}\033[0m)
-  service: {int(p.get('jobs_completed', 0)):,} jobs · {int(p.get('tokens_served', 0) or 0):,} tokens · {int(p.get('minutes_online', 0)) // 60:,}h online
+  service: {int(p.get('jobs_completed', 0)):,} jobs · {int(p.get('tokens_served', 0) or 0):,} tokens · {int(p.get('minutes_online', 0)) // 60:,}h online{mix_line}
   position: \033[1m#{p.get('position', '?')}\033[0m of the hive
 \033[2m  hivv honey --board          see the leaderboard
    hivv share --card           generate a shareable bee card\033[0m

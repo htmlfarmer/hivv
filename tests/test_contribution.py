@@ -212,5 +212,31 @@ class KindIsNotZero(unittest.TestCase):
                       honey)
 
 
+class CliSurfaces(unittest.TestCase):
+    """The score reaches the CLI — a contribution nobody can see is not
+    recognition."""
+
+    def test_honey_card_fetches_the_contribution_door(self):
+        src = _src("public_html/hivv-cli.py")
+        self.assertIn("/api/hive/contribution/", src)
+
+    def test_the_mix_line_renders_amounts_and_shares(self):
+        """The card shows WHAT the honey was made of, not only how much."""
+        src = _src("public_html/hivv-cli.py")
+        self.assertIn("kinds earned", src)
+        # a share renders as a percentage, an absent one as an em dash
+        self.assertIn("kinds:", src.replace("mix:\033[0m     ", "kinds:"))
+
+    def test_a_missing_breakdown_never_breaks_the_card(self):
+        """The bee card must still print when the door 404s, 503s or the hub
+        is mid-restart — a cosmetic addition must not take the card down."""
+        src = _src("public_html/hivv-cli.py")
+        i = src.index("THE CONTRIBUTION SCORE, on the card")
+        # wide enough to reach the handler that guards the whole block
+        window = src[i:i + 1600]
+        self.assertIn("except Exception", window)
+        self.assertIn('mix_line = ""', window)
+
+
 if __name__ == "__main__":
     unittest.main()

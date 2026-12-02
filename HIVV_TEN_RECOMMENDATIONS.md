@@ -480,8 +480,15 @@ replaces this term wholesale” — **`p_wise` does not exist** (0 hits in `api/
    the *plumbing* for measured quality exists; only the label is missing.
 
 **What helps 📋 (ordered, each buildable in a day):**
-1. **`POST /api/code/eval` + `hivv_eval_runs`** and have `cmd_eval_run`
-   report — evals become hive-comparable and time-series overnight.
+1. ✅ **SHIPPED 2026-12-02** as `POST /api/eval/runs` + `hivv_eval_runs`
+   (the door lives at `/api/eval` rather than `/api/code` — it is a
+   benchmark ledger, not a code door) with `hivv eval report` and
+   `hivv eval run --report` so `cmd_eval_run` reports. The hub side is
+   `api/lib/eval-runs.js` (allowlist sanitizer: raw prompts and answers
+   are refused at the door) and the board is `api/lib/model-board.js`.
+   Evals are now hive-comparable: two live runs are in the ledger and six
+   of nine model categories carry measured rows. See SHIPPED.md
+   HIVV-EVAL.
 2. **Blend instead of replace:** `qualityFactor = tier` (cold-start prior) ×
    `measured` (rolling eval pass-rate / `quality_score` when present, neutral
    1.0 when absent) — keeps the name-table as the prior for new bees, lets
