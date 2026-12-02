@@ -766,6 +766,11 @@
   </div>
 </div>
 
+<!-- ONE refresh contract for the cockpit. Loaded BEFORE the page script because
+     init() registers its panels at parse time — see the interval block at the
+     bottom. Same file live/, map/ and system.html already use. -->
+<script src="/js/hivv-cadence.js"></script>
+
 <script>
 // ── GLOBALS ──
 const API = '';
@@ -1740,20 +1745,39 @@ async function init() {
     }, 10);
   };
   whenD3(refreshNetworkGraph);
-  refreshNodeCards();
-  refreshFeed();
-  refreshPulse();
-  refreshTicker();
-  // Auto-refresh
-  setInterval(refreshMetrics, 15000);
-  setInterval(refreshNodeCards, 15000);
-  setInterval(refreshMapMarkers, 30000);
-  setInterval(refreshCharts, 30000);
-  setInterval(refreshFeed, 10000);
-  setInterval(refreshTicker, 5000);   // live request stream
-  setInterval(refreshPulse, 30000);   // KPI strip + charts
-  // keep the GPU wall live, but only while the Nodes view is on screen
-  setInterval(() => { const v = document.getElementById('view-nodes'); if (v && v.style.display !== 'none') refreshGpuGauges(); }, 15000);
+
+  // ONE refresh contract, declared instead of scattered across ten timers.
+  // HIVVcadence owns the scheduling: one shared tick per interval BUCKET
+  // (not one timer per panel), the page PAUSES while the tab is hidden and
+  // runs once on return, a failing door backs off exponentially rather than
+  // being hammered, and HIVVcadence.report() prints the whole contract —
+  // what this page refreshes, and how often each thing can honestly change.
+  //
+  // register() runs each poll panel immediately, so the explicit first
+  // calls that used to sit here are gone: no double fetch on load.
+  //
+  // Deliberately NOT registered:
+  //   · the clock — a local computation, honest at 1s, fetches nothing
+  //   · whenD3()  — a bounded poll for a deferred script tag, not a panel
+  //
+  // Not moved to mechanism:'sse' either: the live bus carries only
+  // allowlisted primitives ({capability, mode, via}) by PRIVACY law, while
+  // the ticker needs {model, tokens, latency_ms, status}. Feeding it from
+  // /api/live/stream would mean gutting the display or breaking that law —
+  // the honest fix is a richer event, not a poorer ticker.
+  HIVVcadence.register({ name: 'cc-metrics', mechanism: 'poll', intervalMs: 15000, run: refreshMetrics });
+  HIVVcadence.register({ name: 'cc-nodes',   mechanism: 'poll', intervalMs: 15000, run: refreshNodeCards });
+  HIVVcadence.register({ name: 'cc-map',     mechanism: 'poll', intervalMs: 30000, run: refreshMapMarkers });
+  HIVVcadence.register({ name: 'cc-charts',  mechanism: 'poll', intervalMs: 30000, run: refreshCharts });
+  HIVVcadence.register({ name: 'cc-feed',    mechanism: 'poll', intervalMs: 10000, run: refreshFeed });
+  HIVVcadence.register({ name: 'cc-ticker',  mechanism: 'poll', intervalMs: 5000,  run: refreshTicker });
+  HIVVcadence.register({ name: 'cc-pulse',   mechanism: 'poll', intervalMs: 30000, run: refreshPulse });
+  // The GPU wall only matters while the Nodes view is on screen — the panel
+  // checks that itself instead of a global timer guessing on its behalf.
+  HIVVcadence.register({ name: 'cc-gpu', mechanism: 'poll', intervalMs: 15000, run: function () {
+    const v = document.getElementById('view-nodes');
+    if (v && v.style.display !== 'none') refreshGpuGauges();
+  }});
 }
 
 init();

@@ -210,3 +210,50 @@ test('the LIVE page declares its refresh contract and feeds the wire safely', ()
   assert.ok(!/wire\.innerHTML/.test(html), 'the wire must never set innerHTML');
   delete global.window;   // the cadence shim must not leak past this test
 });
+
+
+// ── the cockpit joins the same contract ─────────────────────────────────────
+
+test('command-center DECLARES its refresh instead of scattering setInterval', () => {
+  const src = read('public_html/command-center.html');
+
+  // It must actually load the framework — registering against a missing
+  // global throws inside init() and takes the whole cockpit down.
+  assert.ok(src.includes('src="/js/hivv-cadence.js"'),
+    'the page must load /js/hivv-cadence.js BEFORE its own script');
+
+  const panels = (src.match(/HIVVcadence\.register\(/g) || []).length;
+  assert.ok(panels >= 8, 'every recurring refresh must be registered, got ' + panels);
+  assert.ok(/name: 'cc-ticker'/.test(src), 'the ticker is a panel like any other');
+  assert.ok(/name: 'cc-gpu'/.test(src), 'the GPU wall must declare its own cadence');
+
+  // Exactly two raw timers are allowed to remain, and both are deliberate:
+  //   · the clock — a local computation, honest at 1s, fetches nothing
+  //   · whenD3()  — a bounded poll for a deferred script tag, not a panel
+  // A third means a panel escaped the contract: no visibility pause, no
+  // shared bucket, no backoff, and no single place to see what refreshes.
+  const raw = (src.match(/setInterval\(/g) || []).length;
+  assert.ok(raw <= 2,
+    'raw setInterval crept back into the cockpit: ' + raw + ' (clock + whenD3 only)');
+
+  // register() runs a poll panel immediately — so the old explicit first
+  // calls must be gone, or every panel double-fetches on load.
+  assert.ok(!/refreshNodeCards\(\);\s*\n\s*refreshFeed\(\);/.test(src),
+    'the explicit first calls are redundant now that register() ticks once');
+});
+
+test('the ticker stays on the rich feed — the live bus cannot feed it', () => {
+  // This is a deliberate NON-migration, pinned so nobody "optimises" it.
+  // emitRequest() carries only {capability, mode, via}: allowlisted
+  // primitives, by privacy law (no model, no tokens, no latency, no status).
+  // The ticker renders model + tokens + latency + status. Wiring it to
+  // /api/live/stream would mean gutting the display or breaking that law —
+  // the honest fix is a richer event, not a poorer ticker.
+  const bus = read('api/lib/live-bus.js');
+  const cc = read('public_html/command-center.html');
+  assert.ok(/pub\('request', \{/.test(bus), 'the bus emits a request event');
+  assert.ok(!/tokens/.test(bus.match(/function emitRequest[\s\S]*?\n}/)?.[0] || ''),
+    'emitRequest must not carry tokens');
+  assert.ok(/\/api\/public\/activity/.test(cc),
+    'the ticker keeps polling the feed that carries the fields it renders');
+});

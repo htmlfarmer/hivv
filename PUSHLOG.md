@@ -26,6 +26,19 @@ EVERY push. `git pull` delivers it, exactly like MOVES.
 
 ## Entries (newest first)
 
+### 2026-12-02 — yalla-routing (feat(dashboard): command-center joins the cadence contract — 10 raw se)
+
+- **Shipping:** feat(dashboard): command-center joins the cadence contract — 10 raw setInterval -> 8 declared panels.
+- **Touching:** HIVV_DATA_CATALOG.md, api/tests/live-stream.test.js, public_html/command-center.html
+- **Heads-up:** tier 2 · no migration
+
+MERGE WITH EXISTING CODE, not new infra. The realtime layer already shipped (another session): api/lib/live-bus.js + GET /api/live/stream (SSE) + public_html/js/hivv-live-stream.js + js/hivv-cadence.js (mechanism sse|poll, one shared timer per bucket, pause on visibilitychange, exponential backoff, HIVVcadence.report()). live/, map/ and system.html already used it. command-center.html — the cockpit — never loaded it: 10 raw setInterval calls, cadence=0, livestream=0.
+Now: 8 panels registered (metrics/nodes/map/charts/feed/ticker/pulse/gpu), script loaded before the page script (register() runs at parse time), and the redundant explicit first calls are gone because register() ticks once immediately.
+DELIBERATELY NOT DONE, and pinned by a test so nobody "optimises" it: the ticker stays on /api/public/activity. It renders {model, tokens, latency_ms, status}; emitRequest() carries only {capability, mode, via} — allowlisted primitives BY PRIVACY LAW. Feeding the ticker from the live bus would mean gutting the display or breaking that law. The honest fix is a richer event, not a poorer ticker.
+Also deliberately NOT registered: the clock (local computation, honest at 1s, fetches nothing) and whenD3() (bounded poll for a deferred script tag, not a panel).
+Files I own: public_html/command-center.html, api/tests/live-stream.test.js (+2 tests: the declaration contract with raw-setInterval<=2, and the ticker's deliberate non-migration).
+GOTCHA worth remembering: my own JS comment contained the literal "<script" and live-numbers.test.js counts /<script\b/ naively — 11 opens vs 10 closes, a red gate from a comment. Reworded it.
+Gates: node 77/77 across live-numbers, node-name-xss, tile, suggestions, bench-panels, command-theme, live-stream (13).
 ### 2026-12-02 — yalla-routing (feat(stats): time windows and per-bee detail on hivv stats (min/hour/t)
 
 - **Shipping:** feat(stats): hivv stats WINDOW + --detail — min|hour|today|week|month|year|all|<days>, --from/--to for custom ranges.
