@@ -586,6 +586,7 @@
    "tests/test_propose_cli.py",
    "tests/test_propose_funnel_cli.py",
    "tests/test_pushlog.py",
+   "tests/test_relay_liveness.py",
    "tests/test_release_version.py",
    "tests/test_resume_not_reregister.py",
    "tests/test_rollback.py",
@@ -1413,6 +1414,9 @@
    "PUSHLOG.md",
    "api/lib/x.js",
    "github/PULL_REQUEST_TEMPLATE.md",
+   "public_html/hivv-cli.py"
+  ],
+  "tests/test_relay_liveness.py": [
    "public_html/hivv-cli.py"
   ],
   "tests/test_release_version.py": [

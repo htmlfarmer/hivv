@@ -26,6 +26,39 @@ EVERY push. `git pull` delivers it, exactly like MOVES.
 
 ## Entries (newest first)
 
+### 2026-12-02 — relay-liveness (fix(agent): a relay job must never stall the loop — yalla's alternating 50% timeout)
+
+**Shipping** — three fixes in the agent's inbox loop, all needed for one
+symptom: `hivv ask yalla` over the relay answered exactly every OTHER request
+(ok/fail/ok/fail, successes ~60s apart). (1) a cycle that DELIVERED work now
+sleeps 1s instead of a full heartbeat — the old `HEARTBEAT_S - elapsed` slept
+~55s after answering, so the next job lost by ~1s to a 55s timeout;
+(2) `inference_job` now runs on a THREAD with an in-flight set (it was
+synchronous and blocked heartbeat+poll for up to 70s — the coding job below
+already had that comment); (3) earlier in the session: the job iterates the
+alive-probed `_relay_endpoints()` instead of the raw 5-port legacy list
+(4 dead ports × 40s vs a 90s hub TTL), plus a 70s budget so a job always
+reports before its TTL.
+
+**Touching** — `public_html/hivv-cli.py` (agent loop · dispatch · relay job) ·
+`tests/test_relay_liveness.py` (new, 15). Nothing else.
+
+**Heads-up** — pushed to main (`60e0737`) and live on the hub (served file
+matches). Verified on yalla: 3/5 with two 55s timeouts → **6/6 in 1–2s each**.
+No migration, no gateway restart needed (CLI only). Full suite not run to
+green this push — the gate is `deploy.sh`'s job per rule 6; targeted set
+(246, incl. `test_testmap`) passed before it.
+
+**Learned** — (a) my staged-but-uncommitted work was wiped TWICE by another
+session's reset: the relay fix vanished from the worktree while HEAD briefly
+had it, and `tests/test_relay_liveness.py` disappeared entirely. **Commit
+fast, stage by path, and re-check `grep` after any `git status` surprise** —
+AGENTS.md's "is your working tree lying to you?" is not theoretical.
+(b) the alternating 50% was RESONANCE, not randomness: agent cycle 60s vs
+requester timeout 55s, so every other job landed in the sleep window.
+(c) `_relay_endpoints()` was already correct and unused by the job — a
+helper that existed but nobody called.
+
 ### 2026-12-02 — yalla-routing (fix(sessions+doors): CSRF survives a restart via the existing cache, p)
 
 - **Shipping:** fix(sessions+doors): CSRF survives a restart via the cache we already had, plus two local-first 500s the NEW integration section found.
