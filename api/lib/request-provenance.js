@@ -674,10 +674,60 @@ async function getRequest(requestId, endpoint, view = 'operator') {
   }
 }
 
-async function stats(days = 30) {
+// ── the time window ──────────────────────────────────────────────────────────
+//
+// ONE shape for every caller: `days` (the original contract — still accepted
+// as a bare number or string) or explicit `since`/`until` timestamps. Both
+// resolve to explicit instants here so the SQL has ONE form; three
+// hand-written variants of the same WHERE is how a window silently stops
+// filtering.
+//
+// A window is [since, until): half-open, so adjacent windows tile without
+// double-counting an event that lands on the boundary. An unbounded side
+// stays unbounded — `hivv stats all` is since the epoch.
+function _resolveWindow(spec) {
+  if (spec !== null && typeof spec === 'object' && !Array.isArray(spec)) {
+    const since = spec.since ? new Date(spec.since) : null;
+    const until = spec.until ? new Date(spec.until) : null;
+    if (since && Number.isNaN(since.getTime())) {
+      return { error: 'since must be an ISO-8601 timestamp' };
+    }
+    if (until && Number.isNaN(until.getTime())) {
+      return { error: 'until must be an ISO-8601 timestamp' };
+    }
+    if (since && until && since.getTime() >= until.getTime()) {
+      return { error: 'since must be before until' };
+    }
+    if (since || until) return { since, until, days: null };
+  }
+  const d = Math.min(Math.max(parseInt(spec, 10) || 30, 1), 365);
+  return { since: new Date(Date.now() - d * 86400000), until: null, days: d };
+}
+
+// Params are pushed in order and interpolated by index — no `$1` reused for
+// two different meanings depending on which branch ran.
+function _timeFilter(w) {
+  const params = [];
+  let where = '';
+  if (w.since) {
+    params.push(w.since.toISOString());
+    where += ' AND created_at >= $' + params.length + '::timestamptz';
+  }
+  if (w.until) {
+    params.push(w.until.toISOString());
+    where += ' AND created_at <  $' + params.length + '::timestamptz';
+  }
+  return { where: where, params: params };
+}
+
+async function stats(spec = 30) {
   if (!_pool) return { ok: false, error: 'provenance not started' };
   if (!(await ensureSchema())) return { ok: false, error: 'schema unavailable' };
-  const d = Math.min(Math.max(parseInt(days, 10) || 30, 1), 365);
+  const win = _resolveWindow(spec);
+  if (win.error) return { ok: false, error: win.error };
+  const tf = _timeFilter(win);
+  const where = tf.where;
+  const params = tf.params;
   try {
     const overall = await _pool.query(
       `SELECT count(*)::int AS requests,
@@ -703,20 +753,26 @@ async function stats(days = 30) {
               percentile_cont(0.95) WITHIN GROUP (ORDER BY duration_ms)::bigint AS p95_duration_ms,
               percentile_cont(0.95) WITHIN GROUP (ORDER BY ttfb_ms)::bigint AS p95_ttfb_ms
          FROM ${TABLE}
-        WHERE created_at > NOW() - ($1 || ' days')::interval`,
-      [String(d)]
+        WHERE 1 = 1${where}`,
+      params
     );
     const byNode = await _pool.query(
       `SELECT answered_by_node AS node_id, count(*)::int AS requests,
               count(*) FILTER (WHERE success = TRUE)::int AS successes,
+              count(*) FILTER (WHERE success = FALSE)::int AS failures,
+              -- TOKENS the way "hivv stats" means it: what the bee GENERATED.
+              -- input too, so a detail view can show the whole exchange.
+              COALESCE(sum(output_tokens),0)::bigint AS tokens,
+              COALESCE(sum(input_tokens),0)::bigint AS input_tokens,
               COALESCE(avg(duration_ms),0)::bigint AS avg_duration_ms,
               COALESCE(avg(ttfb_ms),0)::bigint AS avg_ttfb_ms,
+              percentile_cont(0.5) WITHIN GROUP (ORDER BY duration_ms)::bigint AS p50_duration_ms,
               COALESCE(sum(cost_usd),0)::numeric AS cost_usd
          FROM ${TABLE}
-        WHERE created_at > NOW() - ($1 || ' days')::interval
+        WHERE 1 = 1${where}
           AND answered_by_node IS NOT NULL
         GROUP BY answered_by_node ORDER BY requests DESC LIMIT 50`,
-      [String(d)]
+      params
     );
     const byEndpoint = await _pool.query(
       `SELECT endpoint, count(*)::int AS requests,
@@ -724,11 +780,21 @@ async function stats(days = 30) {
               COALESCE(avg(duration_ms),0)::bigint AS avg_duration_ms,
               COALESCE(sum(cost_usd),0)::numeric AS cost_usd
          FROM ${TABLE}
-        WHERE created_at > NOW() - ($1 || ' days')::interval
+        WHERE 1 = 1${where}
         GROUP BY endpoint ORDER BY requests DESC LIMIT 50`,
-      [String(d)]
+      params
     );
-    return { ok: true, overall: overall.rows[0], by_node: byNode.rows, by_endpoint: byEndpoint.rows };
+    return {
+      ok: true,
+      window: {
+        since: win.since ? win.since.toISOString() : null,
+        until: win.until ? win.until.toISOString() : null,
+        days: win.days,
+      },
+      overall: overall.rows[0],
+      by_node: byNode.rows,
+      by_endpoint: byEndpoint.rows,
+    };
   } catch (err) {
     console.error('[request-provenance] stats failed:', err.message);
     return { ok: false, error: err.message };
