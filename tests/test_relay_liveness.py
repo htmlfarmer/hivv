@@ -203,14 +203,60 @@ class TestTheEndpointList:
                 f"line {line}: something OTHER than _relay_endpoints() "
                 f"iterates the raw endpoint list")
 
-    def test_the_probes_only_keep_alive_endpoints(self):
+    def test_the_probe_filters_whatever_it_finds(self):
+        """The FILTER itself, proven without reading THIS box's hardware.
+
+        The original version called the real probe and asserted every returned
+        endpoint answered it. That passes on a dev box (a model exists, so
+        only alive endpoints come back) and fails on CI, where no model does:
+        the builder returns the legacy backstop, the assertion walks dead
+        ports, and the same code gets two verdicts. The test was reading the
+        box, not the contract.
+
+        Here the probe is replaced with a controlled answer, so the filter is
+        exercised identically on every platform.
+        """
         mod = _load_cli()
-        eps = mod._relay_endpoints()
-        assert isinstance(eps, list)
-        for u in eps:
-            port = mod.urllib.parse.urlsplit(u).port
-            assert mod._llm_alive_port(int(port)), (
-                f"{u} was returned without answering the alive probe")
+        legacy = list(mod._RELAY_LOCAL_ENDPOINTS)
+        assert legacy, "the legacy list is the backstop - it must not be empty"
+        keep = legacy[0]
+        keep_port = mod.urllib.parse.urlsplit(keep).port
+        real = mod._llm_alive_port
+        mod._llm_alive_port = lambda port: (port == keep_port)
+        try:
+            eps = mod._relay_endpoints()
+        finally:
+            mod._llm_alive_port = real
+        # Compare by HOST:PORT, not full URL — that is the builder's own
+        # documented dedup rule ("127.0.0.1:8090 and localhost:8090 are the
+        # same llama-server"), and the detected path legitimately contributes
+        # the 127.0.0.1 spelling of the legacy localhost entry.
+        def hp(u):
+            pr = mod.urllib.parse.urlsplit(u)
+            host = (pr.hostname or "").lower()
+            if host in ("localhost", "127.0.0.1", "::1", "0.0.0.0"):
+                host = "loopback"
+            return (host, pr.port)
+
+        assert [hp(u) for u in eps] == [hp(keep)], f"expected only {keep}, got {eps}"
+
+    def test_the_backstop_is_what_remains_when_nothing_is_alive(self):
+        """The builder ends with "return alive or eps", and its own comment
+        says why: a relay job with zero endpoints does nothing at all, and
+        four dead ports at 40s each against a 90s hub TTL was the ORIGINAL
+        bug. So the contract is "the probe filters when it finds something,
+        the legacy list answers when it finds nothing" - NOT "only alive,
+        always", which holds exactly when a local LLM happens to exist.
+        """
+        mod = _load_cli()
+        real = mod._llm_alive_port
+        mod._llm_alive_port = lambda port: False      # force "nothing alive"
+        try:
+            forced = mod._relay_endpoints()
+        finally:
+            mod._llm_alive_port = real
+        assert forced, "with nothing alive the backstop must still return something to try"
+        assert all(u.startswith("http") for u in forced), forced
 
     def test_the_budget_is_below_the_hub_ttl(self):
         """A job that outlives its TTL reports to nobody and leaves the node's
