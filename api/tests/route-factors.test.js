@@ -803,3 +803,56 @@ test('quality measured: computeFactors passes the input through untouched', () =
   const c = rf.computeFactors({ qualityScore: 7, qualityMeasured: null });
   assert.strictEqual(c.factors.quality, a.factors.quality);
 });
+
+
+test('quality wisdom: absent is inert — tier x measured only', () => {
+  const a = rf.qualityFactor({ qualityScore: 7, qualityMeasured: 0.765 });
+  const b = rf.qualityFactor({ qualityScore: 7, qualityMeasured: 0.765, qualityWisdom: null });
+  const c = rf.qualityFactor({ qualityScore: 7, qualityMeasured: 0.765, qualityWisdom: undefined });
+  assert.strictEqual(b, a, 'null wisdom must change nothing');
+  assert.strictEqual(c, a, 'undefined wisdom must change nothing');
+  // and with nothing at all, we are exactly where Phase 0 left us
+  assert.strictEqual(rf.qualityFactor({ qualityScore: 7 }), 0.7);
+});
+
+test('quality wisdom: neutral wisdom (0.5) is also inert', () => {
+  // 0.5 is the Bayes midpoint — "no information". Mapping it through
+  // (0.5 + w) gives 1.0, so it must multiply by exactly one.
+  const a = rf.qualityFactor({ qualityScore: 7 });
+  const b = rf.qualityFactor({ qualityScore: 7, qualityWisdom: 0.5 });
+  assert.strictEqual(b, a);
+});
+
+test('quality wisdom: good wisdom promotes, poor wisdom demotes', () => {
+  const base = rf.qualityFactor({ qualityScore: 7 });
+  assert.ok(rf.qualityFactor({ qualityScore: 7, qualityWisdom: 0.9 }) > base,
+    'a pair that has done well on this kind of task must rise');
+  assert.ok(rf.qualityFactor({ qualityScore: 7, qualityWisdom: 0.1 }) < base,
+    'a pair that has done badly on this kind of task must fall');
+  // monotone across the range
+  const seq = [0, 0.2, 0.5, 0.8, 1].map(w =>
+    rf.qualityFactor({ qualityScore: 7, qualityWisdom: w }));
+  for (let i = 1; i < seq.length; i++) {
+    assert.ok(seq[i] >= seq[i - 1], 'wisdom must be monotone: ' + seq.join(','));
+  }
+});
+
+test('quality wisdom: measured and wisdom COMPOSE, they do not overwrite', () => {
+  const onlyMeasured = rf.qualityFactor({ qualityScore: 7, qualityMeasured: 0.9 });
+  const both = rf.qualityFactor({ qualityScore: 7, qualityMeasured: 0.9, qualityWisdom: 0.2 });
+  // same model globally strong, but this pair is weak at this task
+  assert.ok(both < onlyMeasured,
+    'poor task-specific wisdom must pull down a globally good model');
+  const goodBoth = rf.qualityFactor({ qualityScore: 7, qualityMeasured: 0.9, qualityWisdom: 0.9 });
+  assert.ok(goodBoth > onlyMeasured, 'and strong wisdom must lift it further');
+  // never exceeds 1 — three multipliers cannot compound past the ceiling
+  assert.ok(goodBoth <= 1);
+});
+
+test('computeFactors forwards qualityWisdom untouched', () => {
+  const a = rf.computeFactors({ qualityScore: 7 });
+  const b = rf.computeFactors({ qualityScore: 7, qualityWisdom: 0.9 });
+  assert.ok(b.factors.quality > a.factors.quality);
+  const c = rf.computeFactors({ qualityScore: 7, qualityWisdom: null });
+  assert.strictEqual(c.factors.quality, a.factors.quality);
+});
