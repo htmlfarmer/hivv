@@ -24906,6 +24906,12 @@ def cmd_eval_run(args) -> None:
                          "pass_rate": round(passed / len(asked), 3) if asked else None,
                          "avg_ms": avg}
     out = {"suite": suite["name"], "suite_hash": _suite_hash(suite),
+           # The suite's CATEGORY travels with the run. Without it the hub
+           # stores NULL and every category-filtered board (reasoning, coding,
+           # multilingual, instruction) stays EMPTY while 'overall' fills —
+           # overall is the one board that does not filter. Found by watching
+           # m_reasoning stay empty after two real runs had landed.
+           "category": suite.get("category"),
            "modes": modes, "repeat": repeat,
            "model_pin": pin,
            "started": datetime.fromtimestamp(t_start).isoformat(timespec="seconds"),
@@ -24993,6 +24999,10 @@ def _eval_report_payload(data: dict) -> dict:
     payload = {
         "suite": str(data.get("suite") or ""),
         "suite_hash": str(data.get("suite_hash") or ""),
+        # NULL when an older saved run predates this field — the hub keeps
+        # it NULL and the board reports honestly rather than guessing a
+        # category from the suite's name.
+        "category": str(data.get("category") or "") or None,
         "pass_count": passed,
         "total_count": asked + skipped,
         "skipped_count": skipped,

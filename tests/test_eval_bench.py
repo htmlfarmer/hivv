@@ -676,6 +676,33 @@ class CliWiring(unittest.TestCase):
                       self.src)
 
 
+    def test_the_payload_carries_the_suite_category(self):
+        """Without category the hub stores NULL and every category-filtered
+        board (reasoning, coding, multilingual, instruction) stays empty
+        while 'overall' fills — overall is the only board that does not
+        filter. Found by watching m_reasoning stay empty after two real runs
+        had already landed in the ledger."""
+        mod = _load_cli()
+        run = {"suite": "math", "suite_hash": "d" * 64,
+               "category": "math", "modes": ["balanced"],
+               "summary": {"balanced": {"pass": 5, "total": 9, "skipped": 0,
+                                        "pass_rate": 0.556, "avg_ms": 500}},
+               "results": []}
+        p = mod._eval_report_payload(run)
+        self.assertEqual(p.get("category"), "math")
+        # an older saved run with no category stays NULL — never guessed
+        # from the suite's name, because a renamed suite would then lie
+        run.pop("category")
+        p2 = mod._eval_report_payload(run)
+        self.assertIsNone(p2.get("category"))
+
+    def test_run_record_stores_the_category(self):
+        """cmd_eval_run must put the suite's category in the saved doc, or
+        the report above has nothing to send."""
+        src = CLI.read_text(encoding="utf-8", errors="replace")
+        self.assertIn('"category": suite.get("category")', src)
+
+
 class VisionSkip(unittest.TestCase):
     """A case the model cannot honestly be asked is skipped, not failed."""
 
