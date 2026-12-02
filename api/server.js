@@ -4436,6 +4436,13 @@ routeWisdom.init(pool);
 routeWisdom.backfill(30).then((r) => {
   if (r && r.ok) console.log('[WISDOM] seeded ' + r.rows + ' unbucketed prior rows from ' + r.days + 'd of provenance');
 }).catch(() => { /* inert by design */ });
+// ...and the one that actually discriminates: measured CORRECTNESS from the
+// benchmark ledger, already bucketed by suite category. Provenance seeds
+// transport (0.08% failure — a prior that reads ~1.0 for everyone); eval
+// seeds whether the answer was RIGHT, which is what p_wise exists to ask.
+routeWisdom.backfillFromEval().then((r) => {
+  if (r && r.ok && r.rows) console.log('[WISDOM] seeded ' + r.rows + ' bucketed row(s) from measured eval runs');
+}).catch(() => { /* inert by design */ });
 routeWisdom.start();
 // K3/K4: prefs read/write the caller's VERIFIED scopes (same identity the
 // chat path uses) and refresh the router's in-memory config after a write.
