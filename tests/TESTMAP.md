@@ -46,7 +46,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/lib/guard.js` | `api/tests/guard.test.js`, `api/tests/observatory.test.js`, `api/tests/trust.test.js`, `tests/test_guard_deep.py`, `tests/test_hw_fingerprint.py` |
 | `api/lib/hive-clients.js` | `api/tests/interop.test.js` |
 | `api/lib/hivv-mem.js` | `api/tests/memory.test.js` |
-| `api/lib/hivv-net.js` | `api/tests/hivv-net-factor.test.js` |
+| `api/lib/hivv-net.js` | `api/tests/hivv-net-factor.test.js`, `api/tests/observatory.test.js` |
 | `api/lib/hivv-pulse.js` | `api/tests/pulse.test.js` |
 | `api/lib/honey.js` | `tests/test_contribution.py` |
 | `api/lib/horizon.js` | `api/tests/horizon.test.js` |
@@ -239,7 +239,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/tests/node-name-xss.test.js` | *(no static source reference — part of the full suite)* |
 | `api/tests/node-registration.test.js` | *(no static source reference — part of the full suite)* |
 | `api/tests/obs-correlate.test.js` | `api/lib/obs-correlate.js`, `api/lib/obs-deps.js`, `api/lib/obs-health.js` |
-| `api/tests/observatory.test.js` | `api/lib/guard.js`, `api/lib/relay.js`, `api/routes/observatory-routes.js`, `api/server.js` |
+| `api/tests/observatory.test.js` | `api/lib/guard.js`, `api/lib/hivv-net.js`, `api/lib/relay.js`, `api/routes/observatory-routes.js`, `api/server.js` |
 | `api/tests/oprf.test.js` | `api/lib/oprf.js` |
 | `api/tests/place-tz.test.js` | `api/lib/place-tz.js`, `api/lib/toolkit.js` |
 | `api/tests/polite.test.js` | `api/lib/polite.js`, `api/lib/toolkit.js` |

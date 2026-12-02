@@ -26,6 +26,11 @@ EVERY push. `git pull` delivers it, exactly like MOVES.
 
 ## Entries (newest first)
 
+### 2026-12-02 — ai-knowledge-obs (chore(testmap): regenerate after the servingQuality fix added a test r)
+
+- **Shipping:** TESTMAP was stale in commit 4b957cf — the row-survival test added require(lib/hivv-net) to observatory.test.js, which changes hivv-net.js test list; hivv ship does NOT regenerate TESTMAP (it only stages+tests+commits), so the deploy gate caught it (2 failed: test_testmap + the nested verify). Fix = refresh-generated AFTER the code commit, BEFORE pushing — the exact lesson my previous PUSHLOG entry warned about, one commit too early. Touching: tests/TESTMAP.{json,md}, HIVV_DATA_CATALOG.md (live counts). Heads-up: docs/refresh-only tier; deploy retry follows — production still healthy on 64e70ca with K1-K5 live.
+- **Touching:** HIVV_DATA_CATALOG.md, tests/TESTMAP.json, tests/TESTMAP.md
+- **Heads-up:** tier 2 · no migration
 ### 2026-12-02 — ai-knowledge-obs (fix(intelligence): servingQuality referenced a load()-local vectors ma)
 
 - **Shipping:** Prod find (2026-12-02): /api/observatory/models showed hivv_net degraded + 6 rows instead of 7. servingQuality() read bare vectors (module-local inside hivv-net load()) — ReferenceError on the pool+artifacts path ONLY, which local-first tests cannot reach (pool-null returns early; test state is always absent). Fixed: iterate c.vectors, key prefix is home: (build_snapshot keying, same as affinityOf). Defense: the /models net source now catches a throwing sub-metric so the ROW survives with calibration unknown+reason (the row is the contract, the metric is an extra). Touching: api/lib/hivv-net.js, api/routes/observatory-routes.js, api/tests/{observatory,hivv-net-factor}.test.js. Heads-up: two new pins — a fixture-artifacts+stub-pool servingQuality test (proves coverage/known/unknown math end to end) and a row-survival test; both fail on the old code. Gate: node 19+28 green; production deploy follows.

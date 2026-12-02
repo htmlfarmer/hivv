@@ -144,7 +144,8 @@
    "api/tests/memory.test.js"
   ],
   "api/lib/hivv-net.js": [
-   "api/tests/hivv-net-factor.test.js"
+   "api/tests/hivv-net-factor.test.js",
+   "api/tests/observatory.test.js"
   ],
   "api/lib/hivv-pulse.js": [
    "api/tests/pulse.test.js"
@@ -904,6 +905,7 @@
   ],
   "api/tests/observatory.test.js": [
    "api/lib/guard.js",
+   "api/lib/hivv-net.js",
    "api/lib/relay.js",
    "api/routes/observatory-routes.js",
    "api/server.js"
