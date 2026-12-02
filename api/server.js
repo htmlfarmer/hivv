@@ -1371,6 +1371,7 @@ app.get('/api/public/activity', async (req, res) => {
         const result = await pool.query(`
             SELECT u.model, u.total_tokens, u.latency_ms, u.status, u.created_at,
                    p.display_name AS provider
+            FROM usage_logs u
             LEFT JOIN ai_providers p ON u.provider_id = p.id
             ORDER BY u.created_at DESC
             LIMIT 20
@@ -1390,6 +1391,11 @@ app.get('/api/public/activity', async (req, res) => {
         await cache.set('public:activity', payload, 10000);
         res.json(payload);
     } catch (err) {
+        // LOG IT. This catch returned a bare 500 with nothing in the log, so
+        // the cockpit's ticker and activity feed were silently dead on
+        // production and the first sign was a curl — a failure that cannot
+        // fail loudly is a failure that stays.
+        console.error('[ACTIVITY] public/activity failed:', err && err.message);
         res.status(500).json({ ok: false, error: 'activity_unavailable' });
     }
 });
