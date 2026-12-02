@@ -4433,15 +4433,16 @@ require('./lib/eval-snapshot').refresh().catch(() => { /* inert by design */ });
 // 'no database' as humility (p = 0.5) rather than as an error.
 const routeWisdom = require('./lib/route-wisdom');
 routeWisdom.init(pool);
-routeWisdom.backfill(30).then((r) => {
-  if (r && r.ok) console.log('[WISDOM] seeded ' + r.rows + ' unbucketed prior rows from ' + r.days + 'd of provenance');
-}).catch(() => { /* inert by design */ });
-// ...and the one that actually discriminates: measured CORRECTNESS from the
-// benchmark ledger, already bucketed by suite category. Provenance seeds
-// transport (0.08% failure — a prior that reads ~1.0 for everyone); eval
-// seeds whether the answer was RIGHT, which is what p_wise exists to ask.
-routeWisdom.backfillFromEval().then((r) => {
-  if (r && r.ok && r.rows) console.log('[WISDOM] seeded ' + r.rows + ' bucketed row(s) from measured eval runs');
+// Seed once at boot so the FIRST routed request already has wisdom, then
+// start() re-seeds every 10 min (the decay tick would otherwise walk the
+// eval-derived rows back toward neutral between restarts) plus the 30s
+// decay. Both fire-and-forget: a ledger that is slow or absent must not
+// delay gateway startup, and route-wisdom reads 'no database' as humility.
+routeWisdom.seedAll().then((r) => {
+  const prov = (r && r.provenance && r.provenance.ok) ? r.provenance.rows : 0;
+  const ev = (r && r.eval && r.eval.ok) ? r.eval.rows : 0;
+  console.log('[WISDOM] seeded ' + prov + ' transport prior row(s), '
+            + ev + ' bucketed correctness row(s)');
 }).catch(() => { /* inert by design */ });
 routeWisdom.start();
 // K3/K4: prefs read/write the caller's VERIFIED scopes (same identity the

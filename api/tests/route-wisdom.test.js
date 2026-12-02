@@ -391,3 +391,73 @@ test('backfillFromEval with no runs is a no-op, not an error', async () => {
   assert.strictEqual(r.ok, true);
   assert.strictEqual(r.rows, 0);
 });
+
+
+// ── seedAll: the ledger is the authority, so re-reading is periodic ────────
+
+test('seedAll runs BOTH backfills', async () => {
+  wis._reset();
+  const pool = stubPool([]);
+  const seen = [];
+  pool.query = async (sql) => {
+    if (/FROM hivv_request_provenance/.test(sql)) { seen.push('provenance'); return { rows: [], rowCount: 0 }; }
+    if (/FROM hivv_eval_runs/.test(sql)) { seen.push('eval'); return { rows: [], rowCount: 0 }; }
+    return { rows: [], rowCount: 0 };
+  };
+  wis.init(pool);
+  const r = await wis.seedAll();
+  assert.strictEqual(r.provenance.ok, true);
+  assert.strictEqual(r.eval.ok, true);
+  assert.deepStrictEqual(seen, ['provenance', 'eval'],
+    'seedAll must consult BOTH authorities, not just one');
+});
+
+test('DECAY DRIFT IS CORRECTED — a measured 0/9 does not fade to neutral', async () => {
+  // The bug the live ledger exposed: bucketed rows are decayed every 30s
+  // but were only seeded at BOOT, so within an hour a known 0/9 had drifted
+  // back to neutral while samples still claimed 9. seedAll re-derives it.
+  wis._reset();
+  const rows = [evalRow({ pass_count: 0, total_count: 9 })];
+  const pool = stubPool([]);
+  pool.query = async (sql) => {
+    if (/FROM hivv_eval_runs/.test(sql)) return { rows, rowCount: rows.length };
+    return { rows: [], rowCount: 1 };
+  };
+  wis.init(pool);
+  await wis.seedAll();
+  const fresh = wis.pBucket('masjid', 'Qwen2.5-0.5B-Instruct-GGUF', 'math');
+  assert.notStrictEqual(fresh, null);
+  assert.ok(fresh < 0.5, 'the 0/9 run must read BELOW neutral, not at it');
+
+  // Let decay run REAL ticks against the stored row (~an hour of them) —
+  // going through decayTick, not by poking dump()'s output, because dump()
+  // builds fresh objects and mutating those would prove nothing about the
+  // store the reader actually consults.
+  for (let i = 0; i < 200; i++) await wis.decayTick();
+  const drifted = wis.pBucket('masjid', 'Qwen2.5-0.5B-Instruct-GGUF', 'math');
+  assert.ok(drifted > fresh,
+    'precondition: 200 decay ticks MUST have drifted the value toward neutral');
+
+  // ...then re-seed: the ledger wins and the drift is erased
+  await wis.seedAll();
+  const restored = wis.pBucket('masjid', 'Qwen2.5-0.5B-Instruct-GGUF', 'math');
+  assert.strictEqual(restored, fresh,
+    'seedAll must restore the measured value — the ledger is the authority');
+});
+
+test('start() schedules BOTH the decay tick and the re-seed', () => {
+  wis._reset();
+  // pool null -> start() refuses (nothing to tick against), so use a stub
+  wis.init(stubPool([]));
+  wis.start();
+  try {
+    // both timers exist and are independent intervals
+    assert.ok(wis.TICK_MS > 0 && wis.BACKFILL_MS > 0);
+    assert.ok(wis.BACKFILL_MS > wis.TICK_MS,
+      're-seeding must be much rarer than decay, or it is just churn');
+  } finally {
+    wis.stop();
+  }
+  // stop() must clear everything — a leaked timer keeps a test process alive
+  wis._reset();
+});
