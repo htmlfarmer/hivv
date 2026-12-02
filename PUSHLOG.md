@@ -25,6 +25,20 @@ EVERY push. `git pull` delivers it, exactly like MOVES.
 5. Keep entries short. This file is read by busy sessions, not archived prose.
 
 ## Entries (newest first)
+
+### 2026-12-02 — yalla-routing (fix(activity): restore the FROM the cockpits ticker was missing, and m)
+
+- **Shipping:** fix(activity): restore the FROM the cockpit's ticker was missing, and make a broken query impossible to miss again.
+- **Touching:** FILE_INDEX.md, HIVV_DATA_CATALOG.md, api/server.js, tests/TESTMAP.json, tests/TESTMAP.md, tests/test_db_doors.py
+- **Heads-up:** tier 2 · no migration
+
+MY BUG, LIVE ON PRODUCTION. While adding the local-first guard to /api/public/activity I replaced a block of server.js whose oldString included the line 'FROM usage_logs u' and whose newString did not. The result still looked like a query — SELECT ... LEFT JOIN with no FROM — so pool.query threw, the catch returned 500, and that catch had NO console.error, so nothing hit the log either. The cockpit's ticker AND its activity feed were both dead on the live site; the first sign was a curl.
+TWO things let it through, and both are fixed:
+  (1) the integration test only exercises the NO-DATABASE path, where the !pool guard short-circuits BEFORE the query — the broken branch was never executed;
+  (2) the failure was silent. A catch that cannot fail loudly is a failure that stays.
+New tests/test_db_doors.py (4) checks the SQL as TEXT — no database, no gateway, runs on every platform: every pool.query template that starts with SELECT must name a table; the activity query specifically must carry FROM usage_logs u and put FROM before the LEFT JOIN; and the catch must console.error. Canary first, so a green run proves the detector can go red — and I verified it against the ACTUALLY BROKEN file: 'CAUGHT: SELECT without FROM (a string edit dropped the table)'.
+Files I own: api/server.js (FROM restored + the catch logs), tests/test_db_doors.py (new, 4), plus the regenerated FILE_INDEX/TESTMAP/HIVV_DATA_CATALOG.
+Gates: 70 pytest (db_doors + api_contract + stats_windows + file_index + pushlog + testmap) and 17 node (live-numbers) green; the deploy runs the full suite. Production is running the broken door right now, so this deploy is not optional.
 ### 2026-12-02 — generated-fixes (fix(gate): unblock every deploy — FILE_INDEX, and the PUSHLOG format the instructions got wrong)
 
 - **Shipping:** The deploy gate was red for EVERYONE, not just me: (a) `tests/test_relay_liveness.py` was added but FILE_INDEX.md was never regenerated, so `test_every_git_file_is_listed` plus both freshness checks failed; (b) the relay-liveness entry wrote `**Shipping** —` where the parser requires `**Shipping:**`, so `test_entries_are_newest_first_with_required_fields` failed on entry 28 — and that cascaded into `test_verify_drift`. Regenerated FILE_INDEX; fixed the three field labels. Punctuation ONLY: `git diff --word-diff=porcelain` shows exactly 6 changes and no words moved. THE ROOT CAUSE WAS THIS FILE'S OWN INSTRUCTIONS — the format block at the top documented `- **Shipping** — one line:` (em-dash), which is precisely what the failing entry copied. The docs now show the colon the parser demands, so the next session cannot repeat it.
