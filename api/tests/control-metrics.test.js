@@ -123,10 +123,15 @@ describe('the doors read the chain, never the dead counter', () => {
     assert.ok(/avg_tokens_per_second/.test(src));
   });
 
-  test('/metrics/throughput divides by zero honestly', () => {
+  test('/metrics/throughput MEASURES tokens/sec instead of dividing by uptime', () => {
     const src = routeSrc('/metrics/throughput');
-    assert.ok(/totalUptime > 0/.test(src),
-      'no uptime means "no data" — never NaN, which the page would print as NaN');
+    assert.ok(/perf\.snapshot/.test(src),
+      'avg tokens/sec must come from the perf EWMA — the only REAL speed number here');
+    assert.ok(!/totalTokens\s*\/\s*totalUptime/.test(src),
+      'all-time tokens / summed bee lifetime uptime is utilisation, not speed — it reads 0.0');
+    assert.ok(/avg_tokens_per_second: avgTps/.test(src));
+    assert.ok(/avgTps = null/.test(src),
+      'no measurement means null — no data, never a fabricated 0');
   });
 
   test('/control/nodes "Tasks Done" reads the chain', () => {

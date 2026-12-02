@@ -7,6 +7,10 @@ const router = express.Router();
 // Injected by server.js
 let orchestrator = null;
 
+// Measured speed — the perf EWMA. Required at module scope exactly as
+// honey-routes.js does: this is where `avg_tokens_per_second` comes from.
+const perf = require('../lib/perf');
+
 router.inject = (orch) => { orchestrator = orch; };
 
 // Test seam: the provenance-row → legacy-log adapter. The mapping is small
@@ -632,21 +636,42 @@ router.get('/metrics/nodes/:id/live', (req, res) => {
 
 // Token throughput across cluster
 //
-// Reads the SAME chain as /metrics/global (orchestrator.servedCounters).
-// This endpoint used to sum only the top-level `total_tokens_processed`,
-// which handleTaskSuccess() writes and the chat path never touches — so the
+// The TOTALS read the SAME chain as /metrics/global (servedCounters). This
+// endpoint used to sum only the top-level `total_tokens_processed`, which
+// handleTaskSuccess() writes and the chat path never touches — so the
 // Command Center's "Metric | Value" table published "total tokens all time:
-// 0 / avg tokens per second: 0.0" while the panel beside it showed 22663.
-router.get('/metrics/throughput', (req, res) => {
+// 0" while the panel beside it showed 22663.
+//
+// `avg_tokens_per_second` is MEASURED, not derived: it is the mean of the
+// perf EWMA (api/lib/perf.js) — the repo's "only REAL speed number", the
+// same source /api/hive/stats reports `top_tps` and `avg_ttfb_ms` from, and
+// the same shape as `avg_ttfb_ms`.
+//
+// The old formula divided all-time tokens by the SUM of every bee's LIFETIME
+// uptime — a utilisation figure, not a speed. Any hive that is mostly idle
+// rounds it to 0.0, which is exactly why the panel read "avg tokens per
+// second: 0.0" over a hive serving tens of thousands of tokens. No
+// measurement ⇒ null (no data), never a fabricated 0.
+router.get('/metrics/throughput', async (req, res) => {
   const nodes = Array.from(orchestrator.nodes.values());
   // ALL registered bees, not just the online ones: this is an ALL-TIME
   // figure and a bee that went offline still served the traffic it served.
   const totalTokens = nodes.reduce((s, n) => s + orchestrator.servedCounters(n).tokens, 0);
-  const totalUptime = nodes.reduce((s, n) => s + (n.uptime_seconds || 0), 0);
+
+  let avgTps = null;
+  try {
+    const samples = await perf.snapshot(50);
+    const tps = (samples || [])
+      .map((s) => Number(s && s.ewma_tps) || 0)
+      .filter((v) => v > 0);
+    if (tps.length) {
+      avgTps = Number((tps.reduce((a, b) => a + b, 0) / tps.length).toFixed(1));
+    }
+  } catch (_e) { /* no database — local-first: no measurement, so null */ }
+
   res.json({
     total_tokens_all_time: totalTokens,
-    // toFixed returns a STRING — kept, the page renders it verbatim.
-    avg_tokens_per_second: totalUptime > 0 ? (totalTokens / totalUptime).toFixed(1) : '0.0',
+    avg_tokens_per_second: avgTps,
     today_tokens: orchestrator.quotas?.totalTokensToday || 0,
     today_requests: orchestrator.quotas?.totalRequestsToday || 0
   });
