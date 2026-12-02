@@ -155,6 +155,28 @@ router.get('/honey/:node_id', async (req, res) => {
   }
 });
 
+// GET /api/hive/contribution/:node_id — THE HIVV AI CONTRIBUTION SCORE
+// honey read as a breakdown: not "how much" (the leaderboard answers that)
+// but "what was contributed" — compute, models, tools, benchmarks, API
+// access, knowledge, improvements, each with its own amount and share.
+// A kind the bee has never earned is ABSENT, not zero: never having run a
+// benchmark is not a measurement of zero benchmarks.
+router.get('/contribution/:node_id', async (req, res) => {
+  try {
+    const c = await honey.breakdown(req.params.node_id);
+    if (c === null) {
+      return res.status(404).json({ error: 'no stats yet for that node' });
+    }
+    if (!c.ok) {
+      return res.status(503).json({ error: c.reason || 'unavailable' });
+    }
+    res.set('Cache-Control', 'public, max-age=30');
+    res.json(c);
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
 // GET /api/hive/goal — this week's hive goal + progress
 router.get('/goal', async (req, res) => {
   try {

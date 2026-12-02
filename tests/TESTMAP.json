@@ -23,6 +23,7 @@
    "tests/test_ship_event.py"
   ],
   "api": [
+   "tests/test_contribution.py",
    "tests/test_eval_bench.py",
    "tests/test_eval_parity.py",
    "tests/test_eval_routes.py",
@@ -147,6 +148,9 @@
   ],
   "api/lib/hivv-pulse.js": [
    "api/tests/pulse.test.js"
+  ],
+  "api/lib/honey.js": [
+   "tests/test_contribution.py"
   ],
   "api/lib/horizon.js": [
    "api/tests/horizon.test.js"
@@ -378,12 +382,14 @@
    "tests/test_database_analysis.py"
   ],
   "api/routes/eval-routes.js": [
+   "tests/test_contribution.py",
    "tests/test_eval_bench.py"
   ],
   "api/routes/guard-routes.js": [
    "tests/test_console_noise.py"
   ],
   "api/routes/honey-routes.js": [
+   "tests/test_contribution.py",
    "tests/test_eval_bench.py",
    "tests/test_failure_diagnostics.py",
    "tests/test_leaderboard.py"
@@ -393,6 +399,9 @@
   ],
   "api/routes/memory-routes.js": [
    "api/tests/memory.test.js"
+  ],
+  "api/routes/mind-routes.js": [
+   "tests/test_contribution.py"
   ],
   "api/routes/observatory-routes.js": [
    "api/tests/observatory.test.js",
@@ -422,6 +431,7 @@
    "tests/test_api_contract.py",
    "tests/test_board.py",
    "tests/test_chat_attachments.py",
+   "tests/test_contribution.py",
    "tests/test_eval_bench.py",
    "tests/test_file_index.py",
    "tests/test_graph.py",
@@ -1089,6 +1099,14 @@
    "public_html/command-center.html",
    "public_html/css/command.css",
    "public_html/js/hivv-guard-panel.js"
+  ],
+  "tests/test_contribution.py": [
+   "api",
+   "api/lib/honey.js",
+   "api/routes/eval-routes.js",
+   "api/routes/honey-routes.js",
+   "api/routes/mind-routes.js",
+   "api/server.js"
   ],
   "tests/test_contributors.py": [
    "api/lib/contributors.js",

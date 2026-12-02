@@ -450,6 +450,16 @@ router.post('/run', express.json({ limit: '16kb' }), async (req, res) => {
     // record: true hands the SUMMARY to the same ledger the board reads, so
     // a browser run and a CLI run become comparable measurements.
     if (body.record === true) {
+      // ONE identity, extracted here and used for both the ledger row and
+      // the benchmark award below. A bee proves itself with the signed node
+      // pair; a browser has no node and is recorded without one. Never from
+      // the body — the same law the submit door keeps (eval-runs law 4).
+      const who = {
+        principal: await _principal(req),
+        node_id: req.get('x-hivv-node') || null,
+      };
+      if (who.node_id && !req.get('x-node-secret')) who.node_id = null;
+
       const rec = await evalRuns.submit({
         suite: payload.suite,
         suite_hash: payload.suite_hash,
@@ -462,12 +472,27 @@ router.post('/run', express.json({ limit: '16kb' }), async (req, res) => {
         avg_ms: summary.avg_ms,
         duration_ms: payload.duration_ms,
         client: 'web',
-      }, {
-        principal: await _principal(req),
-        node_id: null,
-      });
+      }, who);
       payload.recorded = !!(rec && rec.ok);
       payload.record_error = (rec && rec.ok) ? null : (rec && rec.error) || null;
+
+      // THE CONTRIBUTION SCORE: a benchmark run is a contribution of the
+      // BENCHMARK kind, so it earns honey the moment it lands in the ledger.
+      // Awarded only to a VERIFIED bee (who.node_id comes from the signed
+      // node pair, never the body) — a browser run is recorded but earns no
+      // honey, because honey is node-keyed and inventing an account for a
+      // principal would put a phantom bee on the leaderboard.
+      if (payload.recorded && who.node_id) {
+        try {
+          const honey = require('../lib/honey');
+          const aw = await honey.award(
+            who.node_id, honey.HONEY_PER.benchmark, 'benchmark');
+          payload.honey = aw && aw.ok ? aw.amount : 0;
+        } catch (_e) {
+          // a reward must never fail the run that earned it
+          payload.honey = 0;
+        }
+      }
     }
 
     res.json(payload);

@@ -4107,6 +4107,24 @@ app.post('/api/keys/donate', async (req, res) => {
         await router.loadProviders();
         await router.loadKeys();
 
+        // API ACCESS is a contribution kind of its own — the ask named it
+        // separately from compute, and it is the rarest one to give away.
+        // Credited only when the donor IS a bee (principal 'node:<id>'):
+        // honey is node-keyed, and inventing an account for a browser
+        // principal would put a phantom bee on the leaderboard. A human
+        // donor's credit still shows on the contributors page.
+        // A reward must never fail the donation that earned it.
+        try {
+          if (boundPrincipal && boundPrincipal.startsWith('node:')) {
+            const honeyLib = require('./lib/honey');
+            await honeyLib.award(
+              boundPrincipal.slice('node:'.length),
+              honeyLib.HONEY_PER.key_donated, 'key_donated');
+          }
+        } catch (rewardErr) {
+          console.warn('[KEYS] key_donated award skipped:', rewardErr.message);
+        }
+
         console.log(`[KEYS] ${isPersonal ? 'personal key' : 'key donated'}: ${plan.provider} (${keyName})${boundPrincipal ? ` → ${boundPrincipal}` : ' → hive-wide'}`);
 
         res.json({

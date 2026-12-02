@@ -17,7 +17,29 @@ const RANK_SQL = `CASE
     WHEN honey >= 500    THEN 'worker'
     ELSE 'larva' END`;
 
-const HONEY_PER = { minute: 1, job: 10, tokens_per_honey: 100, proposal_merged: 100 };
+// THE CONTRIBUTION VOCABULARY. honey.js is the only place that defines it —
+// hivv_honey_events.kind is TEXT with no CHECK on purpose, so adding a kind
+// never needs a migration carrying a vocabulary forward (017/031/037).
+//
+// Two shapes of contribution, both earned hub-side from observed truth:
+//   EVENTS   (job · tokens_served · online_minute · proposal_merged ·
+//             benchmark · key_donated · knowledge) — something happened, so
+//             it is counted when it happens.
+//   STATES   (model_shared · tool_shared) — nothing "happened"; a bee
+//             continuously serves N models. The sweep diffs the announced
+//             count against a cursor (seen_models / seen_tools), exactly as
+//             it already diffs tasks_completed against seen_jobs, so a
+//             restart never re-awards and a shrinking count never awards.
+const HONEY_PER = {
+  // compute (the original four)
+  minute: 1, job: 10, tokens_per_honey: 100, proposal_merged: 100,
+  // what the hive gains from you beyond raw compute
+  model_shared: 20,     // per model announced in the heartbeat
+  tool_shared: 25,      // per tool shared with the hive
+  benchmark: 50,        // one benchmark run recorded in the quality ledger
+  key_donated: 200,     // API access given to the hive
+  knowledge: 30,        // a MIND card published (research / documentation)
+};
 
 // C2: golden-hive days — fetch active event multiplier (stacks multiplicatively)
 let _cachedMultiplier = 1.0;
@@ -96,7 +118,7 @@ async function _flushOnce(orchestrator) {
     const id = node.node_id;
     try {
       const cur = await pool.query(
-        'SELECT seen_jobs, seen_tokens, honey, streak_days, last_online_date FROM hivv_node_stats WHERE node_id = $1',
+        'SELECT seen_jobs, seen_tokens, seen_models, seen_tools, honey, streak_days, last_online_date FROM hivv_node_stats WHERE node_id = $1',
         [id]);
       const row = cur.rows[0] || {};
       const cumJobs = node.cum?.tasks_completed ?? (node.stats?.tasks_completed || node.tasks_completed || 0);
@@ -112,6 +134,32 @@ async function _flushOnce(orchestrator) {
       const jobDelta = Math.max(0, cumJobs - (row.seen_jobs ?? 0));
       const tokDelta = Math.max(0, cumTokens - (row.seen_tokens ?? 0));
       const minuteDelta = online ? 1 : 0;
+
+      // ── STATE contribution: models and tools the hive gains from you ─────
+      // Counted as a delta against a cursor, not as an event — a bee does not
+      // "do" model_shared once, it continuously serves N models. Earning here
+      // happens BEFORE the "nothing to say" continue below, so a bee whose
+      // only news this sweep is a newly shared model is still credited.
+      // Math.max(0, ...) means a shrinking count awards nothing: un-sharing
+      // must never claw back honey already earned (it would read as a
+      // punishment for a heartbeat that dropped a field).
+      const modelsNow = Array.isArray(node.local_models) ? node.local_models.length : 0;
+      const toolsNow = Array.isArray(node.tools) ? node.tools.length : 0;
+      const modelDelta = Math.max(0, modelsNow - (row.seen_models ?? 0));
+      const toolDelta = Math.max(0, toolsNow - (row.seen_tools ?? 0));
+      if (modelDelta > 0) {
+        await award(id, modelDelta * HONEY_PER.model_shared, 'model_shared');
+      }
+      if (toolDelta > 0) {
+        await award(id, toolDelta * HONEY_PER.tool_shared, 'tool_shared');
+      }
+      if (modelDelta > 0 || toolDelta > 0) {
+        // Cursor moves with the award, in the same sweep, so a crash between
+        // the two can at worst re-award once — never skip an award silently.
+        await pool.query(
+          'UPDATE hivv_node_stats SET seen_models = $2, seen_tools = $3 WHERE node_id = $1',
+          [id, modelsNow, toolsNow]);
+      }
 
       // TPS: tokens processed since last heartbeat / 60s, smoothed with EWMA (α=0.3)
       // If the node has no recent token activity, tps decays toward 0.
@@ -273,6 +321,72 @@ async function profile(nodeId) {
   };
 }
 
+/**
+ * THE CONTRIBUTION SCORE, BY TYPE — honey read as a breakdown rather than a
+ * single number.
+ *
+ * "How much?" has always been answerable (honey). "WHAT was contributed?"
+ * could not be: a bee serving eight models and one sharing none looked
+ * identical when their totals matched. This returns the ledger grouped by
+ * kind, so the score says what it is made of.
+ *
+ * Every row carries its own amount, its share of the total and how many
+ * events produced it — a kind earned once and a kind earned daily must not
+ * read the same. Kinds with no events are ABSENT, not zero: a bee that has
+ * never recorded a benchmark has not measured a zero benchmarks, it has
+ * measured none.
+ *
+ * @returns {Promise<{ok:true, node_id, total, rank, kinds:[{kind, amount,
+ *   share, events}]} | {ok:false, reason} | null>}  null = no such bee
+ */
+async function breakdown(nodeId) {
+  if (!pool) return { ok: false, reason: 'no database' };
+  if (!nodeId) return { ok: false, reason: 'no node' };
+  try {
+    const [sum, base] = await Promise.all([
+      pool.query(
+        `SELECT kind, SUM(amount)::bigint AS amount, COUNT(*)::int AS events
+           FROM hivv_honey_events WHERE node_id = $1
+          GROUP BY kind ORDER BY amount DESC, kind ASC`,
+        [nodeId]),
+      pool.query(
+        `SELECT honey, bee_rank,
+                (SELECT COUNT(*)::int FROM hivv_node_stats
+                  WHERE honey > s.honey) + 1 AS position
+           FROM hivv_node_stats s WHERE node_id = $1`,
+        [nodeId]),
+    ]);
+    if (!base.rows[0]) return null;      // unknown bee — the route 404s
+    const total = Number(base.rows[0].honey) || 0;
+    const kinds = sum.rows.map(r => {
+      const amount = Number(r.amount) || 0;
+      return {
+        kind: r.kind,
+        amount,
+        // share of the TOTAL honey, not of the ledger sum: the two can
+        // differ (online-minute honey is written per sweep), and the score
+        // a member reads should be the score the leaderboard shows.
+        share: total > 0 ? Math.round((amount / total) * 1000) / 1000 : null,
+        events: Number(r.events) || 0,
+      };
+    });
+    return {
+      ok: true,
+      node_id: nodeId,
+      total,
+      rank: base.rows[0].bee_rank,
+      position: base.rows[0].position,
+      kinds,
+      // a kind nobody has earned yet is absent by design — say so once,
+      // here, rather than inventing a row of zeros per missing kind
+      earned_kinds: kinds.length,
+      known_kinds: Object.keys(HONEY_PER).length,
+    };
+  } catch (e) {
+    return { ok: false, reason: e.message };
+  }
+}
+
 async function leaderboard({ window = 'all', limit = 20 } = {}) {
   if (window === 'week' || window === 'month') {
     const interval = window === 'week' ? '7 days' : '30 days';
@@ -353,4 +467,4 @@ async function award(nodeId, amount, kind = 'proposal_merged') {
   }
 }
 
-module.exports = { start, stop, profile, leaderboard, hiveGoal, rankFor, award, HONEY_PER };
+module.exports = { start, stop, profile, leaderboard, hiveGoal, rankFor, award, breakdown, HONEY_PER };
