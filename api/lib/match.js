@@ -63,6 +63,7 @@ function _reset() {
   memWeights.clear();
   neuralCache.clear();
   schemaAttempted = false;
+  _retrievalCache = null;    // a test that changes the index changes the eval
 }
 
 // ── hashing & vectors ──────────────────────────────────────────────────────
@@ -742,7 +743,7 @@ function intentOf(query) {
  *
  * The only end-to-end quality instrument in the repo was hivv eval (chat
  * answers). Nothing measured whether SEARCH finds what it should. The
- * fixture (eval-suites/retrieval.json) points at stable docs — toolkit
+ * fixture (eval-suites/retrieval/labeled.json) points at stable docs — toolkit
  * tools and registry capabilities — so the labels survive card churn.
  *
  * Laws held here:
@@ -757,14 +758,32 @@ function intentOf(query) {
  * @returns {Promise<object>} {ok, k, n, skipped_missing, precision_at_k,
  *   recall_at_k, hit_rate, cases, fixture} | {ok:false, state, reason}
  */
+// TTL cache: a labeled eval is a BENCHMARK, not a live metric — recomputing
+// it on every poll would spend 11 searches (and, on a box whose embedder
+// answers /v1/models but hangs on /v1/embeddings, 11× EMBED_TIMEOUT_MS) to
+// produce the same number. Ten minutes is plenty for a 12-case fixture.
+const RETRIEVAL_TTL_MS = 10 * 60 * 1000;
+let _retrievalCache = null;   // {at, k, result}
+
 async function retrievalEval(opts = {}) {
   const fs = require('fs');
   const path = require('path');
+  // Only the DEFAULT fixture is cached (keyed by k); an inline fixture is
+  // the caller's own test data and must always be evaluated fresh.
+  if (!opts.fixture && _retrievalCache
+      && _retrievalCache.k === (Number(opts.k) || 5)
+      && Date.now() - _retrievalCache.at < RETRIEVAL_TTL_MS) {
+    return _retrievalCache.result;
+  }
   let fixture = opts.fixture;
   let fixturePath = null;
   try {
     if (!fixture) {
-      fixturePath = path.join(__dirname, '..', '..', 'eval-suites', 'retrieval.json');
+      // SUBDIRECTORY on purpose: eval-suites/*.json is globbed as CHAT
+      // suites (prompt/expect/canary — test_llm_factory pins the shape), and
+      // this fixture has a different schema. The glob is non-recursive, so
+      // retrieval/ lives beside them without pretending to be one of them.
+      fixturePath = path.join(__dirname, '..', '..', 'eval-suites', 'retrieval', 'labeled.json');
       fixture = JSON.parse(fs.readFileSync(fixturePath, 'utf8'));
     } else if (typeof fixture === 'string') {
       fixturePath = fixture;
@@ -822,7 +841,7 @@ async function retrievalEval(opts = {}) {
              need: 'index entries matching the fixture labels',
              fixture: fixturePath || "inline", cases };
   }
-  return {
+  const _result = {
     ok: true, state: "ok",
     k, n, skipped_missing: skipped,
     precision_at_k: Math.round((precSum / n) * 1000) / 1000,
@@ -833,6 +852,10 @@ async function retrievalEval(opts = {}) {
     cases,
     law: "n counts evaluated cases only — missing labels are skipped and reported, never scored as misses",
   };
+  if (!opts.fixture) {
+    _retrievalCache = { at: Date.now(), k, result: _result };
+  }
+  return _result;
 }
 module.exports = {
   // constants (exported for the factor tests)

@@ -61,8 +61,10 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/lib/model-kind.js` | `api/tests/embed-model.test.js`, `tests/test_chat_attachments.py` |
 | `api/lib/moon.js` | `api/tests/ritual.test.js` |
 | `api/lib/obs-advice.js` | `tests/test_obs_advice.py` |
+| `api/lib/obs-correlate.js` | `api/tests/obs-correlate.test.js` |
+| `api/lib/obs-deps.js` | `api/tests/obs-correlate.test.js` |
 | `api/lib/obs-event.js` | `tests/test_obs_events.py` |
-| `api/lib/obs-health.js` | `tests/test_obs_health.py` |
+| `api/lib/obs-health.js` | `api/tests/obs-correlate.test.js`, `tests/test_obs_health.py` |
 | `api/lib/obs-store.js` | `tests/test_obs_events.py` |
 | `api/lib/oprf.js` | `api/tests/oprf.test.js`, `tests/test_mind.py` |
 | `api/lib/orchestrator.js` | `api/tests/control-metrics.test.js`, `api/tests/quarantine-recovery.test.js`, `api/tests/traffic-count.test.js`, `tests/test_hw_fingerprint.py`, `tests/test_resume_not_reregister.py` |
@@ -224,6 +226,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/tests/node-auth.test.js` | *(no static source reference — part of the full suite)* |
 | `api/tests/node-name-xss.test.js` | *(no static source reference — part of the full suite)* |
 | `api/tests/node-registration.test.js` | *(no static source reference — part of the full suite)* |
+| `api/tests/obs-correlate.test.js` | `api/lib/obs-correlate.js`, `api/lib/obs-deps.js`, `api/lib/obs-health.js` |
 | `api/tests/observatory.test.js` | `api/lib/guard.js`, `api/lib/relay.js`, `api/routes/observatory-routes.js`, `api/server.js` |
 | `api/tests/oprf.test.js` | `api/lib/oprf.js` |
 | `api/tests/place-tz.test.js` | `api/lib/place-tz.js`, `api/lib/toolkit.js` |

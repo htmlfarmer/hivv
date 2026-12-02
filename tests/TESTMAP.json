@@ -191,10 +191,17 @@
   "api/lib/obs-advice.js": [
    "tests/test_obs_advice.py"
   ],
+  "api/lib/obs-correlate.js": [
+   "api/tests/obs-correlate.test.js"
+  ],
+  "api/lib/obs-deps.js": [
+   "api/tests/obs-correlate.test.js"
+  ],
   "api/lib/obs-event.js": [
    "tests/test_obs_events.py"
   ],
   "api/lib/obs-health.js": [
+   "api/tests/obs-correlate.test.js",
    "tests/test_obs_health.py"
   ],
   "api/lib/obs-store.js": [
@@ -834,6 +841,11 @@
   "api/tests/node-auth.test.js": [],
   "api/tests/node-name-xss.test.js": [],
   "api/tests/node-registration.test.js": [],
+  "api/tests/obs-correlate.test.js": [
+   "api/lib/obs-correlate.js",
+   "api/lib/obs-deps.js",
+   "api/lib/obs-health.js"
+  ],
   "api/tests/observatory.test.js": [
    "api/lib/guard.js",
    "api/lib/relay.js",

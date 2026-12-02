@@ -265,7 +265,7 @@ router.get('/match/settle-stats', async (req, res) => {
 });
 
 // K2.8: precision/recall@k against the LABELED fixture (eval-suites/
-// retrieval.json). Operator-only: it exposes which docs rank for which
+// retrieval/labeled.json). Operator-only: it exposes which docs rank for which
 // query — query text never travels (the fixture lives on disk), but the
 // ranking shape is operator detail, not a public projection.
 router.get('/match/retrieval-eval', async (req, res) => {

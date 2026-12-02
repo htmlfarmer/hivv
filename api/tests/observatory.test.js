@@ -33,6 +33,14 @@ const fs = require('fs');
 const path = require('path');
 const express = require('express');
 
+// The neural layer is OFF for tests by default — the same reasoning as
+// match.test.js: these must be deterministic (and fast) on ANY box. On a
+// host whose embedder answers /v1/models but hangs on /v1/embeddings, every
+// retrieval search pays EMBED_TIMEOUT_MS (1.5s × 11 cases = 16.5s per
+// /models call, measured) while the engine falls back to deterministic
+// anyway — the cost buys nothing. Individual tests may opt in.
+process.env.HIVV_MATCH_EMBED = '0';
+
 const REPO = path.resolve(__dirname, '..', '..');
 const PAGE = path.join(REPO, 'public_html', 'observatory', 'index.html');
 const JS = path.join(REPO, 'public_html', 'js', 'observatory.js');

@@ -567,7 +567,7 @@
   // Center with half the safeguards.
   const ADVICE_SEV = { critical: 'sev-critical', warn: 'sev-medium', info: 'sev-low' };
 
-  function renderAdvice(a) {
+  function renderAdvice(a, groupedIds) {
     if (!a || a.ok !== true) {
       setHtml('obs-advice-rows', '<div class="obs-empty">'
         + esc((a && (a.reason || a.error)) || 'advice unavailable') + '</div>');
@@ -575,9 +575,13 @@
       setText('obs-advice-verify', '');
       return;
     }
-    const findings = a.findings || [];
+    const all = a.findings || [];
+    // K3.3: findings already shown inside a group are not repeated here —
+    // one story, one place. The badge still counts ALL of them.
+    const skip = groupedIds instanceof Set ? groupedIds : new Set();
+    const findings = all.filter((f) => !skip.has(f.id));
     const c = a.counts || {};
-    setText('obs-advice-counts', findings.length
+    setText('obs-advice-counts', all.length
       ? '🔴 ' + num(c.critical) + ' · 🟡 ' + num(c.warn) + ' · 🔵 ' + num(c.info)
       : 'nothing outstanding');
 
@@ -598,7 +602,9 @@
                 + esc(f.action.href) + '">' + esc(f.action.label || 'open') + '</a>'
               : '')
           + '</div>').join('')
-      : '<div class="obs-chip ok">no outstanding findings — every source answered and none is in breach</div>');
+      : (all.length && skip.size
+          ? '<div class="obs-note">every remaining finding is shown in a group above.</div>'
+          : '<div class="obs-chip ok">no outstanding findings — every source answered and none is in breach</div>'));
 
     // phase-8 item 9: say plainly that a true before/after needs a baseline
     const v = a.verification;
@@ -617,7 +623,58 @@
 
     renderProposals(d.proposals);
     renderAttention(d.attention);
-    renderAdvice(d.advice);
+    // K3.3: grouped findings first (one story = one block), and the flat
+    // list below shows only what did NOT group — no finding appears twice.
+    const groupedIds = renderGroups(d.groups);
+    renderAdvice(d.advice, groupedIds);
+  }
+
+  // One line of evidence, in English: the group must be able to say WHY it
+  // exists (obs-correlate law — similarity alone never merges).
+  function _evLine(e) {
+    if (!e || !e.type) return '';
+    if (e.type === 'shared_id') return 'shares ' + esc(e.key || 'id') + ' ' + esc(String(e.value || '').slice(0, 12));
+    if (e.type === 'same_component') return 'same component (' + esc(e.component) + ') within ' + Math.round((e.window_ms || 0) / 60000) + 'm';
+    if (e.type === 'dependency') return 'dependency: ' + esc((e.path || []).join(' → '));
+    return esc(e.type);
+  }
+
+  /**
+   * K3.3 — render correlated groups as ONE story each.
+   * @returns {Set} the finding ids that grouped (the flat list skips them)
+   */
+  function renderGroups(g) {
+    const ids = new Set();
+    const box = el('obs-groups');
+    if (!box) return ids;
+    if (!g || !Array.isArray(g.groups) || !g.groups.length) {
+      setHtml('obs-groups', '');
+      return ids;
+    }
+    setHtml('obs-groups', g.groups.map((grp) => {
+      const members = (grp.members || []);
+      members.forEach((m) => { if (m && m.id) ids.add(m.id); });
+      const ev = (grp.evidence || []).map(_evLine).filter(Boolean);
+      return '<div style="border:1px solid var(--obs-border,#2a3a52);border-radius:8px;'
+        + 'padding:8px 10px;margin-bottom:8px;background:rgba(120,160,255,0.05)">'
+        + '<div class="obs-note" style="margin-bottom:4px">🔗 <b>ONE STORY · '
+        + num(members.length) + ' finding' + (members.length === 1 ? '' : 's')
+        + '</b> · ' + esc((grp.components || []).join(' · ') || 'related')
+        + (grp.span_ms != null ? ' · span ' + Math.round(grp.span_ms / 1000) + 's' : '')
+        + '</div>'
+        + members.map((m) =>
+            '<div class="obs-bar-row" style="align-items:flex-start">'
+            + '<span class="obs-chip ' + (ADVICE_SEV[m.severity] || 'sev-low') + '">'
+            + esc(m.severity || 'info') + '</span>'
+            + '<span style="flex:1;min-width:200px"><b>' + esc(m.finding || m.id || '') + '</b></span>'
+            + '</div>').join('')
+        + '<div class="obs-note" style="margin-top:4px">evidence: '
+        + esc(ev.join(' · ')) + '</div>'
+        + '</div>';
+    }).join('')
+    + '<div class="obs-note" style="margin-bottom:6px">grouped by evidence, never by similarity — '
+    + num(g.ungrouped_count) + ' other finding(s) did not correlate and are listed below.</div>');
+    return ids;
   }
 
   function renderProposals(p) {
@@ -1286,6 +1343,81 @@
       + '<div class="obs-note">absent means no artifact — a state, not a zero.</div>');
   }
 
+  // ── K2.6 · THE MODEL REGISTRY (/api/observatory/models) ────────────────
+  // One line per component: status · accuracy · drift · calibration.
+  // A field nobody measured renders as — with its REASON in the title
+  // (law 8): hovering the dash tells you what would answer it.
+  function _fieldCell(v) {
+    if (!v || typeof v !== 'object') return { text: '—', title: 'not reported' };
+    if (v.state === 'measured') {
+      let text;
+      if (typeof v.value === 'number') {
+        text = (v.metric || v.label || '') + ' ' + v.value;
+        if (v.n != null) text += ' (n=' + num(v.n) + ')';
+      } else if (v.value && typeof v.value === 'object') {
+        text = (v.metric || '') + ' ' + Object.keys(v.value).slice(0, 3).join('/');
+      } else if (v.value != null) {
+        text = String(v.value).slice(0, 46);
+      } else if (v.at != null) {
+        text = String(v.at).slice(0, 19);
+      } else {
+        text = 'measured';
+      }
+      if (v.note) text += ' · ' + v.note;
+      if (v.verdict) text += ' · ' + v.verdict;
+      return { text, title: (v.metric || '') + (v.n != null ? ' n=' + v.n : '') };
+    }
+    if (v.state === 'insufficient_data') {
+      return { text: 'n/a', title: 'insufficient data: ' + (v.reason || '') };
+    }
+    // unknown / not_applicable — the reason IS the content (law 8)
+    return { text: '—', title: (v.state || '') + ': ' + (v.reason || 'no reason given') };
+  }
+
+  function renderRegistry(d) {
+    const box = el('obs-registry-rows');
+    if (!box) return;
+    if (!d || d.ok !== true || !Array.isArray(d.rows)) {
+      setHtml('obs-registry-rows', '<div class="obs-empty">'
+        + esc((d && (d.reason || d.error)) || 'registry unavailable') + '</div>');
+      return;
+    }
+    const cell = (v) => {
+      const c = _fieldCell(v);
+      return '<span title="' + esc(c.title) + '">' + esc(c.text) + '</span>';
+    };
+    setHtml('obs-registry-rows',
+      '<div class="obs-note">accuracy · drift · calibration — every dash carries its reason on hover.</div>'
+      + d.rows.map((r) =>
+        '<div style="border-bottom:1px solid var(--obs-border,#2a3a52);padding:6px 0">'
+        + '<div class="obs-bar-row">'
+        + '<b style="min-width:130px">' + esc(r.component) + '</b>'
+        + '<span class="obs-chip" title="' + esc((r.status && (r.status.reason || r.status.value)) || '') + '">'
+        + esc((r.status && r.status.value) || '—') + '</span>'
+        + '</div>'
+        + '<div class="obs-note" style="display:flex;flex-wrap:wrap;gap:14px;margin-top:2px">'
+        + '<span>accuracy: ' + cell(r.accuracy) + '</span>'
+        + '<span>drift: ' + cell(r.drift) + '</span>'
+        + '<span>calibration: ' + cell(r.calibration) + '</span>'
+        + '<span>latency: ' + cell(r.inference_latency) + '</span>'
+        + '<span>last eval: ' + cell(r.last_eval) + '</span>'
+        + '</div>'
+        + (r.retrieval && r.retrieval.state === 'measured'
+            ? '<div class="obs-note">retrieval@' + num(r.retrieval.k) + ': precision '
+              + esc(r.retrieval.precision_at_k) + ' · recall ' + esc(r.retrieval.recall_at_k)
+              + ' · hit ' + esc(r.retrieval.hit_rate) + ' (n=' + num(r.retrieval.n)
+              + (r.retrieval.skipped_missing ? ', ' + num(r.retrieval.skipped_missing) + ' skipped missing' : '')
+              + ')</div>'
+            : '')
+        + (r.serving && r.serving.ok
+            ? '<div class="obs-note">graph coverage ' + esc(r.serving.coverage)
+              + ' of ' + num(r.serving.n) + ' requests — association only</div>'
+            : '')
+        + '</div>').join('')
+      + '<div class="obs-note" style="margin-top:6px">'
+      + esc(d.law || 'predictions inform, never authorize') + '</div>');
+  }
+
   // 6 · CONTROL — /api/observatory/control  (law 6: links, never buttons)
   // ══════════════════════════════════════════════════════════════════════
   function renderControl(d, entry) {
@@ -1362,8 +1494,11 @@
     });
     // A chart built while its panel was display:none sizes to zero. Re-pull
     // the door so the canvas is recreated while visible.
-    const entry = REG.find((e) => e.name === TAB_DOOR[name]);
-    if (entry) pull(entry);
+    // K4: a tab may carry MORE than one door (INTELLIGENCE owns
+    // intelligence + models) — pull every entry bound to this tab, not just
+    // the first name match.
+    const entries = REG.filter((e) => e.name === TAB_DOOR[name] || e.tab === name);
+    for (const entry of entries) pull(entry);
     if (global.HIVVLive && typeof global.HIVVLive.start === 'function') {
       try { global.HIVVLive.start(); } catch (_e) { /* defaults stay */ }
     }
@@ -1424,6 +1559,10 @@
       { target: 'obs-gov-policy', name: 'governance' });
     add('/api/observatory/intelligence', 120000, renderIntelligence,
       { target: 'obs-intel-memory', name: 'intelligence' });
+    // K2.6: the registry polls at the manifest's 300s advice (predictions do
+    // not twitch), and rides the INTELLIGENCE tab via its `tab` field.
+    add('/api/observatory/models', 300000, renderRegistry,
+      { target: 'obs-registry-rows', name: 'models', tab: 'intelligence' });
 
     wireControls();
     wireSystemMap();

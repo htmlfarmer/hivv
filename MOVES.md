@@ -32,6 +32,18 @@ automatically.
 
 ## Entries (newest first)
 
+### 2026-12-01 — the labeled retrieval fixture leaves the chat-suite glob
+- **What moved:** from → `eval-suites/retrieval.json` → to → `eval-suites/retrieval/labeled.json`
+- **Why:** `eval-suites/*.json` is globbed as CHAT suites (prompt/expect/canary —
+  `tests/test_llm_factory.py` pins the shape and `hivv eval` runs them); the
+  retrieval fixture has a different schema (query/relevant) and broke all three
+  seed-suite tests. The glob is non-recursive, so a subdirectory sits beside
+  them without pretending to be one of them.
+- **Still points at the old path:** none — updated in the same commit:
+  `api/lib/match.js` (loader + docstring), `api/routes/match-routes.js`,
+  `api/tests/match.test.js`.
+- **Cleanup status:** done (this commit).
+
 ### 2026-11-30 — the observatory page becomes a directory (canonical URL /observatory/)
 
 - **What moved:** `public_html/observatory.html` → `public_html/observatory/index.html`

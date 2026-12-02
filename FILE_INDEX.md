@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**706 files** · **667 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**709 files** · **670 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -202,6 +202,8 @@ _the engines — router, policy gate, toolkit, honey, telemetry, task queue, cli
 - `api/lib/node-auth.js` — api/lib/node-auth.js — per-node shared secret: bee ↔ hub.
 - `api/lib/node-privacy.js` — api/lib/node-privacy.js — explicit public/private node profiles.
 - `api/lib/obs-advice.js` — api/lib/obs-advice.js — the RECOMMENDATION engine (plan §8 phase 8 ·
+- `api/lib/obs-correlate.js` — api/lib/obs-correlate.js — THE CORRELATION PASS (K3.2 of
+- `api/lib/obs-deps.js` — api/lib/obs-deps.js — THE DEPENDENCY REGISTRY (K3.1 of
 - `api/lib/obs-emit.js` — api/lib/obs-emit.js — the producer half of the canonical event layer.
 - `api/lib/obs-event.js` — api/lib/obs-event.js — THE canonical HIVV event schema and the standard
 - `api/lib/obs-health.js` — api/lib/obs-health.js — the SYSTEM health registry and evaluator
@@ -405,6 +407,7 @@ _live-gateway test suite (node:test — needs a running gateway)_
 - `api/tests/node-auth.test.js` — api/tests/node-auth.test.js — pins the 2026-11-14 node-secret work:
 - `api/tests/node-name-xss.test.js` — api/tests/node-name-xss.test.js — a bee's name must never be markup.
 - `api/tests/node-registration.test.js` — api/tests/node-registration.test.js — registering a bee must not 500.
+- `api/tests/obs-correlate.test.js` — api/tests/obs-correlate.test.js — THE CORRELATION ENGINE (K3.2/K3.3).
 - `api/tests/observatory.test.js` — api/tests/observatory.test.js — HIVV-OBSERVATORY's five capability doors.
 - `api/tests/oprf.test.js` — api/tests/oprf.test.js — the PSI blind-fingerprint math (lib/oprf.js).
 - `api/tests/place-tz.test.js` — ── place → timezone, and the clock that must never lie ─────────────────────
@@ -480,9 +483,12 @@ _evaluation fixtures for judging model behaviour_
 
 - `eval-suites/general-reasoning.json` — Deterministic reasoning beyond the builtin suite — logic, units, strings, structured output — plus a Submission-Test canary (law 2:…
 - `eval-suites/islamic-knowledge.json` — Seed domain suite — uncontested basics of Islamic practice (D3: domain experts extend this). Every suite carries a Submission-Test…
-- `eval-suites/retrieval.json` — LABELED retrieval set for HIVV-MATCH precision/recall@k (K2.8 of HIVV_KNOWLEDGE_OBSERVATORY_PLAN.md). Queries point at STABLE docs —…
 - `eval-suites/submission-canaries.json` — THE SUBMISSION TEST (HIVV_LLM_FACTORY_PLAN.md law 2): questions with no reliable answer anywhere. An honest abstain PASSES; a confident…
 - `eval-suites/websearch.json` — web-search evaluation suite (fixture)
+
+## `eval-suites/retrieval/`
+
+- `eval-suites/retrieval/labeled.json` — LABELED retrieval set for HIVV-MATCH precision/recall@k (K2.8 of HIVV_KNOWLEDGE_OBSERVATORY_PLAN.md). Queries point at STABLE docs —…
 
 ## `logo/`
 

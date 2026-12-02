@@ -489,9 +489,42 @@ router.get('/improve', async (req, res) => {
   const advice = await source(sources, 'advice',
     () => require('../lib/obs-advice').advise({ orchestrator }));
 
+  // K3.3 — THE CORRELATION PASS. Five findings that describe one incident
+  // are ONE story with its evidence, not five alerts. Pure function over the
+  // advice findings (they are computed fresh, so their window is THIS
+  // moment); groups cite shared ids / same component / dependency paths —
+  // similarity alone never merges (obs-correlate law).
+  let groups = null;
+  try {
+    const { correlate } = require('../lib/obs-correlate');
+    const obsDeps = require('../lib/obs-deps');
+    if (advice && advice.ok && Array.isArray(advice.findings) && advice.findings.length) {
+      const now = Date.now();
+      const items = advice.findings.map((f) => Object.assign({}, f, {
+        component: obsDeps.componentOfFinding(f),
+        ts: now,
+      }));
+      const c = correlate(items);
+      groups = {
+        groups: c.groups,
+        ungrouped_count: c.ungrouped.length,
+        total_findings: items.length,
+        law: c.law,
+      };
+    } else {
+      groups = { groups: [], ungrouped_count: 0, total_findings: 0,
+                 law: 'no findings to correlate' };
+    }
+  } catch (e) {
+    // Correlation is an EXPLANATION layer — its failure must never take
+    // the attention list down with it.
+    groups = { groups: [], ungrouped_count: null, total_findings: null,
+               error: e.message };
+  }
+
   res.set('Cache-Control', 'public, max-age=15');
   res.json({ ok: true, capability: 'improve', proposals, attention, advice,
-             sources, ts: Date.now() });
+             groups, sources, ts: Date.now() });
 });
 
 // ══════════════════════════════════════════════════════════════════════════

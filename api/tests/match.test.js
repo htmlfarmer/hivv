@@ -359,6 +359,32 @@ test('an unreachable embedder never blocks a match (engine stays deterministic)'
   }
 });
 
+test('three consecutive embed failures cool the embedder down (found != capable)', async () => {
+  // The hub-box bug (2026-12-01): ollama LISTED nomic-embed-text so the
+  // probe cached positive, but every embed crashed with CUDA OOM — every
+  // search paid EMBED_TIMEOUT_MS for a guaranteed failure. The probe checks
+  // presence; three straight failures must stop believing it.
+  delete process.env.HIVV_MATCH_EMBED;   // opt in, then point at a dead port
+  fresh();
+  embed._setFound({ kind: 'openai', base: 'http://127.0.0.1:9', model: 'nope-embed' });
+  try {
+    assert.ok(await embed.resolveEmbedder(), 'within the budget the probe is still believed');
+    assert.equal(await embed.embed(['one']), null, 'failure 1');
+    assert.equal(await embed.embed(['two']), null, 'failure 2');
+    assert.ok(await embed.resolveEmbedder(), 'two failures — still probing');
+    assert.equal(await embed.embed(['three']), null, 'failure 3');
+    assert.equal(await embed.resolveEmbedder(), null,
+      'THREE failures — presence is no longer believed (negative cache)');
+    assert.equal(embed.enabled(), false,
+      'the engine honestly reports deterministic instead of paying the tax');
+    // and the cooldown is bounded: after the retry window it probes again
+    assert.equal(embed.status().endpoint, null, 'status reports no endpoint while cooled down');
+  } finally {
+    process.env.HIVV_MATCH_EMBED = '0';
+    fresh();
+  }
+});
+
 test('a live embedding endpoint upgrades the semantic component to hybrid', async () => {
   fresh();
   // fake embedder on an ephemeral loopback port — no fixed ports, no network
@@ -500,7 +526,7 @@ test('the query vector uses the CORPUS idf (the indexCache.idf fix)', async () =
   mind._reset();
 });
 // ══════════════════════════════════════════════════════════════════════════
-// K2.8 — LABELED RETRIEVAL EVAL (eval-suites/retrieval.json)
+// K2.8 — LABELED RETRIEVAL EVAL (eval-suites/retrieval/labeled.json)
 // ══════════════════════════════════════════════════════════════════════════
 test('retrieval eval scores the real fixture with honest n', async () => {
   const r = await match.retrievalEval({ k: 5 });
