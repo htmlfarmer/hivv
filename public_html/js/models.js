@@ -43,7 +43,11 @@
     costs: '/api/control/costs/summary',
     workload: '/api/provenance/by-model?view=public&days=7',
     pools: '/v1/free/observatory/models',
-    dryrun: '/api/capabilities/route/dry-run'
+    dryrun: '/api/capabilities/route/dry-run',
+    // THE QUALITY LEDGER — measured benchmark results per model. This is
+    // what fills the rows that used to say "HIVV records no coding
+    // benchmark": a real pass rate from hivv_eval_runs, not an opinion.
+    evalBoard: '/api/eval/board'
   };
 
   var MODES = ['balanced', 'quality', 'fast', 'cost', 'private', 'trusted'];
@@ -199,6 +203,7 @@
       bees: [], perfRows: [], perf: null, workload: null, pool: null,
       modes: [], ctx: null, ctxSource: null,
       fc: null, vision: null, reasoning: null, coding: null,
+      evalGroups: [],   // measured benchmark rows (hivv_eval_runs) — see build()
       license: null, licenseSource: null, open: null, access: null, quality: null,
       size: null, desc: null, speedApprox: null, modality: null,
       cloudOk: false, cost: null, score: null, components: null, measured: 0
@@ -306,6 +311,20 @@
       if (!m) return;
       addSource(m, 'pool-probe');
       m.pool = p;
+    });
+
+    // 8 · THE QUALITY LEDGER — measured benchmark results per model.
+    // m.coding above is a CLAIM from the free-pool registry ("advertises
+    // coding"); this is a MEASUREMENT ("was scored getting coding
+    // questions right"). Two different truths — both kept, never merged,
+    // because a model that claims well and measures badly is exactly the
+    // gap this column exists to show.
+    (d.evalBoard || []).forEach(function (g) {
+      if (!g || !g.subject) return;
+      var m = rec(g.subject, g.subject);
+      if (!m) return;
+      addSource(m, 'benchmark');
+      m.evalGroups.push(g);
     });
 
     Object.keys(map).forEach(function (k) {
@@ -858,6 +877,50 @@
     if (c) c.textContent = list.length + ' of ' + state.models.length + ' models';
   }
 
+  // ── the benchmark slice ──────────────────────────────────────────────────
+  // Pool a model's measured benchmark rows for a set of categories.
+  // Returns null when NOTHING was measured — the caller renders that as an
+  // em dash with a reason, never a 0 (an unmeasured model did not score
+  // zero, it was not asked). 'rate' is null when every case was skipped,
+  // which is the same truth at a smaller grain.
+  function evalSlice(m, cats) {
+    var gs = (m && m.evalGroups) || [];
+    var pass = 0, total = 0, skipped = 0, runs = 0, any = false;
+    var suites = {};
+    for (var i = 0; i < gs.length; i++) {
+      var g = gs[i];
+      if (cats && cats.indexOf(g.category) === -1) continue;
+      any = true;
+      pass += Number(g.pass) || 0;
+      total += Number(g.total) || 0;
+      skipped += Number(g.skipped) || 0;
+      runs += Number(g.runs) || 0;
+      if (g.suite) suites[g.suite] = 1;
+    }
+    if (!any) return null;
+    var ran = total - skipped;
+    return {
+      pass: pass, total: total, skipped: skipped, runs: runs,
+      rate: ran > 0 ? pass / ran : null,
+      suites: Object.keys(suites)
+    };
+  }
+
+  // One row shape for every benchmark column, so the three read alike.
+  function evalRow(m, cats, notMeasured) {
+    var s = evalSlice(m, cats);
+    if (!s) return { v: '\u2014', sub: notMeasured };
+    if (s.rate === null) {
+      return { v: '\u2014',
+        sub: 'all ' + s.total + ' cases skipped — not asked, not 0' };
+    }
+    var sub = s.pass + '/' + s.total + ' cases \u00b7 ' + s.runs
+      + ' run' + (s.runs === 1 ? '' : 's');
+    if (s.suites.length) sub += ' \u00b7 ' + s.suites.join(', ');
+    if (s.skipped) sub += ' \u00b7 ' + s.skipped + ' skipped';
+    return { v: pct(s.rate), sub: sub };
+  }
+
   // ── comparison ───────────────────────────────────────────────────────────
   var ROWS = [
     { label: 'Fitness score (' + FITNESS.version + ')', best: 'max',
@@ -901,9 +964,24 @@
         var ts = Number(m.workload.tool_successes) || 0;
         return { v: pct(ts / tr), sub: ts + '/' + tr + ' tool-call requests' };
       } },
-    { label: 'Coding benchmark', best: null,
-      get: function () {
-        return { v: '—', sub: 'HIVV records no coding benchmark — no door provides one' };
+    // THE BENCHMARK COLUMNS — measured pass rates from hivv_eval_runs.
+    // 'best: max' lets the compare view mark a winner; every cell prints
+    // its evidence (cases, runs, suites) so a 100% over 2 cases reads as
+    // thin rather than impressive.
+    { label: 'Reasoning benchmark', best: 'max',
+      get: function (m) {
+        return evalRow(m, ['knowledge', 'math', 'reasoning', 'canaries'],
+          'not measured yet — run `hivv eval run --suite math --report`');
+      } },
+    { label: 'Coding benchmark', best: 'max',
+      get: function (m) {
+        return evalRow(m, ['coding', 'json'],
+          'not measured yet — run `hivv eval run --suite coding --report`');
+      } },
+    { label: 'Benchmark (all suites)', best: 'max',
+      get: function (m) {
+        return evalRow(m, null,
+          'no benchmark run recorded for this model yet');
       } },
     { label: 'HIVV workload (7d)', best: null,
       get: function (m) {
@@ -1091,6 +1169,8 @@
       unitPrices: res.costs && res.costs.data && res.costs.data.unit_prices,
       workload: res.workload && res.workload.data && res.workload.data.rows,
       pools: res.pools && res.pools.data && res.pools.data.data,
+      // one row per (model, suite) with pass/total ALREADY pooled by the hub
+      evalBoard: res.evalBoard && res.evalBoard.data && res.evalBoard.data.groups,
       dryruns: dryruns, cloudByMode: cloudByMode
     };
 

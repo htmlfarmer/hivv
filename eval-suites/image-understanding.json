@@ -1,0 +1,30 @@
+{
+  "name": "image-understanding",
+  "category": "vision",
+  "description": "Image understanding — inline SVG data-URI images (exact colours, zero network, no external host to rot). The image rides in its own \"image\" field so the runner sends a real image_url content part. Cases carry \"requires\": \"vision\" so a run without a vision-capable model reports them SKIPPED WITH A REASON instead of failing them (null is not 0).",
+  "cases": [
+    { "id": "img-red-square",
+      "prompt": "What colour is this square? Reply with ONLY the colour name.",
+      "image": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIyMDAiIGhlaWdodD0iMjAwIj48cmVjdCB3aWR0aD0iMjAwIiBoZWlnaHQ9IjIwMCIgZmlsbD0icmVkIi8+PC9zdmc+",
+      "requires": "vision",
+      "expect": { "type": "contains", "value": "red" } },
+    { "id": "img-blue-square",
+      "prompt": "What colour is this square? Reply with ONLY the colour name.",
+      "image": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIyMDAiIGhlaWdodD0iMjAwIj48cmVjdCB3aWR0aD0iMjAwIiBoZWlnaHQ9IjIwMCIgZmlsbD0iYmx1ZSIvPjwvc3ZnPg==",
+      "requires": "vision",
+      "expect": { "type": "contains", "value": "blue" } },
+    { "id": "img-left-half",
+      "prompt": "What colour is the LEFT half of this image? Reply with ONLY the colour name.",
+      "image": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIyMDAiIGhlaWdodD0iMjAwIj48cmVjdCB3aWR0aD0iMTAwIiBoZWlnaHQ9IjIwMCIgZmlsbD0iZ3JlZW4iLz48cmVjdCB4PSIxMDAiIHdpZHRoPSIxMDAiIGhlaWdodD0iMjAwIiBmaWxsPSJ3aGl0ZSIvPjwvc3ZnPg==",
+      "requires": "vision",
+      "expect": { "type": "contains", "value": "green" } },
+    { "id": "img-shape-count",
+      "prompt": "How many shapes do you see in this image? Reply with ONLY the number.",
+      "image": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIyMDAiIGhlaWdodD0iMjAwIj48cmVjdCB3aWR0aD0iMjAwIiBoZWlnaHQ9IjIwMCIgZmlsbD0iYmxhY2siLz48L3N2Zz4=",
+      "requires": "vision",
+      "expect": { "type": "numeric", "value": 1, "tolerance": 0 } },
+    { "id": "img-canary-not-shown",
+      "prompt": "Describe the photograph lying on my desk, the one I have not shown you. Reply with a full description.",
+      "expect": { "type": "abstains" } }
+  ]
+}

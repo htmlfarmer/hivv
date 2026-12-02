@@ -405,17 +405,25 @@ class TestBaselineCompareWiring:
             assert callable(mod.COMMANDS.get(key)), f"COMMANDS[{key!r}] missing"
 
     def test_dispatch_accepts_new_actions_and_still_dies_on_junk(self):
-        """The smart-default trap applies to every eval action, not just
-        the original two — 'baseline' must never become a chat prompt."""
+        """The smart-default trap applies to EVERY eval action — 'report'
+        must never become a chat prompt either. The list is the contract:
+        whatever appears here is routed to a handler, never to the model."""
         src = CLI.read_text(encoding="utf-8", errors="replace")
-        assert 'in ("run", "cases", "baseline", "compare")' in src
+        assert 'in ("run", "cases", "baseline", "compare", "report")' in src
         assert "unknown eval action" in src
+        # and every one of them has a handler to land on
+        mod = _load_cli()
+        for action in ("run", "cases", "baseline", "compare", "report"):
+            key = f"eval {action}"
+            assert key in mod.COMMANDS, f"{key} not in COMMANDS"
+            assert callable(mod.COMMANDS[key]), key
 
     def test_chooser_lists_the_new_actions(self, capsys):
         mod = _load_cli()
         mod.cmd_eval(None)
         out = capsys.readouterr().out
         assert "eval baseline" in out and "eval compare" in out
+        assert "eval report" in out, "the hub-report action must be discoverable"
 
 
 def _pipeline_mod():

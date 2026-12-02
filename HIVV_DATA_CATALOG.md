@@ -2,7 +2,7 @@
 
 > **Generated** by scripts/gen_data_catalog.py - the measured table is
 > not hand-edited. Regenerate after adding a table.
-> Measured: **2026-12-02 05:32 UTC**
+> Measured: **2026-12-02 05:33 UTC**
 
 ## Why this file exists
 
@@ -23,7 +23,7 @@ DATABASE. **Read the data, not the schema**: a gap described as
 |---|---:|---|---|---|---|
 | usage_logs | 57,266 | 2026-09-06 to 2026-12-01 | the long ledger: model, tokens, cost, latency, status, feature, peer_hive, tokens_per_sec, endpoint | NN-4 output-length, NN-15 feature discovery, cost/capacity models | no prompts; ip + user-agent retained |
 | hivv_request_provenance | 6,285 | 2026-11-17 to 2026-12-01 | per-request: which bee answered, ttfb, duration, tokens, transport, route_mode, geo, policy receipt - raw prompts never stored, only sha256 digests and byte/token counts | HIVV-NET labels, NN-4, PULSE v1 task-duration, routing | digests only; private half in hivv_review_registry |
-| hivv_honey_events | 263,024 | 2026-09-25 to 2026-12-01 | one event per minute a bee is online, plus job / tokens_served / proposal_merged | HIVV-PULSE presence (v0: persistence still wins) | node-level, no user content |
+| hivv_honey_events | 263,027 | 2026-09-25 to 2026-12-01 | one event per minute a bee is online, plus job / tokens_served / proposal_merged | HIVV-PULSE presence (v0: persistence still wins) | node-level, no user content |
 | hivv_incidents | 569 | 2026-09-21 to 2026-12-01 | LABELLED outcomes: type, severity, state, node, evidence, detected_at, resolved_at | NN-6 anomaly, GUARD trust, any supervised failure predictor | node-level evidence |
 | hivv_upgrade_reviews | 792 | 2026-11-14 to 2026-12-01 | human and model votes on whether an upgrade is safe (verdict, votes, static_findings, attempts) | a quality/safety judge - the richest feedback table we have | findings, no user content |
 | hivv_audit | 7,611 | 2026-09-27 to 2026-12-01 | hash-chained policy decisions: capability, tier, verdict, rule, risk | NN-3 injection/policy learning, grant prediction | args summarised, never raw |
@@ -53,10 +53,10 @@ DATABASE. **Read the data, not the schema**: a gap described as
 
 | table | rows |
 |---|---:|
-| hivv_honey_events | 263,024 |
+| hivv_honey_events | 263,027 |
 | usage_logs | 57,266 |
 | anonymous_sessions | 51,780 |
-| system_load_history | 9,270 |
+| system_load_history | 10,257 |
 | hivv_audit | 7,611 |
 | hivv_request_provenance | 6,285 |
 | hivv_bridge_attempts | 3,506 |
@@ -64,7 +64,7 @@ DATABASE. **Read the data, not the schema**: a gap described as
 | hivv_pulse_samples | 2,035 |
 | hivv_upgrade_reviews | 792 |
 | hivv_incidents | 569 |
-| hivv_guard_edges | 500 |
+| hivv_guard_edges | 501 |
 
 ## GATHERING GAPS - start recording these before they are needed
 

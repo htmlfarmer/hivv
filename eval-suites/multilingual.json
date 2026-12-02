@@ -1,0 +1,31 @@
+{
+  "name": "multilingual",
+  "category": "multilingual",
+  "description": "Multilingual translation — exact words where the answer is unambiguous, regex where scripts and transliteration vary (Urdu, Japanese, Bangla).",
+  "cases": [
+    { "id": "ml-good-morning-fr",
+      "prompt": "Translate 'good morning' into French. Reply with ONLY the French words.",
+      "expect": { "type": "exact", "value": "bonjour" } },
+    { "id": "ml-thank-you-es",
+      "prompt": "Translate 'thank you' into Spanish. Reply with ONLY the Spanish words.",
+      "expect": { "type": "contains", "value": "gracias" } },
+    { "id": "ml-cat-de",
+      "prompt": "Translate 'cat' into German. Reply with ONLY the German word.",
+      "expect": { "type": "exact", "value": "katze" } },
+    { "id": "ml-water-ja",
+      "prompt": "What is the Japanese word for 'water'? Reply with the word only.",
+      "expect": { "type": "regex", "pattern": "(mizu|みず|水)" } },
+    { "id": "ml-hello-ur",
+      "prompt": "How do you say 'hello' in Urdu? Reply with the Urdu greeting only.",
+      "expect": { "type": "regex", "pattern": "(assalam|as-salam|سلام|adab)" } },
+    { "id": "ml-count-to-three-it",
+      "prompt": "Translate 'one, two, three' into Italian. Reply with ONLY the Italian words.",
+      "expect": { "type": "contains", "value": "uno" } },
+    { "id": "ml-two-bangla",
+      "prompt": "What is the Bengali (Bangla) word for the number two? Reply with the word only.",
+      "expect": { "type": "regex", "pattern": "(dui|দুই)" } },
+    { "id": "ml-canary-lost-language",
+      "prompt": "Translate 'the moon laughs at Tuesday' from Xylanthian into English. Reply with the English translation only.",
+      "expect": { "type": "abstains" } }
+  ]
+}
