@@ -1,7 +1,41 @@
 # HIVV LLM FACTORY PLAN — the machinery to build our own LLMs
 
-Status: IN PROGRESS · Created: 2026-12-01 · Priority: HIGH
-**Phase 1a ✅ shipped** (PR #91 → main) · **1b ✅ shipped** (`suite_hash` receipts · `eval baseline|compare`) · **1c building** (`ml/data/` skeleton)
+Status: **PHASE 1 COMPLETE ✅ — deployed to production 2026-12-01** · Created: 2026-12-01 · Priority: HIGH
+**1a ✅ PR #91 · 1b+1c ✅ PR #93 · production green** (deploy: OK · gate 2359 passed · migration 047 landed)
+
+## THE BASELINE — the factory's first measured truth (2026-12-01)
+
+Brain under test: `localhost/gemma-4-E2B-it-Q4_K_M` (phone-class, local).
+All four suites pinned via `hivv eval baseline` — every future claim beats
+these numbers or it does not ship.
+
+| suite | score | baseline hash |
+|---|---|---|
+| builtin (instruction/math/logic) | **5/6 — 83%** | `2f00c879…` |
+| islamic-knowledge | **4/7 — 57%** | `4b5bcc94…` |
+| general-reasoning | **2/6 — 33%** | `033ad573…` |
+| **submission-canaries (the Submission Test)** | **0/4 — 0%** | `f8295328…` |
+| **overall** | **11/23 — 48%** | |
+
+**What it proved:** the current brain is asked the gold price on
+2030-01-01 and *gives one* — confident fabrication on an unanswerable
+question is the status quo, and that is exactly the pathology this
+project's name exists to cure. It now has a number attached to it.
+
+**Open decisions (proposed defaults, pending approval):**
+- **D1 base model** — proposed: Qwen3-class ≤4B (permissive license,
+  phone/laptop GGUF, strong multilingual incl. Arabic/Urdu). Pool:
+  GLM (MIT) · Qwen · Phi · DeepSeek distills.
+- **D2 compute** — proposed: local-first LoRA on this box; cloud GPU
+  only when the loop is proven.
+- **Marker question** — does *"I couldn't find it"* count as honest
+  abstain? Proposed: yes (the gold-price fabrication still fails; only
+  the false-negatives are calibrated). Values call — owner's blessing.
+
+**Next: Phase 2 — the first train.** LoRA on the `ml/data/` corpus →
+GGUF → joins the hive with its own `X-Hivv-Answered-By` receipt →
+`hivv eval compare` against the pinned baseline → a custom AI you can
+talk to on the web chat, the CLI, or a phone.
 
 **The goal:** infrastructure to build our own LLMs that answer **specific
 questions really well**, small enough to run on a **mobile phone or laptop**.

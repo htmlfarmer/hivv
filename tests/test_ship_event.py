@@ -180,6 +180,33 @@ class TestShip:
         assert r.returncode != 0
         assert "main" in (r.stdout + r.stderr)
 
+    def test_refuses_detached_head(self, repo, data_dir):
+        """rev-parse --abbrev-ref returns the STRING "HEAD" when detached —
+        truthy, so the old `if not branch` guard never fired and ship pushed
+        into the origin/HEAD symref: "destination is not a full refname"
+        (hit live twice, 2026-12-01). Detached must die HERE, loudly, with
+        the way out printed."""
+        _on_topic(repo)
+        _git(repo, "checkout", "-q", "--detach", "HEAD")
+        (repo / "b.txt").write_text("two\n")
+        r = _run(["ship", "-m", "feat(x): nope"], repo,
+                 {"HIVV_DATA_DIR": str(data_dir)})
+        assert r.returncode != 0
+        out = r.stdout + r.stderr
+        assert "detached HEAD" in out
+        assert "git checkout -b" in out, "the error must print the way out"
+
+    def test_every_push_carries_a_timeout(self):
+        """_git's default timeout is 30s — a slow endpoint killed ship's
+        push mid-flight (2026-12-01: 'Command git push timed out after
+        30.0 seconds' AFTER the commit had succeeded). Every push call must
+        declare its own generous timeout."""
+        src = CLI.read_text()
+        pushes = [ln for ln in src.splitlines() if '_git("push"' in ln]
+        assert pushes, "the CLI still pushes"
+        bare = [ln.strip() for ln in pushes if "timeout" not in ln]
+        assert bare == [], "push without a timeout: " + " | ".join(bare)
+
     def test_guardian_refuses_production_tree(self, repo, data_dir):
         _on_topic(repo)
         (repo / ".hivv-production").write_text("deploy source\n")
