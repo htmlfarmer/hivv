@@ -26,6 +26,39 @@ EVERY push. `git pull` delivers it, exactly like MOVES.
 
 ## Entries (newest first)
 
+### 2026-12-02 — yalla-routing (fix(sessions+doors): CSRF survives a restart via the existing cache, p)
+
+- **Shipping:** fix(sessions+doors): CSRF survives a restart via the cache we already had, plus two local-first 500s the NEW integration section found.
+- **Touching:** AGENTS.md, HIVV_DATA_CATALOG.md, api/lib/cache.js, api/server.js, api/tests/cache.test.js, api/tests/provider-mgmt.test.js +1 more
+- **Heads-up:** tier 2 · no migration
+
+ALL THREE CHOSEN ITEMS MERGED WITH EXISTING CODE - no new dependency, no new abstraction, no new harness.
+(1) REDIS/SESSIONS. The backlog said in-memory sessions are lost on restart. Checked: FALSE for logged-in sessions - createSession writes the sessions table and getSession already falls back to it. What really was memory-only was CSRF tokens: every deploy landed on Invalid CSRF token for whoever had a form open. Fixed by riding the EXISTING lib/cache.js CacheLayer with the same two-tier shape getSession already uses: synchronous Map fast path first, durable half second. Redis when configured, local layer otherwise, so local-first still needs no Redis.
+Three real bugs found in that shared primitive while in there:
+  - get() compared every entry against the LAYER default and IGNORED the ttl the caller passed, so a 15000ms set could be served for 30s - twice as stale as asked, with or without Redis. Every entry now carries its own expiresAt, and a Redis-sourced entry asks Redis for its remaining lifetime (pipeline get+pttl, one round trip) instead of guessing.
+  - setex REFUSES a 0 expire, so any ttl under 1000ms threw on every write (cache.test.js uses 100ms). Clamped to 1s for Redis; the local layer keeps the real sub-second expiry.
+  - anonymousSessions is WRITE-ONLY bookkeeping: exported, never imported, nothing reads it. Deliberately NOT Redis-ed - wiring dead state is waste. Recorded in AGENTS.md, along with the correction that known-issue 3 was wrong about sessions.
+(2) WEBSOCKET/DASHBOARD (shipped earlier as 437fbe1): command-center joined the cadence contract that live/, map/ and system.html already used - 10 raw setInterval became 8 declared panels. Deliberately NOT moved to SSE: the live bus carries only allowlisted primitives by privacy law while the ticker renders model/tokens/latency/status. Pinned by a test.
+(3) INTEGRATION TESTS: section 9 added to tests/local_install/test_local_install.py - the harness CI already runs on Linux, macOS and Windows. It asserts every door a page fetches ANSWERS and carries the FIELD THE PAGE READS. Keys, not values: local-first may legitimately be empty, and empty is not broken - a 500 or a missing key is.
+IT EARNED ITS KEEP IMMEDIATELY. Two real local-first bugs on the first run:
+  - /api/public/activity returned HTTP 500 with no database (pool.query on null). It feeds the cockpit ticker AND its activity feed, so two panels were dead on every clone-and-run install. Now degrades to ok:true with an empty activity list and absent:no_database - the law every other door keeps.
+  - /api/public/status returned providers ONLY on the DB branch; the local branch omitted it, so a page reading .providers got undefined. Same key, two shapes.
+Plus one expectation of mine that was wrong: with no ledger, window is honestly null, and the test now pins THAT as the contract instead of demanding a range that cannot exist.
+Files I own: api/lib/cache.js, api/server.js, api/tests/cache.test.js (+3), api/tests/provider-mgmt.test.js (+1), tests/local_install/test_local_install.py (section 9, 15 checks), AGENTS.md (known issue 3 corrected).
+Gates: local-install harness 48 passed / 0 failed; node 46 (cache+observatory) and 36 (provider-mgmt+cache); mapped pytest 436 green before the last two fixes; the deploy runs the full suite.
+### 2026-12-02 — yalla-routing (feat(dashboard): command-center joins the cadence contract — 10 raw se)
+
+- **Shipping:** feat(dashboard): command-center joins the cadence contract — 10 raw setInterval -> 8 declared panels.
+- **Touching:** HIVV_DATA_CATALOG.md, api/tests/live-stream.test.js, public_html/command-center.html
+- **Heads-up:** tier 2 · no migration
+
+MERGE WITH EXISTING CODE, not new infra. The realtime layer already shipped (another session): api/lib/live-bus.js + GET /api/live/stream (SSE) + public_html/js/hivv-live-stream.js + js/hivv-cadence.js (mechanism sse|poll, one shared timer per bucket, pause on visibilitychange, exponential backoff, HIVVcadence.report()). live/, map/ and system.html already used it. command-center.html — the cockpit — never loaded it: 10 raw setInterval calls, cadence=0, livestream=0.
+Now: 8 panels registered (metrics/nodes/map/charts/feed/ticker/pulse/gpu), script loaded before the page script (register() runs at parse time), and the redundant explicit first calls are gone because register() ticks once immediately.
+DELIBERATELY NOT DONE, and pinned by a test so nobody "optimises" it: the ticker stays on /api/public/activity. It renders {model, tokens, latency_ms, status}; emitRequest() carries only {capability, mode, via} — allowlisted primitives BY PRIVACY LAW. Feeding the ticker from the live bus would mean gutting the display or breaking that law. The honest fix is a richer event, not a poorer ticker.
+Also deliberately NOT registered: the clock (local computation, honest at 1s, fetches nothing) and whenD3() (bounded poll for a deferred script tag, not a panel).
+Files I own: public_html/command-center.html, api/tests/live-stream.test.js (+2 tests: the declaration contract with raw-setInterval<=2, and the ticker's deliberate non-migration).
+GOTCHA worth remembering: my own JS comment contained the literal "<script" and live-numbers.test.js counts /<script\b/ naively — 11 opens vs 10 closes, a red gate from a comment. Reworded it.
+Gates: node 77/77 across live-numbers, node-name-xss, tile, suggestions, bench-panels, command-theme, live-stream (13).
 ### 2026-12-02 — control-metrics-p2 (fix(control): the last two dead-source doors — Model Performance and e)
 
 - **Shipping:** Shipping: the LAST two doors on the Control Center still reading the dead counter generation. Sweeping every metric the page fetches after the first two fixes turned up (a) /metrics/model-performance iterated orchestrator.requestLog — written only by handleTaskSuccess — so the Model Performance table rendered "No performance data" forever while hivv_request_provenance held 6,300+ measured rows, and (b) /metrics/errors summed the top-level n.tasks_failed / n.tasks_completed — also only written by that path — so it answered 0/0/0 with error_rate 0 over a hive that had real failures. Both now read prov.byModel() (ONE window, ONE query, two doors). byModel gained percentile_cont p50/p95/p99 over duration_ms, following the exact pattern provenance.stats already documents (percentile_cont skips nulls; ::bigint keeps whole ms) — so the page gets real percentiles instead of a hand-rolled sort over an empty array. Added window_days to /metrics/errors because a windowed number must name its window, and error_rate is null when total is 0 (no data) but a real 0 when requests happened with no failures. Null percentiles stay null: Number(null) is 0, and a fabricated 0 ms is exactly the lie this door used to tell.

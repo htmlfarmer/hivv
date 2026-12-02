@@ -852,18 +852,38 @@ app.use('/api/auth/link-account', authLimiter);
 const csrfTokens = new Map();
 const CSRF_TOKEN_TTL = 60 * 60 * 1000; // 1 hour
 
+// The Map is the SYNCHRONOUS fast path; `cache` (Redis when this box is
+// configured for it, the local layer otherwise) is what makes a token
+// SURVIVE a restart. Without the second tier every deploy lands on
+// "Invalid CSRF token" for whoever happened to have a form open — which is
+// exactly the shape getSession() already solved: memory first, durable
+// second, and the durable half is optional so local-first still works with
+// no Redis at all.
 function generateCsrfToken(visitorId) {
     const token = crypto.randomBytes(32).toString('hex');
-    csrfTokens.set(token, { visitorId, createdAt: Date.now() });
+    const data = { visitorId, createdAt: Date.now() };
+    csrfTokens.set(token, data);
+    cache.set('csrf:' + token, data, CSRF_TOKEN_TTL).catch(function () { /* cache must never break a token */ });
     return token;
 }
 
-function validateCsrfToken(token, visitorId) {
-    const tokenData = csrfTokens.get(token);
+async function validateCsrfToken(token, visitorId) {
+    let tokenData = csrfTokens.get(token);
+    if (!tokenData) {
+        // Restart, or another gateway process: the Map is cold but the
+        // durable half may still hold it.
+        try {
+            tokenData = await cache.get('csrf:' + token);
+        } catch (_e) {
+            tokenData = null;
+        }
+        if (tokenData) { csrfTokens.set(token, tokenData); }
+    }
     if (!tokenData) {return false;}
     if (tokenData.visitorId !== visitorId) {return false;}
     if (Date.now() - tokenData.createdAt > CSRF_TOKEN_TTL) {
         csrfTokens.delete(token);
+        cache.del('csrf:' + token).catch(function () { /* expired on Redis's own clock anyway */ });
         return false;
     }
     return true;
@@ -903,8 +923,8 @@ async function csrfValidate(req, res, next) {
         return res.status(403).json({ error: 'CSRF token required', code: 'CSRF_MISSING' });
     }
 
-    const isValidSessionCsrf = sessionToken && validateCsrfToken(csrfToken, sessionToken);
-    const isValidVisitorCsrf = visitorId && validateCsrfToken(csrfToken, visitorId);
+    const isValidSessionCsrf = sessionToken && await validateCsrfToken(csrfToken, sessionToken);
+    const isValidVisitorCsrf = visitorId && await validateCsrfToken(csrfToken, visitorId);
 
     if (!isValidSessionCsrf && !isValidVisitorCsrf) {
         return res.status(403).json({ error: 'Invalid CSRF token', code: 'CSRF_INVALID' });
@@ -1207,6 +1227,11 @@ app.get('/api/public/status', async (req, res) => {
             today: { requests: 0, tokens: 0 },
             last_hour: { requests: 0, tokens: 0 },
             latency_5m: { requests: 0, avg_ms: 0, success_pct: null },
+            // ALWAYS present, both branches. The DB path returns providers and
+            // this one did not, so a page reading .providers got undefined on
+            // a local install and undefined on a hub — the same key, two
+            // shapes, which is how a panel ends up rendering "undefined".
+            providers: [],
             local_models: localModels,
             note: 'database disabled — local/offline install',
         });
@@ -1328,11 +1353,24 @@ app.get('/api/public/activity', async (req, res) => {
     // public sees "the network is alive" without leaking anything private.
     const cached = await cache.get('public:activity');
     if (cached) {return res.json(cached);}
+    // LOCAL MODE: no database. This door feeds the cockpit's ticker AND its
+    // activity feed, so a 500 here leaves two panels dead on every
+    // clone-and-run install — and "degrade, never 500" is the law every
+    // other door here already keeps. Empty with a reason is the honest
+    // answer: there are no usage rows to show because there is no ledger.
+    if (!pool) {
+        return res.json({
+            ok: true,
+            ts: Date.now(),
+            activity: [],
+            absent: 'no_database',
+            note: 'database disabled — local/offline install',
+        });
+    }
     try {
         const result = await pool.query(`
             SELECT u.model, u.total_tokens, u.latency_ms, u.status, u.created_at,
                    p.display_name AS provider
-            FROM usage_logs u
             LEFT JOIN ai_providers p ON u.provider_id = p.id
             ORDER BY u.created_at DESC
             LIMIT 20

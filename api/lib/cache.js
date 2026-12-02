@@ -77,7 +77,14 @@ class CacheLayer {
 
         if (this.localCache.has(key)) {
             const entry = this.localCache.get(key);
-            if (Date.now() - entry.timestamp < this.ttl) {
+            // An entry written by set() carries ITS OWN expiry. One pulled
+            // from Redis carries none, because we did not ask Redis how long
+            // it had left - so it falls back to this.ttl and lets Redis stay
+            // authoritative for the real expiry.
+            const expires = entry.expiresAt != null
+                ? entry.expiresAt
+                : entry.timestamp + this.ttl;
+            if (Date.now() < expires) {
                 return entry.value;
             }
             this.localCache.delete(key);
@@ -85,10 +92,21 @@ class CacheLayer {
 
         if (this.redis && this.redisAvailable) {
             try {
-                const value = await this.redis.get(key);
-                if (value !== null) {
-                    const parsed = JSON.parse(value);
-                    this.localCache.set(key, { value: parsed, timestamp: Date.now() });
+                // Value AND remaining lifetime in one round trip: caching a
+                // Redis hit for this.ttl without asking how old it is would
+                // let a 15s entry be served locally for 30s - twice as stale
+                // as the caller asked for, and it disagreed with what Redis
+                // itself would have said.
+                const res = await this.redis.pipeline().get(key).pttl(key).exec();
+                const raw = res && res[0] && res[0][1];
+                if (raw !== null && raw !== undefined) {
+                    const parsed = JSON.parse(raw);
+                    const pt = res[1] && Number(res[1][1]) > 0 ? Number(res[1][1]) : this.ttl;
+                    const now = Date.now();
+                    this.localCache.set(key, {
+                        value: parsed, timestamp: now,
+                        expiresAt: now + Math.min(this.ttl, pt),
+                    });
                     return parsed;
                 }
             } catch (err) {
@@ -102,11 +120,24 @@ class CacheLayer {
     async set(key, value, ttl = this.ttl) {
         if (!this.enabled) { return; }
 
-        this.localCache.set(key, { value, timestamp: Date.now() });
+        // expiresAt, not just timestamp. get() used to compare every entry
+        // against this.ttl and IGNORE the ttl the caller passed - so
+        // cache.set('public:status', p, 15000) could still be served from the
+        // local map for 30s, twice as stale as asked, with or without Redis.
+        // The per-key ttl is the whole point of the argument.
+        const now = Date.now();
+        this.localCache.set(key, {
+            value, timestamp: now,
+            expiresAt: now + Math.max(0, Number(ttl) || this.ttl),
+        });
 
         if (this.redis && this.redisAvailable) {
             try {
-                await this.redis.setex(key, Math.floor(ttl / 1000), JSON.stringify(value));
+                // setex's granularity is ONE SECOND and it REFUSES 0, so a
+                // sub-second ttl (cache.test.js uses 100ms) would throw on
+                // every write. The local layer keeps the real sub-second
+                // expiry; Redis gets the closest it can represent.
+                await this.redis.setex(key, Math.max(1, Math.floor(ttl / 1000)), JSON.stringify(value));
             } catch (err) {
                 console.error('Redis set error:', err.message);
             }
