@@ -4390,6 +4390,14 @@ def _bind_addrs(port: int) -> list[str]:
 
 _LOOPBACK_ADDRS = ("127.0.0.1", "::1", "localhost")
 
+# TWO floors, because they are different claims. hivv's own chat payload is
+# ~2116 tokens of toolkit (schemas ~1845 + briefing ~271, AGENTS.md), so a
+# slot under ~2900 cannot serve a SINGLE hub request; an agent session
+# (OpenCode system prompt + full catalog) measured 4702 on yalla, so a slot
+# under 5000 breaks agents while ordinary chat still works. khoji (4096) is
+# the live case: telling it "every request 400s" would have been false.
+_HIVV_TOOLKIT_FLOOR = 2900
+
 
 def _llm_slot_floor() -> int:
     """Smallest per-slot context that can hold a REAL request.
@@ -4487,11 +4495,20 @@ def llm_selfcheck(models=None, *, bind_probe=None, floor=None) -> list:
         except (TypeError, ValueError):
             ctx_slot, n_slots = 0, 0
         if 0 < ctx_slot < flr:
-            _add("llm_slot_too_small", "high",
-                 f"{n_slots or 1} slot(s) x {ctx_slot} tokens < ~{flr} needed — "
-                 f"every request with tools returns HTTP 400",
-                 f"{APP} llm config --set np=1 --set ctx="
-                 f"{max(8192, flr)} && {APP} restart llm")
+            _fix = (f"{APP} llm config --set np=1 --set ctx="
+                    f"{max(8192, flr)} && {APP} restart llm")
+            if ctx_slot < _HIVV_TOOLKIT_FLOOR:
+                _add("llm_slot_too_small", "high",
+                     f"{n_slots or 1} slot(s) x {ctx_slot} tokens — smaller than "
+                     f"hivv's own ~{_HIVV_TOOLKIT_FLOOR}-token toolkit, so EVERY "
+                     f"request through the hub returns HTTP 400",
+                     _fix)
+            else:
+                _add("llm_slot_too_small", "medium",
+                     f"{n_slots or 1} slot(s) x {ctx_slot} tokens — hivv chat "
+                     f"fits, but an agent session needs ~{flr}, so those "
+                     f"requests return HTTP 400",
+                     _fix)
 
     # NOTE on the TOOLS port (18789): deliberately NOT checked. Loopback is
     # its documented DEFAULT — hivv-tools.py says HIVV_TOOLS_HOST=0.0.0.0

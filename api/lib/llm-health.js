@@ -26,6 +26,14 @@
 // the two constants agree.
 const AGENT_TOOLKIT_FLOOR = 5000;
 
+// Two floors, because they are two different claims. hivv's own chat payload
+// is ~2116 tokens of toolkit (schemas ~1845 + briefing ~271), so a slot under
+// ~2900 cannot serve a SINGLE hub request; an agent session measured 4702 on
+// yalla, so a slot under 5000 breaks agents while ordinary chat still works.
+// khoji (4096) is the live case — telling it "every request 400s" would be
+// false, and a detector that exaggerates gets ignored on the box that is sick.
+const HIVV_TOOLKIT_FLOOR = 2900;
+
 const MAX_ISSUES = 8;
 const SEVERITIES = new Set(['high', 'medium', 'low']);
 const CODE_RE = /^[a-z][a-z0-9_]{0,63}$/;
@@ -69,6 +77,7 @@ function derivedFrom(node) {
     const out = [];
     const models = Array.isArray(node && node.local_models) ? node.local_models : [];
     const tooSmall = [];
+    let worst = Infinity;
     for (const m of models) {
         if (!m || typeof m !== 'object') continue;
         const ctx = Number(m.ctx_slot);
@@ -76,15 +85,26 @@ function derivedFrom(node) {
         if (!Number.isFinite(ctx) || ctx <= 0) continue;      // ollama / unknown → no data
         if (ctx >= AGENT_TOOLKIT_FLOOR) continue;
         tooSmall.push(`${Number.isFinite(slots) && slots > 0 ? slots : 1}×${ctx}`);
+        worst = Math.min(worst, ctx);
     }
     if (tooSmall.length) {
-        out.push({
-            code: 'llm_slot_too_small',
-            severity: 'high',
-            evidence: `slot(s) ${tooSmall.join(', ')} tokens < ~${AGENT_TOOLKIT_FLOOR} `
-                + 'needed — every request with tools returns HTTP 400',
-            fix: 'hivv llm config --set np=1 --set ctx=8192 && hivv restart llm',
-        });
+        const label = `slot(s) ${tooSmall.join(', ')} tokens`;
+        const fix = 'hivv llm config --set np=1 --set ctx=8192 && hivv restart llm';
+        out.push(worst < HIVV_TOOLKIT_FLOOR
+            ? {
+                code: 'llm_slot_too_small',
+                severity: 'high',
+                evidence: `${label} — smaller than hivv's own ~${HIVV_TOOLKIT_FLOOR}-token `
+                    + 'toolkit, so EVERY request through the hub returns HTTP 400',
+                fix,
+            }
+            : {
+                code: 'llm_slot_too_small',
+                severity: 'medium',
+                evidence: `${label} — hivv chat fits, but an agent session needs `
+                    + `~${AGENT_TOOLKIT_FLOOR}, so those requests return HTTP 400`,
+                fix,
+            });
     }
     return out;
 }
@@ -107,4 +127,10 @@ function issuesFor(node) {
     return out.slice(0, MAX_ISSUES);
 }
 
-module.exports = { AGENT_TOOLKIT_FLOOR, sanitizeReported, derivedFrom, issuesFor };
+module.exports = {
+    AGENT_TOOLKIT_FLOOR,
+    HIVV_TOOLKIT_FLOOR,
+    sanitizeReported,
+    derivedFrom,
+    issuesFor,
+};

@@ -91,6 +91,27 @@ class TestSelfcheckFindsWhatKilledIshq:
         out = hivv.llm_selfcheck(ISHQ_MODELS, bind_probe=lambda p: ["127.0.0.1"])
         assert sorted(_codes(out)) == ["llm_bind_loopback", "llm_slot_too_small"]
 
+    def test_a_slot_under_the_hivv_toolkit_says_EVERY_request_400s(self):
+        """The ishq case: 1024 < hivv's own ~2900-token payload, so nothing
+        gets through at all — and the message may say exactly that."""
+        out = hivv.llm_selfcheck(ISHQ_MODELS, bind_probe=lambda p: ["0.0.0.0"])
+        hit = [i for i in out if i["code"] == "llm_slot_too_small"]
+        assert hit and hit[0]["severity"] == "high"
+        assert "EVERY request through the hub returns HTTP 400" in hit[0]["evidence"]
+
+    def test_a_slot_that_fits_chat_but_not_an_agent_is_MEDIUM(self):
+        """khoji (4096) is the LIVE case: hivv chat works there, only agent
+        sessions 400. Claiming "every request" would be false — and a
+        detector that exaggerates gets ignored on the box that is sick."""
+        models = [{"provider": "llama.cpp:8080", "model": "gemma-4-E2B-it-Q4_K_M.gguf",
+                   "port": 8080, "ctx_slot": 4096, "slots": 1}]
+        out = hivv.llm_selfcheck(models, bind_probe=lambda p: ["0.0.0.0"])
+        hit = [i for i in out if i["code"] == "llm_slot_too_small"]
+        assert hit, out
+        assert hit[0]["severity"] == "medium", hit[0]
+        assert "hivv chat fits" in hit[0]["evidence"]
+        assert "EVERY request" not in hit[0]["evidence"]
+
     def test_a_healthy_bee_reports_nothing(self):
         assert hivv.llm_selfcheck(GOOD_MODELS,
                                   bind_probe=lambda p: ["0.0.0.0"]) == []
@@ -330,6 +351,16 @@ class TestHubSide:
         hub = int(node(js))
         assert hub == hivv._llm_slot_floor() == hivv._AGENT_TOOLKIT_FLOOR
 
+    def test_the_two_tiers_agree_across_languages(self):
+        """The hivv-chat floor must be the SAME number in both places, or the
+        CLI calls khoji medium and the hub calls it high."""
+        js = ("const h=require('./api/lib/llm-health.js');"
+              "console.log(h.HIVV_TOOLKIT_FLOOR, h.AGENT_TOOLKIT_FLOOR)")
+        hv, agent = (int(x) for x in node(js).split())
+        assert hv == hivv._HIVV_TOOLKIT_FLOOR
+        assert agent == hivv._AGENT_TOOLKIT_FLOOR
+        assert hv < agent
+
     def test_the_hub_derives_the_ishq_slot_issue(self):
         js = """
         const h = require('./api/lib/llm-health.js');
@@ -339,6 +370,16 @@ class TestHubSide:
           throw new Error('expected the slot issue: ' + JSON.stringify(out));
         if (!/--set np=1/.test(out[0].fix) || !/--set ctx=/.test(out[0].fix))
           throw new Error('the fix must raise np AND ctx: ' + out[0].fix);
+        if (out[0].severity !== 'high')
+          throw new Error('ishq-tier must be high: ' + out[0].severity);
+        if (!/EVERY request/.test(out[0].evidence))
+          throw new Error('under the hivv toolkit it must say so: ' + out[0].evidence);
+        // khoji-tier: fits hivv chat, breaks agent sessions — NOT "every request"
+        const k = h.derivedFrom({local_models:[{ctx_slot:4096, slots:1}]});
+        if (k.length !== 1 || k[0].severity !== 'medium')
+          throw new Error('4096 must be medium: ' + JSON.stringify(k));
+        if (!/hivv chat fits/.test(k[0].evidence) || /EVERY request/.test(k[0].evidence))
+          throw new Error('wrong claim for 4096: ' + k[0].evidence);
         console.log('derived');
         """
         assert "derived" in node(js)
