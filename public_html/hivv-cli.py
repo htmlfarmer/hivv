@@ -3470,6 +3470,12 @@ def _upgrade_verdict(scan: dict, votes: list[dict]) -> tuple[str, str]:
         return "suspicious", f"critical pattern: {crit[0]['why']}"
     ok = [v for v in votes if v.get("verdict") == "ok"]
     sus = [v for v in votes if v.get("verdict") == "suspicious"]
+    # Votes that actually ANSWERED. The rest (400 / timeout / unreachable)
+    # carry no verdict at all, and they used to vanish from the denominator:
+    # three dead brains printed "0/0 brains approved" while returning ok —
+    # an approval that never happened, in the one place an operator looks to
+    # find out whether anyone checked (ishq 2026-12-03).
+    answered = [v for v in votes if v.get("verdict")]
     # QUORUM FLOOR: ≥2 brains to block on votes alone — ONE model must never
     # veto an update (a single 4B brain voted a legitimate fix "suspicious" and
     # blocked it for 24h — Stuarts-iMac 2026-11-18). Critical static findings
@@ -3479,11 +3485,18 @@ def _upgrade_verdict(scan: dict, votes: list[dict]) -> tuple[str, str]:
                               f"{sus[0].get('brain', '?')}: {sus[0].get('reason', '')}")
     if votes:
         highs = [f for f in scan.get("findings", []) if f["severity"] == "high"]
+        if not answered:
+            # Fail-open on a clean static scan is by design — say WHAT was
+            # skipped instead of counting it as approval.
+            _tail = (f"; static high finding: {highs[0]['why']}" if highs
+                     else "; static scan clean (sha256 + healthcheck still apply)")
+            return ("suspicious" if highs else "ok",
+                    f"0/{len(votes)} brains answered — no verdict{_tail}")
         flag = ""
         if sus:
             flag = (f" · ⚠ 1 brain flagged it ({sus[0].get('brain', '?')}) — below "
                     f"quorum floor of 2; reported to the hub, not blocking")
-        return "ok", (f"{len(ok)}/{len([v for v in votes if v.get('verdict')])} brains "
+        return "ok", (f"{len(ok)}/{len(answered)} brains "
                       f"approved" + (f" ({len(highs)} high finding(s) noted)" if highs else "")
                       + flag)
     highs = [f for f in scan.get("findings", []) if f["severity"] in ("critical", "high")]
@@ -4345,6 +4358,168 @@ def _detect_local_ai() -> list[dict]:
     except Exception:
         pass
     return results
+
+
+def _bind_addrs(port: int) -> list[str]:
+    """Local addresses `port` is listening on. [] means "nothing listening" or
+    "we could not tell" — never an answer, so a missing `ss` can never accuse
+    a healthy box.
+
+    `ss -tlnH` needs no privileges, unlike `ss -tlnp` (which prints no
+    process info for other users' sockets — exactly the case on a box where
+    llama runs under systemd). Local address is field 4; IPv6 is bracketed
+    (`[::1]:8080`), so splitting on the LAST colon is safe for both.
+    """
+    try:
+        r = subprocess.run(["ss", "-tlnH"], capture_output=True, text=True,
+                           timeout=6)
+    except Exception:
+        return []
+    want = str(port)
+    out = []
+    for line in (r.stdout or "").splitlines():
+        f = line.split()
+        if len(f) < 4:
+            continue
+        local = f[3]
+        if local.rsplit(":", 1)[-1] != want:
+            continue
+        out.append(local.rsplit(":", 1)[0] or "*")
+    return out
+
+
+_LOOPBACK_ADDRS = ("127.0.0.1", "::1", "localhost")
+
+# TWO floors, because they are different claims. hivv's own chat payload is
+# ~2116 tokens of toolkit (schemas ~1845 + briefing ~271, AGENTS.md), so a
+# slot under ~2900 cannot serve a SINGLE hub request; an agent session
+# (OpenCode system prompt + full catalog) measured 4702 on yalla, so a slot
+# under 5000 breaks agents while ordinary chat still works. khoji (4096) is
+# the live case: telling it "every request 400s" would have been false.
+_HIVV_TOOLKIT_FLOOR = 2900
+
+
+def _llm_slot_floor() -> int:
+    """Smallest per-slot context that can hold a REAL request.
+
+    The heartbeat path must cost NO network, so this is the constant floor
+    (`_AGENT_TOOLKIT_FLOOR`) rather than the measured catalog — and the
+    measured hivv toolkit (~2.9k) sits below it, so the doctor's
+    `max(512, measured, _AGENT_TOOLKIT_FLOOR)` is the same bar in practice.
+    """
+    try:
+        return max(512, int(_AGENT_TOOLKIT_FLOOR))
+    except Exception:
+        return 5000
+
+
+def llm_selfcheck(models=None, *, bind_probe=None, floor=None) -> list:
+    """THE SENTENCE AN OPERATOR SHOULD NEVER HAVE TO ASK AN AI FOR.
+
+    Detect the two faults that make an ADVERTISED LLM unusable to the hive —
+    found by hand on ishq 2026-12-03, where `hivv nodes` listed a model that
+    no bee could reach and that answered HTTP 400 to every real request:
+
+      1. LOOPBACK BIND — llama-server defaults to 127.0.0.1, so the bee's
+         own probe (localhost) succeeds and the heartbeat advertises the
+         model, while every OTHER machine gets "connection refused". The
+         advertisement and the reachability disagree, and nothing said so.
+      2. SLOT TOO SMALL — "-c 4096 -np 4" is four slots of 1024 tokens, and
+         the hub auto-attaches a ~2100-token toolkit, so every request 400s.
+         The model is loaded, healthy, and can never answer.
+
+    Returns [{code, severity, evidence, fix}] — never raises, never makes a
+    network call (the heartbeat runs this every 60s), and an unknown bind
+    reports NOTHING rather than a false alarm.
+
+    `bind_probe` and `floor` are injectable for the tests.
+    """
+    issues: list = []
+
+    def _add(code: str, severity: str, evidence: str, fix: str) -> None:
+        for i in issues:
+            if i.get("code") == code:
+                ev = str(i.get("evidence") or "")
+                if evidence and evidence not in ev:
+                    i["evidence"] = (ev + " · " + evidence) if ev else evidence
+                return
+        issues.append({"code": code, "severity": severity,
+                       "evidence": evidence, "fix": fix})
+
+    probe = bind_probe if bind_probe is not None else _bind_addrs
+    try:
+        flr = int(floor) if floor is not None else _llm_slot_floor()
+    except Exception:
+        flr = 5000
+
+    if models is None:
+        try:
+            models = _detect_local_ai()
+        except Exception:
+            models = []
+    if not isinstance(models, list):
+        models = []
+
+    seen_ports: set = set()
+    for m in models:
+        if not isinstance(m, dict):
+            continue
+        try:
+            port = int(m.get("port") or 0)
+        except (TypeError, ValueError):
+            continue
+        provider = str(m.get("provider") or "")
+        is_ollama = provider.lower().startswith("ollama")
+        if port and port not in seen_ports:
+            seen_ports.add(port)
+            # 1. bind — only when we could actually read it
+            try:
+                addrs = list(probe(port) or [])
+            except Exception:
+                addrs = []
+            loop = [a for a in addrs if a in _LOOPBACK_ADDRS]
+            if loop:
+                if is_ollama:
+                    fix = ("sudo systemctl set-environment "
+                           "OLLAMA_HOST=0.0.0.0:11434 && sudo systemctl restart ollama")
+                else:
+                    fix = f"{APP} doctor --fix"
+                _add("llm_bind_loopback", "high",
+                     f"{provider or 'port ' + str(port)} bound to "
+                     f"{loop[0]} — the hub and other bees get connection refused",
+                     fix)
+        # 2. slot geometry — llama.cpp only (ollama publishes no n_ctx)
+        try:
+            ctx_slot = int(m.get("ctx_slot") or 0)
+            n_slots = int(m.get("slots") or 0)
+        except (TypeError, ValueError):
+            ctx_slot, n_slots = 0, 0
+        if 0 < ctx_slot < flr:
+            _fix = (f"{APP} llm config --set np=1 --set ctx="
+                    f"{max(8192, flr)} && {APP} restart llm")
+            if ctx_slot < _HIVV_TOOLKIT_FLOOR:
+                _add("llm_slot_too_small", "high",
+                     f"{n_slots or 1} slot(s) x {ctx_slot} tokens — smaller than "
+                     f"hivv's own ~{_HIVV_TOOLKIT_FLOOR}-token toolkit, so EVERY "
+                     f"request through the hub returns HTTP 400",
+                     _fix)
+            else:
+                _add("llm_slot_too_small", "medium",
+                     f"{n_slots or 1} slot(s) x {ctx_slot} tokens — hivv chat "
+                     f"fits, but an agent session needs ~{flr}, so those "
+                     f"requests return HTTP 400",
+                     _fix)
+
+    # NOTE on the TOOLS port (18789): deliberately NOT checked. Loopback is
+    # its documented DEFAULT — hivv-tools.py says HIVV_TOOLS_HOST=0.0.0.0
+    # "only when the node's tools must be callable from" elsewhere, and the
+    # systemd unit writes 127.0.0.1 on purpose. Flagging it would cry wolf on
+    # every correctly-configured box (measured 2026-12-03: ashy/yalla/ishq/
+    # khoji loopback, masjid open — the outlier is the open one), and the
+    # fix we would print, "hivv doctor --fix", does not touch that unit.
+    # An advertised LLM is different: it exists to serve the HIVE, and the
+    # doctor's --fix really does rewrite its bind.
+    return issues
 
 
 _EMBED_NAME_HINTS = ("embed", "bge-", "all-minilm", "sentence-transformers",
@@ -5298,6 +5473,13 @@ def cmd_agent(stop_event) -> None:
         _tools_reg = _shared_tools()
     except Exception:
         _tools_reg = []
+    # What is WRONG with the LLM we are about to advertise. The bee is the
+    # only one who can read its own bind, so it ships the diagnosis WITH the
+    # advertisement instead of leaving the hub to guess from a model name.
+    try:
+        _llm_issues_reg = llm_selfcheck(local_models)
+    except Exception:
+        _llm_issues_reg = []
     body = {"id": stable_id, "token": stable_id,
             "hostname": hostname, "version": VERSION, "name": node_name,
             "lan_ip": metrics.get("lan_ip") or "",
@@ -5316,7 +5498,8 @@ def cmd_agent(stop_event) -> None:
             "metrics": metrics,
             "volunteer": _vol_on_reg,
             "tools": _tools_reg, "tools_port": TOOLS_PORT if _tools_reg else 0,
-            "local_models": local_models}
+            "local_models": local_models,
+            "llm_issues": _llm_issues_reg}
     if _known_node_id:
         # We already know who we are — skip the register. The heartbeat
         # below re-announces our full presence every cycle.
@@ -5421,6 +5604,14 @@ def cmd_agent(stop_event) -> None:
             except Exception:
                 _tools_hb = []
             _hb_metrics = _collect_metrics()
+            _hb_models = _detect_local_ai()
+            # The diagnosis rides the heartbeat: the hub cannot read this bee's
+            # bind, and whoever runs `hivv nodes` is usually on a DIFFERENT
+            # machine from the LLM that needs fixing (ishq, 2026-12-03).
+            try:
+                _hb_issues = llm_selfcheck(_hb_models)
+            except Exception:
+                _hb_issues = []
             hb_body = {"hostname": hostname, "version": VERSION,
                                        "ts": int(time.time()),
                                        "capabilities": capabilities,
@@ -5432,7 +5623,8 @@ def cmd_agent(stop_event) -> None:
                                        # is the only path that ever delivers them.
                                        "mac_fp": _hb_metrics.get("mac_fp"),
                                        "mac_count": _hb_metrics.get("mac_count"),
-                                       "local_models": _detect_local_ai(),
+                                       "local_models": _hb_models,
+                                       "llm_issues": _hb_issues,
                                        "volunteer": _vol_on,
                                        "tools": _tools_hb, "tools_port": TOOLS_PORT if _tools_hb else 0,
                                        "quality_score": (st.get("exam") or {}).get("score"),
@@ -14662,14 +14854,27 @@ def cmd_nodes(args) -> None:
         # _fit_table drops the TAIL first, so the date survives narrow
         # terminals while the GPU cell is the first to go.
         built = str(n.get("version_date") or "—")
+
+        # LLM — is the model this row ADVERTISES actually able to serve? A bee
+        # with no model has nothing to check (—, dim); a bee that reported no
+        # problem is green; a bee that reported none at all (old agent, or a
+        # cache from before this field existed) is —, never a fake "ok".
+        _iss = n.get("llm_issues")
+        if not models or not isinstance(_iss, list):
+            llm_str = "\033[2m—\033[0m"
+        elif _iss:
+            llm_str = f"\033[33m⚠{len(_iss)}\033[0m"
+        else:
+            llm_str = "\033[32mok\033[0m"
+
         table_rows.append([name, status_str, ver_str, built, tps_str, ping_str,
-                            str(models), hb_str, cpu, cu, qs, ram, gpu_str])
+                            str(models), llm_str, hb_str, cpu, cu, qs, ram, gpu_str])
 
     # ── render: fit the terminal, then the totals row ─────────────────────
     HEADERS = ["NAME", "STATUS", "VERSION", "BUILT", "TPS", "PING", "MODELS",
-               "LAST HB", "CPU", "CORES/USE", "Q", "RAM", "GPU"]
+               "LLM", "LAST HB", "CPU", "CORES/USE", "Q", "RAM", "GPU"]
     # ideal widths, most important first — the tail is dropped first
-    IDEAL = [16, 9, 12, 16, 8, 8, 7, 10, 22, 13, 5, 14, 25]
+    IDEAL = [16, 9, 12, 16, 8, 8, 7, 6, 10, 22, 13, 5, 14, 25]
 
     heads, rows = _fit_table(HEADERS, table_rows, IDEAL)
 
@@ -14706,15 +14911,23 @@ def cmd_nodes(args) -> None:
                    else f"{t['gpu_count']}×"))
         cores = (f"{t['cores']}c/{t['threads']}t" if t["threads"] else "—")
         avg_ping = (f"{t['avg_ping']:.0f}ms" if t["avg_ping"] is not None else "—")
+        # EXACTLY the header count, in header order. This row has been
+        # shifted by one since the BUILT column was added — it carried 12
+        # cells for 13 headers, so RAM sat under Q and the GPU cell was
+        # empty (a total that does not line up with its own column names).
+        # LLM totals stay "—": the hive has no aggregate "is it broken" truth,
+        # and inventing one would be exactly the lie this feature exists to stop.
         tot_row = ["\033[1mTOTAL\033[0m",
                    f"\033[1m{t['online']}/{t['bees']}\033[0m",
-                   f"{t['models']} models",
+                   "—",
+                   "—",
                    f"\033[1m{t['tps']:.1f}\033[0m",
                    avg_ping,
                    str(t["models"]),
                    "—",
                    "—",
                    cores,
+                   "—",
                    "—",
                    ram_tot,
                    gpu_tot]
@@ -14733,6 +14946,29 @@ def cmd_nodes(args) -> None:
                      f"(your copy: {latest or '?'})")
         for _ln in _wrap_text(_warn_msg, _term_width() - 4):
             print(f"  \033[33m{_ln}\033[0m")
+
+    # ── NEEDS ATTENTION: the sentence, not just a glyph ─────────────────────
+    # A "⚠" in a column still leaves the operator to ask what it means —
+    # which is the question this feature exists to answer WITHOUT opening an
+    # AI in the middle. Every issue carries the command that fixes it, so
+    # this block is pasteable as-is.
+    _attention = [(n, n.get("llm_issues")) for n in nodes
+                  if isinstance(n.get("llm_issues"), list) and n.get("llm_issues")]
+    if _attention:
+        print()
+        for _ln in _wrap_text("needs attention — an advertised LLM that cannot "
+                              "serve the hive:", _term_width() - 2):
+            print(f"  \033[33m{_ln}\033[0m")
+        for n, iss in _attention:
+            _nm = str(n.get("name") or n.get("id") or "?")
+            for i in iss:
+                _sev = str(i.get("severity") or "medium")
+                _mark = "\033[31m✗\033[0m" if _sev == "high" else "\033[33m!\033[0m"
+                _body = f"{_nm}: {i.get('evidence') or i.get('code') or ''}"
+                for _k, _ln in enumerate(_wrap_text(_body, _term_width() - 4)):
+                    print(f"  {_mark if _k == 0 else '  '} {_ln}")
+                if i.get("fix"):
+                    print(f"      → \033[1m{i['fix']}\033[0m")
 
     # Models by bee — ACTUAL model names per bee (the MODELS column above
     # only has counts; operators want to know who runs what).
@@ -14947,6 +15183,23 @@ def cmd_node(args) -> None:
         for m in models:
             name_str = m.get("model", "?").split("/")[-1].replace(".gguf", "")[:50]
             print(f"  {m.get('provider', '?')}: {name_str} (:{m.get('port', '?')})")
+
+    # What is WRONG with those models — the whole point of the feature. The
+    # operator asking "why isn't ishq's LLM being used?" gets the sentence
+    # AND the command, without opening an AI to explain it (ishq 2026-12-03).
+    _iss = n.get("llm_issues")
+    if isinstance(_iss, list) and _iss:
+        print(f"\n\033[1mllm issues\033[0m ({len(_iss)})")
+        for i in _iss:
+            _sev = str(i.get("severity") or "medium")
+            _mark = "\033[31m✗\033[0m" if _sev == "high" else "\033[33m!\033[0m"
+            for _k, _ln in enumerate(_wrap_text(str(i.get("evidence") or ""),
+                                                _term_width() - 6)):
+                print(f"  {_mark if _k == 0 else '  '} {_ln}")
+            if i.get("fix"):
+                print(f"      fix: \033[1m{i['fix']}\033[0m")
+    elif models:
+        print(f"\n  \033[2m· no LLM issues detected\033[0m")
 
     loc = n.get("location", {})
     if loc:
@@ -19639,6 +19892,12 @@ def cmd_company(args) -> None:
             ("database", d.get("database")),
             ("bind", d.get("bind")),
             ("routing mode", d.get("routing_mode")),
+            # topology (C0.7): what this box IS. A mesh with zero peers cannot
+            # exist — privacy-mode refuses to start one — so this number is a
+            # confirmation, never an aspiration.
+            ("mesh", d.get("mesh")),
+            ("mesh peers", d.get("mesh_peers")),
+            ("mesh mutual auth", d.get("mesh_mutual_auth")),
         ]
         for k, v in rows:
             print(f"  {k:.<34} {v}")
@@ -19864,6 +20123,33 @@ def cmd_doctor(args) -> None:
     elif not my_models:
         print(f"  {_warn('no peer with a model is reachable')}")
         print(f"       the hive cannot answer for you yet — check:  \033[1m{APP} nodes\033[0m")
+
+    # --- llm self-check ----------------------------------------------------
+    # THE SENTENCE, AUTOMATICALLY. `hivv nodes` runs on a different machine
+    # from the LLM it describes, so a bee that is loopback-bound or serving
+    # 1024-token slots looks perfectly healthy from where the operator sits —
+    # ishq 2026-12-03 advertised a model every other bee got "connection
+    # refused" on, and the hub's own router logged "fetch failed" without ever
+    # turning that into advice.
+    print("\n\033[1mllm self-check\033[0m")
+    try:
+        _sc_models = _detect_local_ai()
+    except Exception:
+        _sc_models = []
+    _sc = llm_selfcheck(_sc_models)
+    if _sc:
+        for i in _sc:
+            _mark = "\033[31m✗\033[0m" if i.get("severity") == "high" else "\033[33m!\033[0m"
+            for _ln in _wrap_text(str(i.get("evidence") or ""), _term_width() - 6):
+                print(f"  {_mark} {_ln}")
+                _mark = "  "
+            print(f"      fix: \033[1m{i.get('fix')}\033[0m")
+        print(f"  \033[2mthese are reported to the hub as llm_issues, so \033[1m{APP} nodes\033[0m"
+              f"\033[2m shows them too\033[0m")
+    elif _sc_models:
+        print(f"  {_ok('no LLM problems detected')}   {len(_sc_models)} local model(s)")
+    else:
+        print(f"  \033[2m· no local LLM on this box — nothing to check\033[0m")
 
     # --- agent -------------------------------------------------------------
     print("\n\033[1magent\033[0m")
@@ -26884,8 +27170,42 @@ def _llm_effective() -> tuple[str, int, str, int]:
     return model, port, host, ctx
 
 
+def _llama_unit_add_host(txt: str) -> str | None:
+    """Insert `--host 0.0.0.0` into a llama unit's ExecStart when it has none.
+
+    llama-server's DEFAULT host is 127.0.0.1 — a unit that never mentions
+    `--host` is loopback-bound, which is the COMMON case (ishq 2026-12-03).
+    `_fix_llm_bind` used to skip those units silently and report nothing at
+    all, so `hivv doctor --fix` looked successful while every peer still got
+    connection refused.
+
+    Returns None when there is no llama ExecStart to touch: never guess at a
+    unit we do not understand. A line-continuation ExecStart keeps its
+    trailing backslash (a raw one in this docstring is an invalid escape).
+    """
+    lines = txt.split("\n")
+    for i, line in enumerate(lines):
+        if not line.startswith("ExecStart="):
+            continue
+        if "--host" in line:
+            continue
+        if not any(k in line for k in ("llama-server", "LLAMA_BIN", "llama.cpp")):
+            continue
+        body = line.rstrip()
+        if body.endswith("\\"):
+            lines[i] = body[:-1].rstrip() + " --host 0.0.0.0 \\"
+        else:
+            lines[i] = body + " --host 0.0.0.0"
+        return "\n".join(lines)
+    return None
+
+
 def _fix_llm_bind(_r=None, unit_dir: Path | None = None) -> list[str]:
-    """Rewrite `--host 127.0.0.1` → `0.0.0.0` in USER llama units, restart.
+    """Rewrite a LOOPBACK bind → `0.0.0.0` in USER llama units, restart.
+
+    Both spellings are handled: an explicit `--host 127.0.0.1`, and a unit
+    that never mentions `--host` at all (llama-server's own default IS
+    loopback — see `_llama_unit_add_host`).
 
     WHY THIS EXISTS: the doctor REPORTS localhost-only binds on every box
     and its advice line says "run `hivv doctor --fix`" — but --fix only
@@ -26914,11 +27234,15 @@ def _fix_llm_bind(_r=None, unit_dir: Path | None = None) -> list[str]:
             txt = unit_file.read_text()
         except OSError:
             continue
-        if "--host 127.0.0.1" not in txt:
-            continue
+        if "--host 127.0.0.1" in txt:
+            new_txt = txt.replace("--host 127.0.0.1", "--host 0.0.0.0")
+        else:
+            # No --host at all is STILL loopback — add it rather than skip.
+            new_txt = _llama_unit_add_host(txt)
+            if new_txt is None:
+                continue
         try:
-            unit_file.write_text(txt.replace("--host 127.0.0.1",
-                                             "--host 0.0.0.0"))
+            unit_file.write_text(new_txt)
         except OSError as e:
             msgs.append(f"! {unit_file.name}: cannot write ({e})")
             continue

@@ -59,6 +59,15 @@ const path = require('path');
 const EDITIONS = Object.freeze(['personal', 'company', 'global']);
 const PRIVACY_MODES = Object.freeze(['strict', 'controlled', 'open']);
 
+// THE THREE TOPOLOGIES (HIVV_MESH_MODE) — what this box IS, not what it may
+// send. Orthogonal to edition/privacy: a company box can be single-machine or
+// a mesh of its own machines, and neither may ever become the public hive.
+//
+//   strict-local   this box only (the Company Private posture, the default)
+//   private-mesh   this box + HIVV_ALLOWED_PEERS, mutual auth mandatory
+//   public-hive    global hive participation (the historical behaviour)
+const MESH_MODES = Object.freeze(['strict-local', 'private-mesh', 'public-hive']);
+
 // The human-readable profile each (edition, privacy) pair describes. Used by
 // /api/privacy/status and the installer's summary card so a human reading the
 // screen and an AI reading the API are told the SAME thing.
@@ -161,6 +170,19 @@ function readAllowlist(env) {
   return out;
 }
 
+// HIVV_ALLOWED_PEERS — the ONLY machines a private mesh may reach.
+// Comma-separated: hostnames, IPs, or node:<id> fingerprints. Parsed here so
+// nothing downstream re-reads the env (L1). Duplicates collapse; blanks drop.
+function readPeers(env) {
+  const out = new Set();
+  String(env.HIVV_ALLOWED_PEERS || '')
+    .split(',')
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean)
+    .forEach((s) => out.add(s));
+  return out;
+}
+
 /**
  * Resolve the privacy contract. PURE: takes an env, returns a frozen policy.
  * THROWS PrivacyConfigError on any unknown or contradictory configuration (L2).
@@ -242,6 +264,46 @@ function resolve(env) {
     rejections.push('HIVV_EXTERNAL_TOOLS=enabled contradicts HIVV_PRIVACY_MODE=strict — strict runs no external tools');
   }
 
+  // ── THE MESH (HIVV_MESH_MODE) — topology, fail closed (C0.1–C0.4). ──────
+  // A mesh is NOT a smaller hive: it is company machines talking to each
+  // other. Every rule below exists to stop 'private mesh' quietly becoming
+  // 'reachable by strangers', which is the one failure that would make the
+  // whole company edition a lie.
+  const meshRaw = String(env.HIVV_MESH_MODE === undefined ? 'strict-local' : env.HIVV_MESH_MODE)
+    .toLowerCase().trim();
+  if (!MESH_MODES.includes(meshRaw)) {
+    rejections.push(
+      `HIVV_MESH_MODE=${env.HIVV_MESH_MODE} is not a known topology — use one of: ${MESH_MODES.join(', ')}`,
+    );
+  }
+  const peers = readPeers(env);
+  const meshPrivate = meshRaw === 'private-mesh';
+  const meshHive = meshRaw === 'public-hive';
+
+  // C0.3: a mesh with nobody on it is not a mesh — it is a silent single box
+  // that an operator believes is connected. Refuse rather than disappoint.
+  if (meshPrivate && peers.size === 0) {
+    rejections.push(
+      'HIVV_MESH_MODE=private-mesh needs at least one peer in HIVV_ALLOWED_PEERS ' +
+      '(comma-separated hostnames, IPs, or node:<id>) — an empty allowlist would ' +
+      'look connected while reaching nobody',
+    );
+  }
+  // C0.4: a mesh is not the public hive. Joining the hub would put company
+  // machines on a network whose members were never allowlisted.
+  if (meshPrivate && hiveJoin) {
+    rejections.push(
+      'HIVV_MESH_MODE=private-mesh contradicts HIVV_HIVE_JOIN=1 — a mesh is ' +
+      'company machines only; it never registers with the public hive',
+    );
+  }
+  if (meshHive && strict) {
+    rejections.push(
+      'HIVV_MESH_MODE=public-hive contradicts HIVV_PRIVACY_MODE=strict — ' +
+      'the public hive is egress, which strict forbids',
+    );
+  }
+
   if (rejections.length) {
     throw new PrivacyConfigError(
       'Unsafe privacy configuration — refusing to start:\n  - ' + rejections.join('\n  - '),
@@ -313,6 +375,31 @@ function resolve(env) {
       allow_external_fallback: false,   // never silently hand off to another AI
     }),
 
+    // THE MESH — topology + the allowlist that is the whole of its blast
+    // radius. `peers` is a Set so membership checks are O(1) in the router
+    // hot path; `mutual_auth` is asserted true because C0.5 makes it
+    // mandatory — a peer is never trusted on address alone.
+    mesh: Object.freeze({
+      mode: meshRaw,
+      enabled: meshPrivate,
+      peers: Object.freeze(peers),
+      peer_count: peers.size,
+      mutual_auth: true,
+      // What a private_mesh route may touch: this box, company space, and
+      // NOTHING else. Relay, free pools, cloud and external APIs are all
+      // outside the company, so they are out of scope by construction.
+      allows: Object.freeze({
+        localhost: true,
+        company_space: true,
+        allowlisted_peers: true,
+        relay: false,
+        free_pools: false,
+        cloud: false,
+        external_apis: false,
+        public_hive: false,
+      }),
+    }),
+
     // L6: what is actually wired, so /api/privacy/status never over-claims.
     enforced_by: Object.freeze({
       privacy_mode: 'api/lib/privacy-mode.js',
@@ -375,6 +462,10 @@ function status() {
     database: p.database.required ? 'required' : 'optional',
     bind: p.bind.host,
     routing_mode: p.routing.mode,
+    // topology (C0.7): what this box is, and how many peers it may reach.
+    mesh: p.mesh.enabled ? 'private-mesh' : p.mesh.mode,
+    mesh_peers: p.mesh.peer_count,
+    mesh_mutual_auth: p.mesh.mutual_auth,
     enforced_by: p.enforced_by,
   };
 }
@@ -382,6 +473,7 @@ function status() {
 module.exports = {
   EDITIONS,
   PRIVACY_MODES,
+  MESH_MODES,
   PrivacyConfigError,
   resolve,
   resolveSafe,
