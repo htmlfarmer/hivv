@@ -22276,13 +22276,55 @@ def _llm_drm_gpus() -> list:
     return out
 
 
+def _llama_vk_probe() -> list:
+    """Map each RAW Vulkan device index to the device it selects.
+
+    EXACT, and needs no extra package: run llama.cpp's own `--list-devices`
+    once per raw index with `GGML_VK_VISIBLE_DEVICES` set, and read back
+    which device that index selects. The list is renumbered by llama.cpp,
+    so the NAME is what identifies the device — and the name is what the
+    inventory already holds.
+
+    Returns [{raw, name, vram_mib, free_mib}]. Empty when llama.cpp is not
+    installed (nothing to probe with).
+    """
+    exe = _llama_server_bin()
+    if not (os.path.isfile(exe) and os.access(exe, os.X_OK)):
+        exe = shutil.which("llama-cli") or ""
+    if not exe:
+        return []
+    out = []
+    for raw in range(0, 16):
+        env = dict(os.environ)
+        env["GGML_VK_VISIBLE_DEVICES"] = str(raw)
+        try:
+            r = subprocess.run([exe, "--list-devices"], capture_output=True,
+                               text=True, timeout=30, env=env)
+        except Exception:
+            break
+        m = re.search(r"Vulkan\d+:\s*(.+?)\s*\((\d+)\s*MiB(?:,\s*(\d+)\s*MiB free)?\)",
+                      (r.stdout or "") + (r.stderr or ""))
+        if not m:
+            break        # no such raw index — we are past the end
+        out.append({"raw": raw, "name": m.group(1).strip(),
+                    "vram_mib": int(m.group(2)),
+                    "free_mib": int(m.group(3)) if m.group(3) else None})
+    return out
+
+
 def _llm_vulkan_devices() -> list:
-    """The Vulkan device list, in the loader's order.
+    """The Vulkan device list, in the LOADER's order (the raw index order).
 
     `vulkaninfo --summary` is the only thing that reports what the Vulkan
-    loader actually sees, in the order it sees it. Heading styles differ
+    loader actually sees, in the order it sees it — and that order IS the
+    index `GGML_VK_VISIBLE_DEVICES` selects by. Heading styles differ
     between versions ("GPU id = 0 (…)" vs "GPU0:"), so the parser splits on
     a heading regex and reads the keys inside each block.
+
+    Every device is kept, INCLUDING the ones llama.cpp cannot use (an Intel
+    iGPU with incomplete Vulkan support, a software rasteriser): they still
+    consume a raw index, and dropping them here is exactly how a pin ends
+    up on the wrong card.
     """
     vi = shutil.which("vulkaninfo")
     if not vi:
@@ -22402,6 +22444,9 @@ def _llm_gpu_inventory() -> list:
             "vram_mib": mib, "backend": "vulkan",
             "pci": (match or {}).get("pci", ""),
             "driver": v.get("driver") or (match or {}).get("driver", ""),
+            # backend_index is the RAW Vulkan index — NOT llama.cpp's
+            # renumbered one. vulkaninfo prints the loader's order, which is
+            # the order the pin variable selects by.
             "index": len(gpus), "backend_index": v.get("index", len(gpus)),
             "verified": True,
         })
@@ -22421,6 +22466,7 @@ def _llm_gpu_inventory() -> list:
 
 
 _GPU_CACHE: list | None = None
+_VK_PROBE_CACHE: list | None = None
 
 
 def _llm_gpus() -> list:
@@ -22492,16 +22538,25 @@ def _llm_gpu_pin_env(gpus: list, gpu_index: int) -> tuple[str, str]:
     """(env var, value) that pins llama.cpp to ONE card. ("", "") when it
     cannot be pinned.
 
-    The right variable depends on the backend: CUDA_VISIBLE_DEVICES for
-    NVIDIA, GGML_VK_VISIBLE_DEVICES for Vulkan (AMD/Intel), HIP_VISIBLE_DEVICES
-    for ROCm. The VALUE is the backend's own device index — NOT our list
-    index — which is why the inventory keeps `backend_index` separately.
+    `gpu_index` is OUR index — the one `hivv llm gpu` prints. The VALUE is
+    the backend's own index, which for Vulkan is the LOADER'S RAW index,
+    not llama.cpp's renumbered one. Those differ on any box with an iGPU
+    (measured: raw 0 = the Intel iGPU, raw 1 = the RX 550, raw 2 = the
+    R7 200 — while `--list-devices` prints "Vulkan0: RX 550").
+
+    When the raw index is not known yet, it is RESOLVED by probing llama.cpp
+    once per raw index (exact, and needs no extra package). A wrong pin is
+    not a slow answer — it is a model on a card that cannot hold it, and
+    llama-server dies at load time with "Unsupported device".
     """
     for g in gpus or []:
         if g.get("index") != gpu_index:
             continue
         backend = g.get("backend") or ""
         bi = g.get("backend_index")
+        if backend == "vulkan" and not g.get("verified"):
+            bi = _llm_vulkan_raw_index(g.get("name") or "",
+                                       g.get("vram_mib") or 0)
         bi = 0 if bi is None else bi
         if backend == "cuda":
             return ("CUDA_VISIBLE_DEVICES", str(bi))
@@ -22511,6 +22566,37 @@ def _llm_gpu_pin_env(gpus: list, gpu_index: int) -> tuple[str, str]:
             return ("HIP_VISIBLE_DEVICES", str(bi))
         return ("", "")
     return ("", "")
+
+
+def _llm_vulkan_raw_index(name: str, vram_mib: int = 0) -> int | None:
+    """The RAW Vulkan index of a device, or None.
+
+    Probes llama.cpp: one `--list-devices` per raw index, and the device
+    that index selects is read back. Matched BY NAME when the name is
+    known; BY VRAM when it is not (without vulkaninfo the inventory only
+    knows "AMD GPU 0000:01:00.0" — and a discrete card's VRAM size is
+    distinctive enough to match on). Software rasterisers (llvmpipe) and
+    shared-memory iGPUs never match a discrete card's VRAM.
+
+    Exact — and it needs no vulkan-tools install.
+    """
+    global _VK_PROBE_CACHE
+    if _VK_PROBE_CACHE is None:
+        _VK_PROBE_CACHE = _llama_vk_probe()
+    if not _VK_PROBE_CACHE:
+        return None
+    if name:
+        for d in _VK_PROBE_CACHE:
+            if d.get("name") == name:
+                return int(d.get("raw"))
+    if vram_mib:
+        for d in _VK_PROBE_CACHE:
+            nm = (d.get("name") or "").lower()
+            if any(x in nm for x in ("llvmpipe", "lavapipe", "swiftshader")):
+                continue
+            if int(d.get("vram_mib") or 0) == int(vram_mib):
+                return int(d.get("raw"))
+    return None
 
 
 def _llm_sys_specs():
@@ -23365,10 +23451,42 @@ def _llm_gpu_plan(gpus: list) -> list:
     return plan
 
 
+def _llm_fill_vulkan_names(gpus: list) -> None:
+    """Give the DRM-derived cards their REAL Vulkan names.
+
+    Without vulkaninfo the inventory only knows "AMD GPU 0000:01:00.0" —
+    true, useless. The probe knows the real name ("AMD Radeon RX 550 /
+    550 Series (RADV POLARIS12)") and the raw index, so match by VRAM
+    (a discrete card's VRAM size is distinctive) and fill both in.
+    """
+    global _VK_PROBE_CACHE
+    if _VK_PROBE_CACHE is None:
+        _VK_PROBE_CACHE = _llama_vk_probe()
+    if not _VK_PROBE_CACHE:
+        return
+    for g in gpus:
+        if g.get("backend") != "vulkan" or g.get("verified"):
+            continue
+        want = int(g.get("vram_mib") or 0)
+        if not want:
+            continue
+        for d in _VK_PROBE_CACHE:
+            nm = (d.get("name") or "").lower()
+            if any(x in nm for x in ("llvmpipe", "lavapipe", "swiftshader")):
+                continue
+            if int(d.get("vram_mib") or 0) != want:
+                continue
+            g["name"] = d.get("name") or g["name"]
+            g["backend_index"] = d.get("raw")
+            g["verified"] = True
+            break
+
+
 def cmd_llm_gpu(args):
     """`hivv llm gpu` — the cards on this box, and what fits on each."""
     specs = _llm_sys_specs()
     gpus = specs.get("gpus") or []
+    _llm_fill_vulkan_names(gpus)
     if getattr(args, "json", False):
         print(json.dumps({
             "gpus": gpus,
@@ -23390,8 +23508,9 @@ def cmd_llm_gpu(args):
         print(f"        {mib} MiB VRAM ({round(mib / 1024, 1)} GB)"
               f"  ·  {g.get('backend') or 'no backend'} backend")
         if g.get("pci"):
-            _verified = "verified" if g.get("verified") else "UNVERIFIED order"
-            print(f"        pci {g['pci']}  ·  backend index "
+            _verified = ("verified" if g.get("verified")
+                         else "resolved at pin time")
+            print(f"        pci {g['pci']}  ·  vulkan raw index "
                   f"{g.get('backend_index')} ({_verified})")
         fits = _llm_gpu_fits(g)
         if fits:
@@ -25436,7 +25555,8 @@ def _llm_boot_probe() -> tuple[str, str]:
 
 def _llm_boot_enable(model: str, port: int, host: str, ctx: int,
                      gpu: int | None = None,
-                     unit: str = "") -> tuple[bool, str]:
+                     unit: str = "",
+                     np: int | None = None) -> tuple[bool, str]:
     """Install + ENABLE a systemd USER unit for llama-server (start at login).
 
     Deliberately `enable` WITHOUT `--now`: `llm setup` already has a server on
@@ -25465,8 +25585,12 @@ def _llm_boot_enable(model: str, port: int, host: str, ctx: int,
     if not os.access(srv_bin, os.X_OK):
         return False, f"llama-server missing — {APP} llm install-llama --auto"
     # systemd expands % specifiers even inside quotes → double them first
+    _cfg = _llm_config()
+    if np is not None:
+        _cfg = dict(_cfg)
+        _cfg["np"] = int(np)
     parts = [srv_bin, "-m", model_path, "-c", str(ctx),
-             "--host", host, "--port", str(port)] + _llm_extra_args()
+             "--host", host, "--port", str(port)] + _llm_extra_args(_cfg)
     cmdline = " ".join(shlex.quote(p.replace("%", "%%")) for p in parts)
     # The GPU pin is an ENVIRONMENT variable, not an argument — so the unit
     # has to carry it or the service comes back on the wrong card.
@@ -25692,10 +25816,20 @@ def cmd_llm_boot(args) -> None:
 
 
 def _llm_spawn_server(model_path: str, port: int, host: str, ctx: int,
-                      env: dict | None = None, log_name: str = "llama-server.log"):
-    """Start a llama-server in the background. (pid, log_path) or (None, msg)."""
+                      env: dict | None = None, log_name: str = "llama-server.log",
+                      np: int | None = None):
+    """Start a llama-server in the background. (pid, log_path) or (None, msg).
+
+    `np` overrides the slot count. ONE slot (np=1) gives that slot the
+    WHOLE context — with the default of 4 slots and a 4096 context, each
+    slot gets 1024 tokens, which is less than a tool request needs, and
+    llama-server answers those with HTTP 400 ("prompt too long"). The
+    doctor says so out loud; this is the same rule applied at spawn time.
+    """
     srv_bin = _llama_server_bin()
     cfg = dict(_llm_config())
+    if np is not None:
+        cfg["np"] = int(np)
     cmd = [srv_bin, "-m", model_path, "-c", str(ctx), "--host", host,
            "--port", str(port)] + _llm_extra_args(cfg)
     spawn_as = {}
@@ -25803,7 +25937,8 @@ def cmd_llm_setup_multi(args) -> None:
             warn(g_msg)
             continue
         res, err = _llm_spawn_server(mp, p["port"], host, ctx, env,
-                                     log_name=f"llama-gpu{p['gpu']}.log")
+                                     log_name=f"llama-gpu{p['gpu']}.log",
+                                     np=1)
         if res is None:
             warn(f"could not start the server for GPU {p['gpu']}: {err}")
             continue
@@ -25821,7 +25956,8 @@ def cmd_llm_setup_multi(args) -> None:
         print("  \033[1mboot\033[0m")
         for p, _pid, _log in started:
             okb, bmsg = _llm_boot_enable(p["model"], p["port"], host, ctx,
-                                         gpu=p["gpu"], unit=f"llama-gpu{p['gpu']}.service")
+                                         gpu=p["gpu"], np=1,
+                                         unit=f"llama-gpu{p['gpu']}.service")
             print(f"    {'\033[32m✓\033[0m' if okb else '\033[31m✗\033[0m'} {bmsg}")
             if okb:
                 try:
@@ -25832,8 +25968,9 @@ def cmd_llm_setup_multi(args) -> None:
 
     print()
     print(f"  \033[1m→ next commands:\033[0m")
-    for p, _pid, _log in started:
-        print(f"    {APP} chat \"hi\"   # uses the first server")
+    print(f"    {APP} chat \"hi\"   # asks the first server")
+    for p, _pid, _log in started[1:]:
+        print(f"    {APP} chat \"hi\" --port {p['port']}   # or the other one")
     print(f"    {APP} llm gpu        # the cards, and what is on each")
     print(f"    {APP} llm status     # detect + bench + suggest")
     print()

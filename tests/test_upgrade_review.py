@@ -1928,6 +1928,59 @@ class TestLauncherAndCatalog:
         # the key says gemma4 but the model is gemma-3-4b — must stay visible
         assert "GEMMA-3" in hivv._GGUF_MODELS["gemma4:e2b"]["desc"]
 
+    # ── the GPU pin index ─────────────────────────────────────────────
+    # THE BUG THIS PINS: `GGML_VK_VISIBLE_DEVICES` selects by the LOADER's
+    # RAW index, but `llama-server --list-devices` prints a FILTERED list
+    # renumbered from zero. On a box with an Intel iGPU the two DIFFER, so a
+    # pin built from the printed list lands on the iGPU — and llama-server
+    # dies with "Unsupported device" at load time.
+    #
+    # Measured on an OptiPlex 9020 (Haswell iGPU + RX 550 + R7 200):
+    #   raw 0 = Intel HD Graphics 4600   (iGPU)
+    #   raw 1 = AMD Radeon RX 550         (4 GB)
+    #   raw 2 = AMD Radeon R7 200         (2 GB)
+    #   raw 3 = llvmpipe                  (software)
+    # while --list-devices prints "Vulkan0: RX 550, Vulkan1: R7 200".
+    def test_gpu_pin_uses_the_RAW_vulkan_index(self):
+        gpus = [{"index": 0, "vendor": "amd", "name": "AMD Radeon RX 550",
+                 "vram_mib": 4096, "backend": "vulkan", "backend_index": 1,
+                 "verified": True},
+                {"index": 1, "vendor": "amd", "name": "AMD Radeon R7 200",
+                 "vram_mib": 2048, "backend": "vulkan", "backend_index": 2,
+                 "verified": True}]
+        assert hivv._llm_gpu_pin_env(gpus, 0) == ("GGML_VK_VISIBLE_DEVICES", "1")
+        assert hivv._llm_gpu_pin_env(gpus, 1) == ("GGML_VK_VISIBLE_DEVICES", "2")
+
+    def test_gpu_pin_resolves_an_unknown_raw_index_by_probing(self, monkeypatch):
+        # No vulkaninfo → the raw index is unknown → the CLI must PROBE
+        # llama.cpp rather than guess. A wrong pin is not a slow answer: it
+        # is a model on a card that cannot hold it.
+        gpus = [{"index": 0, "vendor": "amd", "name": "AMD Radeon RX 550",
+                 "vram_mib": 4096, "backend": "vulkan", "backend_index": 0,
+                 "verified": False}]
+        monkeypatch.setattr(hivv, "_VK_PROBE_CACHE", None, raising=False)
+        monkeypatch.setattr(hivv, "_llama_vk_probe", lambda: [
+            {"raw": 0, "name": "Intel(R) HD Graphics 4600", "vram_mib": 1536},
+            {"raw": 1, "name": "AMD Radeon RX 550 / 550 Series", "vram_mib": 4096},
+            {"raw": 2, "name": "AMD Radeon R7 200 Series", "vram_mib": 2048}])
+        assert hivv._llm_gpu_pin_env(gpus, 0) == ("GGML_VK_VISIBLE_DEVICES", "1")
+
+    def test_multi_gpu_setup_gives_each_card_its_own_server(self):
+        src = CLI_PATH.read_text()
+        assert "cmd_llm_setup_multi" in src
+        # ONE MODEL PER CARD — each server pinned to its own card
+        assert "_llm_gpu_plan(" in src
+        assert "_llm_gpu_env(" in src
+        # and the per-card unit, so the pin survives a reboot
+        assert "llama-gpu{p['gpu']}.service" in src or 'llama-gpu' in src
+
+    def test_doctor_checks_the_gpu_backend(self):
+        # A CPU-only llama.cpp looks exactly like a GPU one. The doctor is
+        # the only place that can tell them apart.
+        body = CLI_PATH.read_text().split("def cmd_llm_doctor(")[1].split("\ndef ")[0]
+        assert "_llama_gpu_backend_present()" in body
+        assert "NO GPU backend" in body
+
     def test_stop_falls_back_to_known_ports_without_state(self):
         src = CLI_PATH.read_text()
         assert 'for p in (8080, 8090, 8081, 8082):' in src
@@ -2171,7 +2224,10 @@ class TestInstallModes:
 class TestConfigActuallyApplies:
     def test_every_launch_site_calls_extra_args(self):
         src = CLI_PATH.read_text()
-        assert src.count('"--port", str(port)] + _llm_extra_args()') >= 3
+        # every launcher applies the persistent config — with or without an
+        # explicit override (`_llm_extra_args(_cfg)` for the sites that need
+        # a per-invocation override, e.g. `llm serve-llama --gpu N`)
+        assert src.count('"--port", str(port)] + _llm_extra_args(') >= 3
         assert '"-np", str(os.cpu_count' not in src, "hardcoded -np regressed"
 
     def test_config_beats_stale_state_everywhere(self):
@@ -2968,8 +3024,12 @@ class TestVramGate:
         # killed llama.service, `hivv start llm` could never revive it
         body = CLI_PATH.read_text().split("def _llm_start_component(")[1].split("\ndef ")[0]
         assert '_service_state(_unit)' in body
-        assert '"llama-server.service", "llama.service"' in body
+        # the unit LIST lives in one place now — `hivv llm setup --multi`
+        # creates a unit PER CARD, and start/stop must see those too
+        assert '_llm_unit_names()' in body
         assert '_systemctl(_scope, "start", _unit)' in body
+        # and that list must carry the two units this repo has always known
+        assert hivv._llm_unit_names()[:2] == ["llama-server.service", "llama.service"]
         # the unit path must come BEFORE the orphan spawn (Popen)
         assert body.index("_service_state(_unit)") < body.index("subprocess.Popen")
         # and it must not orphan-spawn while a live unit answers on a known port
