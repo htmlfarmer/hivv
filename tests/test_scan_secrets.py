@@ -123,6 +123,14 @@ class TestPlaceholdersAreNotSecrets:
         line = "example: { provider: 'openai', api_key: 'sk-...', name: 'x' }"
         assert list(scan.scan_text(line, "api/server.js")) == []
 
+    def test_unicode_ellipsis_value_is_not_flagged(self):
+        """U+2026 (…) is the same SHAPE as three dots — a suppression-syntax
+        doc that used it blocked EVERY deploy on the box via the history
+        scan (blob cd6fd38e, found through origin/yalla-routing), while CI's
+        shallow PR checkout passed. A real credential never contains …."""
+        line = 'api_key = "2c90…1397"             -> STILL BLOCKED'
+        assert list(scan.scan_text(line, ".secret-guard-suppress")) == []
+
     def test_xxx_run_is_not_flagged(self):
         line = "token = 'xxxx-secret-value-here'"
         assert list(scan.scan_text(line, "api/x.js")) == []
