@@ -6937,14 +6937,29 @@ def _llm_state_set(**kw) -> None:
         pass
 
 
+def _v1_models_names(d) -> list:
+    """The model entries of a /v1/models body, whichever shape it wears.
+
+    llama-server answers the OpenAI shape {"object":"list","data":[...]}
+    (eden, b4200 — verified live) while ollama-shaped servers answer
+    {"models":[...]}. Checking ONLY "models" rejected a genuinely serving
+    llama-server: llm setup probed 200s for 60s and then reported
+    "not answering" (eden, 2026-12-03). Both are lists of dicts; anything
+    else is nobody's model list."""
+    if not isinstance(d, dict):
+        return []
+    lst = d.get("models") or d.get("data") or []
+    return [m for m in lst if isinstance(m, dict)] if isinstance(lst, list) else []
+
+
 def _llm_alive_port(port: int) -> bool:
-    """OpenAI-shaped /v1/models answering on loopback:port (never a web app)."""
+    """A real model server answering /v1/models on loopback:port (never a web app)."""
     try:
         req = urllib.request.Request(f"http://127.0.0.1:{port}/v1/models",
                                      headers={"accept": "application/json"})
         with urllib.request.urlopen(req, timeout=2) as r:
             d = json.loads(r.read().decode("utf-8", errors="replace"))
-        return isinstance(d, dict) and bool(d.get("models"))
+        return bool(_v1_models_names(d))
     except Exception:
         return False
 
@@ -7718,6 +7733,21 @@ def _llm_start_component() -> tuple[bool, str]:
     # macOS: a LaunchAgent is the managed unit — start THROUGH launchd
     # (one owner, both directions — the same rule as the systemd loop).
     if sys.platform == "darwin" and _llm_launchd_plist().exists():
+        # REGENERATE the plist from the CURRENT config first: launchd runs
+        # the plist's argv, so `llm config --set np=1` followed by a
+        # restart kept launching the OLD -np 4 (eden E2E, 2026-12-03).
+        # Only when the model file is known — otherwise the existing plist
+        # already carries a working argv and an empty path would break it.
+        _sinfo = _GGUF_MODELS.get(model)
+        _spath = (os.path.join(_LLAMA_CPP_MODELS, _sinfo["file"])
+                  if _sinfo else "")
+        if model and os.path.exists(_spath) and _llama_server_ready():
+            _sparts = ([_llama_server_bin(), "-m", _spath, "-c", str(ctx),
+                        "--host", host, "--port", str(port)]
+                       + _llm_extra_args(cfg))
+            _swok, _swmsg = _llm_launchd_write(_sparts)
+            if not _swok:
+                return False, _swmsg
         uid = f"gui/{os.getuid()}"
         if not _launchd_loaded():
             subprocess.run(["launchctl", "bootout", f"{uid}/org.hivv.llm"],
@@ -25521,7 +25551,9 @@ def _llm_gen_probe(timeout: float = 60.0) -> dict | None:
                                          headers={"accept": "application/json"})
             with urllib.request.urlopen(req, timeout=3) as r:
                 _m = json.loads(r.read().decode("utf-8", errors="replace"))
-            name = str(((_m.get("models") or [{}])[0]).get("id") or "local")
+            _lst = _v1_models_names(_m)
+            name = str((_lst[0].get("id") or _lst[0].get("name")
+                        or "local")) if _lst else "local"
         except Exception:
             name = "local"
         payload = json.dumps({
@@ -25730,8 +25762,8 @@ def _llm_running_key(port: int) -> str | None:
         return None
     try:
         data = json.loads(blob)
-        ids = [str(m.get("id") or "").lower()
-               for m in (data.get("models") or []) if isinstance(m, dict)]
+        ids = [str(m.get("id") or m.get("name") or "").lower()
+               for m in _v1_models_names(data)]
     except Exception:
         ids = [blob.lower()]              # not JSON — fall back to a sweep
     if not ids:
@@ -28373,16 +28405,13 @@ def _plist_esc(s) -> str:
             .replace(">", "&gt;"))
 
 
-def _llm_launchd_enable(parts: list, port: int) -> tuple[bool, str]:
-    """Install + load the LaunchAgent for llama-server — macOS's `boot on`.
+def _llm_launchd_write(parts: list) -> tuple[bool, str]:
+    """Write the org.hivv.llm.plist carrying exactly this argv.
 
-    launchd has NO "enable without starting": the job runs RunAtLoad the
-    instant it is bootstrapped. So this takes the port over deliberately —
-    ONE owner, the same rule the systemd path keeps: OUR standalone server
-    is stopped and handed to launchd, a stranger on the port is a refusal
-    (never kill what isn't ours), and a server already launchd's stays put.
-    The plist is the boot truth; a re-run rewrites it and lets the NEXT
-    login pick up the new argv instead of bouncing a serving model."""
+    Shared by boot-on AND start: launchd runs the PLIST's arguments, never
+    the current config, so a start that does not rewrite the plist keeps
+    launching whatever argv was written last (`llm config --set np=1` then
+    `hivv restart llm` came back as -np 4 — eden E2E, 2026-12-03)."""
     plist_path = _llm_launchd_plist()
     _prog = "".join(f"      <string>{_plist_esc(p)}</string>\n" for p in parts)
     log_path = STATE_DIR / "llama-launchd.log"
@@ -28411,6 +28440,24 @@ def _llm_launchd_enable(parts: list, port: int) -> tuple[bool, str]:
         plist_path.write_text(content)
     except OSError as e:
         return False, f"could not write {plist_path}: {e}"
+    return True, ""
+
+
+def _llm_launchd_enable(parts: list, port: int) -> tuple[bool, str]:
+    """Install + load the LaunchAgent for llama-server — macOS's `boot on`.
+
+    launchd has NO "enable without starting": the job runs RunAtLoad the
+    instant it is bootstrapped. So this takes the port over deliberately —
+    ONE owner, the same rule the systemd path keeps: OUR standalone server
+    is stopped and handed to launchd, a stranger on the port is a refusal
+    (never kill what isn't ours), and a server already launchd's stays put.
+    The plist itself is written by _llm_launchd_write — shared with start,
+    so config changes always reach the argv launchd will run."""
+    plist_path = _llm_launchd_plist()
+    log_path = STATE_DIR / "llama-launchd.log"
+    wok, wmsg = _llm_launchd_write(parts)
+    if not wok:
+        return False, wmsg
 
     uid = f"gui/{os.getuid()}"
     if _llm_alive_port(port):
@@ -29076,14 +29123,17 @@ def cmd_llm_setup(args) -> None:
             return False
 
     def _llama_alive(p: int) -> bool:
-        """True only when an OpenAI-shaped /v1/models answers — a random web
-        app squatting on the port must not count as 'my LLM is up'."""
+        """True only when a real /v1/models answers — a random web app
+        squatting on the port must not count as 'my LLM is up'. BOTH
+        shapes count (llama-server's "data", ollama's "models"): this
+        check once rejected a serving llama-server for 60s straight
+        (eden, 2026-12-03)."""
         try:
             req = urllib.request.Request(f"http://127.0.0.1:{p}/v1/models",
                                          headers={"accept": "application/json"})
             with urllib.request.urlopen(req, timeout=2) as r:
                 d = json.loads(r.read().decode("utf-8", errors="replace"))
-            return isinstance(d, dict) and bool(d.get("models"))
+            return bool(_v1_models_names(d))
         except Exception:
             return False
 
@@ -29134,7 +29184,12 @@ def cmd_llm_setup(args) -> None:
 
     if _llama_alive(port):
         print(f"  \033[32m[3/3]\033[0m ✓ already serving on :{port} — reusing it")
-        _llm_state_set(model=model, port=port, host=host, ctx=ctx)
+        # ADOPT the running server WITH its pid: a previous setup run that
+        # died before recording one left state.pid empty, and the launchd
+        # takeover then read the listener as a STRANGER ("another program
+        # is serving") — refusing to hand our own server over (eden E2E).
+        _llm_state_set(model=model, port=port, host=host, ctx=ctx,
+                       pid=_llm_listener_pid(port) or 0)
     elif fg:
         cmd_llm_serve_llama(_ArgNamespace(model=model, port=port, ctx=ctx, host=host))
         return

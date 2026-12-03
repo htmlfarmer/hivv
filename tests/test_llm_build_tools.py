@@ -1949,6 +1949,97 @@ class TestWindowsPrebuilt:
             'a completed install must read as built, or the next run'
             'demands a compiler again')
 
+class TestV1ModelsShapes:
+    """/v1/models has two real shapes and BOTH mean "serving".
+
+    llama-server answers {"object":"list","data":[...]} (verified live on
+    eden, b4200); ollama-shaped servers answer {"models":[...]}. The alive
+    check accepted ONLY "models", so llm setup probed 200s for 60s against
+    a serving llama-server and then reported "not answering" (eden,
+    2026-12-03) — and every stop/start/boot/status path built on
+    _llm_alive_port believed the port was empty."""
+
+    LLAMA = '{"object":"list","data":[{"id":"m.gguf","object":"model"}]}'
+    OLLAMA = '{"models":[{"name":"m:latest"}]}'
+    HTML = "<!DOCTYPE html><html>hi</html>"
+
+    def _fake_urlopen(self, monkeypatch, mod, body):
+        class R:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def read(self):
+                return body.encode()
+        monkeypatch.setattr(mod.urllib.request, "urlopen",
+                            lambda *a, **k: R())
+
+    def test_both_shapes_are_alive_and_html_is_not(self, monkeypatch):
+        mod = _load_cli()
+        for body in (self.LLAMA, self.OLLAMA):
+            self._fake_urlopen(monkeypatch, mod, body)
+            assert mod._llm_alive_port(8080) is True, body
+        self._fake_urlopen(monkeypatch, mod, self.HTML)
+        assert mod._llm_alive_port(8080) is False
+
+    def test_helper_reads_either_list(self):
+        import json
+        mod = _load_cli()
+        assert mod._v1_models_names(json.loads(self.LLAMA))[0]["id"] == "m.gguf"
+        assert mod._v1_models_names(json.loads(self.OLLAMA))[0]["name"] == "m:latest"
+        assert mod._v1_models_names("<html>") == []
+        assert mod._v1_models_names({"data": "nope"}) == []
+        assert mod._v1_models_names({}) == []
+        assert mod._v1_models_names(None) == []
+
+
+class TestLaunchdPlistRewrite:
+    """launchd runs the PLIST's argv, never the current config.
+
+    `hivv llm config --set np=1` + `hivv restart llm` came back as -np 4
+    on eden (E2E, 2026-12-03): stop/start went through the launchd job but
+    nobody rewrote the plist. The start path must regenerate it from the
+    current config — the SAME writer boot-on uses."""
+
+    def test_start_regenerates_the_plist_from_config(self):
+        src = CLI.read_text(encoding="utf-8", errors="replace")
+        body = src.split("def _llm_start_component(", 1)[1].split("\ndef ", 1)[0]
+        darwin = body.split('sys.platform == "darwin" and _llm_launchd_plist().exists()', 1)[1]
+        assert "_llm_launchd_write(_sparts)" in darwin.split("uid =")[0], (
+            "the launchd start path must rewrite the plist from the "
+            "current config before bootstrapping")
+
+    def test_one_writer_for_both_paths(self):
+        src = CLI.read_text(encoding="utf-8", errors="replace")
+        # exactly one definition; enable AND start both call it
+        assert src.count("def _llm_launchd_write(") == 1
+        enable = src.split("def _llm_launchd_enable(", 1)[1].split("\ndef ", 1)[0]
+        assert "_llm_launchd_write(parts)" in enable
+        # and the writer itself is a pure file op (no launchctl inside)
+        writer = src.split("def _llm_launchd_write(", 1)[1].split("\ndef ", 1)[0]
+        assert "launchctl" not in writer, "the writer must not load anything"
+        assert "plist_path.write_text(content)" in writer
+
+
+class TestSetupAdoption:
+    """Reusing a serving LLM must record WHO is serving it.
+
+    A setup run that dies between spawn and _llm_state_set leaves
+    state.llm.pid empty while its llama-server keeps running (eden E2E).
+    The reuse branch then has to ADOPT the listener's pid — otherwise the
+    launchd takeover reads our own server as a stranger and refuses."""
+
+    def test_reuse_branch_adopts_the_listener_pid(self):
+        src = CLI.read_text(encoding="utf-8", errors="replace")
+        body = src.split("def cmd_llm_setup(", 1)[1].split("\ndef ", 1)[0]
+        tail = body.split("already serving on :{port} — reusing it", 1)[1]
+        assert "_llm_listener_pid(port)" in tail[:900], (
+            "the reuse branch must record the listener pid, or the boot "
+            "takeover refuses our own server as a stranger")
+
+
 class TestLegacyMacPath:
     """macOS < 11 cannot take the modern path — proven live on eden
     (2011 iMac, 10.13.6, Apple LLVM 10.0.0, 2026-12-03):
