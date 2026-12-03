@@ -2,6 +2,15 @@
 
 > HIVV is pronounced **HIVE** (like a beehive).
 
+> **A company whose data must not leave? Use the private installer — nothing
+> ever contacts hivv.org:**
+>
+> `curl -fsSL https://hivv.org/companies/install-hivv.sh | bash`
+>
+> Agent guide: <https://hivv.org/companies/AGENTS.md> · it never joins the
+> hive, never sends telemetry, and fails closed to cloud AI. The public
+> one-liner below is the OPPOSITE goal (it heartbeats to hivv.org).
+
 There are three ways in, depending on what you want.
 
 | Goal | Command |

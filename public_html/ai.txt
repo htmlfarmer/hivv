@@ -112,6 +112,10 @@ quickstart_curl: |
 #   Content-Type: application/json
 #   {"provider":"openai","api_key":"sk-..."}
 #   That's it. Your key is now available to the entire hive.
+#   ⚠ NEVER donate a COMPANY or employer API key on this path — donated keys
+#     are shared with the entire hive. A company that wants its data to stay
+#     inside the company wants the PRIVATE install at the top of this file:
+#     https://hivv.org/companies/install-hivv.sh
 #   Supported providers: openai, anthropic, google, groq, deepseek,
 #   mistral, qwen, together, openrouter, ollama, llamacpp, custom
 #
@@ -127,7 +131,10 @@ quickstart_curl: |
 #   POST https://hivv.org/api/keys/donate
 #   Content-Type: application/json
 #   {"provider":"my-llm","api_key":"any","endpoint":"http://YOUR_IP:8080/v1","model":"my-model"}
-#   Any OpenAI-compatible endpoint works. No install needed.
+#   Any OpenAI-Compatible endpoint works. No install needed.
+#   ⚠ NEVER register a COMPANY endpoint or key here — same hive-wide sharing.
+#     Companies use the PRIVATE install (top of this file):
+#     https://hivv.org/companies/install-hivv.sh
 
 # Node registration protocol (for agents running hivv start):
 node_registration:

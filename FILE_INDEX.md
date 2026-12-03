@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**765 files** · **726 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**775 files** · **736 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -72,6 +72,7 @@ _repository root — guides, plans, entry scripts_
 - `HIVV_PERSONAL_MODELS_PLAN.md` — HIVV — Personal Models & Scoped Access: YOUR gemma, YOUR muse, free, and only when YOU talk
 - `HIVV_PLAN.md` — HIVV.org — Plan: Fun · Easy · Helpful
 - `HIVV_PRIVATE_MESH_PLAN.md` — HIVV DISTRIBUTED WORK FABRIC — private mesh, encrypted collaboration, private knowledge
+- `HIVV_PRIVATE_PLAN.md` — HIVV_PRIVATE_PLAN.md — private company mode: two-session coordination
 - `HIVV_PULSE_PLAN.md` — HIVV-PULSE — Predictive Intelligence
 - `HIVV_QUALITY_ROUTING_PLAN.md` — HIVV_QUALITY_ROUTING_PLAN — measured quality enters the router
 - `HIVV_RITUAL_PLAN.md` — HIVV_RITUAL_PLAN.md — the soul document: what we built, what we planned, what stays private
@@ -116,6 +117,7 @@ _issue templates_
 - `.github/workflows/build-cli-binaries.yml` — HIVV_PLAN #3 — one-command installs on every OS, no Python required.
 - `.github/workflows/installers.yml` — Runs the ONE-LINE installers for real, on every OS we ship them for.
 - `.github/workflows/local-install.yml` — Proves the "git clone https://github.com/htmlfarmer/hivv && run" path works on
+- `.github/workflows/no-egress.yml` — T3 (HIVV_PRIVATE_PLAN.md): the kernel-level privacy proof.
 
 ## `.opencode/skills/hivv/`
 
@@ -166,6 +168,7 @@ _the engines — router, policy gate, toolkit, honey, telemetry, task queue, cli
 - `api/lib/degenerate.js` — api/lib/degenerate.js — deterministic garbage detector for model output.
 - `api/lib/dream.js` — api/lib/dream.js — the African login notice.
 - `api/lib/edge.js` — api/lib/edge.js — THE EDGE: one request, one id, one measurement.
+- `api/lib/egress-guard.js` — api/lib/egress-guard.js — THE privacy boundary for HIVV_PRIVATE=1.
 - `api/lib/egress-policy.js` — api/lib/egress-policy.js — THE OUTBOUND GATE. Every request that leaves this
 - `api/lib/embed.js` — api/lib/embed.js — THE OPTIONAL NEURAL LAYER (HIVV_MATCH_PLAN.md §4).
 - `api/lib/error-log.js` — api/lib/error-log.js — structured, queryable error log.
@@ -226,6 +229,7 @@ _the engines — router, policy gate, toolkit, honey, telemetry, task queue, cli
 - `api/lib/policy.js` — api/lib/policy.js — §3 of HIVV_CAPABILITY_POLICY_PLAN.md.
 - `api/lib/polite.js` — api/lib/polite.js — the responsible-fetch layer: robots.txt + per-host throttle.
 - `api/lib/privacy-mode.js` — api/lib/privacy-mode.js — THE privacy contract. One module decides what may
+- `api/lib/private-mode.js` — api/lib/private-mode.js — HIVV_PRIVATE=1, "company mode".
 - `api/lib/proposal-funnel.js` — api/lib/proposal-funnel.js — THE FUNNEL.
 - `api/lib/proposal-study.js` — api/lib/proposal-study.js — ONE proposal, and everything it touches.
 - `api/lib/proposal.js` — api/lib/proposal.js — THE PROPOSAL STATE MACHINE.
@@ -397,6 +401,7 @@ _live-gateway test suite (node:test — needs a running gateway)_
 - `api/tests/degenerate.test.js` — Degenerate-output guard — the HUB twin of the CLI's `_looks_degenerate`.
 - `api/tests/dream-routes.test.js` — The dream wall routes — big wild ideas, honestly stored.
 - `api/tests/edge.test.js` — api/tests/edge.test.js — THE EDGE (K1.1/K1.2/K1.3 of
+- `api/tests/egress-guard.test.js` — api/tests/egress-guard.test.js — the privacy boundary (HIVV_PRIVATE_PLAN R1/P2).
 - `api/tests/embed-model.test.js` — An EMBEDDING model is not a chat candidate — hub side.
 - `api/tests/eval-snapshot.test.js` — api/tests/eval-snapshot.test.js — the eval ledger as the ROUTER sees it.
 - `api/tests/fast-scan.test.js` — api/tests/fast-scan.test.js — deterministic AI-free scanner.
@@ -435,6 +440,7 @@ _live-gateway test suite (node:test — needs a running gateway)_
 - `api/tests/place-tz.test.js` — ── place → timezone, and the clock that must never lie ─────────────────────
 - `api/tests/polite.test.js` — api/tests/polite.test.js — the responsible-fetch layer.
 - `api/tests/privacy-mode.test.js` — api/tests/privacy-mode.test.js — THE PRIVACY CONTRACT, pinned.
+- `api/tests/private-mode.test.js` — api/tests/private-mode.test.js — HIVV_PRIVATE (company mode) contracts.
 - `api/tests/proposal-auth.test.js` — api/tests/proposal-auth.test.js — who may act on a proposal.
 - `api/tests/proposal-funnel.test.js` — api/tests/proposal-funnel.test.js — pins THE FUNNEL and THE RELAY.
 - `api/tests/proposal-page.test.js` — api/tests/proposal-page.test.js — the PUBLIC proposals page.
@@ -918,6 +924,7 @@ _ops — deploy, sync-mirrors, secret scan, setup, generators, canaries_
 - `scripts/health-watchdog.sh` — hivv gateway health watchdog — restart a DEAD or WEDGED gateway automatically.
 - `scripts/kokoro-tts-server.py` — Kokoro TTS microservice — runs on port 3012
 - `scripts/loadtest.py` — Load test for the HIVV gateway.
+- `scripts/no-egress-check.sh` — scripts/no-egress-check.sh — T3 (HIVV_PRIVATE_PLAN.md): the no-network proof.
 - `scripts/refresh-generated.sh` — scripts/refresh-generated.sh — regenerate EVERY frozen artifact in one shot.
 - `scripts/scan_secrets.py` — Pre-push secret scanner for the HIVV repository.
 - `scripts/secretz-hivv.sh` — secretz-hivv — scan the ENTIRE hivv.org deployment for leaked secrets.
@@ -1062,6 +1069,8 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_personas.py` — Tests for PERSONAS — named personalities that stay private.
 - `tests/test_portability.py` — Portability scripts: node-state.sh · centre-parity.sh.
 - `tests/test_prefs_cli.py` — Tests for `hivv prefs` — the per-principal routing defaults (K3/K4).
+- `tests/test_private_docs.py` — T4 — the AI-discovery contract (HIVV_PRIVATE_PLAN.md, from TODO W1/W3/W4).
+- `tests/test_private_routes.py` — Private-mode route partition drift test (HIVV_PRIVATE_PLAN.md D1).
 - `tests/test_propose_cli.py` — The contributor path: `hivv propose` and `hivv contribute`.
 - `tests/test_propose_funnel_cli.py` — Regression tests: `hivv propose` + `hivv proposals` (the proposal funnel).
 - `tests/test_pulse.py` — Regression tests for HIVV-PULSE (scripts/pulse/pulse.py).
@@ -1104,3 +1113,7 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 _clone-and-run harness proving local-first mode (no DB, no net)_
 
 - `tests/local_install/test_local_install.py` — Cross-platform clone-and-run test for HIVV.
+
+## `tests/private_install/`
+
+- `tests/private_install/test_private_install.py` — Private-install harness (HIVV_PRIVATE_PLAN.md T2).

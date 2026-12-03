@@ -1159,6 +1159,18 @@ class AIRouter {
     }
 
     async detectHubLocation() {
+        // P5 / plan C9 (HIVV_PRIVATE_PLAN): a box whose policy has no public
+        // hive has no hub to geolocate — skip the lookup entirely. The
+        // egress guard would block ip-api.com anyway, but P5 wants nothing
+        // to even TRY (an empty egress-blocked.log is the acceptance), and
+        // geography honestly stays NEUTRAL for an unknown distance.
+        // A FAILED posture (L2: contradictory config, e.g. join+strict) is
+        // also fail-closed here: a box that cannot state its own privacy
+        // policy has no business geolocating itself either.
+        try {
+            const p = privacyMode.current();
+            if (p && (p.failed || (p.hive && p.hive.enabled === false))) return null;
+        } catch (_e) { return null; }
         if (this._routeCfg.hub_location === 'off' || this._routeCfg.hub_location === false) return null;
         const TTL = 3600000; // 1h — this box does not move
         if (this._hubGeoAt && Date.now() - this._hubGeoAt < TTL) return this._hubGeo || null;

@@ -6,6 +6,7 @@
    "tests/test_file_index.py",
    "tests/test_free_pools.py",
    "tests/test_mind.py",
+   "tests/test_private_docs.py",
    "tests/test_pushlog.py",
    "tests/test_repo_scripts.py"
   ],
@@ -93,6 +94,9 @@
   ],
   "api/lib/edge.js": [
    "api/tests/edge.test.js"
+  ],
+  "api/lib/egress-guard.js": [
+   "api/tests/egress-guard.test.js"
   ],
   "api/lib/egress-policy.js": [
    "api/tests/privacy-mode.test.js"
@@ -189,7 +193,8 @@
    "api/tests/live-stream.test.js"
   ],
   "api/lib/local-mode.js": [
-   "api/tests/local-mode.test.js"
+   "api/tests/local-mode.test.js",
+   "api/tests/private-mode.test.js"
   ],
   "api/lib/locked-llm.js": [
    "api/tests/locked-llm.test.js"
@@ -267,6 +272,10 @@
   ],
   "api/lib/privacy-mode.js": [
    "api/tests/privacy-mode.test.js"
+  ],
+  "api/lib/private-mode.js": [
+   "api/tests/private-mode.test.js",
+   "tests/test_private_routes.py"
   ],
   "api/lib/proposal-funnel.js": [
    "api/tests/proposal-funnel.test.js"
@@ -459,6 +468,7 @@
    "tests/test_location_independence.py",
    "tests/test_measure.py",
    "tests/test_nodes_offline.py",
+   "tests/test_private_routes.py",
    "tests/test_repo_scripts.py",
    "tests/test_scan_secrets.py",
    "tests/test_ship_event.py",
@@ -467,6 +477,9 @@
   ],
   "docs/HELP.md": [
    "tests/test_fallback.py"
+  ],
+  "docs/INSTALL.md": [
+   "tests/test_private_docs.py"
   ],
   "docs/INTEGRATION-CONTRACT.md": [
    "tests/test_cross_network.py"
@@ -504,6 +517,7 @@
    "tests/test_console_noise.py",
    "tests/test_inline_handlers.py",
    "tests/test_models_page.py",
+   "tests/test_private_docs.py",
    "tests/test_tailscale_install.py",
    "tests/test_telemetry_tasks_a2a.py",
    "tests/test_windows_install.py"
@@ -533,6 +547,9 @@
   "public_html/command-center.html": [
    "tests/test_chat_attachments.py",
    "tests/test_console_noise.py"
+  ],
+  "public_html/companies/AGENTS.md": [
+   "tests/test_private_docs.py"
   ],
   "public_html/control.html": [
    "tests/test_chat_attachments.py"
@@ -691,7 +708,8 @@
    "tests/test_observatory.py"
   ],
   "public_html/openapi.yaml": [
-   "tests/test_api_contract.py"
+   "tests/test_api_contract.py",
+   "tests/test_private_docs.py"
   ],
   "public_html/panel.html": [
    "tests/test_panel_update.py"
@@ -826,6 +844,9 @@
   "api/tests/edge.test.js": [
    "api/lib/edge.js",
    "api/lib/telemetry.js"
+  ],
+  "api/tests/egress-guard.test.js": [
+   "api/lib/egress-guard.js"
   ],
   "api/tests/embed-model.test.js": [
    "api/lib/capabilities.js",
@@ -963,6 +984,10 @@
    "api/lib/egress-policy.js",
    "api/lib/privacy-mode.js",
    "api/lib/router.js"
+  ],
+  "api/tests/private-mode.test.js": [
+   "api/lib/local-mode.js",
+   "api/lib/private-mode.js"
   ],
   "api/tests/proposal-auth.test.js": [
    "api/lib/attest.js",
@@ -1427,6 +1452,18 @@
   ],
   "tests/test_prefs_cli.py": [
    "public_html/hivv-cli.py"
+  ],
+  "tests/test_private_docs.py": [
+   "AGENTS.md",
+   "docs/INSTALL.md",
+   "public_html",
+   "public_html/companies/AGENTS.md",
+   "public_html/companies/manifest.js",
+   "public_html/openapi.yaml"
+  ],
+  "tests/test_private_routes.py": [
+   "api/lib/private-mode.js",
+   "api/server.js"
   ],
   "tests/test_propose_cli.py": [
    "public_html/hivv-cli.py"

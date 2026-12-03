@@ -171,6 +171,32 @@ function readAllowlist(env) {
 function resolve(env) {
   env = env || process.env;
 
+  // ── D9 alias (HIVV_PRIVATE_PLAN): HIVV_PRIVATE=1 is the original TODO's
+  //    switch — sugar for company edition at STRICT privacy. Only injected
+  //    when the mode is unset; an explicit contradiction is REJECTED here
+  //    (L2 style) rather than silently widened (L3: strict is sticky, so the
+  //    safer reading must never be the one that loses). ──────────────────
+  if (truthy(env.HIVV_PRIVATE)) {
+    const explicitMode = (env.HIVV_PRIVACY_MODE === undefined || env.HIVV_PRIVACY_MODE === '')
+      ? null
+      : String(env.HIVV_PRIVACY_MODE).toLowerCase().trim();
+    if (explicitMode && !['strict', 'controlled'].includes(explicitMode)) {
+      throw new PrivacyConfigError(
+        `HIVV_PRIVACY_MODE=${explicitMode} contradicts HIVV_PRIVATE=1 — the private switch means strict; `
+        + 'unset one of them',
+        { HIVV_PRIVATE: '1', HIVV_PRIVACY_MODE: explicitMode },
+      );
+    }
+    env = Object.assign({}, env);
+    if (explicitMode === null) env.HIVV_PRIVACY_MODE = 'strict';
+    // Edition: injected when unset so controlled works too (normalizeEdition
+    // only derives company from strict). An EXPLICIT edition is never
+    // overwritten — a contradictory one fails the profile check below (L2).
+    if (env.HIVV_EDITION === undefined || env.HIVV_EDITION === '') {
+      env.HIVV_EDITION = 'company';
+    }
+  }
+
   const ed = normalizeEdition(env.HIVV_EDITION, env);
   const pv = normalizePrivacy(env.HIVV_PRIVACY_MODE, ed.edition);
 

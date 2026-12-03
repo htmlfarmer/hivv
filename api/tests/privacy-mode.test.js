@@ -464,3 +464,38 @@ test('the installer script itself declares the company contract', () => {
   // V2: idempotent — must not drop a database
   assert.ok(!/DROP DATABASE/i.test(sh), 'must never drop the company database');
 });
+
+// ── D9 alias (HIVV_PRIVATE_PLAN) · added by session A at the merge ─────────
+// HIVV_PRIVATE=1 is the original TODO's switch: sugar for company+strict.
+// Their installer sets HIVV_EDITION; the TODO's docs say HIVV_PRIVATE=1 —
+// both must resolve to the SAME policy, and a contradiction must fail
+// closed (L2), never silently widen (L3).
+test('D9: HIVV_PRIVATE=1 alone resolves to company + strict', () => {
+  const p = privacyMode.resolve({ HIVV_PRIVATE: '1' });
+  assert.equal(p.edition, 'company');
+  assert.equal(p.privacyMode, 'strict');
+  assert.equal(p.hive.enabled, false);
+  assert.equal(p.egress.mode, 'deny');
+  assert.equal(p.routing.mode, 'company_private');
+});
+
+test('D9: HIVV_PRIVATE=1 with an explicit safe mode keeps the explicit choice', () => {
+  const p = privacyMode.resolve({ HIVV_PRIVATE: '1', HIVV_PRIVACY_MODE: 'controlled' });
+  assert.equal(p.edition, 'company');
+  assert.equal(p.privacyMode, 'controlled', 'company|controlled is a valid profile');
+});
+
+test('D9: HIVV_PRIVATE=1 + open mode is a startup REJECTION, not a silent downgrade', () => {
+  assert.throws(
+    () => privacyMode.resolve({ HIVV_PRIVATE: '1', HIVV_PRIVACY_MODE: 'open' }),
+    (e) => e.name === 'PrivacyConfigError'
+      && /contradicts HIVV_PRIVATE=1/.test(e.message),
+  );
+});
+
+test('D9: HIVV_PRIVATE=1 + a contradictory explicit edition fails closed', () => {
+  assert.throws(
+    () => privacyMode.resolve({ HIVV_PRIVATE: '1', HIVV_EDITION: 'global' }),
+    privacyMode.PrivacyConfigError,
+  );
+});
