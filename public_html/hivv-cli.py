@@ -25867,7 +25867,10 @@ def cmd_llm_setup_multi(args) -> None:
     the same VRAM — the failure this repo already calls "one owner per GPU".
     """
     yes = bool(getattr(args, "yes", False))
-    ctx = int(getattr(args, "ctx", None) or 4096)
+    # 8192, not 4096. The doctor says a slot needs ~5000 tokens or a tool
+    # request comes back HTTP 400 — and 8192 fits comfortably on a 4 GB card
+    # with gemma-4 E2B AND on a 2 GB card with Qwen3-1.7B (both measured).
+    ctx = int(getattr(args, "ctx", None) or 8192)
     host = str(getattr(args, "host", None) or "127.0.0.1")
     specs = _llm_sys_specs()
     gpus = specs.get("gpus") or []
@@ -25932,11 +25935,17 @@ def cmd_llm_setup_multi(args) -> None:
         info = _GGUF_MODELS[p["model"]]
         mp = os.path.join(_LLAMA_CPP_MODELS, info["file"])
         env = _llm_gpu_env({"gpu": p["gpu"]})
+        # a card with under 3 GB takes the smaller context — the KV cache
+        # has to fit next to the weights
+        _card = next((g for g in gpus if g.get("index") == p["gpu"]), None)
+        _ctx = ctx
+        if _card and int(_card.get("vram_mib") or 0) < 3000:
+            _ctx = min(ctx, 4096)
         g_ok, g_msg = _llm_vram_gate(mp, p["port"])
         if not g_ok:
             warn(g_msg)
             continue
-        res, err = _llm_spawn_server(mp, p["port"], host, ctx, env,
+        res, err = _llm_spawn_server(mp, p["port"], host, _ctx, env,
                                      log_name=f"llama-gpu{p['gpu']}.log",
                                      np=1)
         if res is None:
@@ -25955,7 +25964,7 @@ def cmd_llm_setup_multi(args) -> None:
     if yes and sys.platform == "linux" and shutil.which("systemctl"):
         print("  \033[1mboot\033[0m")
         for p, _pid, _log in started:
-            okb, bmsg = _llm_boot_enable(p["model"], p["port"], host, ctx,
+            okb, bmsg = _llm_boot_enable(p["model"], p["port"], host, _ctx,
                                          gpu=p["gpu"], np=1,
                                          unit=f"llama-gpu{p['gpu']}.service")
             print(f"    {'\033[32m✓\033[0m' if okb else '\033[31m✗\033[0m'} {bmsg}")
