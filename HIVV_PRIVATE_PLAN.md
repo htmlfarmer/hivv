@@ -81,15 +81,20 @@ if one is ever claimed, claim 053 HERE first (037/039/050 lessons).
 
 ## 2. Corrections to the original TODO (both sessions)
 
-- **C1 — P3's route list was incomplete and rots.** ~45 mounts; missing
-  from the zip's list: /mcp, /api/telemetry, /api/route, /api/coding,
+- **C1 — P3's route list was incomplete and rots.** ~45 app.use mounts —
+  and **148 unique path registrations** once inline app.get/post handlers
+  are counted (extraction: python3 tests/test_private_routes.py). The
+  zip's list missed: /mcp, /api/telemetry, /api/route, /api/coding,
   /api/code, /api/proposals, /api/provenance, /api/dashboard, /api/tts,
   /api/stt, /v1/audio, /api/tools, /api/database, /api/graph,
   /api/capabilities, /v1/capabilities, /api/tile, /veil, /api/auth,
   /api/partner, /api/prefs, /api/purpose, /api/scan, /api/music, /api/dog,
   /api/earth, /api/activity + inline routes (/api/keys/donate @4064,
   /api/ip-info @2087, /api/auth/*, /v1/chat/completions 2462,
-  /v1/models 3703). **Design is D1: fail-closed allowlist + drift test.**
+  /v1/models 3703) + ~65 more (admin/nodes/public/system/errors/bee/...).
+  **All 148 are now classified (40 KEEP · rest DROP · 2 NEUTRAL) — D1's
+  fail-closed allowlist + drift test shipped as tests/test_private_routes.py
+  (11 tests, green).**
 - **C2 — keep-list errors:** /v1/embeddings does not exist; /api/mind and
   /api/match mount via `app.use('/api', …)` at 4453-4454.
 - **C3 — /api/auth cannot work without a DB:** createSession() (server.js
@@ -106,7 +111,24 @@ if one is ever claimed, claim 053 HERE first (037/039/050 lessons).
   P6-era assumptions should read B's _clampPrivacy first.
 - **C6 — static site still serves everything** (express.static, all of
   public_html, incl. install-hivv.sh + ai.txt). Serving ≠ contacting; the
-  doc warnings (B's W3) are what stop a visiting AI from misusing them.
+  doc warnings (B's W3) are what stop a visiting AI from misusing them.- **C7 — TTS/STT are LOOPBACK, not external.** tts-routes.js /
+  stt-routes.js / transcriptions-routes.js all proxy to **127.0.0.1:3013**
+  — they moved from the zip's implicit DROP to KEEP (voice chat works in
+  private mode; egress-guard allows loopback anyway).
+- **C8 — express.static does NOT serve dotfiles** (verified live: 404).
+  Production gets /.well-known/* from **Caddy**; a private install has no
+  Caddy, so .well-known/hive.json etc. 404 through the gateway — only the
+  explicit agent-card routes answer. **B's W4 note:** if
+  hivv-company.json must be readable FROM the private box (not just from
+  hivv.org), it needs an explicit route or dotfiles:'allow' — otherwise
+  fine, since agents read it from hivv.org's Caddy.
+- **C9 — startup/DB noise in private mode (partly fixed, one left for B):**
+  [AUTH] bridge/bearer lookup warnings per request → **fixed by A**
+  (server.js skips the DB principal lookup when private — the gate already
+  validated the token; verified 0 lines after 2 requests). [GEO] hub
+  location lookup failed: ip-api.com blocked fires ONCE at startup from
+  **router.js:1147** — the egress guard catches it (no leak, lands in
+  egress-blocked.log) but P5 should guard the call site: **owner B**.
 
 ---
 
@@ -305,6 +327,26 @@ claim migration numbers here first · no secrets.
 
 `ai-private-plan` branch, worktree `hivv-private-core`:
 1. `498b57b` docs(plan): this file + PUSHLOG + regenerated indexes.
-2. (pending) P1+P2: private-mode.js, egress-guard.js, local-mode.js
-   implication, 2 test files (11/11 + 15/15 green), refresh + PUSHLOG.
-   **Rebase onto B's batch before pushing** — D9/D10 shape its final form.
+2. `6c8f3f0` P1+P2: private-mode.js, egress-guard.js, local-mode
+   implication, 2 test files (11/11 + 15/15 green) — PUSHED (branch only).
+3. (pending) P3+P4 — DONE, evidence below; committing next:
+   - route gate + bearer auth after express.static (D1/D7), veil self-
+     declines, egress-guard installed as the FIRST require, listen line
+     uses HIVV_BIND with private→127.0.0.1 default + assertSafeStartup
+     before listen (D8), DB principal lookup skipped when private (C9).
+   - tests/test_private_routes.py — 11 tests: all 148 server.js route
+     registrations classified (40 KEEP / 106 DROP / 2 NEUTRAL), auth-
+     exemption pin, gate-order pin, bind pin, first-require pin, D9 pin.
+   - LIVE SMOKE (private gateway, tmp data dir):
+       LAN bind without token → exit 1 + FATAL message ✓
+       listen socket 127.0.0.1 only; LAN IP refused ✓
+       /api/health 200 no token · /api/relay|hive|keys/donate|nodes|
+       ip-info|/mcp|/veil/space-hook → 404 ✓ · static / → 200 ✓
+       POST /v1/chat/completions: no-token 401 · wrong-token 401 ·
+       correct-token passes auth (503 = no model configured, honest) ✓
+       fetch('https://hivv.org') → EgressBlockedError ✓, egress-blocked.log 0600 ✓
+       [AUTH] per-request warnings: 0 after fix ✓
+   - gates: mapped pytest 606 passed / 9 skipped · node 65/65 ·
+     drift 11/11 · refresh-generated applied.
+   **Still rebases onto B's batch** — D9/D10 shape the final form;
+   B's privacyPosture lands the R7 health fields (D10).

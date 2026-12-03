@@ -79,7 +79,13 @@ class EgressBlockedError extends Error {
 
 function isPrivateMode() {
     const v = process.env.HIVV_PRIVATE;
-    return v !== undefined && v !== '' && ['1', 'true', 'yes', 'on'].includes(String(v).toLowerCase());
+    if (v !== undefined && v !== '' && ['1', 'true', 'yes', 'on'].includes(String(v).toLowerCase())) {
+        return true;
+    }
+    // BOTH contracts arm the guard (HIVV_PRIVATE_PLAN.md D9): session B's
+    // installer sets HIVV_EDITION=company without HIVV_PRIVATE — a guard
+    // keyed to only the TODO's variable would be inert on B's installs.
+    return String(process.env.HIVV_EDITION || '').trim().toLowerCase() === 'company';
 }
 
 /** RFC1918 + loopback + link-local + IPv6 ULA — the company's own space. */

@@ -209,6 +209,17 @@ test('dns.lookup of a non-allowlisted name is blocked (fail-closed)', async () =
 
 // ── the laws ───────────────────────────────────────────────────────────────
 
+test('D9: HIVV_EDITION=company arms the guard (B\'s contract)', () => {
+    const t = freshGuard({ HIVV_EDITION: 'company' }); // NO HIVV_PRIVATE
+    assert.equal(t.guard.stats().installed, true, 'edition must arm the patch');
+    assert.throws(() => t.guard.checkHost('203.0.113.44'), /egress blocked/);
+    t.restore();
+
+    const g = freshGuard({ HIVV_EDITION: 'global' });
+    assert.equal(g.guard.stats().installed, false, 'global edition stays inert');
+    g.restore();
+});
+
 test('LAW: guard is INERT without HIVV_PRIVATE (hosted behavior unchanged)', () => {
     const t = freshGuard({}); // not private
     // patch installed? must be false — we never touch hosted sockets

@@ -56,6 +56,30 @@ test('private IMPLIES local (isLocalOnly short-circuits for it)', () => {
     n.restore();
 });
 
+test('D9: HIVV_EDITION=company triggers enforcement too (B\'s contract)', () => {
+    // Session B's installer sets ONLY the edition — enforcement keyed to
+    // HIVV_PRIVATE alone would be inert on the installs it protects.
+    const t = fresh({ HIVV_EDITION: 'company' });
+    assert.equal(t.mod.isPrivate(), true, 'isPrivate must see the edition');
+    assert.equal(t.local.isLocalOnly(), true, 'local-mode must see it');
+    assert.equal(t.local.isHiveAllowed(), false, 'company never joins the hive');
+    assert.equal(t.mod.assertSafeStartup().ok, true, 'loopback default still fine');
+    const d = t.mod.describe();
+    assert.equal(d.private, true, 'health posture reports private');
+    t.restore();
+
+    // Other editions do NOT arm enforcement.
+    for (const ed of ['', 'personal', 'global', 'COMPANYX']) {
+        const e = fresh({ HIVV_EDITION: ed });
+        assert.equal(e.mod.isPrivate(), false, `edition='${ed}' must not arm`);
+        e.restore();
+    }
+    // Both at once is fine (idempotent).
+    const both = fresh({ HIVV_PRIVATE: '1', HIVV_EDITION: 'company' });
+    assert.equal(both.mod.isPrivate(), true);
+    both.restore();
+});
+
 test('egressAllowlist parses HIVV_EGRESS_ALLOW into lowercase hosts', () => {
     const t = fresh({ HIVV_EGRESS_ALLOW: ' VLLM.corp.local, api.openai.com:443 , ,llm.internal/' });
     const list = t.mod.egressAllowlist();

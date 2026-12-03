@@ -55,19 +55,23 @@ function hiveJoinEnabled() {
 }
 
 function isLocalOnly() {
-  // HIVV_PRIVATE=1 (company mode) IMPLIES local: a private gateway never
-  // contacts the hub, so every `isLocalOnly()` short-circuit — DB gating,
-  // health degradation, hive joins — must hold for it too. Kept as an env
-  // read (not a require of private-mode.js) so this file stays dependency-
-  // free and the two modules can never cycle.
+  // Company mode IMPLIES local, under BOTH contracts (HIVV_PRIVATE_PLAN D9):
+  // HIVV_PRIVATE=1 (the TODO's switch) or HIVV_EDITION=company (session B's
+  // installer). A company gateway never contacts the hub, so every
+  // `isLocalOnly()` short-circuit — DB gating, health degradation, hive
+  // joins — must hold for it. Kept as env reads (not a require of
+  // private-mode.js) so this file stays dependency-free and the two
+  // modules can never cycle.
   if (boolEnv('HIVV_PRIVATE', false)) return true;
+  if (String(process.env.HIVV_EDITION || '').trim().toLowerCase() === 'company') return true;
   return mode() === 'local';
 }
 
 function isHiveAllowed() {
-  // Private (company) mode never joins the hive, whatever HIVV_HIVE_JOIN
-  // says — R5: no registration, no heartbeat, no relay, no donation.
+  // Company mode never joins the hive, whatever HIVV_HIVE_JOIN says — R5:
+  // no registration, no heartbeat, no relay, no donation. Both contracts.
   if (boolEnv('HIVV_PRIVATE', false)) return false;
+  if (String(process.env.HIVV_EDITION || '').trim().toLowerCase() === 'company') return false;
   return mode() !== 'local' && hiveJoinEnabled();
 }
 

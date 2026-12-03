@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**753 files** · **714 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**754 files** · **715 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -1047,6 +1047,7 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_personas.py` — Tests for PERSONAS — named personalities that stay private.
 - `tests/test_portability.py` — Portability scripts: node-state.sh · centre-parity.sh.
 - `tests/test_prefs_cli.py` — Tests for `hivv prefs` — the per-principal routing defaults (K3/K4).
+- `tests/test_private_routes.py` — Private-mode route partition drift test (HIVV_PRIVATE_PLAN.md D1).
 - `tests/test_propose_cli.py` — The contributor path: `hivv propose` and `hivv contribute`.
 - `tests/test_propose_funnel_cli.py` — Regression tests: `hivv propose` + `hivv proposals` (the proposal funnel).
 - `tests/test_pulse.py` — Regression tests for HIVV-PULSE (scripts/pulse/pulse.py).

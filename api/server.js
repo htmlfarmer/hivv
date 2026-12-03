@@ -1,3 +1,11 @@
+// PRIVATE MODE, FIRST (HIVV_PRIVATE_PLAN.md P2/D9): the egress guard must
+// patch http/https/fetch/net/dns BEFORE any other module can open a socket.
+// Inert (no patches, no cost) unless company mode (HIVV_PRIVATE=1 or
+// HIVV_EDITION=company). private-mode.js — required right after — is a pure
+// env reader (fs/path/os, opens nothing) and feeds the gate + bind below.
+require('./lib/egress-guard').install();
+const privateMode = require('./lib/private-mode');
+
 const express = require('express');
 const { Pool } = require('pg');
 const cors = require('cors');
@@ -311,6 +319,10 @@ app.use(cookieParser(sessionSecret));
 // it hidden IS the feature) — but it answers, and leaves a fingerprint for
 // whoever found it. Devtools people love this. So do we.
 app.use('/veil', (req, res, next) => {
+    // Company mode: /veil is classified DROP (HIVV_PRIVATE_PLAN D1) — this
+    // handler is registered BEFORE the gate, so it must decline itself or
+    // the Easter egg would answer on a private install.
+    if (privateMode.isPrivate()) return next();
     res.set('X-Veil', "%D8%A5%D8%B0%D9%8B%D8%A7%D8%8C%20%D9%87%D9%84%20%D8%A3%D8%B5%D8%A8%D8%AD%D8%AA%D9%8E%20%D8%AD%D9%82%D9%8B%D8%A7%20%D8%AA%D8%AC%D9%8A%D8%AF%20%D8%A7%D9%84%D9%83%D8%AA%D8%A7%D8%A8%D8%A9%D8%A8%D9%84%D9%87%D8%A8%D9%8D%20%D9%85%D8%AA%D9%82%D8%AF%D8%9F%20%D9%88%D9%84%D9%83%D9%86%D8%8C%20%D9%87%D9%84%20%D8%AA%D8%B3%D8%AA%D8%B7%D9%8A%D8%B9%20%D8%A7%D9%84%D9%82%D8%B1%D8%A7%D8%A1%D8%A9%D8%9F");  // the secret key, percent-encoded:
     // ByteString headers cannot carry Arabic; decode it and it reads back whole  // the bee, in codepoints: HTTP headers are ASCII-only
     // ── the intruder's reward ─────────────────────────────────────────────
@@ -332,6 +344,57 @@ app.use('/veil', (req, res, next) => {
 
 // Serve static files from public_html
 app.use(express.static(path.join(__dirname, '..', 'public_html')));
+
+// ── PRIVATE MODE: the route gate + bearer auth (HIVV_PRIVATE_PLAN D1/D7) ──
+// Registered right after static (serving files is not contacting anyone)
+// and BEFORE every API mount below. Two laws in one middleware:
+//   D1 FAIL-CLOSED: a path not on PRIVATE_KEEP is 404 — a route added next
+//      month stays closed until someone classifies it (drift test:
+//      tests/test_private_routes.py extracts every registration in this
+//      file and fails until it is classified).
+//   D7 BEARER AUTH: kept /api + /v1 data routes demand a constant-time
+//      match against HIVV_ADMIN_TOKEN. Exempt: liveness + posture doors
+//      (GET /api/health, /api/privacy/*, /api/company/*) — they report
+//      configuration, never data, and session B's installer + hivv company
+//      probe them before a token exists. No cookie sessions in M1, so CSRF
+//      does not apply to the bearer path.
+// INERT unless company mode: hosted behavior is byte-identical.
+if (privateMode.isPrivate()) {
+    const AUTH_EXEMPT = ['/api/health', '/api/privacy', '/api/company'];
+    const cryptoPriv = require('crypto');
+    app.use((req, res, next) => {
+        if (!privateMode.isKeptPath(req.path)) {
+            return res.status(404).json({ error: 'disabled_in_private_mode' });
+        }
+        const isApiData = req.path === '/api' || req.path.startsWith('/api/')
+            || req.path === '/v1' || req.path.startsWith('/v1/');
+        if (!isApiData) return next();
+        if (AUTH_EXEMPT.some((p) => req.path === p || req.path.startsWith(p + '/'))) {
+            return next();
+        }
+        const expected = String(process.env.HIVV_ADMIN_TOKEN || '');
+        if (!expected) {
+            // Fail CLOSED with an actionable message: a private gateway with
+            // no token configured must not serve data routes anonymously.
+            return res.status(401).json({
+                error: 'auth_not_configured',
+                hint: 'set HIVV_ADMIN_TOKEN=$(openssl rand -hex 32) in hivv.env and restart',
+            });
+        }
+        const hdr = String(req.headers.authorization || '');
+        const provided = hdr.startsWith('Bearer ') ? hdr.slice(7).trim() : '';
+        // Constant-time: compare sha256 digests (equal length always —
+        // timingSafeEqual throws on a length mismatch, which would itself
+        // leak the token length).
+        const a = cryptoPriv.createHash('sha256').update(provided).digest();
+        const b = cryptoPriv.createHash('sha256').update(expected).digest();
+        if (!cryptoPriv.timingSafeEqual(a, b)) {
+            return res.status(401).json({ error: 'unauthorized' });
+        }
+        next();
+    });
+}
+
 
 const dbPassword = process.env.HIVV_DB_PASSWORD || process.env.DB_PASSWORD;
 
@@ -2503,7 +2566,12 @@ app.post('/v1/chat/completions', async (req, res) => {
     const authToken = authHeader.toLowerCase().startsWith('bearer ')
         ? authHeader.slice(7).trim()
         : (authHeader.toLowerCase().startsWith('hive:') ? authHeader.trim() : '');
-    if (authToken) {
+    // PRIVATE MODE: the gate above already validated this bearer against
+    // HIVV_ADMIN_TOKEN (constant-time). The DB lookups below exist to map
+    // HIVE tokens to principals — there is no DB and no hive here, so skip
+    // them: same outcome (anonymous principal) without two warning lines
+    // per request. (HIVV_PRIVATE_PLAN.md P5-style quieting, own file.)
+    if (authToken && !privateMode.isPrivate()) {
         const token = authToken;
         if (token) {
             // A registered bridge hive may identify itself as "hive:<name>"
@@ -5794,4 +5862,20 @@ process.on('unhandledRejection', (reason) => {
 // Supporting both means the setup scripts and the systemd/PM2 units can use
 // whichever name they prefer without silently binding the wrong port.
 const PORT = parseInt(process.env.PORT || process.env.HIVV_PORT || 3011, 10);
-app.listen(PORT, '0.0.0.0', () => console.log(`HIVV.org AI Gateway v2.0 — Distributed Orchestrator running on port ${PORT}`));
+
+// PRIVATE MODE BIND (HIVV_PRIVATE_PLAN D8/R2): company mode defaults to
+// loopback — the office LAN must not reach the gateway unaided. A
+// non-loopback HIVV_BIND REQUIRES a strong HIVV_ADMIN_TOKEN or
+// assertSafeStartup() exits BEFORE listen with the exact fix. HIVV_BIND
+// overrides everywhere; when it is unset, non-private keeps the historical
+// 0.0.0.0 (hosted Caddy proxies to localhost:3011, but no behavior change
+// ships with this line — production is untouched).
+{
+    const startupCheck = privateMode.assertSafeStartup();
+    if (!startupCheck.ok) {
+        console.error(`FATAL: ${startupCheck.reason}`);
+        process.exit(1);
+    }
+}
+const BIND = process.env.HIVV_BIND || (privateMode.isPrivate() ? '127.0.0.1' : '0.0.0.0');
+app.listen(PORT, BIND, () => console.log(`HIVV.org AI Gateway v2.0 — Distributed Orchestrator running on ${BIND}:${PORT}`));
