@@ -32,6 +32,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/lib/db-analysis.js` | `tests/test_database_analysis.py` |
 | `api/lib/degenerate.js` | `api/tests/degenerate.test.js` |
 | `api/lib/edge.js` | `api/tests/edge.test.js` |
+| `api/lib/egress-policy.js` | `api/tests/privacy-mode.test.js` |
 | `api/lib/embed.js` | `api/tests/match.test.js` |
 | `api/lib/eval-grade.js` | `tests/test_eval_parity.py` |
 | `api/lib/eval-runs.js` | `api/tests/eval-snapshot.test.js`, `tests/test_eval_bench.py` |
@@ -78,6 +79,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/lib/place-tz.js` | `api/tests/place-tz.test.js` |
 | `api/lib/policy.js` | `api/tests/github-relay.test.js`, `api/tests/proposal-funnel.test.js`, `tests/test_chat_attachments.py` |
 | `api/lib/polite.js` | `api/tests/polite.test.js` |
+| `api/lib/privacy-mode.js` | `api/tests/privacy-mode.test.js` |
 | `api/lib/proposal-funnel.js` | `api/tests/proposal-funnel.test.js` |
 | `api/lib/proposal.js` | `api/tests/proposal-funnel.test.js`, `api/tests/proposal.test.js` |
 | `api/lib/providers.js` | `api/tests/free-pools.test.js`, `tests/test_chat_attachments.py` |
@@ -87,7 +89,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/lib/route-bucket.js` | `api/tests/route-bucket.test.js` |
 | `api/lib/route-factors.js` | `api/tests/free-pools.test.js`, `api/tests/hivv-net-factor.test.js`, `api/tests/route-factors.test.js` |
 | `api/lib/route-wisdom.js` | `api/tests/route-wisdom.test.js` |
-| `api/lib/router.js` | `api/tests/embed-model.test.js`, `api/tests/eval-snapshot.test.js`, `api/tests/hivv-net-factor.test.js`, `api/tests/key-isolation.test.js`, `api/tests/local-budget.test.js`, `api/tests/route-factors.test.js`, `api/tests/route-prefs.test.js`, `api/tests/traffic-count.test.js`, `api/tests/warm-cache.test.js`, `tests/test_chat_attachments.py`, `tests/test_ship_event.py` |
+| `api/lib/router.js` | `api/tests/embed-model.test.js`, `api/tests/eval-snapshot.test.js`, `api/tests/hivv-net-factor.test.js`, `api/tests/key-isolation.test.js`, `api/tests/local-budget.test.js`, `api/tests/privacy-mode.test.js`, `api/tests/route-factors.test.js`, `api/tests/route-prefs.test.js`, `api/tests/traffic-count.test.js`, `api/tests/warm-cache.test.js`, `tests/test_chat_attachments.py`, `tests/test_ship_event.py` |
 | `api/lib/routes/hivv-routes.js` | `api/tests/hivv-ownership.test.js` |
 | `api/lib/salah.js` | `api/tests/ritual.test.js`, `api/tests/salah.test.js` |
 | `api/lib/ssrf.js` | `api/tests/interop.test.js`, `api/tests/key-donation.test.js`, `tests/test_muhasabah.py` |
@@ -248,6 +250,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/tests/oprf.test.js` | `api/lib/oprf.js` |
 | `api/tests/place-tz.test.js` | `api/lib/place-tz.js`, `api/lib/toolkit.js` |
 | `api/tests/polite.test.js` | `api/lib/polite.js`, `api/lib/toolkit.js` |
+| `api/tests/privacy-mode.test.js` | `api/lib/egress-policy.js`, `api/lib/privacy-mode.js`, `api/lib/router.js` |
 | `api/tests/proposal-auth.test.js` | `api/lib/attest.js`, `api/lib/identity.js`, `api/routes/proposal-routes.js` |
 | `api/tests/proposal-funnel.test.js` | `api/lib/attest.js`, `api/lib/github-relay.js`, `api/lib/identity.js`, `api/lib/policy.js`, `api/lib/proposal-funnel.js`, `api/lib/proposal.js` |
 | `api/tests/proposal-page.test.js` | *(no static source reference — part of the full suite)* |
@@ -445,6 +448,7 @@ Editing one of these has no dedicated test — the full suite is your gate.
 - `api/routes/music-routes.js`
 - `api/routes/partner-routes.js`
 - `api/routes/prefs-routes.js`
+- `api/routes/privacy-routes.js`
 - `api/routes/provenance-routes.js`
 - `api/routes/purpose-routes.js`
 - `api/routes/relay-routes.js`
@@ -492,6 +496,8 @@ Editing one of these has no dedicated test — the full suite is your gate.
 - `ml/refresh.py`
 - `ml/train.py`
 - `public_html/app.js`
+- `public_html/companies/install-hivv.ps1`
+- `public_html/companies/install-hivv.sh`
 - `public_html/hivv_worker.py`
 - `public_html/js/aihub.js`
 - `public_html/js/hivv-bench-panel.js`

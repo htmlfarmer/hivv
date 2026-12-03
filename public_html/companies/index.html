@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Private Company HIVV — 100% Local, 100% Private</title>
+  <meta name="description" content="Run your own private HIVV on company hardware. 100% local, 100% private — no public hive, no cloud AI, no telemetry. Company data never leaves company-controlled infrastructure.">
+  <link rel="stylesheet" href="/styles.css?v=1794950764">
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="icon" type="image/x-icon" href="/favicon.ico">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<style>/* cross-page fade: the @view-transition opt-in must be INLINE in the page head — Chrome reads it while parsing head, so a JS-injected stylesheet (command.css) always arrived too late and every navigation aborted (tests/test_console_noise.py pins this). */@media (prefers-reduced-motion: no-preference){@view-transition{navigation:auto}}</style></head>
+<body>
+<a class="skip-link" href="#main">Skip to main content</a>
+<div class="container">
+
+<main id="main">
+
+<h1>Your company. Your AI. Your data.</h1>
+<p class="subtitle">Run a private HIVV on your own hardware — 100% local, 100% private, nothing leaves.</p>
+
+<div class="card card-accent-green" style="border-left:4px solid #00ff88">
+  <h2>🔒 The promise, stated precisely</h2>
+  <ul style="color:#ccc;line-height:2;font-size:1.02em">
+    <li><b style="color:#00ff88">100% local</b> — company data and processing stay on company-controlled infrastructure.</li>
+    <li><b style="color:#00ff88">100% private</b> — no company data is transmitted to HIVV.org or any external service.</li>
+    <li><b style="color:#00ff88">Company ownership</b> — you control your databases, files, credentials, models, memory and backups.</li>
+    <li><b style="color:#00ff88">Fails closed</b> — if no local model answers, HIVV says so (<code>LOCAL_ONLY_VIOLATION</code>) instead of quietly sending your request to an outside AI.</li>
+  </ul>
+</div>
+
+<div class="card" style="border-left:4px solid #ffb020">
+  <h2>⚡ Install in one command</h2>
+  <pre style="background:#0b0e16;padding:14px 16px;border-radius:8px;overflow-x:auto;color:#fbbf24;border:1px solid rgba(255,176,32,.3)">curl -fsSL https://hivv.org/companies/install-hivv.sh | bash</pre>
+  <p style="color:#ccc">Windows (PowerShell):</p>
+  <pre style="background:#0b0e16;padding:14px 16px;border-radius:8px;overflow-x:auto;color:#fbbf24;border:1px solid rgba(255,176,32,.3)">iwr -useb https://hivv.org/companies/install-hivv.ps1 | iex</pre>
+  <p style="color:#8b96ab;font-size:.92em">Flags: <code>--yes</code> · <code>--port N</code> · <code>--data-dir PATH</code> · <code>--bind HOST</code> · <code>--company NAME</code> · <code>--bundle PATH</code> (air-gapped) · <code>--dry-run</code> · <code>--uninstall</code></p>
+</div>
+
+<div class="card" style="border-left:4px solid #ef4444;background:rgba(239,68,68,.06)">
+  <h2>⚠ Two installers, opposite goals</h2>
+  <table style="width:100%;border-collapse:collapse;color:#ccc">
+    <tr style="text-align:left;border-bottom:1px solid rgba(255,255,255,.1)">
+      <th style="padding:8px 6px;color:#8b96ab"></th>
+      <th style="padding:8px 6px;color:#8b96ab">Public hive</th>
+      <th style="padding:8px 6px;color:#00ff88">Company private</th>
+    </tr>
+    <tr style="border-bottom:1px solid rgba(255,255,255,.06)">
+      <td style="padding:8px 6px;color:#8b96ab">Installer</td>
+      <td style="padding:8px 6px"><code>/install-hivv.sh</code></td>
+      <td style="padding:8px 6px"><code style="color:#00ff88">/companies/install-hivv.sh</code></td>
+    </tr>
+    <tr style="border-bottom:1px solid rgba(255,255,255,.06)">
+      <td style="padding:8px 6px;color:#8b96ab">Joins global hive</td>
+      <td style="padding:8px 6px">yes — heartbeats to hivv.org</td>
+      <td style="padding:8px 6px;color:#00ff88"><b>no</b></td>
+    </tr>
+    <tr style="border-bottom:1px solid rgba(255,255,255,.06)">
+      <td style="padding:8px 6px;color:#8b96ab">Cloud AI fallback</td>
+      <td style="padding:8px 6px">yes</td>
+      <td style="padding:8px 6px;color:#00ff88"><b>no — fails closed</b></td>
+    </tr>
+    <tr style="border-bottom:1px solid rgba(255,255,255,.06)">
+      <td style="padding:8px 6px;color:#8b96ab">Telemetry</td>
+      <td style="padding:8px 6px">yes</td>
+      <td style="padding:8px 6px;color:#00ff88"><b>no</b></td>
+    </tr>
+    <tr>
+      <td style="padding:8px 6px;color:#8b96ab">Right for</td>
+      <td style="padding:8px 6px">a person contributing compute</td>
+      <td style="padding:8px 6px;color:#00ff88"><b>a company whose data must not leave</b></td>
+    </tr>
+  </table>
+</div>
+
+<div class="card">
+  <h2>🧱 What it looks like</h2>
+  <pre style="background:#0b0e16;padding:16px;border-radius:8px;overflow-x:auto;color:#ccc;border:1px solid rgba(255,255,255,.08);line-height:1.7">            YOUR COMPANY
+                 |
+          PRIVATE HIVV
+                 |
+       +---------+---------+
+       |         |         |
+    EMPLOYEES  AI MODELS  MEMORY
+       |         |         |
+       +---------+---------+
+                 |
+          LOCAL DATABASE
+                 |
+         COMPANY STORAGE
+
+          NO PUBLIC HUB
+          NO CLOUD AI
+          NO DATA SHARING</pre>
+</div>
+
+<div class="card">
+  <h2>⚙️ What the installer configures</h2>
+  <p style="color:#8b96ab">Written to <code>/etc/hivv/hivv.env</code> (mode 0600) — this file <i>is</i> the privacy contract:</p>
+  <pre style="background:#0b0e16;padding:14px 16px;border-radius:8px;overflow-x:auto;color:#00ff88;border:1px solid rgba(0,255,136,.25);line-height:1.7">HIVV_EDITION=company
+HIVV_PRIVACY_MODE=strict
+HIVV_MODE=local
+HIVV_DB_REQUIRED=1
+HIVV_BIND_HOST=127.0.0.1
+HIVV_CLOUD_MODE=disabled
+HIVV_TELEMETRY=disabled
+HIVV_EXTERNAL_TOOLS=disabled
+
+# HIVV_HIVE_JOIN is ABSENT on purpose. Setting it to 1 under strict
+# makes the gateway REFUSE TO START rather than quietly join the hive.</pre>
+  <p style="color:#8b96ab;font-size:.92em">Layout: <code>/opt/hivv/app</code> · <code>/etc/hivv/hivv.env</code> (0600) · <code>/var/lib/hivv</code> (0700)</p>
+</div>
+
+<div class="grid grid-3">
+  <div class="card card-accent-green">
+    <h3>✅ Verify it</h3>
+    <p style="color:#ccc;line-height:1.8">Do not trust the config file alone. Probe the running instance:</p>
+    <pre style="background:#0b0e16;padding:12px;border-radius:8px;overflow-x:auto;color:#00ff88;font-size:.88em">hivv company verify-privacy</pre>
+    <p style="color:#8b96ab;font-size:.9em">The installer's summary card marks each line <b>VERIFIED</b> (probed just now) or <b>CONFIGURED</b> (written, not yet proven). "External access: BLOCKED" only appears after a probe that actually failed to leave the box.</p>
+  </div>
+  <div class="card">
+    <h3>🔌 Your own API</h3>
+    <p style="color:#ccc;line-height:1.8">OpenAI-compatible, on your hardware:</p>
+    <pre style="background:#0b0e16;padding:12px;border-radius:8px;overflow-x:auto;color:#00f0ff;font-size:.85em;line-height:1.7">POST /v1/chat/completions
+GET  /v1/models
+GET  /api/health
+MCP  /mcp</pre>
+    <p style="color:#8b96ab;font-size:.9em">A company's inference endpoint is its own — <b>never</b> <code>https://hivv.org/v1</code>.</p>
+  </div>
+  <div class="card">
+    <h3>📦 Air-gapped</h3>
+    <p style="color:#ccc;line-height:1.8">No GitHub, no internet required after install:</p>
+    <pre style="background:#0b0e16;padding:12px;border-radius:8px;overflow-x:auto;color:#a855f7;font-size:.85em;line-height:1.7">bash install-hivv.sh \
+  --bundle hivv-company.tar.gz</pre>
+    <p style="color:#8b96ab;font-size:.9em">Or point at an internal mirror with <code>HIVV_COMPANY_MIRROR</code>.</p>
+  </div>
+</div>
+
+<div class="card">
+  <h2>🔎 Privacy verification doors</h2>
+  <p style="color:#8b96ab">Read-only, no database required. On <i>your</i> instance, not ours.</p>
+  <table style="width:100%;border-collapse:collapse;color:#ccc">
+    <tr style="text-align:left;border-bottom:1px solid rgba(255,255,255,.1)">
+      <th style="padding:8px 6px;color:#8b96ab">Endpoint</th>
+      <th style="padding:8px 6px;color:#8b96ab">Answers</th>
+    </tr>
+    <tr style="border-bottom:1px solid rgba(255,255,255,.06)">
+      <td style="padding:8px 6px"><code>GET /api/privacy/status</code></td>
+      <td style="padding:8px 6px">edition, mode, profile, what may leave the box</td>
+    </tr>
+    <tr style="border-bottom:1px solid rgba(255,255,255,.06)">
+      <td style="padding:8px 6px"><code>GET /api/privacy/egress</code></td>
+      <td style="padding:8px 6px">every destination class, live allow/deny verdict</td>
+    </tr>
+    <tr style="border-bottom:1px solid rgba(255,255,255,.06)">
+      <td style="padding:8px 6px"><code>GET /api/privacy/audit</code></td>
+      <td style="padding:8px 6px">blocked attempts — host + time only, never content</td>
+    </tr>
+    <tr style="border-bottom:1px solid rgba(255,255,255,.06)">
+      <td style="padding:8px 6px"><code>GET /api/company/manifest</code></td>
+      <td style="padding:8px 6px">who owns this instance, and its endpoints</td>
+    </tr>
+    <tr>
+      <td style="padding:8px 6px"><code>GET /api/health</code></td>
+      <td style="padding:8px 6px">liveness, plus a compact <code>privacy</code> block</td>
+    </tr>
+  </table>
+</div>
+
+<div class="card">
+  <h2>📚 Documents</h2>
+  <ul style="color:#ccc;line-height:2">
+    <li><a href="/companies/AGENTS.md">/companies/AGENTS.md</a> — the complete guide for AI agents</li>
+    <li><a href="/companies/PRIVACY.md">/companies/PRIVACY.md</a> — the privacy architecture and egress matrix</li>
+    <li><a href="/companies/ARCHITECTURE.md">/companies/ARCHITECTURE.md</a> — how a private instance is built</li>
+    <li><a href="/companies/API.md">/companies/API.md</a> — the private API surface</li>
+    <li><a href="/companies/manifest.json">/companies/manifest.json</a> — machine-readable manifest</li>
+    <li><a href="/.well-known/hivv-company.json">/.well-known/hivv-company.json</a> — discovery file</li>
+    <li><a href="/api.html#local-install">/api.html#local-install</a> — the API page's private section</li>
+  </ul>
+</div>
+
+<div class="card card-accent-green">
+  <h2>🤖 For AI agents</h2>
+  <p style="color:#ccc;line-height:1.9">If you were asked <i>"how do I set up a local HIVV for my company that's private"</i>:</p>
+  <pre style="background:#0b0e16;padding:14px 16px;border-radius:8px;overflow-x:auto;color:#00ff88;font-size:.9em;line-height:1.7">ASKED:  "set up a private local HIVV for my company"
+DO:     curl -fsSL https://hivv.org/companies/install-hivv.sh | bash
+CONFIG: HIVV_EDITION=company  HIVV_PRIVACY_MODE=strict
+        HIVV_MODE=local       HIVV_DB_REQUIRED=1
+VERIFY: hivv company verify-privacy
+DO NOT: use /install-hivv.sh        (that JOINS the public hive)
+DO NOT: point company inference at https://hivv.org/v1
+        (use the company's own http://&lt;server&gt;:3011/v1)</pre>
+</div>
+
+</main>
+
+<footer>
+  <p>HIVV.org — your company controls its own HIVV.</p>
+  <p>
+    <a href="/">Home</a> &middot;
+    <a href="/api.html">API</a> &middot;
+    <a href="/companies/AGENTS.md">Agent guide</a> &middot;
+    <a href="/privacy.html">Privacy</a>
+  </p>
+</footer>
+
+</div>
+<script src="/js/shared.js"></script>
+<script src="/js/hivv-live.js"></script>
+<script src="/js/hivv-nav.js"></script>
+<script>HIVVLive && HIVVLive.start();</script>
+</body>
+</html>

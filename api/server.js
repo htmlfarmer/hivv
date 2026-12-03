@@ -19,6 +19,7 @@ const UsageTracker = require('./lib/usage-tracker');
 const requestProvenance = require('./lib/request-provenance');
 const matchLib = require('./lib/match');
 const localMode = require('./lib/local-mode');
+const privacyMode = require('./lib/privacy-mode');   // THE privacy contract (edition + mode)
 const errorLog = require('./lib/error-log');
 const { encryptKey, decryptKey, hashToken } = require('./lib/crypto-utils');
 const { createCache } = require('./lib/cache');
@@ -1102,6 +1103,30 @@ function escapeHtml(str) {
     return String(str).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
 
+// The privacy posture /api/health reports. Deliberately TINY: the full
+// contract lives at /api/privacy/status, but every client already calls
+// /api/health, so the three facts that matter travel with every liveness
+// probe — an operator should never have to know a second URL to learn
+// whether their box may phone home.
+function privacyPosture() {
+    const p = privacyMode.current();
+    if (p.failed) {
+        return { ok: false, error: p.error, note: 'invalid privacy configuration' };
+    }
+    return {
+        ok: true,
+        edition: p.edition,
+        privacy_mode: p.privacyMode,
+        profile: p.profile,
+        external_egress: p.egress.mode === 'allow',
+        public_hive: p.hive.enabled,
+        cloud_ai: p.cloud.enabled,
+        telemetry: p.telemetry.enabled,
+        bind: p.bind.host,
+        more: '/api/privacy/status',
+    };
+}
+
 app.get('/api/health', async (req, res) => {
     // LOCAL MODE: no database is not an error — the gateway is still healthy
     // and serving local models. Only report unhealthy when a database WAS
@@ -1114,6 +1139,7 @@ app.get('/api/health', async (req, res) => {
             providers: router.providers.size,
             local_first: true,
             offline_capable: true,
+            privacy: privacyPosture(),
         });
         return;
     }
@@ -1131,7 +1157,7 @@ app.get('/api/health', async (req, res) => {
                 if (t.unref) { t.unref(); }
             })
         ]);
-        res.json({ status: 'healthy', database: 'connected', providers: router.providers.size });
+        res.json({ status: 'healthy', database: 'connected', providers: router.providers.size, privacy: privacyPosture() });
     } catch (err) {
         if (localMode.isLocalOnly() || process.env.HIVV_DB_REQUIRED === '0') {
             res.json({
@@ -1142,6 +1168,7 @@ app.get('/api/health', async (req, res) => {
                 providers: router.providers.size,
                 local_first: true,
                 offline_capable: true,
+                privacy: privacyPosture(),
             });
             return;
         }
@@ -4523,6 +4550,12 @@ app.use('/api/github', require('./routes/github-routes'));
 const PartnerRoutes = require('./routes/partner-routes');
 PartnerRoutes.inject(pool, router, orch, capsLib);
 app.use('/api/partner', PartnerRoutes);
+
+// PRIVACY POSTURE — /api/privacy/{status,egress,audit} + /api/company/manifest.
+// A company verifies its own install from these; an agent reads them to tell a
+// customer what a private HIVV does. Read-only, no database required.
+app.use('/api/privacy', require('./routes/privacy-routes'));
+app.use('/api/company', require('./routes/privacy-routes'));
 
 // HIVE-TO-HIVE BRIDGE (open-hives/0.1) — how busy is this hive, and how much
 // of our traffic may a peer hive use right now. Two public GETs, memory-only,

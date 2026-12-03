@@ -94,6 +94,9 @@
   "api/lib/edge.js": [
    "api/tests/edge.test.js"
   ],
+  "api/lib/egress-policy.js": [
+   "api/tests/privacy-mode.test.js"
+  ],
   "api/lib/embed.js": [
    "api/tests/match.test.js"
   ],
@@ -262,6 +265,9 @@
   "api/lib/polite.js": [
    "api/tests/polite.test.js"
   ],
+  "api/lib/privacy-mode.js": [
+   "api/tests/privacy-mode.test.js"
+  ],
   "api/lib/proposal-funnel.js": [
    "api/tests/proposal-funnel.test.js"
   ],
@@ -301,6 +307,7 @@
    "api/tests/hivv-net-factor.test.js",
    "api/tests/key-isolation.test.js",
    "api/tests/local-budget.test.js",
+   "api/tests/privacy-mode.test.js",
    "api/tests/route-factors.test.js",
    "api/tests/route-prefs.test.js",
    "api/tests/traffic-count.test.js",
@@ -942,6 +949,11 @@
   "api/tests/polite.test.js": [
    "api/lib/polite.js",
    "api/lib/toolkit.js"
+  ],
+  "api/tests/privacy-mode.test.js": [
+   "api/lib/egress-policy.js",
+   "api/lib/privacy-mode.js",
+   "api/lib/router.js"
   ],
   "api/tests/proposal-auth.test.js": [
    "api/lib/attest.js",

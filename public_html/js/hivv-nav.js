@@ -158,6 +158,7 @@
       note: 'use it, extend it',
       accent: 'cyan',
       items: [
+        { href: '/companies/',          icon: '🔒',  label: 'Private Company', desc: '100% local, 100% private — run HIVV on your own hardware' },
         { href: '/cli.html',            icon: '🐝',  label: 'Install CLI', desc: 'one command, and your machine joins' },
         { href: '/docs',                icon: '📖', label: 'API Docs',    desc: 'the OpenAI-compatible surface' },
         { href: '/docs.html',           icon: '📑', label: 'Swagger',     desc: 'the interactive spec' },

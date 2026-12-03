@@ -39,6 +39,20 @@ we'll remind you: <em>"kwaai won't survive a reboot — run hivv connect kwaai -
 <a href="/api.html">API docs</a>. Loop rule: one visit per hive, one direction.</p>
 </div>
 
+<div class="card" style="border-color:#fbbf24">
+<h2 style="margin-top:0;color:#fbbf24">🔒 Running a PRIVATE company HIVV?</h2>
+<p class="small"><strong>This page is for connecting to the public network — which a private
+company instance deliberately does not do.</strong> A company install never registers,
+never heartbeats, and never bridges: <code>HIVV_EDITION=company</code> +
+<code>HIVV_PRIVACY_MODE=strict</code>.</p>
+<pre>curl -fsSL https://hivv.org/companies/install-hivv.sh | bash</pre>
+<p class="small">100% local · 100% private · no public hive · no cloud AI · no telemetry ·
+fails closed with <code>LOCAL_ONLY_VIOLATION</code> instead of leaking.
+Verify with <code>hivv company verify-privacy</code>.<br>
+Guide: <a href="/companies/">/companies/</a> ·
+for AI agents: <a href="/companies/AGENTS.md">/companies/AGENTS.md</a></p>
+</div>
+
 <div class="card">
 <h2 style="margin-top:0">Brand registry</h2>
 <p class="small">So nobody has to type a URL. Source of truth:
