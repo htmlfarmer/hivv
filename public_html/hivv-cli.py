@@ -33000,7 +33000,11 @@ def _cmd_fleet_deploy(args) -> None:
     url = getattr(args, "url", None) or os.environ.get("HIVV_PUBLIC_URL") \
         or "https://hivv.org"
     try:
-        code, body, _ = http("GET", "/api/health", base_url=url)
+        # http() returns (status, body) — TWO values. Unpacking three
+        # raised ValueError, and the deploy had ALREADY SUCCEEDED when the
+        # final verification blew up, so the last line of a good deploy read
+        # "hivv.org did not answer: not enough values to unpack".
+        code, body = http("GET", "/api/health", base_url=url)
         if code == 200:
             print(f"\n  \033[32m{url} is answering.\033[0m")
         else:
