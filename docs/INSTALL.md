@@ -202,10 +202,21 @@ source, no big-tech. This section is the one that matters on a box with a
 graphics card, because the difference between "GPU" and "CPU" here is
 **3–4× the speed**, and the difference used to be invisible.
 
-### See what you have
+### See what you have — and make it work
 
 ```
 hivv llm gpu
+```
+
+That is the ONE command. It shows the cards, makes sure the llama.cpp on
+the box can actually use them (a CPU-only build is rebuilt with a GPU
+backend), downloads a model that fits each card, serves one per card with
+each pinned to its own card, and leaves the boot units enabled.
+
+`hivv llm gpu --report` looks without touching anything.
+`hivv llm cpu` is the mirror — it forces the CPU path.
+`hivv llm setup --multi` is the explicit spelling of the same thing.
+
 ```
 
 ```
@@ -223,10 +234,25 @@ hivv llm gpu
 
   one model per card (the plan that uses both):
     GPU 0  gemma-4:e2b (3.11 GB)  →  :8080
-          hivv llm serve-llama gemma-4:e2b --gpu 0 --port 8080
     GPU 1  qwen3:1.7b (1.11 GB)  →  :8081
-          hivv llm serve-llama qwen3:1.7b --gpu 1 --port 8081
 ```
+
+### The CPU path, when you want it
+
+Some boxes need the CPU on purpose — a GPU busy with something else, a
+driver that misbehaves, a shared machine whose card belongs to somebody
+else. The switch is one word:
+
+```
+hivv llm cpu     # force the CPU: ngl=0, and the servers restart now
+hivv llm gpu     # back to the GPU (and it clears the forced CPU setting)
+```
+
+The two are genuine opposites: `llm cpu` writes `-ngl 0` into the unit
+(a server started *without* `-ngl` offloads anyway — measured: 1800 MiB on
+one card and 1655 MiB on the other), and `llm gpu` clears it. Each owns
+its own systemd units, so the CPU server and the per-card GPU servers
+never fight for the same port.
 
 It names every card, how much VRAM each one has, and which models actually
 **fit** on it (weights + room for the KV cache and the compute buffer — the

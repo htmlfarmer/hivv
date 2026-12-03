@@ -1993,6 +1993,29 @@ class TestLauncherAndCatalog:
         # and the machine's zone is discoverable
         assert hivv._local_tz_name() != "" or not os.path.exists("/etc/timezone")
 
+    def test_llm_gpu_Does_the_work_not_just_describe_it(self):
+        # "all I want to do is type hivv llm gpu" — so it must MAKE the
+        # cards work: report, rebuild a CPU-only build, one model per card,
+        # each pinned. `--report` is the read-only view.
+        src = CLI_PATH.read_text()
+        body = src.split("def cmd_llm_gpu(")[1].split("\ndef ")[0]
+        assert "cmd_llm_setup_multi(" in body      # it does the work
+        assert "_llm_gpu_report(" in body          # and shows the cards
+        assert 'getattr(args, "report", False)' in body
+
+    def test_llm_cpu_is_the_mirror_of_llm_gpu(self):
+        src = CLI_PATH.read_text()
+        assert hivv.COMMANDS.get("llm cpu") == hivv.cmd_llm_cpu
+        assert hivv.COMMANDS.get("llm gpu") == hivv.cmd_llm_gpu
+        body = src.split("def cmd_llm_cpu(")[1].split("\ndef ")[0]
+        # ngl=0 is llama.cpp's "no layer on the GPU"
+        assert 'ngl=0' in body
+        # and it restarts, so the change takes effect NOW
+        assert "_llm_component(" in body and "restart" in body
+        # `llm gpu` clears the forced CPU setting — the two are opposites
+        gbody = src.split("def cmd_llm_gpu(")[1].split("\ndef ")[0]
+        assert '_llm_config_unset(["ngl"])' in gbody
+
     def test_stop_falls_back_to_known_ports_without_state(self):
         src = CLI_PATH.read_text()
         assert 'for p in (8080, 8090, 8081, 8082):' in src
