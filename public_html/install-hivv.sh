@@ -1425,34 +1425,51 @@ if should_install_llm; then
     # LLAMA_DIR / LLAMA_BIN_DIR are defined above (shared with detection) —
     # the CLI expects the binary at ~/llama.cpp/build/bin/llama-server.
 
-    # ── build llama.cpp ──────────────────────────────────────────────
-    #
-    # DELEGATED TO THE CLI — ON PURPOSE.
-    #
-    # This block used to run its own `cmake -B build -DCMAKE_BUILD_TYPE=Release`.
-    # That produces a CPU-ONLY llama.cpp: every GGML backend is OFF by
-    # default, so the binary is built with GGML_VULKAN=OFF, GGML_CUDA=OFF and
-    # GGML_HIP=OFF — it cannot see a GPU AT ALL (`llama-server --list-devices`
-    # prints "(none)"). On an AMD box that meant a machine with 6 GB of VRAM
-    # silently ran every model on the CPU, and `-ngl 99` offloaded nothing.
-    #
-    # `hivv llm install-llama --auto` knows how to do this properly: it takes
-    # the official PREBUILT binary when there is one (36 MB, no compiler — and
-    # on Linux the Vulkan build, which reaches AMD and Intel cards through
-    # Mesa), and when it has to compile it passes the right -DGGML_*=ON flag
-    # for the GPU on the box. One implementation, one place to be wrong.
-    BUILD_OK=0
-    if [[ -x "$LLAMA_BIN_DIR/llama-server" ]]; then
-      _say "llama.cpp already built → ${CYN}${LLAMA_BIN_DIR}/llama-server${RST}"
-      BUILD_OK=1
-    else
-      printf '  %s→%s installing llama.cpp (GPU-aware build)…\n' "$BLU" "$RST"
+    # ── build tools first ────────────────────────────────────────────
+    # No git/cmake/C++ compiler/make → the build dies with a raw
+    # traceback (asher@wahi 2026-11-21) or mid-configure with
+    # "No CMAKE_CXX_COMPILER could be found" (2026-11-25). Install them
+    # NOW or print the exact command.
+    if ! ensure_build_tools git cmake cxx make; then
+      # No build tools — but the official PREBUILT llama.cpp needs NONE of
+      # them (36 MB, no compiler; on Linux the Vulkan build, which reaches
+      # AMD and Intel cards through Mesa). So do NOT give up here: let the
+      # CLI try, and only report a real failure if that fails too.
+      printf '  %s·%s no build tools — trying the PREBUILT llama.cpp (it needs none of them)\n' "$DIM" "$RST"
       if "$APP" llm install-llama --auto; then
+        HAVE_LLAMA=1
+      else
+        printf '  %s!%s cannot build llama.cpp without git/cmake/C++ compiler/make — skipping the local LLM\n' "$YLW" "$RST" >&2
+        printf '    %sthe hivv node still works — it will use the API gateway%s\n' "$DIM" "$RST" >&2
+        HAVE_LLAMA=0
+      fi
+    else
+      # DELEGATED TO THE CLI — ON PURPOSE.
+      #
+      # This block used to run its own `cmake -B build -DCMAKE_BUILD_TYPE=Release`.
+      # That produces a CPU-ONLY llama.cpp: every GGML backend is OFF by
+      # default, so the binary is built with GGML_VULKAN=OFF, GGML_CUDA=OFF and
+      # GGML_HIP=OFF — it cannot see a GPU AT ALL (`llama-server --list-devices`
+      # prints "(none)"). On an AMD box that meant a machine with 6 GB of VRAM
+      # silently ran every model on the CPU, and `-ngl 99` offloaded nothing.
+      #
+      # `hivv llm install-llama --auto` knows how to do this properly: it takes
+      # the official PREBUILT binary when there is one (36 MB, no compiler — and
+      # on Linux the Vulkan build, which reaches AMD and Intel cards through
+      # Mesa), and when it has to compile it passes the right -DGGML_*=ON flag
+      # for the GPU on the box. One implementation, one place to be wrong.
+      BUILD_OK=0
+      if [[ -x "$LLAMA_BIN_DIR/llama-server" ]]; then
+        _say "llama.cpp already built → ${CYN}$LLAMA_BIN_DIR/llama-server${RST}"
         BUILD_OK=1
       else
-        _warn "llama.cpp install failed — try: ${CYN}${APP} llm install-llama --auto${RST}"
+        printf '  %s→%s installing llama.cpp (GPU-aware build)…\n' "$BLU" "$RST"
+        if "$APP" llm install-llama --auto; then
+          BUILD_OK=1
+        else
+          _warn "llama.cpp install failed — try: ${CYN}${APP} llm install-llama --auto${RST}"
+        fi
       fi
-    fi
 
       if [[ "$BUILD_OK" -eq 1 ]]; then
         HAVE_LLAMA=1
@@ -1464,8 +1481,10 @@ if should_install_llm; then
         elif [[ -f "$LLAMA_BIN_DIR/libggml-cuda.so" || -f "$LLAMA_BIN_DIR/libggml-hip.so" ]]; then
           _say "GPU backend: CUDA/HIP ✓ (all layers can run on the GPU)"
         else
-          printf '  %s!%s this build has NO GPU backend — it runs on the CPU\n' "$YLW" "$RST" >&2
-          printf '    %srebuild it GPU-aware: %s llm install-llama --auto --no-prebuilt%s\n' "$DIM" "$APP" "$RST" >&2
+          printf '  %s!%s this build has NO GPU backend — it runs on the CPU
+' "$YLW" "$RST" >&2
+          printf '    %srebuild it GPU-aware: %s llm install-llama --auto --no-prebuilt%s
+' "$DIM" "$APP" "$RST" >&2
         fi
         # hand the tree back to the logged-in user when we built via sudo
         if [[ -n "$LLAMA_USER" ]]; then
@@ -1570,6 +1589,7 @@ if should_install_llm; then
           printf '    %slog: %s\n' "$DIM" "$LLM_LOG_DIR/llama-server.log" "$RST"
         fi
       fi
+    fi
 
     printf '\n  %s✓%s try:     %s%s chat "hello" --local%s\n' "$GRN" "$RST" "$CYN" "$APP" "$RST"
     printf '  %s✓%s full check:  %s%s llm status%s\n\n' "$GRN" "$RST" "$CYN" "$APP" "$RST"

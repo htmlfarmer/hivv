@@ -6672,6 +6672,31 @@ def _gpu_free_mib() -> tuple[int, int] | None:
     return worst
 
 
+def _gpu_free_mib_for(gpu_index: int | None = None) -> tuple[int, int] | None:
+    """(free, total) VRAM in MiB on ONE card. None when it cannot be read.
+
+    The gate asks "how much VRAM is free?" — and on a multi-GPU box the
+    honest answer depends on WHICH card the model is going on. Without a
+    card, this is the TIGHTEST one (the conservative answer).
+    """
+    if gpu_index is None:
+        return _gpu_free_mib()
+    for d in _llm_drm_gpus():
+        if d.get("index") != gpu_index:
+            continue
+        total = d.get("vram_mib") or 0
+        if not total:
+            continue
+        used = 0
+        try:
+            with open(f"/sys/class/drm/{d['card']}/device/mem_info_vram_used") as fh:
+                used = int(fh.read().strip()) // (1024 * 1024)
+        except (OSError, ValueError):
+            used = 0
+        return max(0, total - used), total
+    return _gpu_free_mib()
+
+
 def _gpu_consumers() -> str:
     """Compact 'who is holding VRAM' line for gate messages (max 6 entries)."""
     if shutil.which("nvidia-smi"):
@@ -6695,7 +6720,8 @@ def _gpu_consumers() -> str:
                                              "this driver — one llama-server per card")
 
 
-def _llm_vram_gate(model_path: str, port: int) -> tuple[bool, str]:
+def _llm_vram_gate(model_path: str, port: int,
+                    gpu: int | None = None) -> tuple[bool, str]:
     """Pre-flight before spawning llama-server → (ok, msg).
 
     masjid 2026-11-18: a stray qwen on :8081 plus a full 4 GB card meant the
@@ -6706,9 +6732,20 @@ def _llm_vram_gate(model_path: str, port: int) -> tuple[bool, str]:
     ok=False → do not start (message says what to do). Override: HIVV_LLM_FORCE_START=1."""
     if os.environ.get("HIVV_LLM_FORCE_START"):
         return True, ""
-    free_total = _gpu_free_mib()
+    # THE CARD MATTERS. Asking for the machine-wide minimum refuses a
+    # 3.1 GB model for the 4 GB card because the 2 GB card happens to be
+    # busy — and the model was never going near that card.
+    free_total = _gpu_free_mib_for(gpu)
     if free_total is None:
-        return True, ""                  # no NVIDIA GPU — nothing to gate
+        return True, ""                  # no GPU we can measure — nothing to gate
+    # The CPU path never puts the model on the GPU, so "thin VRAM headroom"
+    # is a false alarm there. (ngl=0 = force CPU.)
+    try:
+        _n = _llm_config().get("ngl")
+        if _n not in (None, "") and int(_n) == 0:
+            return True, ""
+    except (TypeError, ValueError):
+        pass
     free, total = free_total
     try:
         file_mib = os.path.getsize(model_path) // (1024 * 1024)
@@ -23332,7 +23369,7 @@ def cmd_llm_config(args) -> None:
     if _n not in (None, ""):
         try:
             eff_ngl = (f"{int(_n)} (config)"
-                       + ("  ← CPU only, Metal disabled" if int(_n) == 0 else ""))
+                       + ("  ← CPU only, the GPU is off" if int(_n) == 0 else ""))
         except (TypeError, ValueError):
             eff_ngl = str(_n)
     elif os.environ.get("HIVV_LLM_NGL", "").strip() != "":
@@ -23516,24 +23553,13 @@ def _llm_fill_vulkan_names(gpus: list) -> None:
             break
 
 
-def cmd_llm_gpu(args):
-    """`hivv llm gpu` — the cards on this box, and what fits on each."""
-    specs = _llm_sys_specs()
-    gpus = specs.get("gpus") or []
-    _llm_fill_vulkan_names(gpus)
-    if getattr(args, "json", False):
-        print(json.dumps({
-            "gpus": gpus,
-            "total_vram_mib": sum(g.get("vram_mib") or 0 for g in gpus),
-            "vulkan_available": _llm_vulkan_available(),
-            "plan": _llm_gpu_plan(gpus),
-        }, indent=2))
-        return
+def _llm_gpu_report(gpus: list, plan: list) -> None:
+    """The cards on this box, what fits on each, and the plan."""
     print(f"\033[1m{APP} llm gpu\033[0m — GPUs on this box\n")
     if not gpus:
         print("  \033[33m(no GPU detected)\033[0m")
         print("  · llama.cpp will run on the CPU")
-        print("  · on Linux a card needs a Vulkan stack:")
+        print("  · on Linux, a card needs a Vulkan stack:")
         print("      sudo apt-get install -y mesa-vulkan-drivers vulkan-tools")
         return
     for g in gpus:
@@ -23565,21 +23591,115 @@ def cmd_llm_gpu(args):
         print("  \033[33m!\033[0m card ORDER unverified — install "
               "vulkan-tools so the numbers match the Vulkan loader:")
         print("      \033[2msudo apt-get install -y vulkan-tools\033[0m")
-    plan = _llm_gpu_plan(gpus)
     if len(plan) > 1:
         print("\n  \033[1mone model per card (the plan that uses both):\033[0m")
         for p in plan:
             if p["model"]:
                 print(f"    \033[32mGPU {p['gpu']}\033[0m  {p['model']} "
                       f"({p['size_gb']} GB)  →  :{p['port']}")
-                print(f"          {APP} llm serve-llama {p['model']} "
-                      f"--gpu {p['gpu']} --port {p['port']}")
             else:
                 print(f"    GPU {p['gpu']}  (no model in the catalog fits)")
         print("\n  \033[2mor spread ONE model across all of them:\033[0m")
         weights = ",".join(str(max(1, round((p["vram_mib"] or 1) / 1024)))
                            for p in plan)
         print(f"    {APP} llm serve-llama {plan[0]['model']} --split {weights}")
+
+
+def cmd_llm_gpu(args):
+    """`hivv llm gpu` — the cards on this box, AND make them work.
+
+    THE OPERATOR SHOULD NEVER HAVE TO REMEMBER. This is the ONE command
+    for a GPU box: it shows the cards, makes sure the llama.cpp on the box
+    can actually USE them (a CPU-only build is rebuilt with a GPU
+    backend), downloads a model that FITS each card, serves one per card
+    with each pinned to its own card, and leaves the boot units enabled.
+
+    `--report` is the read-only view (what this used to be).
+    """
+    specs = _llm_sys_specs()
+    gpus = specs.get("gpus") or []
+    _llm_fill_vulkan_names(gpus)
+    plan = _llm_gpu_plan(gpus)
+    if getattr(args, "json", False):
+        print(json.dumps({
+            "gpus": gpus,
+            "total_vram_mib": sum(g.get("vram_mib") or 0 for g in gpus),
+            "vulkan_available": _llm_vulkan_available(),
+            "plan": plan,
+        }, indent=2))
+        return
+    _llm_gpu_report(gpus, plan)
+    if getattr(args, "report", False):
+        return
+    # A forced CPU setting (ngl=0) would quietly defeat everything below —
+    # so `llm gpu` CLEARS it. The two commands are opposites; neither
+    # leaves a trap behind.
+    _cfg = _llm_config()
+    if _cfg.get("ngl") not in (None, ""):
+        try:
+            if int(_cfg.get("ngl")) == 0:
+                _llm_config_unset(["ngl"])
+                print("  \033[2m· cleared the forced CPU setting (ngl=0) — "
+                      "the GPU path is back on\033[0m")
+        except (TypeError, ValueError):
+            pass
+    if not gpus:
+        print("\n  \033[2mnothing to do without a GPU — "
+              f"{APP} llm setup is the CPU path\033[0m")
+        return
+    print()
+    cmd_llm_setup_multi(args, report=False)
+
+
+
+def cmd_llm_cpu(args):
+    """`hivv llm cpu` — force the local model onto the CPU.
+
+    THE MIRROR OF `hivv llm gpu`. A box sometimes needs the CPU on purpose
+    (a GPU busy with something else, a driver that misbehaves, a model the
+    card cannot hold, a shared machine whose graphics card belongs to
+    somebody else), and the switch has to be ONE WORD.
+
+    It sets ngl=0 — llama.cpp's "no layer on the GPU" — persistently, and
+    restarts the servers so the change takes effect now, not at the next
+    reboot. `hivv llm gpu` puts it back.
+    """
+    _cfg = _llm_config()
+    _was = _cfg.get("ngl")
+    if _was is not None and int(_was) == 0:
+        print(f"  \033[32m✓\033[0m already on the CPU path (ngl=0)")
+    else:
+        _errs = _llm_config_set(["ngl=0"])
+        if _errs:
+            for e in _errs:
+                print(f"  \033[31m✗\033[0m {e}")
+            return
+        print(f"  \033[32m✓\033[0m CPU path set (ngl=0 — every layer stays "
+              f"on the CPU)")
+    for _n in _llm_unit_mode("cpu"):
+        print(f"  \033[2m· {_n}\033[0m")
+    # REWRITE the unit — do not just restart an old one. MEASURED: a
+    # llama-server started WITHOUT `-ngl` offloads anyway (1800 MiB on one
+    # card, 1655 MiB on the other), so a stale unit keeps eating VRAM and
+    # the GPU server is then refused with "GPU is full". The unit has to
+    # CARRY `-ngl 0` for the CPU path to be the CPU path.
+    try:
+        _model, _port, _host, _ctx = _llm_effective()
+        if _model and _model in _GGUF_MODELS:
+            _ok, _msg = _llm_boot_enable(_model, _port, _host, _ctx,
+                                         np=1, unit="llama.service")
+            if _ok:
+                print("  \033[32m✓\033[0m llama.service rewritten with -ngl 0")
+    except Exception as e:
+        print(f"  \033[33m!\033[0m could not rewrite the unit: {e}")
+    print("  \033[2m· restarting the local model(s) so it takes effect now…")
+    try:
+        did, msg = _llm_component("llm", "restart")
+        print(f"  {msg}")
+    except Exception as e:
+        print(f"  \033[33m!\033[0m could not restart: {e}")
+    print()
+    print(f"  \033[2mback to the GPU: {APP} llm gpu\033[0m")
 
 
 def cmd_llm_detect(args):
@@ -24334,7 +24454,9 @@ def _llama_prebuilt_arch() -> str:
     plain CPU asset.
     """
     m = (platform.machine() or "").lower()
-    arm = m in ("arm64", "arm64e")
+    # "aarch64" is how Linux names what macOS calls "arm64" — and Linux now
+    # ships a prebuilt too, so it must not fall through to "no prebuilt".
+    arm = m in ("arm64", "arm64e", "aarch64")
     x64 = m in ("x86_64", "amd64")
     if not (arm or x64):
         return ""                       # an arch llama.cpp does not publish
@@ -25135,6 +25257,38 @@ def _llm_config_unset(keys: list) -> list:
     return errs
 
 
+def _llm_port_matches(port: int, model_file: str = "",
+                       pin: dict | None = None) -> bool:
+    """Is the server on `port` serving `model_file`, pinned as `pin` says?
+
+    "SOMETHING ANSWERS ON THE PORT" IS NOT ENOUGH. A CPU server left over
+    from `hivv llm cpu` answers on :8080 too — and skipping it would leave
+    the box on the CPU while the report says GPU. So this checks the model
+    the process was started with AND the pin it carries.
+    """
+    pid = _llm_listener_pid(port)
+    if not pid:
+        return False
+    try:
+        with open(f"/proc/{pid}/cmdline", "rb") as fh:
+            cmd = fh.read().decode("utf-8", "replace").split("\x00")
+    except OSError:
+        return False
+    if model_file and not any(model_file in c for c in cmd):
+        return False
+    if pin:
+        try:
+            with open(f"/proc/{pid}/environ", "rb") as fh:
+                env = fh.read().decode("utf-8", "replace").split("\x00")
+        except OSError:
+            return False
+        have = dict(e.split("=", 1) for e in env if "=" in e)
+        for k, v in (pin or {}).items():
+            if have.get(k) != str(v):
+                return False
+    return True
+
+
 def _llm_gpu_env(cfg: dict | None = None) -> dict:
     """Environment for a server PINNED to one card.
 
@@ -25536,6 +25690,44 @@ def _llm_unit_names() -> list:
     return names
 
 
+def _llm_unit_mode(mode: str) -> list:
+    """Enable the units for ONE mode, disable the others. Returns the notes.
+
+    'gpu' -> llama-gpuN.service (one per card)
+    'cpu' -> llama.service      (the single CPU server)
+
+    WHY THIS EXISTS: `llama.service` binds :8080 and `llama-gpu0.service`
+    binds :8080 too. Both enabled = one wins the bind and the other spins
+    forever on "couldn't bind HTTP server socket" — the exact failure the
+    repo's own unit header warns about ("NEVER run the same model/port
+    under BOTH system and user scope — the loser spins forever").
+    """
+    notes = []
+    try:
+        ud = Path.home() / ".config" / "systemd" / "user"
+        units = sorted(p.name for p in ud.glob("llama*.service"))
+    except Exception:
+        return notes
+    for n in units:
+        if n.startswith("llama-gpu"):
+            want = (mode == "gpu")
+        elif n == "llama.service":
+            want = (mode == "cpu")
+        else:
+            continue
+        try:
+            _systemctl("--user", "enable" if want else "disable", n)
+            notes.append(f"{n} {'enabled' if want else 'disabled'}")
+        except Exception:
+            pass
+    if notes:
+        try:
+            _systemctl("--user", "daemon-reload")
+        except Exception:
+            pass
+    return notes
+
+
 def _llm_boot_probe() -> tuple[str, str]:
     """(state, unit) of this box's llama boot unit:
 
@@ -25887,7 +26079,7 @@ def _llm_spawn_server(model_path: str, port: int, host: str, ctx: int,
     return (proc.pid, str(log_path)), None
 
 
-def cmd_llm_setup_multi(args) -> None:
+def cmd_llm_setup_multi(args, report: bool = True) -> None:
     """ONE-SHOT multi-GPU bring-up — ONE MODEL PER CARD, one server per card.
 
     THE POINT OF A MULTI-GPU BOX. Splitting ONE model across two cards pays
@@ -25914,15 +26106,16 @@ def cmd_llm_setup_multi(args) -> None:
     if not plan:
         die("no model in the catalog fits any of your cards — see `hivv llm gpu`")
 
-    print(f"\033[1m{APP} llm setup --multi\033[0m — one model per GPU\n")
-    for g in gpus:
-        print(f"  \033[32mGPU {g.get('index')}\033[0m  {g.get('name')}"
-              f"  — {round((g.get('vram_mib') or 0) / 1024, 1)} GB "
-              f"({g.get('backend') or 'no backend'})")
-    print()
-    for p in plan:
-        print(f"    GPU {p['gpu']}  {p['model']} ({p['size_gb']} GB)  →  :{p['port']}")
-    print()
+    if report:
+        print(f"\033[1m{APP} llm setup --multi\033[0m — one model per GPU\n")
+        for g in gpus:
+            print(f"  \033[32mGPU {g.get('index')}\033[0m  {g.get('name')}"
+                  f"  — {round((g.get('vram_mib') or 0) / 1024, 1)} GB "
+                  f"({g.get('backend') or 'no backend'})")
+        print()
+        for p in plan:
+            print(f"    GPU {p['gpu']}  {p['model']} ({p['size_gb']} GB)  →  :{p['port']}")
+        print()
 
     # ── 1. llama.cpp WITH a GPU backend ────────────────────────────────
     srv_bin = _llama_server_bin()
@@ -25975,10 +26168,35 @@ def cmd_llm_setup_multi(args) -> None:
         _ctx = ctx
         if _card and int(_card.get("vram_mib") or 0) < 3000:
             _ctx = min(ctx, 4096)
-        g_ok, g_msg = _llm_vram_gate(mp, p["port"])
+        g_ok, g_msg = _llm_vram_gate(mp, p["port"], gpu=p["gpu"])
         if not g_ok:
             warn(g_msg)
             continue
+        if _llm_port_matches(p["port"], info["file"], env):
+            # The RIGHT model, on the RIGHT card, already on that port —
+            # nothing to do. (Checking only "something answers" is not
+            # enough: a CPU server left over from `hivv llm cpu` answers on
+            # :8080 too, and skipping it would leave the box on the CPU
+            # while the report says GPU.)
+            print(f"    \033[32m✓\033[0m GPU {p['gpu']}  {p['model']}  "
+                  f":{p['port']}  (already serving)")
+            started.append((p, 0, ""))
+            continue
+        # Something ELSE owns that port — take it. Two llama-servers on one
+        # port means the loser spins forever on "couldn't bind HTTP server
+        # socket" (the repo's own unit header says so).
+        _stray = _llm_listener_pid(p["port"])
+        if _stray:
+            print(f"    \033[2m· a different server holds :{p['port']} "
+                  f"(pid {_stray}) — stopping it\033[0m")
+            try:
+                os.kill(_stray, signal.SIGTERM)
+                for _ in range(20):
+                    time.sleep(0.25)
+                    if not _llm_alive_port(p["port"]):
+                        break
+            except Exception:
+                pass
         res, err = _llm_spawn_server(mp, p["port"], host, _ctx, env,
                                      log_name=f"llama-gpu{p['gpu']}.log",
                                      np=1)
@@ -26015,6 +26233,10 @@ def cmd_llm_setup_multi(args) -> None:
                 except Exception:
                     pass
 
+    # The GPU units own the ports now — the single CPU unit must not also
+    # be enabled, or both fight for :8080 at every boot.
+    for _n in _llm_unit_mode("gpu"):
+        print(f"  \033[2m· {_n}\033[0m")
     print()
     print(f"  \033[1m→ next commands:\033[0m")
     print(f"    {APP} chat \"hi\"   # asks the first server")
@@ -29749,9 +29971,14 @@ def build_parser() -> argparse.ArgumentParser:
     sp = sub.add_parser("llm", help="local AI runtime helper (ollama, llama.cpp, ...)")
     sp_llm = sp.add_subparsers(dest="llm_cmd")
     sp_llm.add_parser("detect",  help="find ollama, llama.cpp, lm-studio, vllm on this box")
-    sp_gpu = sp_llm.add_parser("gpu", help="the GPUs on this box, and what fits on each")
+    sp_cpu = sp_llm.add_parser("cpu", help="force the local model onto the CPU")
+    sp_cpu.add_argument("--json", action="store_true",
+                        help="emit machine-readable JSON")
+    sp_gpu = sp_llm.add_parser("gpu", help="the GPUs on this box — and make them work")
     sp_gpu.add_argument("--json", action="store_true",
                         help="emit machine-readable JSON")
+    sp_gpu.add_argument("--report", action="store_true",
+                        help="report only — change nothing")
     sp_sg = sp_llm.add_parser("suggest", help="recommend a model for this hardware")
     sp_sg.add_argument("--json", action="store_true",
                        help="emit machine-readable JSON (used by installers)")
@@ -33708,6 +33935,7 @@ COMMANDS = _resolve_cmds({
     "llm":             "cmd_llm_help",
     "llm detect":      "cmd_llm_detect",
     "llm gpu":         "cmd_llm_gpu",
+    "llm cpu":         "cmd_llm_cpu",
     "llm suggest":     "cmd_llm_suggest",
     "llm bench":       "cmd_llm_bench",
     "llm status":      "cmd_llm_status",
@@ -34514,8 +34742,11 @@ def _print_sub_help(cmd: str) -> None:
                      "  queries are stored as digests; hive-tier cards need a signed identity\n",
         "llm":       "local AI runtime helper (ollama, llama.cpp, ...)\n  subcommands: detect, suggest, bench, status, install, pull, serve\n  usage: hivv llm <sub> [--flag]",
         "llm detect":  "scan this box for ollama / llama.cpp / lm-studio / vllm",
-        "llm gpu":     "the GPUs on this box, their VRAM, and what fits on each\n"
-                       "  flag: --json   emit machine-readable JSON",
+        "llm gpu":     "the GPUs on this box — and make them work (one model "
+                       "per card, each pinned)\n"
+                       "  flags: --report (look, don't touch) · --json",
+        "llm cpu":     "force the local model onto the CPU (ngl=0) — the "
+                       "mirror of `hivv llm gpu`",
         "llm suggest": "recommend a model for this hardware (CPU/RAM/GPU)\n  flag: --json   emit machine-readable JSON",
         "llm bench":   "quick CPU sha256 + memory + disk benchmark",
         "llm status":  "detect + bench + suggest in one shot",
