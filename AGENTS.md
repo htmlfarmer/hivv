@@ -1904,7 +1904,9 @@ pm2 logs hivv-ai-gateway --lines 20 | grep -i "discover\|register"
 ### Network & Cluster
 - `hivv nodes` — table view of all registered nodes (VERSION column flags bees behind the hub CLI; ends with a models-by-bee section)
 - `hivv models [--bees]` — model catalog (FC/CTX/speed) + which bee runs which local model; `--bees` = only the by-bee view
-- `hivv node <name>` — details about a specific node
+- `hivv node <name>` — details about a specific node; aliases `details`, `bee`, and the bare `hivv <name>` (exact roster match, cache-first — no network, never chats)
+- `hivv details` — with no bee: the MENU of every "show me" view (logs · tasks · history · speeds · speed · benchmark · reach · stats · debug)
+- `hivv tasks [--worker W --state S --kind K --limit N]` — the live task queue (`GET /api/telemetry/tasks`, public; in-memory window, cleared on restart)
 - `hivv ask <name> <msg>` — chat with ONE bee (direct → hub relay fallback); aliases `talk`, `node-chat`
 - `hivv chat <msg>` — ask the HIVE (any bee answers)
 - `hivv reach <name>` — test connectivity to another node
@@ -1965,6 +1967,8 @@ pm2 logs hivv-ai-gateway --lines 20 | grep -i "discover\|register"
 - `hivv llm suggest` — recommend a model for this hardware (CPU/RAM/GPU)
 - `hivv llm bench` — quick CPU/RAM/disk benchmark
 - `hivv llm status` — detect + bench + suggest in one shot
+- `hivv llm upgrade|downgrade [--to KEY] [--yes] [--json]` — suggest a MORE capable / a FASTER model than the one running. The ladder is the GGUF catalog ranked by download size (bigger = smarter AND slower); **default SUGGESTS and writes nothing**, `--yes` switches: fetch-if-missing → record `prev_model` → config → stop → **rewrite the boot unit** (ExecStart carries the old model — forget it and a reboot undoes the switch) → start → **verify what `/v1/models` is actually serving**. Near-ties (<10%) are skipped in both directions; `--to` beats the heuristic and warns when the pick is over the box's fast budget.
+- `hivv llm revert [--yes]` — back to the model the last switch recorded as `prev_model`
 - `hivv llm install [--docker]` — print install commands for detected OS
 - `hivv llm pull <model>` — ollama pull <model>
 - `hivv llm serve [model] [--port]` — serve a model in the foreground
