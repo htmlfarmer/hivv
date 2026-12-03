@@ -32,6 +32,7 @@ EVERY push. `git pull` delivers it, exactly like MOVES.
 - **Touching:** public_html/hivv-cli.py · tests/test_llm_build_tools.py (+TestV1ModelsShapes, 2). Rebase before editing.
 - **Heads-up:** DEPLOY NEEDED (the eden E2E continues right after). No migration, API change. Targeted gate 153/153.
 - **Learned:** when a liveness probe fails against 200s, the body SHAPE is the suspect, not the server — capture the actual payload before theorizing.
+- **Also in this push series (4a9ca48):** setup's "already serving — reusing" branch now ADOPTS the listener pid (pid=_llm_listener_pid(port)), because a run that died before _llm_state_set leaves state.pid empty and the launchd takeover then refuses OUR OWN server as "another program" — found by tracing the E2E re-run before running it.
 
 ### 2026-12-03 — ai-packaging (feat(dashboard): C7 — vs-prior-7d speed delta tile (the 12%-faster-tha)
 
