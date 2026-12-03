@@ -2842,6 +2842,9 @@ app.post('/v1/chat/completions', async (req, res) => {
                 transport: String(data.answeredBy || '').includes('relay') ? 'relay'
                     : (data.answeredBy ? 'direct' : (data.provider || 'cloud')),
                 route_mode: route?.mode || null,
+                // S12 — the winner's factor vector (direct path only; the
+                // key is ABSENT when nothing scored, never an empty guess)
+                metadata: data.routeFactors ? { route_factors: data.routeFactors } : undefined,
                 capability: capability || 'reasoning',
                 policy_receipt: data.policyReceipt || null,
                 policy_verdict: data.policyReceipt ? 'allow' : null,
@@ -3079,6 +3082,8 @@ app.post('/v1/chat/completions', async (req, res) => {
             transport: String(result.answeredBy || '').includes('relay') ? 'relay'
                 : (result.answeredBy ? 'direct' : (result.provider || 'cloud')),
             route_mode: route?.mode || null,
+            // S12 — the winner's factor vector (direct path only)
+            metadata: result.routeFactors ? { route_factors: result.routeFactors } : undefined,
             capability: capability || 'reasoning',
             started_at_ms: startTime,
             completed_at_ms: Date.now(),
@@ -3310,6 +3315,9 @@ app.post(['/api/chat', '/v1/chat/stream'], async (req, res) => {
             transport: String(extra.answeredBy || '').includes('relay') ? 'relay'
                 : (extra.answeredBy ? 'direct' : (extra.provider || 'cloud')),
             route_mode: route?.mode || null,
+            // S12 — the winner's factor vector, threaded through extra by
+            // each call site below (absent → no key, never an empty guess)
+            metadata: extra.routeFactors ? { route_factors: extra.routeFactors } : undefined,
             capability: capability || 'reasoning',
             policy_receipt: extra.policyReceipt || null,
             policy_verdict: extra.policyReceipt ? 'allow' : null,
@@ -3346,6 +3354,7 @@ app.post(['/api/chat', '/v1/chat/stream'], async (req, res) => {
             // it and threw 'data is not defined' — a 500 on exactly the requests
             // that ran tools long enough to exhaust the rounds.
             let lastAnsweredBy = null;
+            let lastRouteFactors = null;   // S12: the last scored verdict
             // The provenance ledger has tool_call_count / tool_names columns
             // that the recorder accepted but nobody ever filled — so every
             // request recorded 0 tools and nobody could tell which tools ran
@@ -3359,6 +3368,7 @@ app.post(['/api/chat', '/v1/chat/stream'], async (req, res) => {
                     traceparent: req.hivvTraceparent || req.headers.traceparent || null
                 });
                 lastAnsweredBy = data.answeredBy || null;
+                lastRouteFactors = data.routeFactors || null;
                 if (!data.ok) {
                     if (data.denied) return res.status(403).json({ verdict: 'NO', policy: data.policy, error: data.error });
                     if (data.asked) return res.status(202).json({ verdict: 'MAYBE', policy: data.policy, grant_id: data.policy?.grant_id, message: `human approval required — hivv approve ${data.policy?.grant_id}` });
@@ -3388,6 +3398,7 @@ app.post(['/api/chat', '/v1/chat/stream'], async (req, res) => {
                         provider: data.provider || null,
                         model: data.servedModel || model || 'auto',
                         answeredBy: data.answeredBy || null,
+                        routeFactors: data.routeFactors || null,
                         policyReceipt: data.policyReceipt || null,
                         tool_call_count: toolCallCount,
                         tool_names: usedToolNames,
@@ -3437,6 +3448,7 @@ app.post(['/api/chat', '/v1/chat/stream'], async (req, res) => {
             }
             // Exceeded max rounds
             _provRecord({ model: model || 'auto', provider: provider || null,
+                routeFactors: lastRouteFactors,
                 tool_call_count: toolCallCount, tool_names: usedToolNames });
             _sendSigned(lastData, lastAnsweredBy);
             console.log('[SIGNED-DEBUG] exit3 lastData len=' + JSON.stringify(lastData || {}).length);
@@ -3544,6 +3556,7 @@ app.post(['/api/chat', '/v1/chat/stream'], async (req, res) => {
                 provider: result.provider || provider || null,
                 model: result.servedModel || model || 'auto',
                 answeredBy: result.answeredBy || null,
+                routeFactors: result.routeFactors || null,
                 policyReceipt: result.policyReceipt || null,
                 tool_call_count: toolCallCount,
                 tool_names: usedToolNames,
@@ -5379,8 +5392,17 @@ app.get('/api/collaboration/edges', async (req, res) => {
 
 // POST /api/nodes/:id/tools — announce/update tool availability
 app.post('/api/nodes/:id/tools', (req, res) => {
-  const node = orch.nodes.get(req.params.id);
+  // K3 (no-bypass invariant): node-state writes need the SAME per-node
+  // secret heartbeat uses (lib/node-auth.js — adopt when absent, timing-safe
+  // verify once the bee has one). This door used to trust the URL alone, so
+  // anyone could rewrite a bee's advertised tools / fake its results.
+  const bee = require('./lib/bee-identity');
+  const claimed = bee.readBeeId(req, req.params);
+  const node = orch.nodes.get(claimed.id || req.params.id);
   if (!node) return res.status(404).json({ error: 'Node not found' });
+  const proof = bee.readBeeProof(req);
+  const auth = require('./lib/node-auth').enroll(node, proof.secret);
+  if (!auth.ok) return res.status(403).json({ error: 'Invalid node secret' });
   const { tools = [], port = 18789 } = req.body || {};
   node.tools = tools;
   node.tools_port = port;
@@ -5681,8 +5703,17 @@ app.get('/api/nodes/:id/tasks', (req, res) => {
 
 // ---- Submit Result ----
 app.post('/api/nodes/:id/results', (req, res) => {
-  const node = orch.nodes.get(req.params.id);
+  // K3 (no-bypass invariant): node-state writes need the SAME per-node
+  // secret heartbeat uses (lib/node-auth.js — adopt when absent, timing-safe
+  // verify once the bee has one). This door used to trust the URL alone, so
+  // anyone could rewrite a bee's advertised tools / fake its results.
+  const bee = require('./lib/bee-identity');
+  const claimed = bee.readBeeId(req, req.params);
+  const node = orch.nodes.get(claimed.id || req.params.id);
   if (!node) return res.status(404).json({ error: 'Node not found' });
+  const proof = bee.readBeeProof(req);
+  const auth = require('./lib/node-auth').enroll(node, proof.secret);
+  if (!auth.ok) return res.status(403).json({ error: 'Invalid node secret' });
   const result = req.body;
   if (result.job_id || result.task_id) {
     orch.handleTaskSuccess(result.job_id || result.task_id, result);
@@ -5694,6 +5725,17 @@ app.post('/api/nodes/:id/results', (req, res) => {
 
 // ---- Task Dispatch (internal gateway → node) ----
 app.post('/api/nodes/:id/dispatch', (req, res) => {
+  // K3 (no-bypass invariant): node-state writes need the SAME per-node
+  // secret heartbeat uses (lib/node-auth.js — adopt when absent, timing-safe
+  // verify once the bee has one). This door used to trust the URL alone, so
+  // anyone could rewrite a bee's advertised tools / fake its results.
+  const bee = require('./lib/bee-identity');
+  const claimed = bee.readBeeId(req, req.params);
+  const node = orch.nodes.get(claimed.id || req.params.id);
+  if (!node) return res.status(404).json({ error: 'Node not found' });
+  const proof = bee.readBeeProof(req);
+  const auth = require('./lib/node-auth').enroll(node, proof.secret);
+  if (!auth.ok) return res.status(403).json({ error: 'Invalid node secret' });
   const task = req.body;
   console.log(`[ORCH] Task dispatched via direct POST: ${task.id} type=${task.type}`);
   // Track as running
@@ -5702,7 +5744,16 @@ app.post('/api/nodes/:id/dispatch', (req, res) => {
 });
 
 // ---- Streaming (client-facing) ----
-app.post('/api/stream/create', (req, res) => {
+app.post('/api/stream/create', async (req, res) => {
+  // K3 (no-bypass invariant): same spend as /api/think/submit — queued to a
+  // bee the moment this returns. Gated at the door for the same reason.
+  try {
+    const stSession = await getSession(req);
+    const stPrincipal = stSession?.userId ? `user:${stSession.userId}` : getVisitorId(req, res);
+    const g = await policyLib.gate({ capability: 'reasoning', principal: stPrincipal, transport: 'api', reason: 'stream/create (queued streaming task)' });
+    if (g.verdict === 'deny') return res.status(403).json({ verdict: 'NO', error: `policy refused reasoning — ${g.rule}` });
+    if (g.verdict === 'ask') return res.status(202).json({ verdict: 'MAYBE', grant_id: g.grant_id, message: `human approval required — hivv approve ${g.grant_id}` });
+  } catch (_e) { /* reasoning tier: fail open, same as /api/chat */ }
   const taskId = orch.enqueueTask({
     type: 'streaming',
     payload: req.body,
@@ -5730,9 +5781,20 @@ app.get('/api/stream/:id/sse', (req, res) => {
 });
 
 // ---- Think / Inference (client-facing) ----
-app.post('/api/think/submit', (req, res) => {
+app.post('/api/think/submit', async (req, res) => {
   const { model, prompt, context, options } = req.body || {};
   if (!prompt) return res.status(400).json({ error: 'prompt required' });
+  // K3 (no-bypass invariant): this door SPENDS hive compute — enqueueTask
+  // dispatches to a real bee immediately. It used to be wide open. Same
+  // gate as /api/chat (reasoning is risk-1): deny → 403, ask → 202,
+  // gate error → fail open exactly like the chat path does.
+  try {
+    const thSession = await getSession(req);
+    const thPrincipal = thSession?.userId ? `user:${thSession.userId}` : getVisitorId(req, res);
+    const g = await policyLib.gate({ capability: 'reasoning', principal: thPrincipal, transport: 'api', reason: 'think/submit (queued inference)' });
+    if (g.verdict === 'deny') return res.status(403).json({ verdict: 'NO', error: `policy refused reasoning — ${g.rule}` });
+    if (g.verdict === 'ask') return res.status(202).json({ verdict: 'MAYBE', grant_id: g.grant_id, message: `human approval required — hivv approve ${g.grant_id}` });
+  } catch (_e) { /* reasoning tier: fail open, same as /api/chat */ }
   const taskId = orch.enqueueTask({
     type: 'inference',
     model,
@@ -5767,7 +5829,9 @@ app.get('/api/think/:id/sse', (req, res) => {
 });
 
 // ---- Local Node & Smart Spare-Time Management ----
-app.post('/api/nodes/configure', async (req, res) => {
+app.post('/api/nodes/configure', requireAdmin, async (req, res) => {
+    // K3: operator action (probes an arbitrary ip:port and mutates the
+    // discovery roster) — was wide open to anyone on the internet.
     const { ip, port, model_name } = req.body || {};
     if (!ip || !port) return res.status(400).json({ error: 'IP and port required' });
 

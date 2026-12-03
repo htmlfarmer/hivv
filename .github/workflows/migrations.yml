@@ -1,0 +1,53 @@
+# migrations.yml — K4.2: every migration, applied to a FRESH database, in CI.
+#
+# Why this exists (HIVV_BACKLOG K4): a deploy that exits 0 does not prove the
+# schema landed — #6/#8 both shipped green deploys with missing tables or
+# indexes, and the only thing that caught 034 was a manual from-scratch run.
+# This makes that run mechanical on every PR that touches migrations.
+#
+# Not a required status check (only the two ubuntu local-install jobs are),
+# so the paths filter cannot block a docs PR the way a required-but-skipped
+# check would (the installers.yml lesson).
+name: migrations
+
+on:
+  push:
+    branches: [main, master]
+    paths:
+      - 'api/migrations/**'
+      - 'scripts/check-migrations.sh'
+      - '.github/workflows/migrations.yml'
+  pull_request:
+    paths:
+      - 'api/migrations/**'
+      - 'scripts/check-migrations.sh'
+      - '.github/workflows/migrations.yml'
+  workflow_dispatch:
+
+jobs:
+  from-scratch:
+    name: fresh database · apply all · verify
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      PGHOST: 127.0.0.1
+      PGPORT: "5432"
+      PGUSER: postgres
+      PGPASSWORD: postgres
+    steps:
+      - uses: actions/checkout@v4
+      - name: apply every migration to a fresh database
+        run: ./scripts/check-migrations.sh

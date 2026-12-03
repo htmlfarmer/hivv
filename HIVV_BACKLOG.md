@@ -14,11 +14,13 @@
 | A2 | ✅ DONE 2026-11-29: tag `v0.3.0` on `1cb2441` · run `46258764346` · **5/5 green** (linux x86_64+arm64 · macos x86_64+arm64 · windows) · release `github.com/htmlfarmer/hivv/releases/tag/v0.3.0` (9–23 MB each) · frozen `hivv-linux-x86_64` downloaded and `--healthcheck` → `{"ok": true}` exit 0. **The run found THREE bugs before shipping**: check_deps could not see guarded optional imports (fixed: guard-aware contract + 4 tests) · both macOS labels were RETIRED (macos-13 died 2025-12-04, macos-14 2026-11-02 — matrix now macos-15-intel/macos-15 + a permanent retired-label test) · `CLI_VERSION` still said 0.2.0 under a v0.3.0 tag (bumped + floor test). A5/A6 now unblocked | `.github/workflows/` | ✅ | A1 | ✅ |
 | A3 | Windows code signing — Azure Trusted Signing (free for OSS), workflow has TODO slot | workflow | 🟠 | you: account | 1h |
 | A4 | macOS notarization (else Gatekeeper warnings) | workflow | 🟡 | you | 1–2h |
-| A5 | Fill SHA256s/version, submit winget PR to `Microsoft/winget-pkgs` | `packaging/winget/` | 🟠 | A2 | 30m |
-| A6 | Create `hivv/homebrew-tap` repo → `Formula/hivv.rb` with real SHAs | `packaging/homebrew/` | 🟠 | A2 | 20m |
+| A5 | ✅ DONE 2026-12-03: SHA256s VERIFIED against the actual v0.3.0 downloads (`sha256sum` over all five assets — the release carries no digest field, so every value was recomputed, not trusted) + winget PR **[microsoft/winget-pkgs#496373](https://github.com/microsoft/winget-pkgs/pull/496373)** opened from the `htmlfarmer/winget-pkgs` fork (branch `hivv-0.3.0`, 3 manifests via the contents API — no 1 GB clone). ShortDescription trailing period removed per guideline. **Awaiting upstream review** — their CI validates; nothing more to do until it merges | `packaging/winget/` | ✅ | A2 | ✅ |
+| A6 | ✅ DONE 2026-12-03: **`htmlfarmer/homebrew-tap`** created + `Formula/hivv.rb` pushed (real SHAs, verified) — the `hivv` GitHub name belongs to an unrelated user, so the tap lives under htmlfarmer: `brew tap htmlfarmer/tap && brew install hivv`. Tap repo carries a one-pattern `.secret-guard-suppress` (`sha256 "<hex>"` only — the machine-wide pre-commit guard blocks bare checksums otherwise). Formula's `test do` probed against the real binary: `--healthcheck` output contains "hivv" ✓ | `packaging/homebrew/` | ✅ | A2 | ✅ |
 | A7 | Test `install-hivv.ps1` + Task Scheduler autostart on a REAL Windows VM (never executed anywhere) | any Windows box | 🔴 | hardware | 1h |
 | A8 | ✅ DONE 2026-09-28: CLI frozen-binary self-update. `_is_frozen()`/`_agent_argv()`/`_agent_execstart()` helpers + `_apply_update_frozen()` (sha256 verify → write candidate → run `<bin> --healthcheck` → atomic swap; POSIX `os.replace` over the running binary, Windows renames running exe to `.old` first; rollback + `.bad`/`.bak` kept on failure). Launch/relaunch/systemd-ExecStart sites all frozen-aware. Source (.py) path byte-identical (3 live nodes unaffected). Simulation-tested (importlib + `sys.frozen`): good swap, sha-mismatch refuse, healthcheck-fail rollback all pass. Blocked on A1/A2 (no published binaries yet) for a real end-to-end run | `hivv-cli.py` | 🟡 | code | ✅ |
-| A9 | Update installers' banners once binaries exist: "winget install hivv / brew install hivv" | `install-hivv.sh` + `.ps1` | 🟡 | A5/A6 | 15m |
+| A9 | ✅ DONE 2026-12-03: both installers now advertise the package managers in their `--help`/Usage output (sh: `winget install HIVV.hivv` + `brew tap htmlfarmer/tap && brew install hivv`; ps1: `winget install HIVV.hivv`) plus header comments. Note: the winget line only resolves once #496373 merges upstream; the brew line works TODAY | `install-hivv.sh` + `.ps1` | ✅ | A5/A6 | ✅ |
+
+**⚠ Finding while verifying A5 (2026-12-03): the shipped v0.3.0 binaries self-report `"version": "0.2.0"`.** The tag carries `CLI_VERSION = "0.2.0"` — main was bumped to 0.3.0 *after* the release build, so all five assets embed the old string (probed: `hivv-linux-x86_64 --healthcheck` → `"version": "0.2.0"`). Impact is cosmetic-but-confusing: updates key off SHA256 (not version), but `hivv nodes`' VERSION column and any version comparison show 0.2.0 for frozen 0.3.0 installs. The A2 floor test now prevents it at the NEXT tag. **Next release: tag only after the bump, and re-probe the built asset before publishing.** Do NOT rebuild v0.3.0 in place — its checksums are now published (winget PR + tap).
 
 ## B. Security / consent follow-ups (relay v1 gaps)
 
@@ -40,7 +42,7 @@
 | C4 | ✅ DONE 2026-09-28: `hivv_tips` table (13 seeded tips with `shown_count/click_count`); `GET /api/tips` returns all tips with CTR%; `POST /api/tips/log` increments shown/clicked; CLI `_print_tips()` fires fire-and-forget shown-log per tip; `hivv tips` command shows bar chart + CTR%; subparser + dispatch in CLI. `GET /api/tips` confirmed 13 tips, totals all 0 (fresh DB) | `routes/tips-routes.js`, `server.js`, `hivv-cli.py` | #4.4 | | ✅ |
 | C5 | Bee-card: PNG rendering (`sharp`/`resvg`), `/wall` page, per-node card opt-in flag | #6.1/#6.4 | cards currently public SVG for ANY node id — add consent | 3h |
 | C6 | ✅ DONE 2026-09-27: `gateway_config.routing` loaded by `router.loadConfig` (jitter, unknown_tps, quality_weights) — shipped with hivv OS §2 | #7.2 | | — |
-| C7 | ✅ DONE 2026-09-28 (charts): p50/p95 latency CHARTS shipped (overview `chart-latency`, from `/api/hive/timeline`); health-history + tokens-per-model charts also live. **Remaining:** benchmark-vs-history ("ashy is 12% faster than last week") | #7.4–5 | charts done; delta-vs-last-week not | 1h |
+| C7 | ✅ DONE 2026-09-28 (charts): p50/p95 latency CHARTS shipped (overview `chart-latency`, from `/api/hive/timeline`); health-history + tokens-per-model charts also live. **✅ delta DONE 2026-12-03:** the "📈 vs prior 7d" pulse tile — `_refreshDelta()` fetches `timeline?hours=336`, splits day/hour buckets into two 7-day windows at `now − 7d`, request-weighted so a busy day counts more, and shows the speed delta colored (green/red, <1% = dim noise) with `43 → 48 t/s · avg p95 1400 → 1250 ms` beneath. Honest nulls: a window with no traffic reads **—** with "needs two weeks of traffic", never 0%. Rides the existing 30s cadence (the timeline is cached 20s server-side). | #7.4–5 | ✅ | 1h | ✅ |
 | C8 | ✅ DONE 2026-09-28: `models/index.json` written on `llm pull-gguf` success (both huggingface-cli and wget paths); `_llm_detect` reads it and shows indexed GGUF models with size + serve command; index stored in `~/.local/share/hivv/models/index.json` | `hivv-cli.py` cmd_llm_pull_gguf, _llm_detect, _read_models_index, _write_models_index | P0.1.5 | | ✅ |
 | C9 | ✅ DONE 2026-09-28: `GOAL_TITLES[]` array (12 rotating weekly titles); sweep UPDATE now also sets `title` + `title_index` (ISO week % length) on weekly reset; migration 013 adds `title_index` column; **Also:** `_resetGoalIfNeeded()` independent weekly check (fires even with zero jobs — no longer lazy). Verified: goal reset to "run more inference than ever before" for week 2026-09-28 | `lib/honey.js` GOAL_TITLES + sweep UPDATE + `_resetGoalIfNeeded`, migration 013 | #6.3 | | ✅ |
 | C10 | ✅ DONE 2026-09-28: `hivv nodes` now shows **TPS** (tokens/sec, EWMA from heartbeat deltas) + **Ping** (RTT, CLI-measured, hub-cached 30s). TPS computed in honey.js sweep (zero extra calls); ping endpoint `GET/POST /api/control/ping` (one HTTP call per display, cached for all clients); nodes endpoint cached 10s (1000 concurrent =1 DB query per 10s); rate limiter 60 req/min per IP; `hivv ping` posts results to hub cache. Migration 015 adds `tokens_per_sec`/`avg_ping_ms` columns | `honey.js`, `routes/control-routes.js`, `hivv-cli.py` cmd_nodes + cmd_ping, migration 015 | #7.4 | | ✅ |
@@ -338,6 +340,8 @@ test that asserts **no route bypasses the gate**:
 bypass would fail.* **This is the highest-value item in K3** because the other
 half already exists.
 
+**✅ DONE 2026-12-03** — and building it FOUND six real bypasses, all fixed in the same change: `POST /api/think/submit` + `POST /api/stream/create` were unauthenticated inference spends (`enqueueTask` dispatches to a real bee immediately — verified before touching them), `POST /api/nodes/configure` was an unauthenticated arbitrary ip:port probe + roster mutation (now `requireAdmin`), and `POST /api/nodes/:id/{tools,results,dispatch}` trusted the URL alone (now heartbeat's node-auth: adopt-when-absent + timing-safe verify). **No callers existed for any of the six** (grepped public_html + CLI + api/) — gating broke nothing. The tripwire: `tests/policy_scan.js` (acorn AST scan over every mutating route in `api/routes/*.js` + `server.js`; registration source → same-file helpers **transitively** → mount-level `router.use` middleware) + `tests/test_policy_bypass.py` (9 tests: the 51-entry reasoned ALLOWLIST — both directions, so a gated route must drop its entry and an ungated one must gain one — four canaries proving the tripwire goes red, the SSRF pin on key-donation, the LABEL_ALLOW no-key-material pin, and source pins on the six fixed doors). Findings went 127 → 51 through honest classification (mount-level gates, two-hop helper chains, allow-tier local computation, secret-verified callbacks, public participation writes); every remaining entry carries its written reason. **FOLLOW-UP noted in the allowlist:** `POST /api/hive/perf-report` accepts self-reported measurements with no node-secret check (documented design; guard.js anomaly-detects — worth a node-auth pass later).
+
 ### K4 · Migration & generated-file sprawl
 
 **Generated files: DONE.** `scripts/refresh-generated.sh` regenerates all
@@ -362,6 +366,27 @@ place-tz `--check`). *No further work.*
 **Order:** (a) the from-scratch CI migration check — highest value, catches a
 class of bug; (b) a `schema_migrations` ledger so renumbering becomes safe;
 (c) then renumber `015` under that ledger.
+
+**✅ (a) DONE 2026-12-03** — `scripts/check-migrations.sh` (fresh DB → the
+`hivv` role ensured → EVERY file in numeric order with `ON_ERROR_STOP=1` →
+verify ≥50 tables + seeded `hivv_capabilities` → drop) + `.github/workflows/
+migrations.yml` (postgres:16 service, paths-filtered — NOT a required check,
+so it can never be the "required but skipped" trap) + `tests/test_
+migration_gate.py` (13 tests: fake-psql behavioural — all 53 files in order,
+the 015 duplicate both apply, a failing file aborts before later files,
+verification can go red, role ensure; plus pins on the two bugs the gate
+FOUND ON ITS FIRST REAL RUN). **The gate immediately caught `001_initial_schema.sql` being unable to apply to ANY fresh database**: `RETURNS
+ai_keys%ROWTYPE` is declaration-only plpgsql syntax the SQL parser rejects
+(002 documents the same fix for the same function — but 001 still shipped
+it), plus 11 unguarded `CREATE INDEX`s. Fixed both — and because deploy
+re-runs CHANGED migrations, 001 was audited for full idempotency (seeds
+already conflict-safe, all indexes now `IF NOT EXISTS`) with the behaviour
+pinned so it cannot regress. **Validated against the real local PostgreSQL:
+53 applied, 89 tables, 24 capabilities, exit 0.**
+**Latent, noted not touched:** `003`, `012`, `014` still carry unguarded
+`CREATE INDEX` — safe today (deploy only re-runs changed files) but editing
+them without guarding first would abort a deploy. (b)/(c) — the ledger and
+the 015 renumber — still open.
 
 ### K5 · Leverage the test harness in CI
 

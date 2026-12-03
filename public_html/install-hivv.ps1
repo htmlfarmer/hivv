@@ -2,6 +2,7 @@
 #
 # Usage (from any PowerShell):
 #   iwr -useb https://hivv.org/install-hivv.ps1 | iex
+#   winget install HIVV.hivv          (package manager — same release binary)
 #   # for flags, bind args to the scriptblock:
 #   & ([scriptblock]::Create((iwr -useb https://hivv.org/install-hivv.ps1).Content)) -Uninstall
 #   & ([scriptblock]::Create((iwr -useb https://hivv.org/install-hivv.ps1).Content)) -Yes
@@ -59,6 +60,7 @@ if ($Help) {
   install-hivv.ps1 — Windows installer for the $App CLI
 
   install:   iwr -useb $Hub/install-$App.ps1 | iex
+  or:        winget install HIVV.hivv   (package manager, auto-updates)
   uninstall: & ([scriptblock]::Create((iwr -useb $Hub/install-$App.ps1).Content)) -Uninstall
 
   flags:
