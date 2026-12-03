@@ -33,6 +33,7 @@ EVERY push. `git pull` delivers it, exactly like MOVES.
 - **Heads-up:** DEPLOY NEEDED (the eden E2E continues right after). No migration, API change. Targeted gate 153/153.
 - **Learned:** when a liveness probe fails against 200s, the body SHAPE is the suspect, not the server — capture the actual payload before theorizing.
 - **Also in this push series (4a9ca48):** setup's "already serving — reusing" branch now ADOPTS the listener pid (pid=_llm_listener_pid(port)), because a run that died before _llm_state_set leaves state.pid empty and the launchd takeover then refuses OUR OWN server as "another program" — found by tracing the E2E re-run before running it.
+- **And (98087ad):** launchd start now REGENERATES org.hivv.llm.plist from the current config — launchd runs the plist's argv, so `llm config --set np=1` + `hivv restart llm` came back as -np 4 on eden (the stop/start round trip was proven working, only the argv was stale). One writer (_llm_launchd_write) serves boot-on and start.
 
 ### 2026-12-03 — ai-packaging (feat(dashboard): C7 — vs-prior-7d speed delta tile (the 12%-faster-tha)
 
