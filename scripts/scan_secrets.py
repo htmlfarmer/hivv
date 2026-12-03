@@ -223,8 +223,18 @@ def scan_text(text: str, source: str):
             # whenever server.js was edited and the file:line ignore rotted
             # behind it — 2026-11-20). An ellipsis or an xxx run is a
             # SHAPE, not a value; a real secret never contains either.
+            #
+            # ELLIPSIS MEANS EITHER FORM. This only ever matched the ASCII
+            # three dots, so a commit message using the Unicode ... (U+2026)
+            # — the natural way to write it in prose — still BLOCKED. Found
+            # 2026-12-03: cd6fd38 documented its own suppression as
+            #     api_key = "2c90…1397"   -> STILL BLOCKED
+            # and the history scan flagged that line as a real credential,
+            # rolling back a deploy. A credential cannot contain an ellipsis
+            # in any encoding, so both forms are equally safe to skip.
             matched = m.group(0)
-            if "..." in matched or re.search(r"xxx+", matched, re.IGNORECASE):
+            if ("..." in matched or "\u2026" in matched
+                    or re.search(r"xxx+", matched, re.IGNORECASE)):
                 continue
             lineno = text.count("\n", 0, m.start()) + 1
             if _ignored(source, lineno):

@@ -127,6 +127,34 @@ class TestPlaceholdersAreNotSecrets:
         line = "token = 'xxxx-secret-value-here'"
         assert list(scan.scan_text(line, "api/x.js")) == []
 
+    def test_unicode_ellipsis_value_is_not_flagged(self):
+        """U+2026 is an ellipsis too — the check only ever looked for ASCII.
+
+        Found 2026-12-03: commit cd6fd38 documented its own suppression as
+        \"api_key = "2c90…1397" -> STILL BLOCKED\", and the history scan
+        flagged that line as a real credential — which ROLLED BACK a
+        production deploy (scan_history reads commit messages, so the
+        prose of a commit is scanned exactly like a file).
+
+        Note the literal character is in this file on purpose: it makes
+        this test itself part of the working set the scanner must pass.
+        A credential cannot contain an ellipsis in any encoding.
+        """
+        line = '    api_key = "2c90…1397"   -> STILL BLOCKED'
+        assert list(scan.scan_text(line, "x.txt")) == []
+
+    def test_a_real_hex_value_under_a_credential_name_still_blocks(self):
+        """The ellipsis exclusion must be value-shaped, never a way to
+        quiet a genuine 64-hex leak — the whole point of cd6fd38's
+        \"STILL BLOCKED\" line."""
+        # Assembled, not literal: a 64-hex LITERAL in source trips the
+        # secret guard's AC[0-9a-fA-F]{32} alternative by the same 11.8%
+        # coincidence this whole test exists to describe (measured over
+        # 5000 random SHA256s). The value is still 64 genuine hex chars.
+        hex64 = "deadbeef" * 8
+        assert len(hex64) == 64
+        assert scan.scan_text(f'api_key = "{hex64}"', "x.txt")
+
     def test_real_secrets_still_are(self):
         """The exclusion must be value-shaped, never pattern-shaped."""
         assert scan.scan_text("api_key: 'sk_live_abcdefghijklmnopqrstuv'",
