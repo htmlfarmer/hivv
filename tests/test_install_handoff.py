@@ -313,23 +313,36 @@ class TestBashWrapperGatesPython:
         # _refresh_wrapper_if_stale) — the byte sequence is a CONTRACT.
         assert "exec python3" in w
 
-    def test_missing_python3_fails_loudly_with_the_commands(self):
+    @staticmethod
+    def _env_without_python(tmp_path):
+        """A PATH holding exactly what the wrapper needs BEFORE it can even
+        ASK about python — dirname (the SELF_DIR line) — and no interpreter
+        anywhere. PATH=/nonexistent looked hermetic but killed the wrapper
+        at the dirname line on macOS CI (the assertion then saw only
+        'dirname: command not found'): the python message never printed, so
+        the test could not see what it was testing."""
+        bindir = tmp_path / "bin"
+        bindir.mkdir(exist_ok=True)
+        dirname = shutil.which("dirname")
+        assert dirname, "the test host must provide dirname"
+        (bindir / "dirname").symlink_to(dirname)
+        return {"PATH": str(bindir), "HOME": "/tmp"}
+
+    def test_missing_python3_fails_loudly_with_the_commands(self, tmp_path):
         # hermetic: hide every interpreter from the wrapper — it must fail
         # BEFORE touching the network, with the fix commands on stderr.
         r = subprocess.run([_bash(), str(WRAPPER), "--version"],
                            capture_output=True, text=True,
-                           env={"PATH": "/nonexistent", "HOME": "/tmp"})
+                           env=self._env_without_python(tmp_path))
         assert r.returncode != 0
         assert "Python 3.8+" in r.stderr, r.stderr
 
     def test_old_python3_fails_loudly_with_the_commands(self, tmp_path):
         # a python3 that exists but cannot run the probe = too old/broken
-        bindir = tmp_path / "bin"
-        bindir.mkdir()
-        fake = bindir / "python3"
+        env = self._env_without_python(tmp_path)
+        fake = Path(env["PATH"]) / "python3"
         fake.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
         fake.chmod(0o755)
-        env = {"PATH": str(bindir), "HOME": "/tmp"}
         r = subprocess.run([_bash(), str(WRAPPER), "--version"],
                            capture_output=True, text=True, env=env)
         assert r.returncode != 0
