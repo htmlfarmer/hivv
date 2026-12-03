@@ -68,7 +68,7 @@ CASES = [
         "python": "3.11", "cpu_count": 16, "ram_gb": 46.8,
         "gpu": {"vendor": "nvidia", "name": "RTX 3050", "vram_gb": 6.0},
         "apple_silicon": False,
-    }, "nvidia-8gb", "qwen3:8b-q4"),
+    }, "gpu-mid", "qwen3:8b"),
 
     # Big NVIDIA box.
     ("32c / RTX 4090 / 24 GB VRAM", {
@@ -76,7 +76,36 @@ CASES = [
         "python": "3.11", "cpu_count": 32, "ram_gb": 64.0,
         "gpu": {"vendor": "nvidia", "name": "RTX 4090", "vram_gb": 24.0},
         "apple_silicon": False,
-    }, "nvidia-big", "qwen3:14b"),
+    }, "gpu-big", "qwen3:14b"),
+
+    # ── THE CASES THAT WERE IMPOSSIBLE BEFORE ──────────────────────
+    # The old detector only knew nvidia-smi and macOS, so an AMD box was
+    # "no GPU" and got a CPU-tier model. These pin the fix.
+
+    # A 4 GB AMD card: gemma-4 E2B (3.11 GB) FITS (3.11 + 0.75 floor
+    # <= 4.0 GB); qwen3:8b (5.03 GB) does NOT and must not be suggested.
+    ("8c / RX 550 / 4 GB VRAM", {
+        "system": "Linux", "machine": "x86_64", "release": "6.1",
+        "python": "3.11", "cpu_count": 8, "ram_gb": 18.0,
+        "gpu": {"vendor": "amd", "name": "AMD Radeon RX 550", "vram_gb": 4.0},
+        "apple_silicon": False,
+    }, "gpu-mid", "gemma-4:e2b"),
+
+    # A 2 GB AMD card: nothing above ~1.25 GB fits.
+    ("4c / R7 200 / 2 GB VRAM", {
+        "system": "Linux", "machine": "x86_64", "release": "6.1",
+        "python": "3.11", "cpu_count": 4, "ram_gb": 8.0,
+        "gpu": {"vendor": "amd", "name": "AMD Radeon R7 200", "vram_gb": 2.0},
+        "apple_silicon": False,
+    }, "gpu-small", "gemma-1b"),
+
+    # A 4 GB card must NOT be handed a 5 GB model — that is the OOM abort.
+    ("8c / 4 GB VRAM must not suggest qwen3:8b", {
+        "system": "Linux", "machine": "x86_64", "release": "6.1",
+        "python": "3.11", "cpu_count": 8, "ram_gb": 18.0,
+        "gpu": {"vendor": "amd", "name": "AMD Radeon RX 550", "vram_gb": 4.0},
+        "apple_silicon": False,
+    }, "gpu-mid", "gemma-4:e2b"),
 
     # Apple Silicon.
     ("10c / M2 / 16 GB", {

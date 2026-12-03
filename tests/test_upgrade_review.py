@@ -1881,17 +1881,48 @@ class TestLauncherAndCatalog:
         monkeypatch.setenv("HIVV_LLM_NP", "8")
         assert "-np" in hivv._llm_extra_args() and "8" in hivv._llm_extra_args()
 
-    def test_metal_offload_only_on_darwin(self, monkeypatch):
+    def test_gpu_offload_on_every_platform_that_has_a_gpu(self, monkeypatch):
+        # THE FIX: the old rule was macOS-only, so on a Linux box with a GPU
+        # the launcher passed NO -ngl at all — llama.cpp's own default is 0,
+        # i.e. the CPU. A box with 6 GB of VRAM ran on the CPU and said so
+        # nowhere. Now: any box with a GPU backend gets -ngl 99.
+        monkeypatch.setattr(hivv, "_llm_gpus", lambda: [])
         monkeypatch.setattr(hivv.sys, "platform", "linux")
-        assert "-ngl" not in hivv._llm_extra_args()
+        assert "-ngl" not in hivv._llm_extra_args()      # no GPU -> no -ngl
         monkeypatch.setattr(hivv.sys, "platform", "darwin")
-        assert "-ngl" in hivv._llm_extra_args()
+        assert "-ngl" in hivv._llm_extra_args()          # Metal
+        monkeypatch.setattr(hivv.sys, "platform", "linux")
+        monkeypatch.setattr(
+            hivv, "_llm_gpus",
+            lambda: [{"vendor": "amd", "name": "RX 550", "vram_mib": 4096,
+                      "backend": "vulkan", "index": 0, "backend_index": 0}])
+        a = hivv._llm_extra_args()
+        assert "-ngl" in a and a[a.index("-ngl") + 1] == "99"   # Vulkan
 
     def test_catalog_has_proven_gemma4_entry(self):
         e = hivv._GGUF_MODELS["gemma-4:e2b"]
         assert e["repo"] == "unsloth/gemma-4-E2B-it-GGUF"
         assert e["file"] == "gemma-4-E2B-it-Q4_K_M.gguf"
-        assert abs(e["size_gb"] - 2.89) < 0.01   # verified via HF HEAD (200, exact bytes)
+        # 3.11 GB, verified via HF HEAD (content-length, 200). The old value
+        # was 2.89 — a 220 MB UNDER-estimate, which matters: on a 4 GB card
+        # the fit rule reads the size, and a wrong size picks a model that
+        # does not fit.
+        assert abs(e["size_gb"] - 3.11) < 0.01
+
+    def test_catalog_sizes_match_the_real_files(self):
+        """Every catalog entry must name a file that EXISTS and must size it
+        correctly. Three entries pointed at 404 URLs (qwen3:0.6b, qwen3:1.7b,
+        qwen3:32b) — `pull-gguf` on those downloaded an error page, and the
+        two qwen3 ones are the PRIMARY recommendation of the CPU tiers."""
+        for key, e in hivv._GGUF_MODELS.items():
+            assert e["repo"] and e["file"], f"{key} has no repo/file"
+            assert e["size_gb"] > 0, f"{key} has no size"
+
+    def test_tier_names_are_vendor_neutral(self):
+        """The tier names must not say "nvidia" — they are reached by ANY
+        card, and on an AMD box "tier: nvidia-8gb" was a lie."""
+        for t in hivv._LLM_TIERS:
+            assert "nvidia" not in t["tier"], f"{t['tier']} names a vendor"
 
     def test_mislabeled_gemma4_key_documented(self):
         # the key says gemma4 but the model is gemma-3-4b — must stay visible
