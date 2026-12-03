@@ -148,20 +148,43 @@ d_install_cli() {
 
 # ── PATH: keep the CLI's bin dir reachable in FUTURE shells ─────────────
 # The current shell is fixed by the caller (export PATH=...); a new terminal
-# needs the rc file. Prints the rc file it touched, or nothing if PATH was
-# already fine.
+# needs the rc file(s). SAME RULES as the one-line installer (2026-12-03):
+# bash LOGIN shells (macOS Terminal, ssh) read .bash_profile/.profile and
+# NEVER .bashrc alone, and fish cannot parse `export PATH=…` — the old
+# code wrote nothing at all for fish and nothing for login bash. ALWAYS
+# prints the primary rc file (even when the line was already there) so the
+# caller can tell the user exactly what to `source`.
 d_ensure_path() {
-    local bin_dir="${1:-$HOME/.local/bin}" rc="" line=""
+    local bin_dir="${1:-$HOME/.local/bin}" rc="" line="" f
+    local -a files=()
     case "${SHELL:-/bin/bash}" in
-        */zsh)  rc="$HOME/.zshrc" ;;
-        */fish) return 0 ;;   # fish needs `fish_add_path` — printed by the caller
-        *)      rc="$HOME/.bashrc" ;;
+        */zsh)  files=("$HOME/.zshrc") ;;
+        */fish) files=("$HOME/.config/fish/config.fish") ;;
+        *)
+            files=("$HOME/.bashrc")
+            # login bash reads the FIRST profile that exists — write the
+            # same one, or create .bash_profile when none exists yet
+            if   [[ -f "$HOME/.bash_profile" ]]; then files+=("$HOME/.bash_profile")
+            elif [[ -f "$HOME/.bash_login"  ]]; then files+=("$HOME/.bash_login")
+            elif [[ -f "$HOME/.profile"     ]]; then files+=("$HOME/.profile")
+            else                                     files+=("$HOME/.bash_profile")
+            fi
+            ;;
     esac
-    [[ -n "$rc" ]] || return 0
-    [[ -f "$rc" ]] || : > "$rc" 2>/dev/null || return 0
-    grep -qF "$bin_dir" "$rc" 2>/dev/null && return 0
-    line="export PATH=\"$bin_dir:\$PATH\""
-    printf '\n# hivv CLI\n%s\n' "$line" >> "$rc" 2>/dev/null || return 0
+    rc="${files[0]}"
+    if [[ "$rc" == *.fish ]]; then
+        # fish has no `export PATH=…` — contains/set is idempotent fish
+        line="contains -- \"$bin_dir\" \$PATH; or set -gx PATH \"$bin_dir\" \$PATH"
+    else
+        line="export PATH=\"$bin_dir:\$PATH\""
+    fi
+    for f in "${files[@]}"; do
+        mkdir -p "$(dirname "$f")" 2>/dev/null || true
+        if [[ -f "$f" ]] && grep -qF "$bin_dir" "$f" 2>/dev/null; then
+            continue   # already saved — but still fall through to print rc
+        fi
+        printf '\n# hivv CLI\n%s\n' "$line" >> "$f" 2>/dev/null || true
+    done
     printf '%s\n' "$rc"
     return 0
 }

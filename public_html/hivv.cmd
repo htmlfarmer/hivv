@@ -33,20 +33,33 @@ if not exist "%CLIENT_FILE%" (
     )
 )
 
-REM Pick a Python. Prefer `python` (PATH), then `py -3` (Microsoft Store / launcher).
+REM Pick a Python that can RUN the CLI (3.8+). `where python` also finds
+REM the Microsoft Store execution-alias STUB, which runs nothing — the
+REM version probe below rejects stubs and old pythons, then falls to
+REM `py -3` (the launcher asks for a real Python 3 explicitly).
+REM
+REM NO PARENTHESIZED BLOCKS HERE ON PURPOSE: `%ERRORLEVEL%` inside
+REM `if ( ... )` expands when the block is PARSED — always 0, straight
+REM after `where` — so a failing CLI silently reported success (and CI's
+REM "failed wrapper must fail the job" check could never fire). Top-level
+REM `exit /b %ERRORLEVEL%` expands at execution → the real code lands.
 where python >nul 2>nul
-if not errorlevel 1 (
-    python "%CLIENT_FILE%" %*
-    exit /b %ERRORLEVEL%
-)
+if errorlevel 1 goto try_py
+python -c "import sys; sys.exit(0 if sys.version_info >= (3,8) else 1)" >nul 2>nul
+if errorlevel 1 goto try_py
+python "%CLIENT_FILE%" %*
+exit /b %ERRORLEVEL%
 
+:try_py
 where py >nul 2>nul
-if not errorlevel 1 (
-    py -3 "%CLIENT_FILE%" %*
-    exit /b %ERRORLEVEL%
-)
+if errorlevel 1 goto no_py
+py -3 -c "import sys; sys.exit(0 if sys.version_info >= (3,8) else 1)" >nul 2>nul
+if errorlevel 1 goto no_py
+py -3 "%CLIENT_FILE%" %*
+exit /b %ERRORLEVEL%
 
-echo [%APP%] python not found on PATH. Install Python 3: 1>&2
+:no_py
+echo [%APP%] Python 3.8+ not found on PATH. Install it, then run %APP% again: 1>&2
 echo   winget install Python.Python.3.12 1>&2
 echo   or download from https://python.org/downloads/ 1>&2
 exit /b 1

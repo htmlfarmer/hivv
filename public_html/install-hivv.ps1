@@ -140,32 +140,59 @@ function Update-PathFromRegistry {
     if ($parts.Count -gt 0) { $env:Path = ($parts -join ';') + ';' + $env:Path }
 }
 
-$py = $null
-foreach ($candidate in @("python", "python3", "py")) {
-    if (Get-Command $candidate -ErrorAction SilentlyContinue) { $py = $candidate; break }
+# A python that can RUN the CLI must be 3.8+ — and on Windows the thing
+# named `python` is often the Microsoft Store execution-alias STUB that
+# runs nothing (its -c probe prints an error and exits non-zero, so the
+# probe below rejects it) or Python 2.7 (f-strings in the CLI → crash).
+# THE OLD BUG: ANY `python` on PATH was accepted, the f-string version
+# probe silently failed on 2.7 → "unknown" → the install "succeeded" and
+# the wrapper died later. Also: the hints after _Die were DEAD CODE —
+# _Die does exit 1, so nobody ever saw the winget command.
+function Find-Py38 {
+    foreach ($c in @("python", "python3", "py")) {
+        if (-not (Get-Command $c -ErrorAction SilentlyContinue)) { continue }
+        $pre = @(); if ($c -eq "py") { $pre = @("-3") }   # bare `py` may default to 2.7
+        # py2-safe probe (ternary works on 2.5+): prints OK only for >= 3.8.
+        $r = & $c @pre -c "import sys; print('OK' if sys.version_info >= (3, 8) else 'OLD')" 2>$null
+        if ("$r".Trim() -eq "OK") {
+            if ($c -eq "py") {
+                # resolve the launcher to the real interpreter, so every
+                # later `& $py -c …` call runs the same 3.x we verified
+                $exe = (& py -3 -c "import sys; print(sys.executable)" 2>$null | Select-Object -First 1)
+                if ($exe) { return "$exe".Trim() }
+                continue
+            }
+            return $c
+        }
+    }
+    return $null
 }
+$py = Find-Py38
 if (-not $py) {
-    Write-Host "  → python not found — installing it for you..." -ForegroundColor $ColorAccent
+    Write-Host "  → Python 3.8+ not found — installing it for you..." -ForegroundColor $ColorAccent
     if (Get-Command winget -ErrorAction SilentlyContinue) {
         & winget install --silent --accept-source-agreements --accept-package-agreements `
             --id Python.Python.3.12 2>&1 | Out-Null
         Update-PathFromRegistry
     } elseif (Get-Command scoop -ErrorAction SilentlyContinue) {
         & scoop install python 2>&1 | Out-Null
+        Update-PathFromRegistry
     } elseif (Get-Command choco -ErrorAction SilentlyContinue) {
         & choco install python -y 2>&1 | Out-Null
+        Update-PathFromRegistry
     }
-    foreach ($candidate in @("python", "python3", "py")) {
-        if (Get-Command $candidate -ErrorAction SilentlyContinue) { $py = $candidate; break }
-    }
+    $py = Find-Py38
 }
 if (-not $py) {
-    _Die "python not found on PATH. Install Python 3 and reopen PowerShell:"
+    # hints BEFORE _Die — _Die exits, everything after it never prints
+    Write-Host "  Install Python 3.8+, then re-run this installer:" -ForegroundColor $ColorWarn
     Write-Host "    winget install Python.Python.3.12" -ForegroundColor $ColorAccent
     Write-Host "    or download from https://python.org/downloads/" -ForegroundColor $ColorAccent
+    _Die "Python 3.8+ not found on PATH"
 }
 
-$pyVersion = & $py -c "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}')" 2>$null
+# py2-safe version display (the old f-string probe printed nothing on 2.7)
+$pyVersion = & $py -c "import sys; print('%d.%d.%d' % sys.version_info[:3])" 2>$null
 if (-not $pyVersion) { $pyVersion = "unknown" }
 
 Show-Banner
@@ -206,6 +233,16 @@ Write-Host "  ✓ $App CLI installed" -ForegroundColor $ColorBold
 Write-Host "  $Bar" -ForegroundColor $ColorSuccess
 Write-Host ""
 
+# THE NEXT COMMAND — say it FIRST (same as the sh installer, 2026-12-03):
+# after an install the user wants ONE obvious thing to type. Bare `hivv`
+# prints the full command menu (root help) — "what can it do", answered.
+# NOTE: iwr | iex runs IN this window, so the PATH block at the end of
+# this script updates THIS session's PATH before we return — so by the
+# time the user types, hivv resolves (they must accept the PATH prompt,
+# which defaults to Yes).
+Write-Host "  👉 do this NOW: $App — see everything it can do" -ForegroundColor $ColorBold
+Write-Host ""
+
 Write-Host "  location" -ForegroundColor $ColorBold
 Write-Host "    wrapper   $Wrapper" -ForegroundColor $ColorAccent
 Write-Host "    client    $ClientFile" -ForegroundColor $ColorAccent
@@ -221,32 +258,25 @@ Write-Host "    · your chats stay between nodes — the hub never sees prompt c
 Write-Host "    · sharing is opt-in: ``$App volunteer on`` lets the hive queue jobs on idle CPU/GPU"
 Write-Host ""
 
-Write-Host "  location" -ForegroundColor $ColorBold
-Write-Host "    wrapper   $Wrapper" -ForegroundColor $ColorAccent
-Write-Host "    client    $ClientFile" -ForegroundColor $ColorAccent
-Write-Host "    config    ~\.config\$App\" -ForegroundColor $ColorDim
-Write-Host "    state     ~\.local\share\$App\  (agent.log, agent.pid)" -ForegroundColor $ColorDim
-Write-Host ""
-
 Write-Host "  first steps — try these right now" -ForegroundColor $ColorBold
-Write-Host "    `$App up                 quick status check (is my node alive?)" -ForegroundColor $ColorDim
-Write-Host "    `$App hi                 say hello to the hive 🐝" -ForegroundColor $ColorDim
-Write-Host "    `$App chat `"hello`"     talk to the distributed AI" -ForegroundColor $ColorDim
-Write-Host "    `$App nodes              see every bee online right now" -ForegroundColor $ColorDim
-Write-Host "    `$App welcome            guided tour of everything" -ForegroundColor $ColorDim
+Write-Host "    $App up                 quick status check (is my node alive?)" -ForegroundColor $ColorDim
+Write-Host "    $App hi                 say hello to the hive 🐝" -ForegroundColor $ColorDim
+Write-Host "    $App chat `"hello`"     talk to the distributed AI" -ForegroundColor $ColorDim
+Write-Host "    $App nodes              see every bee online right now" -ForegroundColor $ColorDim
+Write-Host "    $App welcome            guided tour of everything" -ForegroundColor $ColorDim
 Write-Host ""
 
 Write-Host "  running your node 🐝" -ForegroundColor $ColorBold
-Write-Host "    `$App start              go live — your CPU/GPU joins the hive" -ForegroundColor $ColorDim
-Write-Host "    `$App stop / restart     control the agent" -ForegroundColor $ColorDim
-Write-Host "    `$App volunteer on       enable running AI jobs from the hive (opt-in)" -ForegroundColor $ColorDim
-Write-Host "    `$App llm status         check your local AI setup (open weights)" -ForegroundColor $ColorDim
-Write-Host "    `$App firewall           see who can reach your node (localhost by default)" -ForegroundColor $ColorDim
+Write-Host "    $App start              go live — your CPU/GPU joins the hive" -ForegroundColor $ColorDim
+Write-Host "    $App stop / restart     control the agent" -ForegroundColor $ColorDim
+Write-Host "    $App volunteer on       enable running AI jobs from the hive (opt-in)" -ForegroundColor $ColorDim
+Write-Host "    $App llm status         check your local AI setup (open weights)" -ForegroundColor $ColorDim
+Write-Host "    $App firewall           see who can reach your node (localhost by default)" -ForegroundColor $ColorDim
 Write-Host ""
 
 Write-Host "  when you need help" -ForegroundColor $ColorBold
-Write-Host "    `$App doctor             full health report        `$App support    ask the AI (attaches diagnostics)" -ForegroundColor $ColorDim
-Write-Host "    `$App doctor --fix       auto-fix common issues    `$App debug      everything at once for bug reports" -ForegroundColor $ColorDim
+Write-Host "    $App doctor             full health report        $App support    ask the AI (attaches diagnostics)" -ForegroundColor $ColorDim
+Write-Host "    $App doctor --fix       auto-fix common issues    $App debug      everything at once for bug reports" -ForegroundColor $ColorDim
 Write-Host ""
 
 # ── optional: install Ollama + a recommended model ───────────────────

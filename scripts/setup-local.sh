@@ -237,13 +237,21 @@ if curl -fsS --max-time 5 "http://127.0.0.1:$PORT/api/health" >/dev/null 2>&1; t
             *":$CLI_PREFIX/bin:"*) ;;
             *)
                 export PATH="$CLI_PREFIX/bin:$PATH"
-                d_ensure_path "$CLI_PREFIX/bin" >/dev/null
-                ok "Added $CLI_PREFIX/bin to PATH (this shell + your rc file)"
+                # capture WHICH rc got the line — this script is a CHILD of
+                # your terminal, so its export dies with it; only the rc
+                # file reaches future shells. Say the source line out loud
+                # (same fix as setup.sh, 2026-12-03).
+                HIVV_RC="$(d_ensure_path "$CLI_PREFIX/bin")"
+                ok "Added $CLI_PREFIX/bin to PATH — saved to ${HIVV_RC:-your rc file}"
+                info "for THIS terminal: source ${HIVV_RC:-~/.bashrc}   (new terminals get it automatically)"
                 ;;
         esac
-        command -v hivv >/dev/null 2>&1 \
-            && ok "'hivv' resolves → $(command -v hivv)" \
-            || warn "'hivv' is not on PATH in this shell — run: export PATH=\"$CLI_PREFIX/bin:\$PATH\""
+        if command -v hivv >/dev/null 2>&1; then
+            ok "'hivv' resolves → $(command -v hivv)"
+            info "next: type hivv — see everything it can do"
+        else
+            warn "'hivv' is not on PATH in this shell — run: export PATH=\"$CLI_PREFIX/bin:\$PATH\""
+        fi
     else
         warn "could not install the hivv command — you can still run it from the clone:"
         info "python3 $REPO_ROOT/public_html/hivv-cli.py chat \"hello\""
