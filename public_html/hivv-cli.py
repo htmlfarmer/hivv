@@ -4195,6 +4195,52 @@ def _short_gpu(name: str | None, width: int = 24) -> str:
         s = s[:width - 1] + "…"
     return s or "?"
 
+def _os_name(n: dict) -> str:
+    """The OS a bee runs, as one readable string — '' when it reported none.
+
+    distro is the rich form: /etc/os-release PRETTY_NAME on Linux, else
+    platform.platform(). The two shapes that fallback emits —
+    'Windows-11-10.0.22631-SP0' and 'macOS-14.5-x86_64-64bit' — are
+    pretty-printed so the build number reads as a version instead of a
+    hyphen salad. No data is '' (the caller prints '—'), never a guess."""
+    s = n.get("system") or {}
+    distro = str(s.get("distro") or "").strip()
+    kernel = str(s.get("kernel") or "").strip()
+    plat = str(s.get("platform") or "").strip()
+    if distro:
+        if distro.lower().startswith("windows-"):
+            parts = distro.split("-")
+            if len(parts) >= 3 and parts[1] and parts[2]:
+                return f"Windows {parts[1]} ({parts[2]})"
+        if distro.lower().startswith("macos-"):
+            parts = distro.split("-")
+            if len(parts) >= 2 and parts[1][:1].isdigit():
+                return f"macOS {parts[1]}"
+        return distro
+    if not plat:
+        return ""
+    if plat == "Darwin":
+        # platform.release() here is a DARWIN build (23.5.0), not a macOS
+        # version (14.5) — pairing them would invent a version number.
+        return "macOS"
+    return f"{plat} {kernel}".strip()
+
+
+def _os_summary(nodes: list) -> str:
+    """'2× Ubuntu 26.04.1 LTS · BOSS GNU/Linux 10 (pragya)' — the hive's OS mix.
+
+    A bee that never sent platform specs counts as its own 'unknown' entry:
+    no data is not zero, and it is not silently dropped either. Returns ''
+    when NOTHING is known — no line, no claim."""
+    counts: dict = {}
+    for n in nodes:
+        k = _os_name(n) or "unknown"
+        counts[k] = counts.get(k, 0) + 1
+    if not counts or all(k == "unknown" for k in counts):
+        return ""
+    ordered = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
+    return " · ".join(f"{v}× {k}" if v > 1 else k for k, v in ordered)
+
 # Cache location lookups to avoid hammering the geoIP API
 _location_cache: dict | None = None
 _location_cache_time: float = 0
@@ -14867,14 +14913,21 @@ def cmd_nodes(args) -> None:
         else:
             llm_str = "\033[32mok\033[0m"
 
+        # OS — the bee's own register/heartbeat report (system.*). '—' when
+        # it never sent platform specs: no data, not a guess.
+        os_str = _os_name(n) or "\033[2m—\033[0m"
         table_rows.append([name, status_str, ver_str, built, tps_str, ping_str,
-                            str(models), llm_str, hb_str, cpu, cu, qs, ram, gpu_str])
+                            str(models), llm_str, hb_str, os_str, cpu, cu, qs, ram, gpu_str])
 
     # ── render: fit the terminal, then the totals row ─────────────────────
     HEADERS = ["NAME", "STATUS", "VERSION", "BUILT", "TPS", "PING", "MODELS",
-               "LLM", "LAST HB", "CPU", "CORES/USE", "Q", "RAM", "GPU"]
-    # ideal widths, most important first — the tail is dropped first
-    IDEAL = [16, 9, 12, 16, 8, 8, 7, 6, 10, 22, 13, 5, 14, 25]
+               "LLM", "LAST HB", "OS", "CPU", "CORES/USE", "Q", "RAM", "GPU"]
+    # ideal widths, most important first — the tail is dropped first.
+    # LLM rides at width 6 beside MODELS; OS sits after LAST HB on purpose:
+    # identity, not live ops, so at a narrow terminal it yields before
+    # TPS/PING/MODELS do — and the hive's OS mix prints as its own line
+    # below, which no terminal can drop.
+    IDEAL = [16, 9, 12, 16, 8, 8, 7, 6, 10, 20, 22, 13, 5, 14, 25]
 
     heads, rows = _fit_table(HEADERS, table_rows, IDEAL)
 
@@ -14917,20 +14970,23 @@ def cmd_nodes(args) -> None:
         # empty (a total that does not line up with its own column names).
         # LLM totals stay "—": the hive has no aggregate "is it broken" truth,
         # and inventing one would be exactly the lie this feature exists to stop.
-        tot_row = ["\033[1mTOTAL\033[0m",
-                   f"\033[1m{t['online']}/{t['bees']}\033[0m",
-                   "—",
-                   "—",
-                   f"\033[1m{t['tps']:.1f}\033[0m",
-                   avg_ping,
-                   str(t["models"]),
-                   "—",
-                   "—",
-                   cores,
-                   "—",
-                   "—",
-                   ram_tot,
-                   gpu_tot]
+        # OS too — the mix line below carries it. Length AND the position of
+        # every named cell are pinned by the AST tests in test_nodes_table.
+        tot_row = ["\033[1mTOTAL\033[0m",                          # NAME
+                   f"\033[1m{t['online']}/{t['bees']}\033[0m",      # STATUS
+                   "—",                                         # VERSION
+                   "—",                                         # BUILT (no total)
+                   f"\033[1m{t['tps']:.1f}\033[0m",                    # TPS
+                   avg_ping,                                    # PING
+                   str(t["models"]),                            # MODELS
+                   "—",                                         # LLM
+                   "—",                                         # LAST HB
+                   "—",                                         # OS (mix line below)
+                   "—",                                         # CPU
+                   cores,                                       # CORES/USE
+                   "—",                                         # Q
+                   ram_tot,                                     # RAM
+                   gpu_tot]                                     # GPU
         print()
         print(_row(tot_row))
         # the footnote must wrap too — a 112-char note overflows an 80-col
@@ -14939,6 +14995,15 @@ def cmd_nodes(args) -> None:
                  f"tps = hive tokens/sec · avg ping = mean of {t['ping_n']} measured bee(s)")
         for _ln in _wrap_text(_note, _term_width() - 2):
             print(f"  \033[2m{_ln}\033[0m")
+        # The hive's OS mix — the question 'hivv nodes' gets asked in words.
+        # Its own line, not just a column: a wrapped line survives ANY
+        # terminal while the OS column is the first thing a narrow one
+        # drops, and the full version strings live here even when the
+        # column truncates them.
+        _os_mix = _os_summary(nodes)
+        if _os_mix:
+            for _ln in _wrap_text(f"os: {_os_mix}", _term_width() - 2):
+                print(f"  \033[2m{_ln}\033[0m")
 
     if behind:
         _warn_msg = (f"⚠ {behind} bee(s) behind the hub CLI — agents self-heal "
@@ -15142,8 +15207,17 @@ def cmd_node(args) -> None:
               f"\u00b7 hist {_d('history')} \u00b7 receipts {_d('receipts')}")
 
     # Hardware details
-    cpu = n.get("cpu_model", "?")
     sys_info = n.get("system", {})
+    # OS — what this bee actually runs: its own register/heartbeat report,
+    # with kernel/arch/python behind it. '—' when it never sent platform
+    # specs — no data, never a guess (the same law as the table's OS cell).
+    _os = _os_name(n) or "—"
+    _det = [str(sys_info.get(k)) for k in ("kernel", "arch") if sys_info.get(k)]
+    _py = (n.get("metrics") or {}).get("python")
+    if _py:
+        _det.append(f"python {_py}")
+    print(f"  os:         {_os}" + (f" ({', '.join(_det)})" if _det else ""))
+    cpu = n.get("cpu_model", "?")
     cpu_freq = sys_info.get("cpu_freq_mhz", "")
     cpu_cores = sys_info.get("cpus", "")
     if cpu_freq:
