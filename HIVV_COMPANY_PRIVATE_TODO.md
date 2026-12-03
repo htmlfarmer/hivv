@@ -34,11 +34,14 @@ this conversation onward. Nothing here is lost; nothing is tracked twice.
 
 ### A0 — open
 
-- [ ] **A0.9** 🚧 **Audit EVERY outbound call site** and route it through the policy layer.
-      Module exists; the audit is not done. Known independent HTTP clients:
-      `router.js` · `providers.js` · `hive-clients.js` · `a2a-client.js` · `mcp-client.js`
-      · `github-relay.js` · `warmer.js` · `embed.js` · `local-mode.js hiveStatus()`
-      · Python `urlopen` calls · the CLI agent's heartbeats
+- [x] **A0.9** ✅ **Audit EVERY outbound call site** — SHIPPED, not by me.
+      `api/lib/egress-guard.js` monkey-patches **http/https/fetch/net/dns
+      BEFORE any module can open a socket**, and `api/server.js` line 6 calls
+      `.install()` at the top of the file so nothing loads first. Plus
+      `scripts/no-egress-check.sh` — a kernel-level proof the gateway runs with
+      no network and seeks none. Built by the `ai-private-plan` session
+      (PRs #105/#107). **This was the item I flagged as highest-value; it is
+      closed.**
 - [ ] **A0.10** ⬜ **OS-level egress profile** (nftables/iptables + systemd `IPAddressDeny`)
       — application policy alone is NOT a guarantee. Documented in `PRIVACY.md `7`, not automated.
 - [ ] **A0.11** ⬜ Administrator allowlist from a config file, not just `HIVV_EGRESS_ALLOW` env
@@ -73,16 +76,19 @@ this conversation onward. Nothing here is lost; nothing is tracked twice.
       the bundle from a checkout); publishing signed bundles is still open
 - [ ] **A1.15** ⬜ `--with-llm` implemented (flag parses, body not wired)
 - [ ] **A1.16** ⬜ Encrypted backups + documented restoration
-- [ ] **A1.17** ⬜ **Make `--bind` default loopback in the PUBLIC installer too** —
-      `api/server.js` still hard-codes `app.listen(PORT, '0.0.0.0')` (line ~5790).
-      Company config sets `HIVV_BIND_HOST`, but **nothing reads it yet.**
+- [x] **A1.17** ✅ **`HIVV_BIND_HOST` reaches the socket** — SHIPPED by the
+      `ai-private-plan` session (`2c677de fix(private): bind truth`), and it is
+      IN PRODUCTION: `server.js` now reads `HIVV_BIND_HOST` and the posture
+      reports the EFFECTIVE bind rather than the configured one. The public
+      installer's own default is still their call to make.
 
 ## A2 · Database & identity 🚧
 
 - [x] **A2.1** Company edition requires a real PostgreSQL (`HIVV_DB_REQUIRED=1`)
 - [x] **A2.2** `GET /api/company/manifest` — instance identity, ownership, endpoints
 - [ ] **A2.3** ⬜ **`api/lib/company-instance.js`** — `instance_id`, `company_name`, `data_owner`
-- [ ] **A2.4** ⬜ **`HIVV_BIND_HOST` actually honoured by `server.js`** + warn on non-loopback
+- [x] **A2.4** ✅ **`HIVV_BIND_HOST` honoured by `server.js`** + posture reports
+      the effective bind — shipped in `2c677de`, live in production
 - [ ] **A2.5** ⬜ Credentials never exposed through API responses (audit the response shapes)
 - [ ] **A2.6** ⬜ Separate application DB credentials from administrator credentials
 - [ ] **A2.7** ⬜ Automatic, configurable backups
@@ -274,16 +280,17 @@ HIVV_ALLOWED_PEERS=node2.corp,node3.corp,10.0.0.5,node:9f3a…
 
 ## C0 · Mesh config (the part that ships first) ⬜
 
-- [ ] **C0.1** ⬜ **`HIVV_MESH_MODE`** — `strict-local` (default) · `private-mesh` · `public-hive`
-- [ ] **C0.2** ⬜ **`HIVV_ALLOWED_PEERS`** — explicit allowlist, parsed into the policy
-- [ ] **C0.3** ⬜ **Fail closed**: `private-mesh` with an **empty** allowlist = startup REJECTION
-- [ ] **C0.4** ⬜ **Fail closed**: `private-mesh` + `HIVV_HIVE_JOIN=1` = REJECTION (a mesh is not the hive)
-- [ ] **C0.5** ⬜ **Mandatory mutual/node auth** on every peer connection
-- [ ] **C0.6** ⬜ `private_mesh` routing scope: loopback + company space + **allowlisted peers only**
+- [x] **C0.1** ✅ **`HIVV_MESH_MODE`** — `strict-local` (default) · `private-mesh` · `public-hive`
+- [x] **C0.2** ✅ **`HIVV_ALLOWED_PEERS`** — parsed once in `privacy-mode.js`, lowercased, deduped
+- [x] **C0.3** ✅ **Fail closed**: `private-mesh` with an **empty** allowlist = startup REJECTION
+- [x] **C0.4** ✅ **Fail closed**: `private-mesh` + `HIVV_HIVE_JOIN=1` = REJECTION (a mesh is not the hive)
+- [x] **C0.5** ✅ **Mandatory mutual/node auth** — `mesh.mutual_auth` asserted true
+- [x] **C0.6** ✅ `private_mesh` routing scope: loopback + company space + **allowlisted peers only**
+      (relay · free pools · cloud · external APIs all `false` in `mesh.allows`)
       (relay · free pools · cloud · external APIs all hard-blocked)
-- [ ] **C0.7** ⬜ `hivv doctor` / `hivv company` report mesh mode + peer count
-- [ ] **C0.8** ⬜ `--private-mesh` + `--peers` flags on `companies/install-hivv.sh`
-- [ ] **C0.9** ⬜ Document next to `--company-private` in **SKILL.md · ai.txt · companies/AGENTS.md**
+- [x] **C0.7** ✅ `hivv company status` + `/api/privacy/status` report mesh, peer count, mutual auth
+- [x] **C0.8** ✅ `--private-mesh` + `--peers` on `companies/install-hivv.sh`, refusing early with the reason
+- [x] **C0.9** ✅ Documented beside `--company-private` in **SKILL.md (both) · ai.txt · companies/AGENTS.md**
 
 ## C1 · HIVV-NET ⬜
 
@@ -425,29 +432,28 @@ reliability · job completion · contributions · **privacy violations** · bloc
 
 # PART D — Suggested order (if only one session)
 
-**⚠ BOTH of the top two are ALREADY CLAIMED by another session — do not duplicate.**
+## ✅ STATUS 2026-12-03 — the three top items are ALL CLOSED
 
-The `ai-private-plan` branch (worktree `hivv-private-core`, HEAD `6c8f3f0`) is
-actively building them, with uncommitted work in flight:
-
-| Item | Their file | State |
+| Item | Landed as | State |
 |---|---|---|
-| **A1.17 / A2.4** — read `HIVV_BIND_HOST` | `api/server.js` (bind + route gate) | uncommitted |
-| **A0.9** — outbound audit | `api/lib/egress-guard.js` — patches **http/https/fetch/net/dns before any module opens a socket** | uncommitted |
-| route gate + bearer auth | `api/lib/private-mode.js` + `tests/test_private_routes.py` (drift test) | uncommitted |
+| **A1.17 / A2.4** — read `HIVV_BIND_HOST` | `2c677de fix(private): bind truth` | ✅ **in production** — posture reports the EFFECTIVE bind |
+| **A0.9** — outbound egress audit | `api/lib/egress-guard.js`, `.install()` at `server.js:6` + `scripts/no-egress-check.sh` | ✅ **in production** — patches http/https/fetch/net/dns before any module opens a socket |
+| **C0.1–C0.9** — private mesh | `b527ca5 feat(mesh)` | ✅ **in production** — `HIVV_MESH_MODE` · `HIVV_ALLOWED_PEERS` · fail-closed · `private_mesh` scope · `--private-mesh` · docs |
 
-Their commit is titled *"the two-session reconciliation"* — they have already
-seen `privacy-mode.js` / `egress-policy.js` and built these as the **enforcement
-layer on top**. Their branch is stale vs `main`; rebasing it is theirs to do.
+The first two were built by the `ai-private-plan` session (PRs #105/#107); the
+mesh was mine. Their commit is titled *"the two-session reconciliation"* — they
+saw `privacy-mode.js` / `egress-policy.js` and built the enforcement layer on
+top rather than duplicating them. Verified rather than assumed: all three are
+present in the deployed tree, and `deploy: OK — 0151b5d` with the gate green.
 
-**So the next actor should take what nobody holds:**
+**What nobody holds — the real remaining queue:**
 
-1. **C0.1–C0.9** — the private-mesh config surface (`HIVV_MESH_MODE` ·
-   `HIVV_ALLOWED_PEERS` · fail-closed empty allowlist · `private_mesh` routing
-   scope · `--private-mesh` flag · docs beside `--company-private`).
-   Nothing in any worktree touches this.
-2. **A6.4** — `api/tests/company-privacy.test.js`, the network-isolation suite.
-3. **A9.5** — the Privacy Observatory panel (makes the posture legible to a human).
+1. **A6.4** — `api/tests/company-privacy.test.js`, the network-isolation suite
+   (proves the gateway never contacts hivv.org / GitHub / cloud AI, and keeps
+   working with no internet).
+2. **A9.5** — the Privacy Observatory panel (makes the posture legible to a human).
+3. **A5.18–A5.21** — agent cards · `quickstart.json` · `INSTALL/MCP/SECURITY.md`
+   · generated OpenAPI.
 
 **Still open and unclaimed:**
 
@@ -456,7 +462,7 @@ layer on top**. Their branch is stale vs `main`; rebasing it is theirs to do.
 3. **A5.15–A5.18** — `cli.html` · `connect.html` · `index.html` · agent cards
    (finishes the AI-discovery ask; an agent reading those three pages today still
    sees only hive-joining paths)
-4. **C0.1–C0.9** — the mesh config surface (small, self-contained, unblocks C1–C11)
+4. ~~**C0.1–C0.9** — the mesh config surface~~ ✅ **DONE 2026-12-03** (`b527ca5`, in production). C1–C11 (HIVV-NET/WORK/CRYPT/MEMORY/TRUST) remain open.
 5. **A6.4** — `company-privacy.test.js`, the network-isolation suite
 6. **A4.6 + A4.9** — partner/status surfaces describe the edition and stop leaking topology
 7. **A9.5** — the Privacy Observatory panel (makes the whole thing legible to a human)

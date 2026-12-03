@@ -76,6 +76,25 @@ HUB_NAME  = "HIVV.org"
 # --version, not by anything automated... until tests/test_release_version.py).
 CLI_VERSION = "0.3.0"
 # Version is content-derived — changes on every update
+def _hub_client_version(timeout: float = 8.0) -> str:
+    """The version the hub is SERVING right now, or "" (offline / no answer).
+
+    Used by the doctor to answer the question an operator actually has:
+    "is the copy I am running the copy the hive is on?" — because on a
+    root-owned install the agent self-heals into ~/.local/lib/hivv while
+    the operator's `hivv` may still be the root copy, so the two can drift
+    apart silently.
+    """
+    try:
+        req = urllib.request.Request(
+            f"{HUB.rstrip('/')}/{APP}-cli.py",
+            headers={"User-Agent": f"{APP}/{VERSION}"})
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return _get_version(r.read())
+    except Exception:
+        return ""
+
+
 def _get_version(data: bytes | None = None):
     try:
         # Derive a short, content-based version so updates always change the
@@ -1949,6 +1968,31 @@ def _agent_pids() -> list:
             pids.append(int(tok))
     return sorted(set(pids))
 
+def _agent_live_pid() -> int | None:
+    """The pid of a RUNNING agent for this install — pidfile first, the
+    process table second.
+
+    The pidfile is a CACHE of the truth, not the truth. It goes missing or
+    stale while the agent keeps running (a restart that adopted a dying
+    launcher's pid, a duplicate that unlinked it on the way out), and every
+    consumer that trusted it alone answered "agent not running" about a bee
+    that was heartbeating — khoji 2026-12-03: hub roster ONLINE with an
+    84-second-old heartbeat, `hivv test` red on `llm/agent`. Self-repair
+    re-adopts the file on its ~10th cycle; until then the process table
+    still knows.
+
+    Scoped exactly like `_agent_pids` (THIS install's CLI path) so a second
+    install on the same box is never claimed as ours. Never raises: a box
+    with no pgrep is a box with no answer, not a crash."""
+    pid = read_pid()
+    if pid:
+        return pid
+    try:
+        live = _agent_pids()
+    except Exception:
+        return None
+    return live[0] if live else None
+
 def _systemd_agent_main_pid() -> int | None:
     """Main PID of hivv-agent.service per systemd, or None (no systemd unit /
     bus unreachable). The reaper prefers this as keeper — killing systemd's
@@ -2295,6 +2339,41 @@ def _apply_update_frozen(data: bytes, expected_sha256=None, source: str = "") ->
         return (True, f"applied (frozen, source={source}, version={VERSION})", target)
     except Exception as e:
         return _fail_update(f"unexpected: {e}", target, exc=e, data=data)
+
+
+def _refresh_wrapper() -> tuple[bool, str]:
+    """Refresh the LAUNCHER when we are allowed to write it.
+
+    The launcher (the `hivv` bash wrapper) decides WHICH client runs. If it
+    is old, it points the operator at an old client — and the operator is
+    the one who reads the output and runs the next command. The agent
+    self-heals its own client, so a stale wrapper means the person at the
+    keyboard and the agent behind it run DIFFERENT versions of the same
+    tool.
+
+    Only the WRAPPER we can write is touched: a user-local install refreshes
+    its own; a root-owned one is left alone and the doctor says so.
+    """
+    try:
+        w = shutil.which(APP)
+        if not w:
+            return False, ""
+        wp = Path(w)
+        if not os.access(wp, os.W_OK):
+            return False, "the launcher is root-owned — refresh it with: sudo install -m 0755 <new> " + str(wp)
+        src = INSTALL_DIR.parent / "public_html" / APP
+        if not src.exists():
+            return False, ""
+        new = src.read_bytes()
+        if new == wp.read_bytes():
+            return False, ""
+        tmp = wp.with_suffix(wp.suffix + ".new")
+        tmp.write_bytes(new)
+        os.chmod(tmp, 0o755)
+        os.replace(tmp, wp)
+        return True, f"launcher refreshed: {wp}"
+    except Exception as e:
+        return False, str(e)[:80]
 
 
 def _apply_update(data: bytes, expected_sha256=None, source: str = "") -> tuple:
@@ -3391,6 +3470,12 @@ def _upgrade_verdict(scan: dict, votes: list[dict]) -> tuple[str, str]:
         return "suspicious", f"critical pattern: {crit[0]['why']}"
     ok = [v for v in votes if v.get("verdict") == "ok"]
     sus = [v for v in votes if v.get("verdict") == "suspicious"]
+    # Votes that actually ANSWERED. The rest (400 / timeout / unreachable)
+    # carry no verdict at all, and they used to vanish from the denominator:
+    # three dead brains printed "0/0 brains approved" while returning ok —
+    # an approval that never happened, in the one place an operator looks to
+    # find out whether anyone checked (ishq 2026-12-03).
+    answered = [v for v in votes if v.get("verdict")]
     # QUORUM FLOOR: ≥2 brains to block on votes alone — ONE model must never
     # veto an update (a single 4B brain voted a legitimate fix "suspicious" and
     # blocked it for 24h — Stuarts-iMac 2026-11-18). Critical static findings
@@ -3400,11 +3485,18 @@ def _upgrade_verdict(scan: dict, votes: list[dict]) -> tuple[str, str]:
                               f"{sus[0].get('brain', '?')}: {sus[0].get('reason', '')}")
     if votes:
         highs = [f for f in scan.get("findings", []) if f["severity"] == "high"]
+        if not answered:
+            # Fail-open on a clean static scan is by design — say WHAT was
+            # skipped instead of counting it as approval.
+            _tail = (f"; static high finding: {highs[0]['why']}" if highs
+                     else "; static scan clean (sha256 + healthcheck still apply)")
+            return ("suspicious" if highs else "ok",
+                    f"0/{len(votes)} brains answered — no verdict{_tail}")
         flag = ""
         if sus:
             flag = (f" · ⚠ 1 brain flagged it ({sus[0].get('brain', '?')}) — below "
                     f"quorum floor of 2; reported to the hub, not blocking")
-        return "ok", (f"{len(ok)}/{len([v for v in votes if v.get('verdict')])} brains "
+        return "ok", (f"{len(ok)}/{len(answered)} brains "
                       f"approved" + (f" ({len(highs)} high finding(s) noted)" if highs else "")
                       + flag)
     highs = [f for f in scan.get("findings", []) if f["severity"] in ("critical", "high")]
@@ -4103,6 +4195,52 @@ def _short_gpu(name: str | None, width: int = 24) -> str:
         s = s[:width - 1] + "…"
     return s or "?"
 
+def _os_name(n: dict) -> str:
+    """The OS a bee runs, as one readable string — '' when it reported none.
+
+    distro is the rich form: /etc/os-release PRETTY_NAME on Linux, else
+    platform.platform(). The two shapes that fallback emits —
+    'Windows-11-10.0.22631-SP0' and 'macOS-14.5-x86_64-64bit' — are
+    pretty-printed so the build number reads as a version instead of a
+    hyphen salad. No data is '' (the caller prints '—'), never a guess."""
+    s = n.get("system") or {}
+    distro = str(s.get("distro") or "").strip()
+    kernel = str(s.get("kernel") or "").strip()
+    plat = str(s.get("platform") or "").strip()
+    if distro:
+        if distro.lower().startswith("windows-"):
+            parts = distro.split("-")
+            if len(parts) >= 3 and parts[1] and parts[2]:
+                return f"Windows {parts[1]} ({parts[2]})"
+        if distro.lower().startswith("macos-"):
+            parts = distro.split("-")
+            if len(parts) >= 2 and parts[1][:1].isdigit():
+                return f"macOS {parts[1]}"
+        return distro
+    if not plat:
+        return ""
+    if plat == "Darwin":
+        # platform.release() here is a DARWIN build (23.5.0), not a macOS
+        # version (14.5) — pairing them would invent a version number.
+        return "macOS"
+    return f"{plat} {kernel}".strip()
+
+
+def _os_summary(nodes: list) -> str:
+    """'2× Ubuntu 26.04.1 LTS · BOSS GNU/Linux 10 (pragya)' — the hive's OS mix.
+
+    A bee that never sent platform specs counts as its own 'unknown' entry:
+    no data is not zero, and it is not silently dropped either. Returns ''
+    when NOTHING is known — no line, no claim."""
+    counts: dict = {}
+    for n in nodes:
+        k = _os_name(n) or "unknown"
+        counts[k] = counts.get(k, 0) + 1
+    if not counts or all(k == "unknown" for k in counts):
+        return ""
+    ordered = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
+    return " · ".join(f"{v}× {k}" if v > 1 else k for k, v in ordered)
+
 # Cache location lookups to avoid hammering the geoIP API
 _location_cache: dict | None = None
 _location_cache_time: float = 0
@@ -4266,6 +4404,168 @@ def _detect_local_ai() -> list[dict]:
     except Exception:
         pass
     return results
+
+
+def _bind_addrs(port: int) -> list[str]:
+    """Local addresses `port` is listening on. [] means "nothing listening" or
+    "we could not tell" — never an answer, so a missing `ss` can never accuse
+    a healthy box.
+
+    `ss -tlnH` needs no privileges, unlike `ss -tlnp` (which prints no
+    process info for other users' sockets — exactly the case on a box where
+    llama runs under systemd). Local address is field 4; IPv6 is bracketed
+    (`[::1]:8080`), so splitting on the LAST colon is safe for both.
+    """
+    try:
+        r = subprocess.run(["ss", "-tlnH"], capture_output=True, text=True,
+                           timeout=6)
+    except Exception:
+        return []
+    want = str(port)
+    out = []
+    for line in (r.stdout or "").splitlines():
+        f = line.split()
+        if len(f) < 4:
+            continue
+        local = f[3]
+        if local.rsplit(":", 1)[-1] != want:
+            continue
+        out.append(local.rsplit(":", 1)[0] or "*")
+    return out
+
+
+_LOOPBACK_ADDRS = ("127.0.0.1", "::1", "localhost")
+
+# TWO floors, because they are different claims. hivv's own chat payload is
+# ~2116 tokens of toolkit (schemas ~1845 + briefing ~271, AGENTS.md), so a
+# slot under ~2900 cannot serve a SINGLE hub request; an agent session
+# (OpenCode system prompt + full catalog) measured 4702 on yalla, so a slot
+# under 5000 breaks agents while ordinary chat still works. khoji (4096) is
+# the live case: telling it "every request 400s" would have been false.
+_HIVV_TOOLKIT_FLOOR = 2900
+
+
+def _llm_slot_floor() -> int:
+    """Smallest per-slot context that can hold a REAL request.
+
+    The heartbeat path must cost NO network, so this is the constant floor
+    (`_AGENT_TOOLKIT_FLOOR`) rather than the measured catalog — and the
+    measured hivv toolkit (~2.9k) sits below it, so the doctor's
+    `max(512, measured, _AGENT_TOOLKIT_FLOOR)` is the same bar in practice.
+    """
+    try:
+        return max(512, int(_AGENT_TOOLKIT_FLOOR))
+    except Exception:
+        return 5000
+
+
+def llm_selfcheck(models=None, *, bind_probe=None, floor=None) -> list:
+    """THE SENTENCE AN OPERATOR SHOULD NEVER HAVE TO ASK AN AI FOR.
+
+    Detect the two faults that make an ADVERTISED LLM unusable to the hive —
+    found by hand on ishq 2026-12-03, where `hivv nodes` listed a model that
+    no bee could reach and that answered HTTP 400 to every real request:
+
+      1. LOOPBACK BIND — llama-server defaults to 127.0.0.1, so the bee's
+         own probe (localhost) succeeds and the heartbeat advertises the
+         model, while every OTHER machine gets "connection refused". The
+         advertisement and the reachability disagree, and nothing said so.
+      2. SLOT TOO SMALL — "-c 4096 -np 4" is four slots of 1024 tokens, and
+         the hub auto-attaches a ~2100-token toolkit, so every request 400s.
+         The model is loaded, healthy, and can never answer.
+
+    Returns [{code, severity, evidence, fix}] — never raises, never makes a
+    network call (the heartbeat runs this every 60s), and an unknown bind
+    reports NOTHING rather than a false alarm.
+
+    `bind_probe` and `floor` are injectable for the tests.
+    """
+    issues: list = []
+
+    def _add(code: str, severity: str, evidence: str, fix: str) -> None:
+        for i in issues:
+            if i.get("code") == code:
+                ev = str(i.get("evidence") or "")
+                if evidence and evidence not in ev:
+                    i["evidence"] = (ev + " · " + evidence) if ev else evidence
+                return
+        issues.append({"code": code, "severity": severity,
+                       "evidence": evidence, "fix": fix})
+
+    probe = bind_probe if bind_probe is not None else _bind_addrs
+    try:
+        flr = int(floor) if floor is not None else _llm_slot_floor()
+    except Exception:
+        flr = 5000
+
+    if models is None:
+        try:
+            models = _detect_local_ai()
+        except Exception:
+            models = []
+    if not isinstance(models, list):
+        models = []
+
+    seen_ports: set = set()
+    for m in models:
+        if not isinstance(m, dict):
+            continue
+        try:
+            port = int(m.get("port") or 0)
+        except (TypeError, ValueError):
+            continue
+        provider = str(m.get("provider") or "")
+        is_ollama = provider.lower().startswith("ollama")
+        if port and port not in seen_ports:
+            seen_ports.add(port)
+            # 1. bind — only when we could actually read it
+            try:
+                addrs = list(probe(port) or [])
+            except Exception:
+                addrs = []
+            loop = [a for a in addrs if a in _LOOPBACK_ADDRS]
+            if loop:
+                if is_ollama:
+                    fix = ("sudo systemctl set-environment "
+                           "OLLAMA_HOST=0.0.0.0:11434 && sudo systemctl restart ollama")
+                else:
+                    fix = f"{APP} doctor --fix"
+                _add("llm_bind_loopback", "high",
+                     f"{provider or 'port ' + str(port)} bound to "
+                     f"{loop[0]} — the hub and other bees get connection refused",
+                     fix)
+        # 2. slot geometry — llama.cpp only (ollama publishes no n_ctx)
+        try:
+            ctx_slot = int(m.get("ctx_slot") or 0)
+            n_slots = int(m.get("slots") or 0)
+        except (TypeError, ValueError):
+            ctx_slot, n_slots = 0, 0
+        if 0 < ctx_slot < flr:
+            _fix = (f"{APP} llm config --set np=1 --set ctx="
+                    f"{max(8192, flr)} && {APP} restart llm")
+            if ctx_slot < _HIVV_TOOLKIT_FLOOR:
+                _add("llm_slot_too_small", "high",
+                     f"{n_slots or 1} slot(s) x {ctx_slot} tokens — smaller than "
+                     f"hivv's own ~{_HIVV_TOOLKIT_FLOOR}-token toolkit, so EVERY "
+                     f"request through the hub returns HTTP 400",
+                     _fix)
+            else:
+                _add("llm_slot_too_small", "medium",
+                     f"{n_slots or 1} slot(s) x {ctx_slot} tokens — hivv chat "
+                     f"fits, but an agent session needs ~{flr}, so those "
+                     f"requests return HTTP 400",
+                     _fix)
+
+    # NOTE on the TOOLS port (18789): deliberately NOT checked. Loopback is
+    # its documented DEFAULT — hivv-tools.py says HIVV_TOOLS_HOST=0.0.0.0
+    # "only when the node's tools must be callable from" elsewhere, and the
+    # systemd unit writes 127.0.0.1 on purpose. Flagging it would cry wolf on
+    # every correctly-configured box (measured 2026-12-03: ashy/yalla/ishq/
+    # khoji loopback, masjid open — the outlier is the open one), and the
+    # fix we would print, "hivv doctor --fix", does not touch that unit.
+    # An advertised LLM is different: it exists to serve the HIVE, and the
+    # doctor's --fix really does rewrite its bind.
+    return issues
 
 
 _EMBED_NAME_HINTS = ("embed", "bge-", "all-minilm", "sentence-transformers",
@@ -4825,6 +5125,13 @@ def _self_repair(log_path) -> list:
             except OSError:
                 pass
             fixes.append((True, f"pidfile was missing/stale — live agent {os.getpid()} re-adopted it (no duplicate spawned)"))
+            # RETURN. Without it this block fell through to the spawn below,
+            # so one pass re-adopted the file AND started a SECOND agent —
+            # the exact pile-up this branch exists to prevent (masjid/ashy
+            # 2026-11-14), and the mechanism behind a pidfile that keeps
+            # going missing: the duplicate unlinks it on exit while the
+            # survivor keeps heartbeating (khoji 2026-12-03).
+            return fixes
         elif len(crash_log) >= CRASH_MAX:
             msg = (f"CRASH LOOP DETECTED — {len(crash_log)} restarts in {CRASH_WINDOW_S}s. "
                    f"Stopped auto-restart. Run `hivv status` to investigate. "
@@ -5212,6 +5519,13 @@ def cmd_agent(stop_event) -> None:
         _tools_reg = _shared_tools()
     except Exception:
         _tools_reg = []
+    # What is WRONG with the LLM we are about to advertise. The bee is the
+    # only one who can read its own bind, so it ships the diagnosis WITH the
+    # advertisement instead of leaving the hub to guess from a model name.
+    try:
+        _llm_issues_reg = llm_selfcheck(local_models)
+    except Exception:
+        _llm_issues_reg = []
     body = {"id": stable_id, "token": stable_id,
             "hostname": hostname, "version": VERSION, "name": node_name,
             "lan_ip": metrics.get("lan_ip") or "",
@@ -5230,7 +5544,8 @@ def cmd_agent(stop_event) -> None:
             "metrics": metrics,
             "volunteer": _vol_on_reg,
             "tools": _tools_reg, "tools_port": TOOLS_PORT if _tools_reg else 0,
-            "local_models": local_models}
+            "local_models": local_models,
+            "llm_issues": _llm_issues_reg}
     if _known_node_id:
         # We already know who we are — skip the register. The heartbeat
         # below re-announces our full presence every cycle.
@@ -5335,6 +5650,14 @@ def cmd_agent(stop_event) -> None:
             except Exception:
                 _tools_hb = []
             _hb_metrics = _collect_metrics()
+            _hb_models = _detect_local_ai()
+            # The diagnosis rides the heartbeat: the hub cannot read this bee's
+            # bind, and whoever runs `hivv nodes` is usually on a DIFFERENT
+            # machine from the LLM that needs fixing (ishq, 2026-12-03).
+            try:
+                _hb_issues = llm_selfcheck(_hb_models)
+            except Exception:
+                _hb_issues = []
             hb_body = {"hostname": hostname, "version": VERSION,
                                        "ts": int(time.time()),
                                        "capabilities": capabilities,
@@ -5346,7 +5669,8 @@ def cmd_agent(stop_event) -> None:
                                        # is the only path that ever delivers them.
                                        "mac_fp": _hb_metrics.get("mac_fp"),
                                        "mac_count": _hb_metrics.get("mac_count"),
-                                       "local_models": _detect_local_ai(),
+                                       "local_models": _hb_models,
+                                       "llm_issues": _hb_issues,
                                        "volunteer": _vol_on,
                                        "tools": _tools_hb, "tools_port": TOOLS_PORT if _tools_hb else 0,
                                        "quality_score": (st.get("exam") or {}).get("score"),
@@ -6702,7 +7026,7 @@ def _llm_stop_component() -> tuple[bool, str]:
             ports.append(p)
     did, msgs = False, []
     # 1. units first — stopping through systemd, so nothing can resurrect them
-    for unit in _llm_unit_names():
+    for unit in _llm_active_units():
         stt = _service_state(unit)
         if stt and stt[1]:
             rc = _systemctl(stt[0], "stop", unit)
@@ -6793,8 +7117,18 @@ def _gpu_free_mib_for(gpu_index: int | None = None) -> tuple[int, int] | None:
     """
     if gpu_index is None:
         return _gpu_free_mib()
+    # Find the card through the INVENTORY (which owns the display index and
+    # the PCI slot) — the DRM list has no display index, so matching on it
+    # found nothing and fell back to the machine-wide minimum.
+    _pci = None
+    for _g in _llm_gpus():
+        if _g.get("index") == gpu_index:
+            _pci = _g.get("pci")
+            break
     for d in _llm_drm_gpus():
-        if d.get("index") != gpu_index:
+        if _pci and d.get("pci") != _pci:
+            continue
+        if not _pci and d.get("card") != f"card{gpu_index}":
             continue
         total = d.get("vram_mib") or 0
         if not total:
@@ -6830,6 +7164,365 @@ def _gpu_consumers() -> str:
             pids.append(f"pid {pid} on :{port}")
     return "; ".join(pids[:6]) if pids else ("no per-process VRAM accounting on "
                                              "this driver — one llama-server per card")
+
+
+# The smallest slot that can hold a real AGENT session (an OpenCode prompt:
+# system prompt + the full tool catalog). Measured 4702 tokens on yalla
+# 2026-11-27, rounded up. hivv's own toolkit is smaller (~2.9k), and a
+# floor that only knew about hivv's own tools called a 1024-token slot
+# "fine" -- which is exactly how every OpenCode request on that box died
+# with HTTP 400 while the doctor said everything was fine.
+_AGENT_TOOLKIT_FLOOR = 5000
+
+# ── the GGUF header ────────────────────────────────────────────────────
+# The KV cache size is not in any file llama.cpp ships — it is computed
+# from the model's geometry (layers × head dims × K/V × bytes), and the
+# geometry IS in the GGUF header. Reading it is ~40 lines of stdlib and
+# removes the need to guess.
+_GGUF_TYPES = {
+    0: ("B", 1), 1: ("b", 1), 2: ("H", 2), 3: ("h", 2), 4: ("I", 4),
+    5: ("i", 4), 6: ("f", 4), 7: ("?", 1), 8: ("s", 0), 9: ("a", 0),
+    10: ("Q", 8), 11: ("q", 8), 12: ("d", 8),
+}
+
+
+def _gguf_read(path: str, want: set, limit: int = 4000) -> dict:
+    """Read a few metadata values out of a GGUF file's header.
+
+    `want` is a set of key names; only those are returned (the rest are
+    skipped). The format: "GGUF" magic, u32 version, u64 tensor count,
+    u64 kv count, then the kv pairs — each a string key, a u32 type, and
+    the value. Arrays are skipped by their element type and count.
+    """
+    out: dict = {}
+    try:
+        import struct
+        with open(path, "rb") as fh:
+            if fh.read(4) != b"GGUF":
+                return out
+            ver = struct.unpack("<I", fh.read(4))[0]
+            if ver not in (2, 3):
+                return out
+            _n_tensors = struct.unpack("<Q", fh.read(8))[0]
+            n_kv = struct.unpack("<Q", fh.read(8))[0]
+            if n_kv > limit:
+                return out
+            for _ in range(n_kv):
+                klen = struct.unpack("<Q", fh.read(8))[0]
+                if klen > 4096:
+                    return out
+                key = fh.read(klen).decode("utf-8", "replace")
+                t = struct.unpack("<I", fh.read(4))[0]
+                if t not in _GGUF_TYPES:
+                    return out
+                code, size = _GGUF_TYPES[t]
+                if code == "s":
+                    slen = struct.unpack("<Q", fh.read(8))[0]
+                    if slen > (1 << 20):
+                        return out
+                    val = fh.read(slen).decode("utf-8", "replace")
+                elif code == "a":
+                    _et = struct.unpack("<I", fh.read(4))[0]
+                    _cnt = struct.unpack("<Q", fh.read(8))[0]
+                    if _et not in _GGUF_TYPES or _cnt > (1 << 22):
+                        return out
+                    _ec, _es = _GGUF_TYPES[_et]
+                    if _ec == "s":
+                        for _i in range(_cnt):
+                            _l = struct.unpack("<Q", fh.read(8))[0]
+                            fh.read(_l)
+                    else:
+                        fh.read(_es * _cnt)
+                    val = None
+                else:
+                    raw = fh.read(size)
+                    val = struct.unpack("<" + code, raw)[0]
+                    if code == "?":
+                        val = bool(val)
+                if key in want:
+                    out[key] = val
+                    if len(out) == len(want):
+                        return out
+    except Exception:
+        return out
+    return out
+
+
+def _llm_kv_bytes_per_token(model_path: str) -> int | None:
+    """Bytes of KV cache per token of context, from the GGUF header.
+
+    Per layer per token the cache holds K and V, each f16:
+        n_layer × (key_len + value_len) × 2
+    where the lengths are head_dim × n_head_kv (GQA). Returns None when the
+    geometry cannot be read — the caller then falls back to a conservative
+    estimate rather than guessing optimistically.
+    """
+    arch = _gguf_read(model_path, {"general.architecture"}).get("general.architecture")
+    if not arch:
+        return None
+    keys = {
+        f"{arch}.block_count",
+        f"{arch}.embedding_length",
+        f"{arch}.attention.head_count",
+        f"{arch}.attention.head_count_kv",
+        f"{arch}.attention.key_length",
+        f"{arch}.attention.value_length",
+    }
+    m = _gguf_read(model_path, keys)
+    n_layer = m.get(f"{arch}.block_count") or 0
+    n_embd = m.get(f"{arch}.embedding_length") or 0
+    n_head = m.get(f"{arch}.attention.head_count") or 0
+    n_head_kv = m.get(f"{arch}.attention.head_count_kv")
+    k_len = m.get(f"{arch}.attention.key_length")
+    v_len = m.get(f"{arch}.attention.value_length")
+    if not n_layer or not n_embd:
+        return None
+    if not k_len or not v_len:
+        if not n_head:
+            return None
+        head_dim = n_embd // n_head
+        n_head_kv = n_head_kv or n_head
+        k_len = k_len or (head_dim * n_head_kv)
+        v_len = v_len or k_len
+    return int(n_layer) * (int(k_len) + int(v_len)) * 2
+
+
+# The VRAM a model needs BESIDE its weights: the compute buffer, the
+# CUDA/Vulkan scratch, the graph. Measured, not guessed: a llama.cpp server
+# with a 3 GB model on a 4 GB card wants a few hundred MiB more than the
+# weights.
+_LLM_VRAM_OVERHEAD_MIB = 512
+
+# The window's upper end. A slot bigger than this buys nothing on a local
+# model and costs KV cache the card could use for a real answer.
+_LLM_CTX_MAX = 8192
+# ...and its lower end, below which tool requests 400 (see the floor note).
+_LLM_CTX_MIN = 2048
+
+
+def _llm_auto_ctx(model_path: str, vram_mib: int,
+                  floor: int = _AGENT_TOOLKIT_FLOOR) -> tuple[int, str]:
+    """The context this card can actually hold, and why.
+
+    (ctx, why). The two failure modes, and the window between them:
+      · too SMALL → tool requests come back HTTP 400 ("request (2127
+        tokens) exceeds the available context size (1024 tokens)")
+      · too BIG  → the KV cache does not fit in the card, and llama-server
+        ABORTS AT LOAD (the old -c 65536 unit)
+
+    So: the weights take what they take, the card says what is left, the
+    model's own geometry says how many tokens that is worth, and the floor
+    says what the toolkit needs. The answer is the largest that fits, and
+    it is never below the floor unless the card genuinely cannot hold it —
+    in which case the WHY says so and names the smaller model that would.
+    """
+    try:
+        model_mib = os.path.getsize(model_path) // (1024 * 1024)
+    except OSError:
+        model_mib = 0
+    budget = int(vram_mib) - model_mib - _LLM_VRAM_OVERHEAD_MIB
+    if budget <= 0:
+        return (_LLM_CTX_MIN,
+                f"the card has {vram_mib} MiB and the weights are "
+                f"{model_mib} MiB — it cannot hold this model at all")
+    per_tok = _llm_kv_bytes_per_token(model_path)
+    if not per_tok:
+        # No geometry we can read — be conservative, not optimistic.
+        ctx = max(_LLM_CTX_MIN, min(_LLM_CTX_MAX, budget * 1024 * 1024 // 512))
+        return (ctx,
+                f"{budget} MiB left after the weights — the model's KV "
+                f"geometry is unreadable, so this is a conservative guess")
+    ctx_vram = int(budget * 1024 * 1024 // per_tok)
+    ctx = max(_LLM_CTX_MIN, min(_LLM_CTX_MAX, ctx_vram))
+    ctx -= ctx % 256                      # a round number llama.cpp likes
+    ctx = max(_LLM_CTX_MIN, ctx)
+    if ctx < floor:
+        return (ctx,
+                f"{budget} MiB is left after the weights, which is only "
+                f"~{ctx} tokens of KV — BELOW the ~{floor} an agent session "
+                f"needs, so tool requests will 400. A smaller model on this "
+                f"card would give you a tool-capable context.")
+    return (ctx,
+            f"{budget} MiB left after the weights → ~{ctx} tokens of KV fit "
+            f"(the toolkit wants ~{floor})")
+
+
+def _llm_card_runtime(gpus: list) -> dict:
+    """{pci: {"used_mib":…, "temp_c":…}} for every card, from the DRM sysfs.
+
+    mem_info_vram_used is what the DRIVER has mapped. On most cards that is
+    the model; on a few (the Polaris12 here) the Vulkan backend's
+    allocations are not reflected in it, so a card can read 0 while it is
+    running a 3 GB model. Reported honestly, not smoothed over.
+    """
+    out = {}
+    for d in _llm_drm_gpus():
+        used = 0
+        try:
+            with open(f"/sys/class/drm/{d['card']}/device/mem_info_vram_used") as fh:
+                used = int(fh.read().strip()) // (1024 * 1024)
+        except (OSError, ValueError):
+            used = 0
+        temp = 0
+        import glob as _g
+        for hw in sorted(_g.glob(f"/sys/class/drm/{d['card']}/device/hwmon/"
+                                 f"hwmon*/temp1_input")):
+            try:
+                with open(hw) as fh:
+                    temp = int(int(fh.read().strip()) / 1000)
+                break
+            except (OSError, ValueError):
+                continue
+        out[d.get("pci")] = {"used_mib": used, "temp_c": temp,
+                              "card": d.get("card")}
+    return out
+
+
+def _llm_serving_by_pin(gpus: list) -> dict:
+    """{vulkan raw index: {model, port, pid, ctx, slots}} — what is running.
+
+    Read from the LIVE processes: the model they were started with, the pin
+    they carry, and what /props says about their slots.
+    """
+    out = {}
+    import glob as _g
+    for pid_dir in _g.glob("/proc/[0-9]*"):
+        try:
+            with open(os.path.join(pid_dir, "cmdline"), "rb") as fh:
+                cmd = fh.read().decode("utf-8", "replace").split("\x00")
+        except OSError:
+            continue
+        if not any("llama-server" in c for c in cmd):
+            continue
+        model = ""
+        port = 0
+        for i, c in enumerate(cmd):
+            if c == "-m" and i + 1 < len(cmd):
+                model = cmd[i + 1]
+            if c == "--port" and i + 1 < len(cmd):
+                try:
+                    port = int(cmd[i + 1])
+                except ValueError:
+                    port = 0
+        pin = ""
+        try:
+            with open(os.path.join(pid_dir, "environ"), "rb") as fh:
+                env = fh.read().decode("utf-8", "replace").split("\x00")
+            for e in env:
+                if e.startswith("GGML_VK_VISIBLE_DEVICES="):
+                    pin = e.split("=", 1)[1]
+                elif e.startswith("CUDA_VISIBLE_DEVICES="):
+                    pin = e.split("=", 1)[1]
+        except OSError:
+            pass
+        ctx = 0
+        slots = 0
+        try:
+            import urllib.request
+            with urllib.request.urlopen(
+                    f"http://127.0.0.1:{port}/props", timeout=3) as r:
+                d = json.loads(r.read().decode("utf-8", "replace"))
+            gen = d.get("default_generation_settings") or {}
+            ctx = int(d.get("n_ctx") or gen.get("n_ctx") or 0)
+            slots = int(d.get("total_slots") or 0)
+        except Exception:
+            pass
+        key = pin if pin != "" else "?"
+        out.setdefault(key, []).append({
+            "model": os.path.basename(model), "port": port,
+            "pid": int(os.path.basename(str(pid_dir))), "ctx": ctx,
+            "slots": slots})
+    return out
+
+
+def cmd_gpu(args):
+    """`hivv gpu` — this box's graphics cards, in full.
+
+    ONE command for the whole picture: every card, its VRAM, what is
+    running on it right now (and pinned to it), what would FIT on it, and
+    the context window it can actually hold.
+
+    The context window is the part people get wrong in both directions:
+    too small and tool requests come back HTTP 400; too big and the KV
+    cache does not fit and llama-server ABORTS AT LOAD.
+    """
+    specs = _llm_sys_specs()
+    gpus = specs.get("gpus") or []
+    _llm_fill_vulkan_names(gpus)
+    runtime = _llm_card_runtime(gpus)
+    serving = _llm_serving_by_pin(gpus)
+    print(f"\033[1m{APP} gpu\033[0m — this box's graphics cards\n")
+    if not gpus:
+        print("  \033[33m(no GPU detected)\033[0m")
+        print("  · llama.cpp will run on the CPU")
+        print("  · on Linux a card needs a Vulkan stack:")
+        print("      sudo apt-get install -y mesa-vulkan-drivers vulkan-tools")
+        return
+    idle = 0
+    for g in gpus:
+        mib = g.get("vram_mib") or 0
+        rt = runtime.get(g.get("pci")) or {}
+        used = rt.get("used_mib") or 0
+        pct = int(round(100.0 * used / mib)) if mib else 0
+        print(f"  \033[32mGPU {g.get('index')}\033[0m  {g.get('name')}")
+        print(f"        {mib} MiB VRAM · {used} MiB in use ({pct}%)"
+              + (f" · {rt.get('temp_c')} °C" if rt.get("temp_c") else "")
+              + (f" · pci {g['pci']}" if g.get("pci") else ""))
+        print(f"        backend {g.get('backend') or 'none'}"
+              + (f" · vulkan raw index {g.get('backend_index')}" if g.get("backend") else ""))
+        raw = str(g.get("backend_index"))
+        _here = serving.get(raw) or []
+        for s in _here:
+            print(f"        \033[32mserving\033[0m  llama-server :{s['port']}  "
+                  f"{s['model']}  (pid {s['pid']}, pinned to raw {raw})")
+            if s.get("ctx"):
+                print(f"                 {s.get('slots') or 1} slot(s) × "
+                      f"{s['ctx']} ctx")
+        if not _here:
+            idle += 1
+        fits = _llm_gpu_fits(g)
+        if fits:
+            top = sorted(fits, key=lambda kv: -kv[1])[:4]
+            print("        \033[2mfits here\033[0m  "
+                  + ", ".join(f"{k} ({v} GB)" for k, v in top))
+        # the context this card could hold, for the model it is running
+        for s in (serving.get(raw) or []):
+            mp = ""
+            for _d in _llm_drm_gpus():
+                pass
+            _mp = os.path.join(_LLAMA_CPP_MODELS, s["model"])
+            if os.path.exists(_mp):
+                _ctx, _why = _llm_auto_ctx(_mp, mib)
+                mark = "✓" if _ctx >= _AGENT_TOOLKIT_FLOOR else "!"
+                print(f"        \033[2mctx here up to\033[0m {_ctx} "
+                      f"{mark}  \033[2m{_why}\033[0m")
+        print()
+    total = sum(g.get("vram_mib") or 0 for g in gpus)
+    served = sum(len(v) for v in serving.values())
+    print(f"  {total} MiB across {len(gpus)} card(s) · {served} model(s) served"
+          f" · {idle} card(s) idle")
+    try:
+        with open("/proc/cpuinfo") as fh:
+            for line in fh:
+                if line.startswith("model name"):
+                    _cpu = line.split(":", 1)[1].strip()
+                    break
+            else:
+                _cpu = "?"
+        _cores = os.cpu_count() or 0
+        _ram = 0
+        _avail = 0
+        with open("/proc/meminfo") as fh:
+            for line in fh:
+                if line.startswith("MemTotal:"):
+                    _ram = int(line.split()[1]) // 1024
+                elif line.startswith("MemAvailable:"):
+                    _avail = int(line.split()[1]) // 1024
+        print(f"  CPU {_cpu} · {_cores} threads · RAM "
+              f"{_avail} MiB free of {_ram} MiB")
+    except Exception:
+        pass
+    print()
 
 
 def _llm_vram_gate(model_path: str, port: int,
@@ -6918,41 +7611,90 @@ def _llm_start_component() -> tuple[bool, str]:
     # configured port instead of reviving the unit — and when that port isn't
     # the unit's port, the orphan died on bind while the unit sat inactive
     # forever (ashy 2026-11-18). One owner, both directions.
-    for _unit in _llm_unit_names():
+    # MORE THAN ONE UNIT: a multi-GPU box has a unit PER CARD
+    # (llama-gpu0.service, llama-gpu1.service) and they must ALL come
+    # back. Restarting only the first left a card idle, and the operator
+    # had no way to tell why one model had gone quiet. Only the units of
+    # the CURRENT MODE are started — the others belong to the other mode.
+    _started = []
+    _already = []
+    for _unit in _llm_active_units():
         _stt = _service_state(_unit)
         if not _stt:
             continue
+        if not _llm_unit_enabled(_unit):
+            continue          # a unit of the OTHER mode — not ours to start
         _scope, _active = _stt
         _known = [port, 8090, 8081, 8082]
         if _active:
             for _p in _known:
                 if _llm_alive_port(_p):
                     _llm_state_set(model=model or None, port=_p, host=host, ctx=ctx)
-                    return False, f"LLM already serving on :{_p} ({_unit})"
-            _rc = _systemctl(_scope, "restart", _unit)   # hung unit → bounce it
+                    _already.append(f":{_p} ({_unit})")
+                    break
+            else:
+                _rc = _systemctl(_scope, "restart", _unit)   # hung unit → bounce it
+            if _already:
+                continue
         else:
             # Gate before start: old units have no ExecStartPre guard; the
             # gate refuses a full card, StartLimit bounds whatever slips through.
             _info = _GGUF_MODELS.get(model)
             _mp = os.path.join(_LLAMA_CPP_MODELS, _info["file"]) if _info else ""
+            # THE MODEL THIS UNIT WILL LOAD — not the config's. A per-card
+            # unit runs its own model, and gating the wrong one turned every
+            # start into a false alarm.
+            _unit_model = _llm_unit_model_path(_unit)
+            if _unit_model and os.path.exists(_unit_model):
+                _mp = _unit_model
             if _mp and os.path.exists(_mp):
-                g_ok, g_msg = _llm_vram_gate(_mp, port)
+                # WHICH CARD? A per-GPU unit is PINNED to one card, so the
+                # gate must ask about THAT card. Asking about the machine
+                # asked about the tightest one, so a 3.1 GB model bound for
+                # the 4 GB card was refused because the 2 GB card was busy —
+                # a false alarm that looked like a real problem.
+                _gpu = None
+                if _unit.startswith("llama-gpu"):
+                    try:
+                        _gpu = int(_unit[len("llama-gpu"):].split(".")[0])
+                    except ValueError:
+                        _gpu = None
+                g_ok, g_msg = _llm_vram_gate(_mp, port, gpu=_gpu)
                 if not g_ok:
                     return False, g_msg
                 if g_msg:
                     warn(g_msg)
+            # A tripped StartLimit blocks the start until reset-failed.
+            # systemd refuses to start a start-limited unit — and the
+            # limit is 3 starts in 5 minutes, which a couple of restarts
+            # during setup reaches easily. The agent path already resets;
+            # the LLM path did not.
+            if _scope == "--user":
+                try:
+                    subprocess.run(["systemctl", "--user", "reset-failed",
+                                    _unit], capture_output=True, timeout=10)
+                except Exception:
+                    pass
             _rc = _systemctl(_scope, "start", _unit)
         if _rc != 0:
             _jc = ("journalctl " + ("--user " if _scope == "--user" else "")
                    + f"-u {_unit} -n 20")
             return False, f"{_unit}: start failed (rc={_rc}) — see: {_jc}"
+        _started.append(_unit)
+    if _already and not _started:
+        return False, "LLM already serving on " + ", ".join(_already)
+    if _started:
+        # Wait for the FIRST one to answer; the rest follow it.
         for _ in range(120):   # big GGUFs load slowly under systemd
             time.sleep(0.5)
-            for _p in _known:
+            for _p in (port, 8090, 8081, 8082):
                 if _llm_alive_port(_p):
                     _llm_state_set(model=model or None, port=_p, host=host, ctx=ctx)
-                    return True, f"{_unit} started (systemd) — serving on :{_p}"
-        return True, f"{_unit} started (systemd) — still loading; verify: {APP} llm status"
+                    _more = (f" (+{len(_started) - 1} more)" if len(_started) > 1 else "")
+                    return True, (f"{_started[0]} started (systemd) — serving on "
+                                  f":{_p}{_more}")
+        return True, (f"{', '.join(_started)} started (systemd) — still "
+                      f"loading; verify: {APP} llm status")
     if not model:
         # no unit either — nothing manages an LLM here
         return False, f"no LLM configured — set one up: {APP} llm setup"
@@ -7450,7 +8192,10 @@ def cmd_boot(args) -> None:
 
 
 def cmd_status(args) -> None:
-    pid = read_pid()
+    pidfile_pid = read_pid()
+    # Same truth as `hivv test`'s agent check: a running agent whose pidfile
+    # went missing is ONLINE, not stopped (khoji 2026-12-03).
+    pid = _agent_live_pid()
     st  = read_state()
     print(f"  hub:           {HUB}")
     # WHICH copy is running — the answer to 'did my clone edits take effect?'
@@ -7465,7 +8210,9 @@ def cmd_status(args) -> None:
               f" run `{APP} link` to restore it\033[0m")
     print(f"  state:         {'online' if pid else 'stopped'}")
     if pid:
-        print(f"  pid:           {pid}")
+        print(f"  pid:           {pid}"
+              + ("" if pidfile_pid
+                 else "  \033[33m(pidfile missing — self-repair re-adopts it)\033[0m"))
         uptime_s = int(time.time()) - st.get("started_at", int(time.time()))
         print(f"  uptime:        {uptime_s}s")
         rss = _process_rss_kb(pid)
@@ -13807,6 +14554,34 @@ def _load_nodes_cache() -> dict | None:
         pass
     return None
 
+def _cached_bee(word: str) -> dict | None:
+    """The bee this bare word NAMES — from the on-disk roster, no network.
+
+    EXACT id/name only: this path sits in front of the chat fallback, so a
+    substring match would hijack ordinary words (`hivv is` → ishq). Partial
+    matching stays in `hivv details <partial>`, where the user already said
+    they mean a bee. The ask this serves (2026-12-03): *"why can't I just
+    type hivv khoji?"* — you can, once the roster is on disk (any
+    `hivv nodes` or `hivv chat` writes it)."""
+    try:
+        cache = _load_nodes_cache()
+        nodes = ((cache or {}).get("payload") or {}).get("nodes") or []
+    except Exception:
+        return None
+    if not nodes or not word or len(word) < 2:
+        return None
+    w = word.lower()
+    if w in _CHAT_WORDS:
+        return None                      # `hivv hello` still greets
+    for n in nodes:
+        if not isinstance(n, dict):
+            continue
+        if (str(n.get("id") or "").lower() == w
+                or str(n.get("name") or "").lower() == w):
+            return n
+    return None
+
+
 def _rederive_lan_status(payload: dict) -> None:
     """Re-derive status + pings of a SNAPSHOT by probing the LAN right now.
 
@@ -14125,14 +14900,34 @@ def cmd_nodes(args) -> None:
         # _fit_table drops the TAIL first, so the date survives narrow
         # terminals while the GPU cell is the first to go.
         built = str(n.get("version_date") or "—")
+
+        # LLM — is the model this row ADVERTISES actually able to serve? A bee
+        # with no model has nothing to check (—, dim); a bee that reported no
+        # problem is green; a bee that reported none at all (old agent, or a
+        # cache from before this field existed) is —, never a fake "ok".
+        _iss = n.get("llm_issues")
+        if not models or not isinstance(_iss, list):
+            llm_str = "\033[2m—\033[0m"
+        elif _iss:
+            llm_str = f"\033[33m⚠{len(_iss)}\033[0m"
+        else:
+            llm_str = "\033[32mok\033[0m"
+
+        # OS — the bee's own register/heartbeat report (system.*). '—' when
+        # it never sent platform specs: no data, not a guess.
+        os_str = _os_name(n) or "\033[2m—\033[0m"
         table_rows.append([name, status_str, ver_str, built, tps_str, ping_str,
-                            str(models), hb_str, cpu, cu, qs, ram, gpu_str])
+                            str(models), llm_str, hb_str, os_str, cpu, cu, qs, ram, gpu_str])
 
     # ── render: fit the terminal, then the totals row ─────────────────────
     HEADERS = ["NAME", "STATUS", "VERSION", "BUILT", "TPS", "PING", "MODELS",
-               "LAST HB", "CPU", "CORES/USE", "Q", "RAM", "GPU"]
-    # ideal widths, most important first — the tail is dropped first
-    IDEAL = [16, 9, 12, 16, 8, 8, 7, 10, 22, 13, 5, 14, 25]
+               "LLM", "LAST HB", "OS", "CPU", "CORES/USE", "Q", "RAM", "GPU"]
+    # ideal widths, most important first — the tail is dropped first.
+    # LLM rides at width 6 beside MODELS; OS sits after LAST HB on purpose:
+    # identity, not live ops, so at a narrow terminal it yields before
+    # TPS/PING/MODELS do — and the hive's OS mix prints as its own line
+    # below, which no terminal can drop.
+    IDEAL = [16, 9, 12, 16, 8, 8, 7, 6, 10, 20, 22, 13, 5, 14, 25]
 
     heads, rows = _fit_table(HEADERS, table_rows, IDEAL)
 
@@ -14169,18 +14964,29 @@ def cmd_nodes(args) -> None:
                    else f"{t['gpu_count']}×"))
         cores = (f"{t['cores']}c/{t['threads']}t" if t["threads"] else "—")
         avg_ping = (f"{t['avg_ping']:.0f}ms" if t["avg_ping"] is not None else "—")
-        tot_row = ["\033[1mTOTAL\033[0m",
-                   f"\033[1m{t['online']}/{t['bees']}\033[0m",
-                   f"{t['models']} models",
-                   f"\033[1m{t['tps']:.1f}\033[0m",
-                   avg_ping,
-                   str(t["models"]),
-                   "—",
-                   "—",
-                   cores,
-                   "—",
-                   ram_tot,
-                   gpu_tot]
+        # EXACTLY the header count, in header order. This row has been
+        # shifted by one since the BUILT column was added — it carried 12
+        # cells for 13 headers, so RAM sat under Q and the GPU cell was
+        # empty (a total that does not line up with its own column names).
+        # LLM totals stay "—": the hive has no aggregate "is it broken" truth,
+        # and inventing one would be exactly the lie this feature exists to stop.
+        # OS too — the mix line below carries it. Length AND the position of
+        # every named cell are pinned by the AST tests in test_nodes_table.
+        tot_row = ["\033[1mTOTAL\033[0m",                          # NAME
+                   f"\033[1m{t['online']}/{t['bees']}\033[0m",      # STATUS
+                   "—",                                         # VERSION
+                   "—",                                         # BUILT (no total)
+                   f"\033[1m{t['tps']:.1f}\033[0m",                    # TPS
+                   avg_ping,                                    # PING
+                   str(t["models"]),                            # MODELS
+                   "—",                                         # LLM
+                   "—",                                         # LAST HB
+                   "—",                                         # OS (mix line below)
+                   "—",                                         # CPU
+                   cores,                                       # CORES/USE
+                   "—",                                         # Q
+                   ram_tot,                                     # RAM
+                   gpu_tot]                                     # GPU
         print()
         print(_row(tot_row))
         # the footnote must wrap too — a 112-char note overflows an 80-col
@@ -14189,6 +14995,15 @@ def cmd_nodes(args) -> None:
                  f"tps = hive tokens/sec · avg ping = mean of {t['ping_n']} measured bee(s)")
         for _ln in _wrap_text(_note, _term_width() - 2):
             print(f"  \033[2m{_ln}\033[0m")
+        # The hive's OS mix — the question 'hivv nodes' gets asked in words.
+        # Its own line, not just a column: a wrapped line survives ANY
+        # terminal while the OS column is the first thing a narrow one
+        # drops, and the full version strings live here even when the
+        # column truncates them.
+        _os_mix = _os_summary(nodes)
+        if _os_mix:
+            for _ln in _wrap_text(f"os: {_os_mix}", _term_width() - 2):
+                print(f"  \033[2m{_ln}\033[0m")
 
     if behind:
         _warn_msg = (f"⚠ {behind} bee(s) behind the hub CLI — agents self-heal "
@@ -14196,6 +15011,29 @@ def cmd_nodes(args) -> None:
                      f"(your copy: {latest or '?'})")
         for _ln in _wrap_text(_warn_msg, _term_width() - 4):
             print(f"  \033[33m{_ln}\033[0m")
+
+    # ── NEEDS ATTENTION: the sentence, not just a glyph ─────────────────────
+    # A "⚠" in a column still leaves the operator to ask what it means —
+    # which is the question this feature exists to answer WITHOUT opening an
+    # AI in the middle. Every issue carries the command that fixes it, so
+    # this block is pasteable as-is.
+    _attention = [(n, n.get("llm_issues")) for n in nodes
+                  if isinstance(n.get("llm_issues"), list) and n.get("llm_issues")]
+    if _attention:
+        print()
+        for _ln in _wrap_text("needs attention — an advertised LLM that cannot "
+                              "serve the hive:", _term_width() - 2):
+            print(f"  \033[33m{_ln}\033[0m")
+        for n, iss in _attention:
+            _nm = str(n.get("name") or n.get("id") or "?")
+            for i in iss:
+                _sev = str(i.get("severity") or "medium")
+                _mark = "\033[31m✗\033[0m" if _sev == "high" else "\033[33m!\033[0m"
+                _body = f"{_nm}: {i.get('evidence') or i.get('code') or ''}"
+                for _k, _ln in enumerate(_wrap_text(_body, _term_width() - 4)):
+                    print(f"  {_mark if _k == 0 else '  '} {_ln}")
+                if i.get("fix"):
+                    print(f"      → \033[1m{i['fix']}\033[0m")
 
     # Models by bee — ACTUAL model names per bee (the MODELS column above
     # only has counts; operators want to know who runs what).
@@ -14205,6 +15043,54 @@ def cmd_nodes(args) -> None:
         for ln in bee_lines:
             print(ln)
     print()
+
+def _print_details_chooser(as_json: bool = False) -> None:
+    """`hivv details` with no bee — every door that SHOWS something, in one place.
+
+    The ask this serves (2026-12-03): "have that in help CLEARLY defined —
+    how to get details on a specific node, or logs, or tasks, or the last
+    few requests, or various speed tests between various nodes". One menu,
+    so the answer to "how do I see X?" is always the same word."""
+    items = [
+        (f"{APP} details <bee>",       "one bee: hardware, models, identity, trust, honey (alias: node · bee)"),
+        (f"{APP} <bee>",               "same card, bare — hivv khoji (works after one hivv nodes)"),
+        (f"{APP} logs [N] [-f]",       "THIS box's agent log — tail / follow"),
+        (f"{APP} tasks",               "the live task queue — what the hive is working on now"),
+        (f"{APP} history [--limit N]", "the last requests: who answered, how long, tok/s"),
+        (f"{APP} speeds [--days N]",   "request speed log per bee — full-reply · first-token · tok/s"),
+        (f"{APP} speed",               "latency benchmark: DNS · TLS · hub ping · chat TTFB"),
+        (f"{APP} benchmark",           "speed-test EVERY bee from here — who is fastest"),
+        (f"{APP} reach <bee>",         "can I reach this bee? (alias: waggle)"),
+        (f"{APP} stats [--detail]",    "per-bee latency / success / cost for a window"),
+        (f"{APP} debug",               "full local snapshot: hub, agent, local AI, network"),
+    ]
+    if as_json:
+        print(json.dumps({"details": [{"cmd": c, "what": w} for c, w in items]},
+                         indent=2))
+        return
+    B, R = "\033[1m", "\033[0m"
+    print()
+    print(f"{B}{APP} details{R} — what do you want the details ON?")
+    print()
+    for c, w in items:
+        print(f"  {B}{c:<34}{R} {w}")
+    print()
+    print(f"  one bee by name:  {APP} details khoji   ·   {APP} details par (partial match)")
+    print(f"  machine-readable: {APP} details --json")
+    print()
+
+
+def cmd_details(args) -> None:
+    """`hivv details` — the chooser; `hivv details <bee>` — that bee's card.
+
+    ONE spelling for "show me", so the answer to "how do I get details on
+    X?" is always the same word (2026-12-03). A name (or a chat verb, or
+    --json) hands straight to cmd_node, which already owns all three."""
+    if not getattr(args, "name", None):
+        _print_details_chooser(bool(getattr(args, "json_output", False)))
+        return
+    return cmd_node(args)
+
 
 def cmd_node(args) -> None:
     """Show detailed info about a specific node.
@@ -14321,8 +15207,17 @@ def cmd_node(args) -> None:
               f"\u00b7 hist {_d('history')} \u00b7 receipts {_d('receipts')}")
 
     # Hardware details
-    cpu = n.get("cpu_model", "?")
     sys_info = n.get("system", {})
+    # OS — what this bee actually runs: its own register/heartbeat report,
+    # with kernel/arch/python behind it. '—' when it never sent platform
+    # specs — no data, never a guess (the same law as the table's OS cell).
+    _os = _os_name(n) or "—"
+    _det = [str(sys_info.get(k)) for k in ("kernel", "arch") if sys_info.get(k)]
+    _py = (n.get("metrics") or {}).get("python")
+    if _py:
+        _det.append(f"python {_py}")
+    print(f"  os:         {_os}" + (f" ({', '.join(_det)})" if _det else ""))
+    cpu = n.get("cpu_model", "?")
     cpu_freq = sys_info.get("cpu_freq_mhz", "")
     cpu_cores = sys_info.get("cpus", "")
     if cpu_freq:
@@ -14362,6 +15257,23 @@ def cmd_node(args) -> None:
         for m in models:
             name_str = m.get("model", "?").split("/")[-1].replace(".gguf", "")[:50]
             print(f"  {m.get('provider', '?')}: {name_str} (:{m.get('port', '?')})")
+
+    # What is WRONG with those models — the whole point of the feature. The
+    # operator asking "why isn't ishq's LLM being used?" gets the sentence
+    # AND the command, without opening an AI to explain it (ishq 2026-12-03).
+    _iss = n.get("llm_issues")
+    if isinstance(_iss, list) and _iss:
+        print(f"\n\033[1mllm issues\033[0m ({len(_iss)})")
+        for i in _iss:
+            _sev = str(i.get("severity") or "medium")
+            _mark = "\033[31m✗\033[0m" if _sev == "high" else "\033[33m!\033[0m"
+            for _k, _ln in enumerate(_wrap_text(str(i.get("evidence") or ""),
+                                                _term_width() - 6)):
+                print(f"  {_mark if _k == 0 else '  '} {_ln}")
+            if i.get("fix"):
+                print(f"      fix: \033[1m{i['fix']}\033[0m")
+    elif models:
+        print(f"\n  \033[2m· no LLM issues detected\033[0m")
 
     loc = n.get("location", {})
     if loc:
@@ -17813,6 +18725,12 @@ def _selftest_run() -> dict:
         add("disk", True, "unknown")
 
     pid = read_pid()
+    # THE PIDFILE IS NOT THE AGENT. A live agent outlives the file that
+    # points at it (a restart that adopted a dying pid, a duplicate that
+    # unlinked it on exit), and answering from the file alone reported
+    # "agent not running" about a bee that was heartbeating — khoji
+    # 2026-12-03, hub roster ONLINE, `hivv test` red on `llm/agent`.
+    live = _agent_live_pid()
     hb = st.get("last_heartbeat") or 0
     # unit trap: the local agent writes SECONDS (st["last_heartbeat"] =
     # int(time.time())) while the hub's registry uses MILLISECONDS under the
@@ -17821,9 +18739,19 @@ def _selftest_run() -> dict:
         hb = hb / 1000
     age = int(time.time()) - int(hb) if hb else -1
     fresh = 0 <= age <= 240
-    add("agent", bool(pid) and fresh,
-        (f"pid {pid}, last heartbeat {age}s ago" if pid else "agent not running")
-        + ("" if fresh else f" (hb age {age}s)"))
+    if live and fresh:
+        detail = f"pid {live}, last heartbeat {age}s ago"
+        if not pid:
+            detail += " (pidfile missing — self-repair re-adopts it)"
+    elif live:
+        detail = f"pid {live}, last heartbeat {age}s ago (hb age {age}s)"
+    else:
+        # Say what to DO, not just what is wrong: this line is the only
+        # red a healthy box ever sees in `hivv test`.
+        detail = f"agent not running — start it with: {APP} start"
+        if not fresh:
+            detail += f" (hb age {age}s)"
+    add("agent", bool(live) and fresh, detail)
 
     rep = {"ts": int(time.time()), "ok": all(c["ok"] for c in checks),
            "checks": checks}
@@ -18008,6 +18936,55 @@ def cmd_history(args) -> None:
     if len(hist) > 1:
         print(f"  local: {len(hist)} iq take(s) on record — details: {APP} iq --show")
     print(f"  \033[2mfull ledger: {APP} speeds · board: {APP} iq --board\033[0m\n")
+
+
+def cmd_tasks(args) -> None:
+    """The live task queue — what the hive is working on RIGHT NOW.
+
+    GET /api/telemetry/tasks is a PUBLIC door and projects the SHAPE of
+    work only (never a payload, never a principal). The window is
+    in-memory and clears on a gateway restart — the response says so and
+    we repeat it, because an empty list after a restart means "cleared",
+    not "the hive has no work" (absence and zero are different truths)."""
+    limit = max(1, min(200, int(getattr(args, "limit", 20) or 20)))
+    qs = f"?limit={limit}"
+    for k in ("worker", "state", "kind"):
+        v = getattr(args, k, None)
+        if v:
+            qs += f"&{k}={urllib.parse.quote(str(v))}"
+    code, p = http("GET", f"/api/telemetry/tasks{qs}", timeout=10, sign=False)
+    if code != 200 or not isinstance(p, dict):
+        die(f"task queue unavailable: {p}")
+    if getattr(args, "json_output", False):
+        print(json.dumps(p, indent=2))
+        return
+    rows = [t for t in (p.get("tasks") or []) if isinstance(t, dict)]
+    B, R = "\033[1m", "\033[0m"
+    print()
+    print(f"{B}{APP} tasks{R} — {len(rows)} task(s) · {p.get('window', 'live window')}")
+    print()
+    if not rows:
+        print("  (nothing in the queue right now)")
+        print(f"  filter: --worker <w> · --state queued|running|done|failed · --kind <k>")
+        print()
+        return
+    print(f"  {'KIND':<18} {'STATE':<10} {'TRY':>6} {'WORKER':<16} {'DUR':>8} {'AGE':>7}")
+    now = int(time.time() * 1000)
+    for t in rows:
+        kind = str(t.get("kind") or "?")[:18]
+        state = str(t.get("state") or "?")[:10]
+        tr = f"{t.get('attempts')}/{t.get('max_attempts')}"
+        wk = str(t.get("lease_worker") or "—")[:16]
+        dur = t.get("duration_ms")
+        dur_s = f"{int(dur)}ms" if isinstance(dur, (int, float)) else "—"
+        created = t.get("created_at_ms")
+        age = (f"{max(0, (now - int(created)) // 1000)}s"
+               if isinstance(created, (int, float)) else "—")
+        print(f"  {kind:<18} {state:<10} {tr:>6} {wk:<16} {dur_s:>8} {age:>7}")
+    print()
+    print(f"  window: {p.get('window', 'live')} — in-memory, cleared on restart")
+    print(f"  filter: --worker <w> · --state queued|running|done|failed · --kind <k>")
+    print()
 
 
 def _ctx_size(ip, port, margin=512, info: dict | None = None):
@@ -18989,6 +19966,12 @@ def cmd_company(args) -> None:
             ("database", d.get("database")),
             ("bind", d.get("bind")),
             ("routing mode", d.get("routing_mode")),
+            # topology (C0.7): what this box IS. A mesh with zero peers cannot
+            # exist — privacy-mode refuses to start one — so this number is a
+            # confirmation, never an aspiration.
+            ("mesh", d.get("mesh")),
+            ("mesh peers", d.get("mesh_peers")),
+            ("mesh mutual auth", d.get("mesh_mutual_auth")),
         ]
         for k, v in rows:
             print(f"  {k:.<34} {v}")
@@ -19119,6 +20102,49 @@ def cmd_doctor(args) -> None:
         print(f"    {_own_hint}")
     cfg = Path.home() / ".config" / APP
     st  = Path.home() / ".local" / "share" / APP
+    # --- THE TWO THINGS AN OPERATOR HAS TO KNOW ONCE ----------------------
+    # 1. Is the copy the OPERATOR runs the copy the AGENT runs? On a
+    #    root-owned install the agent self-heals into ~/.local/lib/hivv,
+    #    while the operator's `hivv` may still run the root copy — so the
+    #    person and the agent run DIFFERENT versions of the same tool, and
+    #    the one you type is the stale one. Say it, with the exact fix.
+    try:
+        _cli_path = Path(__file__).resolve()
+        _hub_cli = _hub_client_version()
+        if _hub_cli and _hub_cli != VERSION:
+            _fresh = ""
+            for _c in (USER_INSTALL_DIR / f"{APP}-cli.py",):
+                try:
+                    if _c.exists() and _get_version(_c.read_bytes()) == _hub_cli:
+                        _fresh = str(_c)
+                except Exception:
+                    pass
+            if _fresh:
+                print(f"  \033[33m!\033[0m this copy is OLD ({VERSION}); the hub "
+                      f"is at {_hub_cli}")
+                print(f"    the fresh copy is already here: {_fresh}")
+                print(f"    point the launcher at it: "
+                      f"sudo install -m 0755 {_fresh} {BIN_DIR / APP}")
+            else:
+                print(f"  \033[33m!\033[0m this copy is OLD ({VERSION}); the hub "
+                      f"is at {_hub_cli} — run: {APP} update")
+    except Exception:
+        pass
+    # 2. Is the GPU actually being used? A CPU-only llama.cpp looks
+    #    EXACTLY like a GPU one — it answers, on the CPU, silently.
+    try:
+        _gpus = _llm_gpus()
+        if _gpus:
+            _be = _llama_gpu_backend_present()
+            if _be:
+                print(f"  \033[32m✓\033[0m GPU backend: {_be} "
+                      f"({len(_gpus)} card(s)) — models run on the GPU")
+            else:
+                print("  \033[33m!\033[0m the GPU is there but llama.cpp has NO "
+                      "GPU backend — models run on the CPU")
+                print(f"    fix it (one command, per box): {APP} llm gpu")
+    except Exception:
+        pass
     print(f"  config:   {cfg}   " + (_ok("exists") if cfg.exists() else _warn("missing (will be created on first run)")))
     print(f"  state:    {st}   " + (_ok("exists") if st.exists() else _warn("missing")))
 
@@ -19171,6 +20197,33 @@ def cmd_doctor(args) -> None:
     elif not my_models:
         print(f"  {_warn('no peer with a model is reachable')}")
         print(f"       the hive cannot answer for you yet — check:  \033[1m{APP} nodes\033[0m")
+
+    # --- llm self-check ----------------------------------------------------
+    # THE SENTENCE, AUTOMATICALLY. `hivv nodes` runs on a different machine
+    # from the LLM it describes, so a bee that is loopback-bound or serving
+    # 1024-token slots looks perfectly healthy from where the operator sits —
+    # ishq 2026-12-03 advertised a model every other bee got "connection
+    # refused" on, and the hub's own router logged "fetch failed" without ever
+    # turning that into advice.
+    print("\n\033[1mllm self-check\033[0m")
+    try:
+        _sc_models = _detect_local_ai()
+    except Exception:
+        _sc_models = []
+    _sc = llm_selfcheck(_sc_models)
+    if _sc:
+        for i in _sc:
+            _mark = "\033[31m✗\033[0m" if i.get("severity") == "high" else "\033[33m!\033[0m"
+            for _ln in _wrap_text(str(i.get("evidence") or ""), _term_width() - 6):
+                print(f"  {_mark} {_ln}")
+                _mark = "  "
+            print(f"      fix: \033[1m{i.get('fix')}\033[0m")
+        print(f"  \033[2mthese are reported to the hub as llm_issues, so \033[1m{APP} nodes\033[0m"
+              f"\033[2m shows them too\033[0m")
+    elif _sc_models:
+        print(f"  {_ok('no LLM problems detected')}   {len(_sc_models)} local model(s)")
+    else:
+        print(f"  \033[2m· no local LLM on this box — nothing to check\033[0m")
 
     # --- agent -------------------------------------------------------------
     print("\n\033[1magent\033[0m")
@@ -23192,13 +24245,6 @@ def _llm_diagnose(log_text: str) -> list:
             if needle in low]
 
 
-# The smallest slot that can hold a real AGENT session (an OpenCode prompt:
-# system prompt + the full tool catalog). Measured 4702 tokens on yalla
-# 2026-11-27, rounded up. hivv's own toolkit is smaller (~2.9k), and a
-# floor that only knew about hivv's own tools called a 1024-token slot
-# "fine" -- which is exactly how every OpenCode request on that box died
-# with HTTP 400 while the doctor said everything was fine.
-_AGENT_TOOLKIT_FLOOR = 5000
 
 
 def cmd_llm_doctor(args) -> None:
@@ -23585,6 +24631,10 @@ your box. works with ollama or hand-built llama.cpp.
   llm serve-llama <model> [--port 8080] [--ctx 4096]
                              launch llama-server with a GGUF model
                              (safe to re-run — detects one already serving)
+  llm upgrade [--to K] [--yes]   a MORE capable model than the one running
+  llm downgrade [--to K] [--yes] a FASTER model than the one running
+  llm revert [--yes]             back to the previous model
+                             (default SUGGESTS and changes nothing; --yes switches)
 
 \033[1mllama.cpp quickstart (gemma-4:e2b example):\033[0m
   {APP} llm setup                       # all three steps in one command
@@ -23978,7 +25028,22 @@ def cmd_llm_bench(args):
             except Exception:
                 pass
 
-    if specs.get("gpu"):
+    # EVERY card, not only the biggest. `gpu` is deliberately the largest
+    # card (the tier logic reasons about it) and `gpus` the full inventory —
+    # but bench printed only `gpu`, so a two-GPU box read as a one-GPU box:
+    # khoji 2026-12-03 has a 4 GB Lexa beside a 2 GB Oland and showed one line.
+    _gpus = specs.get("gpus") or []
+    if _gpus:
+        for _i, _g in enumerate(_gpus):
+            _gv = "CUDA" if _g.get("vendor") == "nvidia" else (
+                "Metal" if _g.get("vendor") == "darwin" else "GPU")
+            _label = f"GPU {_g.get('index', _i)}" if len(_gpus) > 1 else "GPU"
+            print(f"  {_label:<12}: {_g.get('name') or '?'}  "
+                  f"({round((_g.get('vram_mib') or 0) / 1024, 1)} GB VRAM, {_gv})")
+        if len(_gpus) > 1:
+            _tot = round(sum(_g.get("vram_mib") or 0 for _g in _gpus) / 1024, 1)
+            print(f"  {'VRAM total':<12}: {_tot} GB across {len(_gpus)} GPUs")
+    elif specs.get("gpu"):
         _gv = "CUDA" if specs["gpu"].get("vendor") == "nvidia" else (
             "Metal" if specs["gpu"].get("vendor") == "darwin" else "GPU")
         print(f"  GPU         : {specs['gpu']['name']}  ({specs['gpu']['vram_gb']} GB VRAM, {_gv})")
@@ -23996,6 +25061,442 @@ def cmd_llm_status(args):
     cmd_llm_bench(args)
     print()
     cmd_llm_suggest(args)
+
+
+# ── llm upgrade / downgrade / revert — move THIS box between models ──────────
+#
+# `llm suggest` answers "what should this hardware run?". These three answer
+# the question people ask AFTER they have been running one:
+#
+#   hivv llm upgrade     a MORE capable model than the one you have
+#   hivv llm downgrade   a FASTER   model than the one you have
+#   hivv llm revert      the model you had before the last switch
+#
+# THE LADDER is the catalog sorted by download size: at one quant a bigger
+# file means more parameters (smarter) AND more bytes to move per token
+# (slower), so ONE order answers both directions. It is a heuristic and it
+# says so — `--to KEY` is the exact-answer escape hatch.
+#
+# DEFAULT = SUGGEST: print the plan and the exact commands, change nothing.
+# `--yes`  = DO IT: fetch if missing → record prev → config → stop → rewrite
+# the boot unit → start → VERIFY what is actually serving. Nothing here
+# downloads gigabytes or restarts a server without being told.
+
+
+def _llm_ladder() -> list[str]:
+    """Catalog keys ordered small/fast → big/smart, by download size."""
+    return [k for k, _ in sorted(_GGUF_MODELS.items(),
+                                 key=lambda kv: (round(float(kv[1]["size_gb"]), 2),
+                                                 kv[0]))]
+
+
+def _llm_fits_here(key: str, specs: dict) -> bool:
+    """Will this model leave room to be FAST here — not merely loadable?
+
+    Discrete card → weights PLUS the KV/compute floor must fit it (the same
+    `_llm_model_fits` the tiers use). No card (CPU / unified memory) → the
+    byte budget `_ollama_budget` computes: half of RAM, capped."""
+    if not specs:
+        return True                      # no specs → no evidence against it
+    vram_mib = int(((specs.get("gpu") or {}).get("vram_mib")) or 0)
+    if vram_mib:
+        return _llm_model_fits(key, vram_mib)
+    size = float((_GGUF_MODELS.get(key) or {}).get("size_gb") or 0)
+    return size <= _ollama_budget(specs)
+
+
+def _llm_running_key(port: int) -> str | None:
+    """The catalog key actually being served on `port`, or None.
+
+    llama-server's `/v1/models` id is the file path OR the GGUF's own
+    `general.name` — and the name DROPS the quant suffix the file carries
+    (`google_gemma-3-4b-it`, not `google_gemma-3-4b-it-Q4_K_M`), which is
+    exactly the case that used to resolve to nothing. Each id is matched
+    against all three spellings of every catalog entry."""
+    try:
+        req = urllib.request.Request(f"http://127.0.0.1:{port}/v1/models",
+                                     headers={"accept": "application/json"})
+        with urllib.request.urlopen(req, timeout=0.8) as r:
+            blob = r.read().decode("utf-8", errors="replace")
+    except Exception:
+        return None
+    try:
+        data = json.loads(blob)
+        ids = [str(m.get("id") or "").lower()
+               for m in (data.get("models") or []) if isinstance(m, dict)]
+    except Exception:
+        ids = [blob.lower()]              # not JSON — fall back to a sweep
+    if not ids:
+        return None
+    for key, info in _GGUF_MODELS.items():
+        fname = str(info.get("file") or "")
+        stem = fname[:-5] if fname.lower().endswith(".gguf") else fname
+        bare = re.sub(r"[-.]q[3458][a-z0-9_]*$", "", stem, flags=re.I)
+        for tok in (fname, stem, bare):
+            if tok and any(tok.lower() in lid for lid in ids):
+                return key
+    return None
+
+
+def _llm_current_model() -> tuple[str | None, str]:
+    """(catalog key or None, where the answer came from).
+
+    The RUNNING server beats configuration: a config that says `qwen3:8b`
+    while llama-server serves gemma is a stale config, and every
+    suggestion built on it would start from a fiction."""
+    llm = dict((read_state() or {}).get("llm") or {})
+    cfg = _llm_config()
+    ports: list = []
+    for p in (llm.get("port"), cfg.get("port"), 8080, 8090, 8081, 8082):
+        try:
+            p = int(p)
+        except (TypeError, ValueError):
+            continue
+        if p and p not in ports:
+            ports.append(p)
+    for p in ports:
+        k = _llm_running_key(p)
+        if k:
+            return k, f"running on :{p}"
+    for src, val in (("config", cfg.get("model")), ("state", llm.get("model"))):
+        if val in _GGUF_MODELS:
+            return val, src
+    return None, "not set"
+
+
+def _llm_step(current: str, direction: int, specs: dict) -> dict:
+    """The next REAL step up (+1) or down (−1) from `current` — pure, testable.
+
+    Near-ties are skipped: a file within 10% of the current one is neither
+    an upgrade nor a downgrade, it is the same model in a different box, and
+    recommending one would be recommending nothing. Returns
+    `{"target", "options", "fit"}` — `fit` is EVERY fitting neighbour in
+    that direction, which is what the messages quote when only ties remain."""
+    out = {"target": None, "options": [], "fit": []}
+    ladder = _llm_ladder()
+    if current not in ladder:
+        return out
+    i = ladder.index(current)
+    cur = float(_GGUF_MODELS[current]["size_gb"])
+    pool = ladder[i + 1:] if direction > 0 else list(reversed(ladder[:i]))
+    fit = [k for k in pool if _llm_fits_here(k, specs)]
+    out["fit"] = fit
+    if direction > 0:
+        real = [k for k in fit if float(_GGUF_MODELS[k]["size_gb"]) >= cur * 1.10]
+    else:
+        real = [k for k in fit if float(_GGUF_MODELS[k]["size_gb"]) <= cur * 0.90]
+    out["options"] = real
+    out["target"] = real[0] if real else None
+    return out
+
+
+def _llm_measured_tps(key: str) -> float | None:
+    """This box's measured tok/s for `key`, from the hive perf ledger.
+
+    Best-effort and NEVER zero-filled: an unreachable hub or an unmeasured
+    pair returns None and the caller prints nothing — "never measured" and
+    "measured zero" are different truths."""
+    st = read_state() or {}
+    mine = {str(st.get("node_id") or ""), socket.gethostname()}
+    try:
+        code, p = _hub_get("/api/hive/perf", timeout=3.0, sign=False)
+    except Exception:
+        return None
+    if code != 200 or not isinstance(p, dict):
+        return None
+    info = _GGUF_MODELS.get(key) or {}
+    fname = str(info.get("file") or "").lower()
+    stem = fname[:-5] if fname.endswith(".gguf") else fname
+    for row in (p.get("samples") or []):
+        if not isinstance(row, dict):
+            continue
+        if str(row.get("node_id") or "") not in mine:
+            continue
+        model = str(row.get("model") or "").lower()
+        if key.lower() in model or (stem and stem in model):
+            try:
+                return float(row.get("ewma_tps"))
+            except (TypeError, ValueError):
+                return None
+    return None
+
+
+def _llm_switch_plan(direction: str, current: str | None, specs: dict,
+                     to: str | None = None) -> dict:
+    """What `llm upgrade|downgrade` WOULD do — pure, no I/O.
+
+    `direction` is "up" or "down"; `to` pins the target (validated by the
+    caller) and beats every heuristic below, INCLUDING "topped out" — an
+    explicit answer to "which model?" is not a question the ladder gets to
+    refuse. The dict is what the human printer and `--json` both read."""
+    plan = {"direction": direction, "current": current, "target": None,
+            "options": [], "reason": "", "error": None, "note": "",
+            "current_size_gb": (float(_GGUF_MODELS[current]["size_gb"])
+                                if current in _GGUF_MODELS else None),
+            "budget_gb": (_ollama_budget(specs) if specs else None)}
+    ladder = _llm_ladder()
+    if current is None:
+        if direction == "up":
+            tier = ((_llm_pick_model(specs)[1] if specs else []) or [])
+            cands = [k for k, _ in tier if k in _GGUF_MODELS] or ladder[-1:]
+            plan["target"] = cands[0]
+            plan["options"] = [[k, float(_GGUF_MODELS[k]["size_gb"])]
+                               for k in cands[:4]]
+            plan["reason"] = ("no llama.cpp model configured yet — "
+                              "this is what your box should run")
+        else:
+            plan["error"] = "no_current_model"
+            plan["reason"] = "no llama.cpp model configured — nothing to go faster than"
+    elif current not in _GGUF_MODELS:
+        plan["error"] = "unknown_current"
+        plan["reason"] = (f"current model {current!r} is not in the llama.cpp "
+                          f"catalog — try `{APP} llm suggest`")
+    else:
+        step = _llm_step(current, 1 if direction == "up" else -1, specs)
+        plan["options"] = [[k, float(_GGUF_MODELS[k]["size_gb"])]
+                           for k in step["options"]]
+        plan["target"] = step["target"]
+        if plan["target"] is None:
+            if direction == "up":
+                plan["error"] = "topped_out"
+                near = ""
+                if step["fit"]:
+                    nk = step["fit"][0]
+                    near = (f" — nearest bigger is {nk} "
+                            f"({float(_GGUF_MODELS[nk]['size_gb']):.1f} GB, within 10%: "
+                            f"`--to {nk}`)")
+                plan["reason"] = (
+                    f"{current} ({plan['current_size_gb']:.1f} GB) is already the most "
+                    f"capable model this box can run{near}. "
+                    f"`{APP} llm downgrade` buys speed")
+            else:
+                plan["error"] = "already_fastest"
+                plan["reason"] = f"{current} is already the smallest model in the catalog"
+        else:
+            plan["reason"] = ("bigger file = more parameters = smarter, and slower"
+                              if direction == "up" else
+                              "smaller file = fewer bytes per token = faster, and less capable")
+    if to:
+        if plan["error"]:
+            plan["error"] = None
+            plan["reason"] = "your explicit choice (the ladder had no answer)"
+        plan["target"] = to
+        if plan["current_size_gb"] is not None:
+            bigger = float(_GGUF_MODELS[to]["size_gb"]) > plan["current_size_gb"]
+            if (direction == "up") != bigger:
+                plan["note"] = (f"`{to}` is not actually a "
+                                f"{'bigger' if direction == 'up' else 'smaller'} step "
+                                f"from {current} — using your explicit choice")
+        # An explicit choice is still checked against the box: recommending
+        # (even by the user's own hand) a model that will OOM says so first.
+        if plan.get("budget_gb") is not None and not _llm_fits_here(to, specs):
+            over = (f"{to} ({float(_GGUF_MODELS[to]['size_gb']):.1f} GB) is over this "
+                    f"box's fast budget ({plan['budget_gb']} GB) — expect it to crawl or OOM")
+            plan["note"] = (plan["note"] + " · " + over) if plan.get("note") else over
+    return plan
+
+
+def _llm_switch_report(plan: dict, specs: dict, src: str) -> None:
+    """The human screen for upgrade/downgrade — one printer for both verbs."""
+    verb = "upgrade" if plan["direction"] == "up" else "downgrade"
+    head = "a MORE capable model" if plan["direction"] == "up" else "a FASTER model"
+    print(f"\n\033[1m{APP} llm {verb}\033[0m — {head} for this box")
+    cur = plan.get("current")
+    if cur:
+        sz = plan.get("current_size_gb")
+        line = f"  current   {cur}" + (f"  {sz:.1f} GB" if sz is not None else "")
+        tps = plan.get("current_tps")
+        line += f"   ({src}" + (f" · {tps:.1f} tok/s measured)" if tps else ")")
+        print(line)
+    if plan.get("budget_gb") is not None:
+        gpus = specs.get("gpus") or []
+        hw = (f"{specs.get('cpu_count')}c CPU, {specs.get('ram_gb')} GB RAM"
+              + (f", {len(gpus)}× GPU" if gpus else ", no GPU"))
+        print(f"  your box  {hw} → fast budget {plan['budget_gb']} GB")
+    if plan.get("target"):
+        tsz = float(_GGUF_MODELS[plan["target"]]["size_gb"])
+        print(f"  recommend {plan['target']}  {tsz:.1f} GB")
+        opts = [o for o in (plan.get("options") or []) if o[0] != plan["target"]]
+        if opts:
+            shown = " · ".join(f"{k} {s:.1f}" for k, s in opts[:3])
+            more = f" · +{len(opts) - 3} more" if len(opts) > 3 else ""
+            print(f"  also fits {shown}{more}")
+        if plan.get("note"):
+            print(f"  note      {plan['note']}")
+        if plan.get("reason"):
+            print(f"  {plan['reason']}")
+    else:
+        print(f"  {plan.get('reason') or 'nothing to suggest'}")
+        if plan.get("error") == "no_current_model":
+            print(f"  set one up: {APP} llm setup · {APP} llm suggest")
+    print(f"  switch:    {APP} llm {verb} --yes"
+          + ("   ·   choose yourself: --to <key>" if plan.get("target") else ""))
+
+
+def _llm_switch_model(key: str, *, yes: bool = False) -> tuple[bool, str]:
+    """Move this box onto `key` → (ok, what happened).
+
+    The ORDER is the whole point: the FILE first (a switch that cannot load
+    is not a switch), then the CONFIG (`_llm_start_component` reads it
+    first), then STOP, then the BOOT UNIT — a unit carries the old model in
+    ExecStart, and a unit nobody rewrote is a reboot that silently undoes
+    the switch — then START, then VERIFY what is actually serving."""
+    info = _GGUF_MODELS[key]
+    path = os.path.join(_LLAMA_CPP_MODELS, info["file"])
+    cur, _src = _llm_current_model()
+    if key == cur:
+        return True, f"already serving {key}"
+    if not os.path.exists(path):
+        if not yes:
+            return False, (f"{key} is not downloaded yet ({info['size_gb']} GB) — "
+                           f"re-run with --yes to fetch it, or "
+                           f"`{APP} llm pull-gguf {key}` first")
+        print(f"  downloading {key} ({info['size_gb']} GB)…")
+        cmd_llm_pull_gguf(_ArgNamespace(model=key))
+        if not os.path.exists(path):
+            return False, f"download failed — re-run: `{APP} llm pull-gguf {key}`"
+    if cur:
+        _llm_state_set(prev_model=cur)      # `hivv llm revert` reads this
+    errs = _llm_config_set([f"model={key}"])
+    if errs:
+        return False, "could not save the model choice: " + "; ".join(errs)
+    _llm_component("llm", "stop")
+    _m, port, host, ctx = _llm_effective()
+    bstate, bunit = _llm_boot_probe()
+    if bstate in ("enabled", "disabled") and bunit:
+        if bunit.startswith("llama-gpu"):
+            warn(f"{bunit} is a per-card unit — move every card with "
+                 f"`{APP} llm setup --multi` (the config now says {key})")
+        else:
+            okb, msg = _llm_boot_enable(key, port, host, ctx, unit=bunit)
+            if okb and bstate == "disabled":
+                # We only REWROTE the file: boot was off before this switch
+                # and must stay off (`_llm_boot_enable` always enables).
+                _systemctl("--user", "disable", bunit)
+            if not okb:
+                warn(f"boot unit not rewritten: {msg}")
+    _did, msg = _llm_component("llm", "start")
+    up = False
+    for _ in range(20):                   # 10s — start already waited its own
+        if _llm_alive_port(port):
+            up = True
+            break
+        time.sleep(0.5)
+    if not up:
+        return False, (f"not answering on :{port} yet — a big GGUF can take "
+                       f"minutes to load; watch it with `{APP} llm status` ({msg})")
+    served = _llm_running_key(port)
+    if served == key:
+        return True, f"{key} is live on :{port}"
+    if served:
+        return False, (f":{port} is serving {served}, not {key} — "
+                       f"something else owns that port")
+    return True, (f"serving on :{port} (the server did not name its model — "
+                  f"confirm with `{APP} llm status`)")
+
+
+def _llm_offer_switch(target: str, args, verb: str, *, prompt: bool) -> tuple[bool, str]:
+    """Decide whether to SWITCH, then do it.
+
+    Default is suggest-only (the plan above already printed the commands).
+    `--yes` switches; a TTY gets ONE y/N — and the question names the
+    download when the file is missing, because "switch?" and "fetch 5 GB?"
+    are different questions. A pipe or `--json` never blocks on an answer."""
+    yes = bool(getattr(args, "yes", False))
+    if not yes and prompt and sys.stdin.isatty():
+        info = _GGUF_MODELS[target]
+        missing = not os.path.exists(os.path.join(_LLAMA_CPP_MODELS, info["file"]))
+        q = (f"  switch to {target}"
+             + (f" (downloads {info['size_gb']} GB)" if missing else "") + "? [y/N] ")
+        try:
+            yes = input(q).strip().lower() in ("y", "yes")
+        except EOFError:
+            yes = False
+    if not yes:
+        return False, f"suggested — run: {APP} llm {verb} --yes"
+    if bool(getattr(args, "json_output", False)):
+        # Keep stdout PURE json: the switch prints progress (downloads, unit
+        # rewrites) and warn() writes to stdout too — park it all on stderr
+        # for the duration so a script can parse the one object.
+        import contextlib
+        with contextlib.redirect_stdout(sys.stderr):
+            return _llm_switch_model(target, yes=True)
+    return _llm_switch_model(target, yes=True)
+
+
+def _llm_switch_cmd(args, direction: str) -> None:
+    """The shared body of `llm upgrade` / `llm downgrade`."""
+    verb = "upgrade" if direction == "up" else "downgrade"
+    as_json = bool(getattr(args, "json_output", False))
+    specs = _llm_sys_specs()
+    cur, src = _llm_current_model()
+    to = getattr(args, "to", None)
+    if to and to not in _GGUF_MODELS:
+        die(f"unknown model {to!r} — pick one:\n{_gguf_menu()}")
+    plan = _llm_switch_plan(direction, cur, specs, to=to)
+    plan["current_source"] = src
+    plan["current_tps"] = None
+    if plan.get("current") in _GGUF_MODELS and not plan.get("error"):
+        plan["current_tps"] = _llm_measured_tps(plan["current"])
+    if not as_json:
+        _llm_switch_report(plan, specs, src)
+    applied, outcome = False, ""
+    if plan.get("target") and not plan.get("error"):
+        applied, outcome = _llm_offer_switch(plan["target"], args, verb,
+                                             prompt=not as_json)
+    if as_json:
+        plan["applied"] = applied
+        plan["outcome"] = outcome
+        print(json.dumps(plan, indent=2))
+        return
+    if outcome:
+        mark = "\033[32m✓\033[0m" if applied else "\033[2m·\033[0m"
+        print(f"  {mark} {outcome}")
+    print()
+
+
+def cmd_llm_upgrade(args) -> None:
+    """A MORE capable model than the one this box is running."""
+    _llm_switch_cmd(args, "up")
+
+
+def cmd_llm_downgrade(args) -> None:
+    """A FASTER model than the one this box is running."""
+    _llm_switch_cmd(args, "down")
+
+
+def cmd_llm_revert(args) -> None:
+    """Back to the model this box ran before the last switch."""
+    as_json = bool(getattr(args, "json_output", False))
+    st = read_state() or {}
+    prev = str((st.get("llm") or {}).get("prev_model") or "")
+    if prev not in _GGUF_MODELS:
+        die("no previous model recorded on this box"
+            + (f" (it was {prev!r}, not in the catalog)" if prev else "")
+            + f"\n    choose one: {APP} llm downgrade · {APP} llm setup --model <key>")
+    cur, src = _llm_current_model()
+    if prev == cur:
+        msg = f"already on {prev} — nothing to revert"
+        if as_json:
+            print(json.dumps({"current": cur, "target": prev,
+                              "applied": False, "outcome": msg}, indent=2))
+        else:
+            print(f"  {msg}")
+        return
+    if not as_json:
+        print(f"\n\033[1m{APP} llm revert\033[0m — back to the previous model")
+        print(f"  current   {cur or '(none)'} ({src})")
+        print(f"  revert to {prev}  {float(_GGUF_MODELS[prev]['size_gb']):.1f} GB")
+        print(f"  switch:    {APP} llm revert --yes")
+    applied, outcome = _llm_offer_switch(prev, args, "revert", prompt=not as_json)
+    if as_json:
+        print(json.dumps({"current": cur, "target": prev,
+                          "applied": applied, "outcome": outcome}, indent=2))
+        return
+    if outcome:
+        mark = "\033[32m✓\033[0m" if applied else "\033[2m·\033[0m"
+        print(f"  {mark} {outcome}")
+    print()
 
 
 # ── ollama FAMILY resolution: "qwen" → the best small/fast tag for THIS box ─
@@ -25743,8 +27244,42 @@ def _llm_effective() -> tuple[str, int, str, int]:
     return model, port, host, ctx
 
 
+def _llama_unit_add_host(txt: str) -> str | None:
+    """Insert `--host 0.0.0.0` into a llama unit's ExecStart when it has none.
+
+    llama-server's DEFAULT host is 127.0.0.1 — a unit that never mentions
+    `--host` is loopback-bound, which is the COMMON case (ishq 2026-12-03).
+    `_fix_llm_bind` used to skip those units silently and report nothing at
+    all, so `hivv doctor --fix` looked successful while every peer still got
+    connection refused.
+
+    Returns None when there is no llama ExecStart to touch: never guess at a
+    unit we do not understand. A line-continuation ExecStart keeps its
+    trailing backslash (a raw one in this docstring is an invalid escape).
+    """
+    lines = txt.split("\n")
+    for i, line in enumerate(lines):
+        if not line.startswith("ExecStart="):
+            continue
+        if "--host" in line:
+            continue
+        if not any(k in line for k in ("llama-server", "LLAMA_BIN", "llama.cpp")):
+            continue
+        body = line.rstrip()
+        if body.endswith("\\"):
+            lines[i] = body[:-1].rstrip() + " --host 0.0.0.0 \\"
+        else:
+            lines[i] = body + " --host 0.0.0.0"
+        return "\n".join(lines)
+    return None
+
+
 def _fix_llm_bind(_r=None, unit_dir: Path | None = None) -> list[str]:
-    """Rewrite `--host 127.0.0.1` → `0.0.0.0` in USER llama units, restart.
+    """Rewrite a LOOPBACK bind → `0.0.0.0` in USER llama units, restart.
+
+    Both spellings are handled: an explicit `--host 127.0.0.1`, and a unit
+    that never mentions `--host` at all (llama-server's own default IS
+    loopback — see `_llama_unit_add_host`).
 
     WHY THIS EXISTS: the doctor REPORTS localhost-only binds on every box
     and its advice line says "run `hivv doctor --fix`" — but --fix only
@@ -25773,11 +27308,15 @@ def _fix_llm_bind(_r=None, unit_dir: Path | None = None) -> list[str]:
             txt = unit_file.read_text()
         except OSError:
             continue
-        if "--host 127.0.0.1" not in txt:
-            continue
+        if "--host 127.0.0.1" in txt:
+            new_txt = txt.replace("--host 127.0.0.1", "--host 0.0.0.0")
+        else:
+            # No --host at all is STILL loopback — add it rather than skip.
+            new_txt = _llama_unit_add_host(txt)
+            if new_txt is None:
+                continue
         try:
-            unit_file.write_text(txt.replace("--host 127.0.0.1",
-                                             "--host 0.0.0.0"))
+            unit_file.write_text(new_txt)
         except OSError as e:
             msgs.append(f"! {unit_file.name}: cannot write ({e})")
             continue
@@ -25853,6 +27392,70 @@ def _llm_unit_mode(mode: str) -> list:
         except Exception:
             pass
     return notes
+
+
+def _llm_unit_model_path(unit: str) -> str:
+    """The model file a systemd unit actually runs, from its ExecStart.
+
+    WHY: each per-GPU unit runs ITS OWN model — llama-gpu0.service runs
+    gemma-4 on the 4 GB card, llama-gpu1.service runs Qwen3 on the 2 GB one.
+    The CONFIG's model is a third thing, and gating on it checked a 3.1 GB
+    model against the 2 GB card that was about to run a 1.1 GB one — a
+    false alarm on every start.
+    """
+    try:
+        p = Path.home() / ".config" / "systemd" / "user" / unit
+        for line in p.read_text().splitlines():
+            if not line.startswith("ExecStart="):
+                continue
+            _parts = line.split("=", 1)[1].split()
+            for i, a in enumerate(_parts):
+                if a == "-m" and i + 1 < len(_parts):
+                    return _parts[i + 1]
+    except (OSError, IndexError):
+        pass
+    return ""
+
+
+def _llm_unit_enabled(unit: str) -> bool:
+    """Is this unit ENABLED (not merely running)?
+
+    is-active and is-enabled are different questions, and the confusion
+    between them is the bug: a GPU box has llama-gpu0.service and
+    llama-gpu1.service ENABLED and llama.service DISABLED — but after a
+    restart the CPU one was RUNNING, so an is-active sort put it first
+    and `hivv restart llm` restarted the CPU server on a GPU box.
+    """
+    try:
+        r = subprocess.run(["systemctl", "--user", "is-enabled", unit],
+                           capture_output=True, text=True, timeout=8)
+        return r.returncode == 0 and (r.stdout or "").strip() == "enabled"
+    except Exception:
+        return False
+
+
+def _llm_active_units() -> list:
+    """The llama units this box is ACTUALLY running, in the order they should
+    be acted on — the ENABLED ones first.
+
+    WHY THE ORDER MATTERS: a GPU box has llama-gpu0.service and
+    llama-gpu1.service enabled and llama.service DISABLED. The old list
+    put llama.service first, so `hivv restart llm` restarted the CPU unit
+    — and quietly took the model OFF the GPU, on a box whose whole point
+    was the GPU. The enabled units are the mode this box is in.
+    """
+    names = ["llama-server.service", "llama.service"]
+    try:
+        ud = Path.home() / ".config" / "systemd" / "user"
+        for p in sorted(ud.glob("llama-gpu*.service")):
+            if p.name not in names:
+                names.append(p.name)
+    except Exception:
+        pass
+    enabled, rest = [], []
+    for n in names:
+        (enabled if _llm_unit_enabled(n) else rest).append(n)
+    return enabled + rest
 
 
 def _llm_boot_probe() -> tuple[str, str]:
@@ -26220,10 +27823,12 @@ def cmd_llm_setup_multi(args, report: bool = True) -> None:
     the same VRAM — the failure this repo already calls "one owner per GPU".
     """
     yes = bool(getattr(args, "yes", False))
-    # 8192, not 4096. The doctor says a slot needs ~5000 tokens or a tool
-    # request comes back HTTP 400 — and 8192 fits comfortably on a 4 GB card
-    # with gemma-4 E2B AND on a 2 GB card with Qwen3-1.7B (both measured).
-    ctx = int(getattr(args, "ctx", None) or 8192)
+    # The context is CHOSEN, not typed: too small and tool requests 400,
+    # too big and the KV cache does not fit and the server aborts at load.
+    # `_llm_auto_ctx` works it out per card from the card's VRAM, the
+    # model's size and the model's own KV geometry (read out of the GGUF
+    # header — llama.cpp does not publish it anywhere else).
+    ctx = int(getattr(args, "ctx", None) or 0)
     host = str(getattr(args, "host", None) or "127.0.0.1")
     specs = _llm_sys_specs()
     gpus = specs.get("gpus") or []
@@ -26285,6 +27890,7 @@ def cmd_llm_setup_multi(args, report: bool = True) -> None:
     # ── 3. one server per card ─────────────────────────────────────────
     print("  \033[1m[3/3]\033[0m servers")
     started = []
+    ctx_notes: list = []
     for p in plan:
         info = _GGUF_MODELS[p["model"]]
         mp = os.path.join(_LLAMA_CPP_MODELS, info["file"])
@@ -26292,9 +27898,13 @@ def cmd_llm_setup_multi(args, report: bool = True) -> None:
         # a card with under 3 GB takes the smaller context — the KV cache
         # has to fit next to the weights
         _card = next((g for g in gpus if g.get("index") == p["gpu"]), None)
-        _ctx = ctx
-        if _card and int(_card.get("vram_mib") or 0) < 3000:
-            _ctx = min(ctx, 4096)
+        _vram = int((_card or {}).get("vram_mib") or 0)
+        if ctx:
+            _ctx = ctx
+            _ctx_why = "as asked"
+        else:
+            _ctx, _ctx_why = _llm_auto_ctx(mp, _vram)
+        ctx_notes.append(f"GPU {p['gpu']}: ctx {_ctx} — {_ctx_why}")
         # FIRST: is the RIGHT model already on the RIGHT card on that port?
         #
         # THE ORDER MATTERS, and it was wrong. The gate below measures FREE
@@ -26370,6 +27980,8 @@ def cmd_llm_setup_multi(args, report: bool = True) -> None:
                 except Exception:
                     pass
 
+    for _n in ctx_notes:
+        print(f"    \033[2m{_n}\033[0m")
     # The GPU units own the ports now — the single CPU unit must not also
     # be enabled, or both fight for :8080 at every boot.
     for _n in _llm_unit_mode("gpu"):
@@ -29721,6 +31333,12 @@ def build_parser() -> argparse.ArgumentParser:
     sp_bee = sub.add_parser("bee",       help="inspect a specific bee — alias for node")
     sp_bee.add_argument("name", nargs="+", help="bee name or id")
     sp_bee.add_argument("--json", dest="json_output", action="store_true", help="output raw JSON")
+    # ONE word for "show me": `hivv details <bee>` is the node card, and a
+    # bare `hivv details` is the menu of every detail view (2026-12-03).
+    sp_dt = sub.add_parser("details",
+                           help="everything about ONE bee — or a menu of every detail view")
+    sp_dt.add_argument("name", nargs="*", help="bee name or id (bare `hivv details` = the menu)")
+    sp_dt.add_argument("--json", dest="json_output", action="store_true", help="output raw JSON")
     sp_swarm = sub.add_parser("swarm",    help="swarm a question to multiple models — alias for hive-mind 🧠")
     sp_swarm.add_argument("message", nargs="+", help="question to swarm")
     sp_swarm.add_argument("--json", dest="json_output", action="store_true")
@@ -29729,6 +31347,16 @@ def build_parser() -> argparse.ArgumentParser:
     sp_waggle.add_argument("name", nargs="+", help="bee name or id to waggle at")
     sp_drone = sub.add_parser("drone",    help="your volunteer status — are you a worker bee? 🐝")
     sub.add_parser("debug",      help="show debug info: hub, agent, local AI, network nodes")
+    sp_tk = sub.add_parser("tasks",      help="the live task queue — what the hive is working on right now")
+    sp_tk.add_argument("--worker", default=None, help="only tasks leased by this worker")
+    sp_tk.add_argument("--state", default=None,
+                       choices=["queued", "running", "done", "failed", "expired",
+                                "rejected", "canceled"],
+                       help="only tasks in this state")
+    sp_tk.add_argument("--kind", default=None, help="only tasks of this kind (a2a · bridge · …)")
+    sp_tk.add_argument("--limit", type=int, default=20,
+                       help="rows to show (default 20, max 200)")
+    sp_tk.add_argument("--json", dest="json_output", action="store_true", help="output raw JSON")
     sp_a = sub.add_parser("add",        help="add any AI to the hivv network (cloud or local)")
     sp_a.add_argument("provider", nargs="?", help="provider: openai, anthropic, google, groq, ollama, llamacpp, custom")
     sp_a.add_argument("api_key", nargs="?", help="API key or token")
@@ -29968,6 +31596,8 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("thanks",     help="say thanks to the AI (one-line chat reply)")
     sp_s = sub.add_parser("support", help="ask the AI for help — auto-attaches doctor + log context")
     sp_s.add_argument("question", nargs=argparse.REMAINDER, help="optional question (else the AI greets + asks)")
+    sp_gpu = sub.add_parser("gpu", help="this box's graphics cards — VRAM, what is running on them, what fits")
+    sp_gpu.add_argument("--json", action="store_true", help="emit machine-readable JSON")
     sp = sub.add_parser("chat",        help="ask the HIVE — any bee answers (POST /api/chat)")
     sp.add_argument("--mode", default=None,
                     choices=["balanced", "quality", "fast", "cost", "private", "trusted", "smart", "cheap"],
@@ -30193,6 +31823,23 @@ def build_parser() -> argparse.ArgumentParser:
     sp_cf.add_argument("--unset", dest="unset", action="append", default=[], metavar="KEY",
                        help="remove a value (repeatable)")
     sp_cf.add_argument("--json", dest="json_output", action="store_true", help="machine-readable output (pure JSON on stdout)")
+
+    # upgrade / downgrade / revert — move THIS box between models. The
+    # default is suggest-only (print the plan + the commands); --yes switches.
+    for _sub, _help in (("upgrade",   "suggest a MORE capable model than the one running"),
+                        ("downgrade", "suggest a FASTER model than the one running")):
+        _sp = sp_llm.add_parser(_sub, help=_help)
+        _sp.add_argument("--to", default=None, metavar="KEY",
+                         help="switch to this model instead of the suggested one")
+        _sp.add_argument("--yes", "-y", action="store_true",
+                         help="perform the switch (fetches if needed, restarts the server)")
+        _sp.add_argument("--json", dest="json_output", action="store_true",
+                         help="machine-readable plan/result")
+    _sp = sp_llm.add_parser("revert", help="switch back to the previous model")
+    _sp.add_argument("--yes", "-y", action="store_true",
+                     help="perform the switch (fetches if needed, restarts the server)")
+    _sp.add_argument("--json", dest="json_output", action="store_true",
+                     help="machine-readable result")
 
     return p
 
@@ -33990,11 +35637,13 @@ COMMANDS = _resolve_cmds({
     "flag":            "cmd_flag",
     "nodes":           "cmd_nodes",
     "node":            "cmd_node",
+    "details":         "cmd_details",
     "node-chat":       "cmd_node_chat",
     "ask":             "cmd_node_chat",
     "talk":            "cmd_node_chat",
     "bees":            "cmd_nodes",
     "bee":             "cmd_node",
+    "tasks":           "cmd_tasks",
     "swarm":           "cmd_hive_mind",
     "waggle":          "cmd_reach",
     "drone":           "cmd_drone",
@@ -34076,6 +35725,7 @@ COMMANDS = _resolve_cmds({
     "llm":             "cmd_llm_help",
     "llm detect":      "cmd_llm_detect",
     "llm gpu":         "cmd_llm_gpu",
+    "gpu":             "cmd_gpu",
     "llm cpu":         "cmd_llm_cpu",
     "llm suggest":     "cmd_llm_suggest",
     "llm bench":       "cmd_llm_bench",
@@ -34087,6 +35737,9 @@ COMMANDS = _resolve_cmds({
     "llm pull-gguf":      "cmd_llm_pull_gguf",
     "llm serve-llama":   "cmd_llm_serve_llama",
     "llm setup":         "cmd_llm_setup",
+    "llm upgrade":       "cmd_llm_upgrade",
+    "llm downgrade":     "cmd_llm_downgrade",
+    "llm revert":        "cmd_llm_revert",
     "llm boot":          "cmd_llm_boot",
     "llm doctor":        "cmd_llm_doctor",
     "llm config":        "cmd_llm_config",
@@ -34352,6 +36005,17 @@ def main(argv: list[str]) -> None:
         cmd_name = "request"
         argv[0] = "request"
 
+    # `hivv khoji` — a bare bee NAME opens that bee's details card. The
+    # roster is already on disk after any `hivv nodes` / `hivv chat`, so this
+    # costs no network; no cache (or not a bee) → the normal rules below
+    # apply unchanged — a typo still fails LOUD, it never silently chats.
+    if (cmd_name not in COMMANDS and not cmd_name.startswith("-")
+            and len([a for a in argv if not a.startswith("-")]) == 1
+            and " " not in cmd_name and "?" not in cmd_name
+            and _cached_bee(cmd_name)):
+        argv = ["node"] + argv
+        cmd_name = "node"
+
     # Smart default: if argv[0] doesn't match a known subcommand and isn't a flag,
     # treat the whole argv as a chat message to hivv.org. So:
     #   hivv whats the meaning of life
@@ -34574,12 +36238,22 @@ hub = {HUB}   version = {VERSION}
 
 \033[1mNetwork / cluster:\033[0m
   nodes / bees       table view of all registered bees in the hive
-  node / bee <name>  inspect a specific bee (hardware, models, location)
+  details <name>     everything about ONE bee (alias: node · bee)
+  <bee-name>         same card, bare — hivv khoji works too
   ask / talk <n> MSG  chat with ONE bee (pins it); node-chat = alias
   chat MSG            ask the HIVE — any bee answers
   reach / waggle <n> test connectivity to another bee on the network
   stats              show per-node stats and cluster totals
   debug              full debug info: hub, agent, local AI, network
+
+\033[1mLogs · requests · speed tests:\033[0m
+  details            every "show me" command in one menu (or: details <bee>)
+  logs [N] [-f]      tail this box's agent log (last N lines; -f to follow)
+  tasks              the live task queue — what the hive is working on now
+  history [--limit N]  the last requests: who answered, how long, tok/s
+  speeds [--days N]  request speed log per bee — full-reply · first-token · tok/s
+  speed              latency benchmark: DNS · TLS · hub ping · chat TTFB
+  benchmark          speed-test EVERY bee from here — who is fastest
 
 \033[1mSecurity:\033[0m
   firewall           check firewall + binding + tailscale status
@@ -34626,13 +36300,18 @@ hub = {HUB}   version = {VERSION}
   llm suggest        recommend a model for this hardware (CPU/RAM/GPU)
   llm bench          quick CPU / RAM / disk benchmark
   llm status         detect + bench + suggest in one shot
+  llm upgrade        a MORE capable model than the one running (--yes switches)
+  llm downgrade      a FASTER model than the one running (--yes switches)
+  llm revert         back to the previous model (--yes switches)
   llm install [--docker]   print install commands for the detected OS
   llm pull <model>         ollama pull <model>
   llm serve [model] [--port]   ollama serve in the foreground
 
 \033[1mExamples:\033[0m
   hivv bees                      see all bees in the hive
-  hivv bee yalla                  inspect a specific bee
+  hivv details yalla              everything about one bee
+  hivv details                    every "show me" command, in one menu
+  hivv tasks                      what the hive is working on right now
   hivv ask yalla "hello"         chat with ONE bee (pins it)
   hivv chat 'what is the weather?'  ask the whole hive
   hivv waggle masjid              test if a bee is reachable
@@ -34795,7 +36474,9 @@ def _print_sub_help(cmd: str) -> None:
         "propose":    "send a PROPOSAL to the hive — signed, screened, deduped, filed\n  usage: hivv propose \"the thing I noticed\" --evidence \"pid 42335, Sep 16\"\n         hivv propose mypro.md        (a WRITTEN-UP proposal: .md, .txt, .rst…\n                                       the first heading becomes the title)\n         hivv propose \"title\" --type suggestion|bug|patch [--patch FILE]\n         hivv propose \"title\" --staged | --file F | --stdin [--dry-run]\n  alias: hivv proposal <file>\n  flags: --check      ask the HUB to run the whole funnel and report what\n                      WOULD happen — creates nothing, mints no grant\n         --dry-run    local only, talk to nobody\n         --red-team   TAG as hostile-testing traffic: recorded + badged,\n                      kept off the public page, NEVER weakens a check\n  the node only SIGNS and reports. the HUB does everything else:\n         verify -> rate limit -> dedupe -> fastScan -> model board -> policy gate\n         -> filed as a GitHub issue, held for a human, or never filed\n  five bees with the same idea become ONE issue carrying +5 votes\n  read them all in the open: https://hivv.org/proposals/\n  nodes never hold a GitHub credential: --push is refused by design",
         "proposals":  "what I sent to the hive, and where each one got to\n  usage: hivv proposals [--all] [--contributors] [--json]\n  prints each proposal's state, verdict, vote count and issue URL\n  a merged one prints:  ✓ merged — lands in your next hivv update\n  flag: --contributors   who is changing the hive, ranked by merged",
         "contribute": "set up to change the source of the hive\n  usage: hivv contribute [--install] [--clone DIR] [--json]\n  reports git / gh / clone / gh auth, and prints the whole loop\n  nothing here needs a credential - that is the point",
-        "node":      "show details about a specific node\n  usage: hivv node <name> [--json]\n  also: hivv node chat <bee> <msg>  → chats with that bee instead",
+        "details":   "everything about ONE bee — or the menu of every detail view\n  usage: hivv details [<bee>] [--json]\n  same card: hivv details <bee> == hivv node <bee> == hivv bee <bee>\n  bare hivv <bee> opens it too (needs one `hivv nodes` first)\n  bare `hivv details` lists them all: logs · tasks · history · speeds · speed · benchmark",
+        "tasks":     "the live task queue — what the hive is working on right now\n  usage: hivv tasks [--worker W] [--state S] [--kind K] [--limit N] [--json]\n  window: live/in-memory — cleared on a gateway restart",
+        "node":      "show details about a specific node\n  usage: hivv node <name> [--json]   (aliases: details · bee)\n  also: hivv node chat <bee> <msg>  → chats with that bee instead",
         "ask":       "chat with ONE bee — or a whole HIVE when the name is a brand/domain\n  usage: hivv ask <bee|hive> <message>\n  e.g.  hivv ask yalla \"whas up\"  ·  hivv ask kwaai \"whats up homes?\"\n  alias: talk · node-chat\n  note: `hivv chat <msg>` asks this hive's own bees; `hivv ask <hive>` crosses the bridge",
         "talk":      "chat with ONE bee — alias of ask\n  usage: hivv talk <bee> <message>",
         "node-chat": "chat with ONE bee — alias of ask\n  usage: hivv node-chat <bee> <message>",
@@ -34835,6 +36516,9 @@ def _print_sub_help(cmd: str) -> None:
         "suggest":   "alias: send a suggestion/idea to the hub (same queue as hivv request)\n  usage: hivv suggest \"<idea>\" [--subject S] [--json]   ·  model picks: hivv llm suggest",
         "selftest":  "full node health battery — local or REMOTELY on a bee\n  usage: hivv selftest [bee] [--wait N] [--json]\n  remote = signed allowlisted op; result rides the heartbeat back",
         "llm setup": "ONE-SHOT local LLM: build llama.cpp → download GGUF → serve in background\n  usage: hivv llm setup [--model KEY] [--port N] [--ctx N] [--yes] [--fg]\n  alias: hivv install llm   · default model: gemma4:e2b",
+        "llm upgrade": "a MORE capable model than the one running — suggest, or --yes switch\n  usage: hivv llm upgrade [--to KEY] [--yes] [--json]\n  the ladder is size-ranked: bigger file = smarter AND slower",
+        "llm downgrade": "a FASTER model than the one running — suggest, or --yes switch\n  usage: hivv llm downgrade [--to KEY] [--yes] [--json]\n  skips near-ties (within 10% of the current size) — those are not a step",
+        "llm revert": "back to the model this box ran before the last switch\n  usage: hivv llm revert [--yes] [--json]\n  reads the prev_model every switch records",
         "test":      "end-to-end smoke test: doctor, speed, LLM, contract, network, tools\n  usage: hivv test [all|everything|tools]\n  tools = just the toolkit (catalog · local server · real tool calls · policy · a MODEL using one)",
         "tools":     "the toolkit: local tool server + the whole hive catalog\n  usage: hivv tools [list|status|on|off|share|test]\n  test = the diagnostic: checks the catalog, the local server, real tool\n         calls both ways, policy posture, SSRF — then asks a MODEL",
         "watch":     "the watchdog — restart a stuck local service, never in a loop\n  usage: hivv watch [status|on|off|run|reset]\n  watches: tools · llama · agent(report-only) · restarts only what you turned ON\n  loop-breaker: 2 failed probes → restart, growing backoff, then a hard\n         restart budget → QUARANTINE (a human must look, not a loop)",
