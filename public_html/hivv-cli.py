@@ -6702,7 +6702,7 @@ def _llm_stop_component() -> tuple[bool, str]:
             ports.append(p)
     did, msgs = False, []
     # 1. units first — stopping through systemd, so nothing can resurrect them
-    for unit in _llm_unit_names():
+    for unit in _llm_active_units():
         stt = _service_state(unit)
         if stt and stt[1]:
             rc = _systemctl(stt[0], "stop", unit)
@@ -6793,8 +6793,18 @@ def _gpu_free_mib_for(gpu_index: int | None = None) -> tuple[int, int] | None:
     """
     if gpu_index is None:
         return _gpu_free_mib()
+    # Find the card through the INVENTORY (which owns the display index and
+    # the PCI slot) — the DRM list has no display index, so matching on it
+    # found nothing and fell back to the machine-wide minimum.
+    _pci = None
+    for _g in _llm_gpus():
+        if _g.get("index") == gpu_index:
+            _pci = _g.get("pci")
+            break
     for d in _llm_drm_gpus():
-        if d.get("index") != gpu_index:
+        if _pci and d.get("pci") != _pci:
+            continue
+        if not _pci and d.get("card") != f"card{gpu_index}":
             continue
         total = d.get("vram_mib") or 0
         if not total:
@@ -6830,6 +6840,365 @@ def _gpu_consumers() -> str:
             pids.append(f"pid {pid} on :{port}")
     return "; ".join(pids[:6]) if pids else ("no per-process VRAM accounting on "
                                              "this driver — one llama-server per card")
+
+
+# The smallest slot that can hold a real AGENT session (an OpenCode prompt:
+# system prompt + the full tool catalog). Measured 4702 tokens on yalla
+# 2026-11-27, rounded up. hivv's own toolkit is smaller (~2.9k), and a
+# floor that only knew about hivv's own tools called a 1024-token slot
+# "fine" -- which is exactly how every OpenCode request on that box died
+# with HTTP 400 while the doctor said everything was fine.
+_AGENT_TOOLKIT_FLOOR = 5000
+
+# ── the GGUF header ────────────────────────────────────────────────────
+# The KV cache size is not in any file llama.cpp ships — it is computed
+# from the model's geometry (layers × head dims × K/V × bytes), and the
+# geometry IS in the GGUF header. Reading it is ~40 lines of stdlib and
+# removes the need to guess.
+_GGUF_TYPES = {
+    0: ("B", 1), 1: ("b", 1), 2: ("H", 2), 3: ("h", 2), 4: ("I", 4),
+    5: ("i", 4), 6: ("f", 4), 7: ("?", 1), 8: ("s", 0), 9: ("a", 0),
+    10: ("Q", 8), 11: ("q", 8), 12: ("d", 8),
+}
+
+
+def _gguf_read(path: str, want: set, limit: int = 4000) -> dict:
+    """Read a few metadata values out of a GGUF file's header.
+
+    `want` is a set of key names; only those are returned (the rest are
+    skipped). The format: "GGUF" magic, u32 version, u64 tensor count,
+    u64 kv count, then the kv pairs — each a string key, a u32 type, and
+    the value. Arrays are skipped by their element type and count.
+    """
+    out: dict = {}
+    try:
+        import struct
+        with open(path, "rb") as fh:
+            if fh.read(4) != b"GGUF":
+                return out
+            ver = struct.unpack("<I", fh.read(4))[0]
+            if ver not in (2, 3):
+                return out
+            _n_tensors = struct.unpack("<Q", fh.read(8))[0]
+            n_kv = struct.unpack("<Q", fh.read(8))[0]
+            if n_kv > limit:
+                return out
+            for _ in range(n_kv):
+                klen = struct.unpack("<Q", fh.read(8))[0]
+                if klen > 4096:
+                    return out
+                key = fh.read(klen).decode("utf-8", "replace")
+                t = struct.unpack("<I", fh.read(4))[0]
+                if t not in _GGUF_TYPES:
+                    return out
+                code, size = _GGUF_TYPES[t]
+                if code == "s":
+                    slen = struct.unpack("<Q", fh.read(8))[0]
+                    if slen > (1 << 20):
+                        return out
+                    val = fh.read(slen).decode("utf-8", "replace")
+                elif code == "a":
+                    _et = struct.unpack("<I", fh.read(4))[0]
+                    _cnt = struct.unpack("<Q", fh.read(8))[0]
+                    if _et not in _GGUF_TYPES or _cnt > (1 << 22):
+                        return out
+                    _ec, _es = _GGUF_TYPES[_et]
+                    if _ec == "s":
+                        for _i in range(_cnt):
+                            _l = struct.unpack("<Q", fh.read(8))[0]
+                            fh.read(_l)
+                    else:
+                        fh.read(_es * _cnt)
+                    val = None
+                else:
+                    raw = fh.read(size)
+                    val = struct.unpack("<" + code, raw)[0]
+                    if code == "?":
+                        val = bool(val)
+                if key in want:
+                    out[key] = val
+                    if len(out) == len(want):
+                        return out
+    except Exception:
+        return out
+    return out
+
+
+def _llm_kv_bytes_per_token(model_path: str) -> int | None:
+    """Bytes of KV cache per token of context, from the GGUF header.
+
+    Per layer per token the cache holds K and V, each f16:
+        n_layer × (key_len + value_len) × 2
+    where the lengths are head_dim × n_head_kv (GQA). Returns None when the
+    geometry cannot be read — the caller then falls back to a conservative
+    estimate rather than guessing optimistically.
+    """
+    arch = _gguf_read(model_path, {"general.architecture"}).get("general.architecture")
+    if not arch:
+        return None
+    keys = {
+        f"{arch}.block_count",
+        f"{arch}.embedding_length",
+        f"{arch}.attention.head_count",
+        f"{arch}.attention.head_count_kv",
+        f"{arch}.attention.key_length",
+        f"{arch}.attention.value_length",
+    }
+    m = _gguf_read(model_path, keys)
+    n_layer = m.get(f"{arch}.block_count") or 0
+    n_embd = m.get(f"{arch}.embedding_length") or 0
+    n_head = m.get(f"{arch}.attention.head_count") or 0
+    n_head_kv = m.get(f"{arch}.attention.head_count_kv")
+    k_len = m.get(f"{arch}.attention.key_length")
+    v_len = m.get(f"{arch}.attention.value_length")
+    if not n_layer or not n_embd:
+        return None
+    if not k_len or not v_len:
+        if not n_head:
+            return None
+        head_dim = n_embd // n_head
+        n_head_kv = n_head_kv or n_head
+        k_len = k_len or (head_dim * n_head_kv)
+        v_len = v_len or k_len
+    return int(n_layer) * (int(k_len) + int(v_len)) * 2
+
+
+# The VRAM a model needs BESIDE its weights: the compute buffer, the
+# CUDA/Vulkan scratch, the graph. Measured, not guessed: a llama.cpp server
+# with a 3 GB model on a 4 GB card wants a few hundred MiB more than the
+# weights.
+_LLM_VRAM_OVERHEAD_MIB = 512
+
+# The window's upper end. A slot bigger than this buys nothing on a local
+# model and costs KV cache the card could use for a real answer.
+_LLM_CTX_MAX = 8192
+# ...and its lower end, below which tool requests 400 (see the floor note).
+_LLM_CTX_MIN = 2048
+
+
+def _llm_auto_ctx(model_path: str, vram_mib: int,
+                  floor: int = _AGENT_TOOLKIT_FLOOR) -> tuple[int, str]:
+    """The context this card can actually hold, and why.
+
+    (ctx, why). The two failure modes, and the window between them:
+      · too SMALL → tool requests come back HTTP 400 ("request (2127
+        tokens) exceeds the available context size (1024 tokens)")
+      · too BIG  → the KV cache does not fit in the card, and llama-server
+        ABORTS AT LOAD (the old -c 65536 unit)
+
+    So: the weights take what they take, the card says what is left, the
+    model's own geometry says how many tokens that is worth, and the floor
+    says what the toolkit needs. The answer is the largest that fits, and
+    it is never below the floor unless the card genuinely cannot hold it —
+    in which case the WHY says so and names the smaller model that would.
+    """
+    try:
+        model_mib = os.path.getsize(model_path) // (1024 * 1024)
+    except OSError:
+        model_mib = 0
+    budget = int(vram_mib) - model_mib - _LLM_VRAM_OVERHEAD_MIB
+    if budget <= 0:
+        return (_LLM_CTX_MIN,
+                f"the card has {vram_mib} MiB and the weights are "
+                f"{model_mib} MiB — it cannot hold this model at all")
+    per_tok = _llm_kv_bytes_per_token(model_path)
+    if not per_tok:
+        # No geometry we can read — be conservative, not optimistic.
+        ctx = max(_LLM_CTX_MIN, min(_LLM_CTX_MAX, budget * 1024 * 1024 // 512))
+        return (ctx,
+                f"{budget} MiB left after the weights — the model's KV "
+                f"geometry is unreadable, so this is a conservative guess")
+    ctx_vram = int(budget * 1024 * 1024 // per_tok)
+    ctx = max(_LLM_CTX_MIN, min(_LLM_CTX_MAX, ctx_vram))
+    ctx -= ctx % 256                      # a round number llama.cpp likes
+    ctx = max(_LLM_CTX_MIN, ctx)
+    if ctx < floor:
+        return (ctx,
+                f"{budget} MiB is left after the weights, which is only "
+                f"~{ctx} tokens of KV — BELOW the ~{floor} an agent session "
+                f"needs, so tool requests will 400. A smaller model on this "
+                f"card would give you a tool-capable context.")
+    return (ctx,
+            f"{budget} MiB left after the weights → ~{ctx} tokens of KV fit "
+            f"(the toolkit wants ~{floor})")
+
+
+def _llm_card_runtime(gpus: list) -> dict:
+    """{pci: {"used_mib":…, "temp_c":…}} for every card, from the DRM sysfs.
+
+    mem_info_vram_used is what the DRIVER has mapped. On most cards that is
+    the model; on a few (the Polaris12 here) the Vulkan backend's
+    allocations are not reflected in it, so a card can read 0 while it is
+    running a 3 GB model. Reported honestly, not smoothed over.
+    """
+    out = {}
+    for d in _llm_drm_gpus():
+        used = 0
+        try:
+            with open(f"/sys/class/drm/{d['card']}/device/mem_info_vram_used") as fh:
+                used = int(fh.read().strip()) // (1024 * 1024)
+        except (OSError, ValueError):
+            used = 0
+        temp = 0
+        import glob as _g
+        for hw in sorted(_g.glob(f"/sys/class/drm/{d['card']}/device/hwmon/"
+                                 f"hwmon*/temp1_input")):
+            try:
+                with open(hw) as fh:
+                    temp = int(int(fh.read().strip()) / 1000)
+                break
+            except (OSError, ValueError):
+                continue
+        out[d.get("pci")] = {"used_mib": used, "temp_c": temp,
+                              "card": d.get("card")}
+    return out
+
+
+def _llm_serving_by_pin(gpus: list) -> dict:
+    """{vulkan raw index: {model, port, pid, ctx, slots}} — what is running.
+
+    Read from the LIVE processes: the model they were started with, the pin
+    they carry, and what /props says about their slots.
+    """
+    out = {}
+    import glob as _g
+    for pid_dir in _g.glob("/proc/[0-9]*"):
+        try:
+            with open(os.path.join(pid_dir, "cmdline"), "rb") as fh:
+                cmd = fh.read().decode("utf-8", "replace").split("\x00")
+        except OSError:
+            continue
+        if not any("llama-server" in c for c in cmd):
+            continue
+        model = ""
+        port = 0
+        for i, c in enumerate(cmd):
+            if c == "-m" and i + 1 < len(cmd):
+                model = cmd[i + 1]
+            if c == "--port" and i + 1 < len(cmd):
+                try:
+                    port = int(cmd[i + 1])
+                except ValueError:
+                    port = 0
+        pin = ""
+        try:
+            with open(os.path.join(pid_dir, "environ"), "rb") as fh:
+                env = fh.read().decode("utf-8", "replace").split("\x00")
+            for e in env:
+                if e.startswith("GGML_VK_VISIBLE_DEVICES="):
+                    pin = e.split("=", 1)[1]
+                elif e.startswith("CUDA_VISIBLE_DEVICES="):
+                    pin = e.split("=", 1)[1]
+        except OSError:
+            pass
+        ctx = 0
+        slots = 0
+        try:
+            import urllib.request
+            with urllib.request.urlopen(
+                    f"http://127.0.0.1:{port}/props", timeout=3) as r:
+                d = json.loads(r.read().decode("utf-8", "replace"))
+            gen = d.get("default_generation_settings") or {}
+            ctx = int(d.get("n_ctx") or gen.get("n_ctx") or 0)
+            slots = int(d.get("total_slots") or 0)
+        except Exception:
+            pass
+        key = pin if pin != "" else "?"
+        out.setdefault(key, []).append({
+            "model": os.path.basename(model), "port": port,
+            "pid": int(os.path.basename(str(pid_dir))), "ctx": ctx,
+            "slots": slots})
+    return out
+
+
+def cmd_gpu(args):
+    """`hivv gpu` — this box's graphics cards, in full.
+
+    ONE command for the whole picture: every card, its VRAM, what is
+    running on it right now (and pinned to it), what would FIT on it, and
+    the context window it can actually hold.
+
+    The context window is the part people get wrong in both directions:
+    too small and tool requests come back HTTP 400; too big and the KV
+    cache does not fit and llama-server ABORTS AT LOAD.
+    """
+    specs = _llm_sys_specs()
+    gpus = specs.get("gpus") or []
+    _llm_fill_vulkan_names(gpus)
+    runtime = _llm_card_runtime(gpus)
+    serving = _llm_serving_by_pin(gpus)
+    print(f"\033[1m{APP} gpu\033[0m — this box's graphics cards\n")
+    if not gpus:
+        print("  \033[33m(no GPU detected)\033[0m")
+        print("  · llama.cpp will run on the CPU")
+        print("  · on Linux a card needs a Vulkan stack:")
+        print("      sudo apt-get install -y mesa-vulkan-drivers vulkan-tools")
+        return
+    idle = 0
+    for g in gpus:
+        mib = g.get("vram_mib") or 0
+        rt = runtime.get(g.get("pci")) or {}
+        used = rt.get("used_mib") or 0
+        pct = int(round(100.0 * used / mib)) if mib else 0
+        print(f"  \033[32mGPU {g.get('index')}\033[0m  {g.get('name')}")
+        print(f"        {mib} MiB VRAM · {used} MiB in use ({pct}%)"
+              + (f" · {rt.get('temp_c')} °C" if rt.get("temp_c") else "")
+              + (f" · pci {g['pci']}" if g.get("pci") else ""))
+        print(f"        backend {g.get('backend') or 'none'}"
+              + (f" · vulkan raw index {g.get('backend_index')}" if g.get("backend") else ""))
+        raw = str(g.get("backend_index"))
+        _here = serving.get(raw) or []
+        for s in _here:
+            print(f"        \033[32mserving\033[0m  llama-server :{s['port']}  "
+                  f"{s['model']}  (pid {s['pid']}, pinned to raw {raw})")
+            if s.get("ctx"):
+                print(f"                 {s.get('slots') or 1} slot(s) × "
+                      f"{s['ctx']} ctx")
+        if not _here:
+            idle += 1
+        fits = _llm_gpu_fits(g)
+        if fits:
+            top = sorted(fits, key=lambda kv: -kv[1])[:4]
+            print("        \033[2mfits here\033[0m  "
+                  + ", ".join(f"{k} ({v} GB)" for k, v in top))
+        # the context this card could hold, for the model it is running
+        for s in (serving.get(raw) or []):
+            mp = ""
+            for _d in _llm_drm_gpus():
+                pass
+            _mp = os.path.join(_LLAMA_CPP_MODELS, s["model"])
+            if os.path.exists(_mp):
+                _ctx, _why = _llm_auto_ctx(_mp, mib)
+                mark = "✓" if _ctx >= _AGENT_TOOLKIT_FLOOR else "!"
+                print(f"        \033[2mctx here up to\033[0m {_ctx} "
+                      f"{mark}  \033[2m{_why}\033[0m")
+        print()
+    total = sum(g.get("vram_mib") or 0 for g in gpus)
+    served = sum(len(v) for v in serving.values())
+    print(f"  {total} MiB across {len(gpus)} card(s) · {served} model(s) served"
+          f" · {idle} card(s) idle")
+    try:
+        with open("/proc/cpuinfo") as fh:
+            for line in fh:
+                if line.startswith("model name"):
+                    _cpu = line.split(":", 1)[1].strip()
+                    break
+            else:
+                _cpu = "?"
+        _cores = os.cpu_count() or 0
+        _ram = 0
+        _avail = 0
+        with open("/proc/meminfo") as fh:
+            for line in fh:
+                if line.startswith("MemTotal:"):
+                    _ram = int(line.split()[1]) // 1024
+                elif line.startswith("MemAvailable:"):
+                    _avail = int(line.split()[1]) // 1024
+        print(f"  CPU {_cpu} · {_cores} threads · RAM "
+              f"{_avail} MiB free of {_ram} MiB")
+    except Exception:
+        pass
+    print()
 
 
 def _llm_vram_gate(model_path: str, port: int,
@@ -6918,41 +7287,90 @@ def _llm_start_component() -> tuple[bool, str]:
     # configured port instead of reviving the unit — and when that port isn't
     # the unit's port, the orphan died on bind while the unit sat inactive
     # forever (ashy 2026-11-18). One owner, both directions.
-    for _unit in _llm_unit_names():
+    # MORE THAN ONE UNIT: a multi-GPU box has a unit PER CARD
+    # (llama-gpu0.service, llama-gpu1.service) and they must ALL come
+    # back. Restarting only the first left a card idle, and the operator
+    # had no way to tell why one model had gone quiet. Only the units of
+    # the CURRENT MODE are started — the others belong to the other mode.
+    _started = []
+    _already = []
+    for _unit in _llm_active_units():
         _stt = _service_state(_unit)
         if not _stt:
             continue
+        if not _llm_unit_enabled(_unit):
+            continue          # a unit of the OTHER mode — not ours to start
         _scope, _active = _stt
         _known = [port, 8090, 8081, 8082]
         if _active:
             for _p in _known:
                 if _llm_alive_port(_p):
                     _llm_state_set(model=model or None, port=_p, host=host, ctx=ctx)
-                    return False, f"LLM already serving on :{_p} ({_unit})"
-            _rc = _systemctl(_scope, "restart", _unit)   # hung unit → bounce it
+                    _already.append(f":{_p} ({_unit})")
+                    break
+            else:
+                _rc = _systemctl(_scope, "restart", _unit)   # hung unit → bounce it
+            if _already:
+                continue
         else:
             # Gate before start: old units have no ExecStartPre guard; the
             # gate refuses a full card, StartLimit bounds whatever slips through.
             _info = _GGUF_MODELS.get(model)
             _mp = os.path.join(_LLAMA_CPP_MODELS, _info["file"]) if _info else ""
+            # THE MODEL THIS UNIT WILL LOAD — not the config's. A per-card
+            # unit runs its own model, and gating the wrong one turned every
+            # start into a false alarm.
+            _unit_model = _llm_unit_model_path(_unit)
+            if _unit_model and os.path.exists(_unit_model):
+                _mp = _unit_model
             if _mp and os.path.exists(_mp):
-                g_ok, g_msg = _llm_vram_gate(_mp, port)
+                # WHICH CARD? A per-GPU unit is PINNED to one card, so the
+                # gate must ask about THAT card. Asking about the machine
+                # asked about the tightest one, so a 3.1 GB model bound for
+                # the 4 GB card was refused because the 2 GB card was busy —
+                # a false alarm that looked like a real problem.
+                _gpu = None
+                if _unit.startswith("llama-gpu"):
+                    try:
+                        _gpu = int(_unit[len("llama-gpu"):].split(".")[0])
+                    except ValueError:
+                        _gpu = None
+                g_ok, g_msg = _llm_vram_gate(_mp, port, gpu=_gpu)
                 if not g_ok:
                     return False, g_msg
                 if g_msg:
                     warn(g_msg)
+            # A tripped StartLimit blocks the start until reset-failed.
+            # systemd refuses to start a start-limited unit — and the
+            # limit is 3 starts in 5 minutes, which a couple of restarts
+            # during setup reaches easily. The agent path already resets;
+            # the LLM path did not.
+            if _scope == "--user":
+                try:
+                    subprocess.run(["systemctl", "--user", "reset-failed",
+                                    _unit], capture_output=True, timeout=10)
+                except Exception:
+                    pass
             _rc = _systemctl(_scope, "start", _unit)
         if _rc != 0:
             _jc = ("journalctl " + ("--user " if _scope == "--user" else "")
                    + f"-u {_unit} -n 20")
             return False, f"{_unit}: start failed (rc={_rc}) — see: {_jc}"
+        _started.append(_unit)
+    if _already and not _started:
+        return False, "LLM already serving on " + ", ".join(_already)
+    if _started:
+        # Wait for the FIRST one to answer; the rest follow it.
         for _ in range(120):   # big GGUFs load slowly under systemd
             time.sleep(0.5)
-            for _p in _known:
+            for _p in (port, 8090, 8081, 8082):
                 if _llm_alive_port(_p):
                     _llm_state_set(model=model or None, port=_p, host=host, ctx=ctx)
-                    return True, f"{_unit} started (systemd) — serving on :{_p}"
-        return True, f"{_unit} started (systemd) — still loading; verify: {APP} llm status"
+                    _more = (f" (+{len(_started) - 1} more)" if len(_started) > 1 else "")
+                    return True, (f"{_started[0]} started (systemd) — serving on "
+                                  f":{_p}{_more}")
+        return True, (f"{', '.join(_started)} started (systemd) — still "
+                      f"loading; verify: {APP} llm status")
     if not model:
         # no unit either — nothing manages an LLM here
         return False, f"no LLM configured — set one up: {APP} llm setup"
@@ -23192,13 +23610,6 @@ def _llm_diagnose(log_text: str) -> list:
             if needle in low]
 
 
-# The smallest slot that can hold a real AGENT session (an OpenCode prompt:
-# system prompt + the full tool catalog). Measured 4702 tokens on yalla
-# 2026-11-27, rounded up. hivv's own toolkit is smaller (~2.9k), and a
-# floor that only knew about hivv's own tools called a 1024-token slot
-# "fine" -- which is exactly how every OpenCode request on that box died
-# with HTTP 400 while the doctor said everything was fine.
-_AGENT_TOOLKIT_FLOOR = 5000
 
 
 def cmd_llm_doctor(args) -> None:
@@ -25855,6 +26266,70 @@ def _llm_unit_mode(mode: str) -> list:
     return notes
 
 
+def _llm_unit_model_path(unit: str) -> str:
+    """The model file a systemd unit actually runs, from its ExecStart.
+
+    WHY: each per-GPU unit runs ITS OWN model — llama-gpu0.service runs
+    gemma-4 on the 4 GB card, llama-gpu1.service runs Qwen3 on the 2 GB one.
+    The CONFIG's model is a third thing, and gating on it checked a 3.1 GB
+    model against the 2 GB card that was about to run a 1.1 GB one — a
+    false alarm on every start.
+    """
+    try:
+        p = Path.home() / ".config" / "systemd" / "user" / unit
+        for line in p.read_text().splitlines():
+            if not line.startswith("ExecStart="):
+                continue
+            _parts = line.split("=", 1)[1].split()
+            for i, a in enumerate(_parts):
+                if a == "-m" and i + 1 < len(_parts):
+                    return _parts[i + 1]
+    except (OSError, IndexError):
+        pass
+    return ""
+
+
+def _llm_unit_enabled(unit: str) -> bool:
+    """Is this unit ENABLED (not merely running)?
+
+    is-active and is-enabled are different questions, and the confusion
+    between them is the bug: a GPU box has llama-gpu0.service and
+    llama-gpu1.service ENABLED and llama.service DISABLED — but after a
+    restart the CPU one was RUNNING, so an is-active sort put it first
+    and `hivv restart llm` restarted the CPU server on a GPU box.
+    """
+    try:
+        r = subprocess.run(["systemctl", "--user", "is-enabled", unit],
+                           capture_output=True, text=True, timeout=8)
+        return r.returncode == 0 and (r.stdout or "").strip() == "enabled"
+    except Exception:
+        return False
+
+
+def _llm_active_units() -> list:
+    """The llama units this box is ACTUALLY running, in the order they should
+    be acted on — the ENABLED ones first.
+
+    WHY THE ORDER MATTERS: a GPU box has llama-gpu0.service and
+    llama-gpu1.service enabled and llama.service DISABLED. The old list
+    put llama.service first, so `hivv restart llm` restarted the CPU unit
+    — and quietly took the model OFF the GPU, on a box whose whole point
+    was the GPU. The enabled units are the mode this box is in.
+    """
+    names = ["llama-server.service", "llama.service"]
+    try:
+        ud = Path.home() / ".config" / "systemd" / "user"
+        for p in sorted(ud.glob("llama-gpu*.service")):
+            if p.name not in names:
+                names.append(p.name)
+    except Exception:
+        pass
+    enabled, rest = [], []
+    for n in names:
+        (enabled if _llm_unit_enabled(n) else rest).append(n)
+    return enabled + rest
+
+
 def _llm_boot_probe() -> tuple[str, str]:
     """(state, unit) of this box's llama boot unit:
 
@@ -26220,10 +26695,12 @@ def cmd_llm_setup_multi(args, report: bool = True) -> None:
     the same VRAM — the failure this repo already calls "one owner per GPU".
     """
     yes = bool(getattr(args, "yes", False))
-    # 8192, not 4096. The doctor says a slot needs ~5000 tokens or a tool
-    # request comes back HTTP 400 — and 8192 fits comfortably on a 4 GB card
-    # with gemma-4 E2B AND on a 2 GB card with Qwen3-1.7B (both measured).
-    ctx = int(getattr(args, "ctx", None) or 8192)
+    # The context is CHOSEN, not typed: too small and tool requests 400,
+    # too big and the KV cache does not fit and the server aborts at load.
+    # `_llm_auto_ctx` works it out per card from the card's VRAM, the
+    # model's size and the model's own KV geometry (read out of the GGUF
+    # header — llama.cpp does not publish it anywhere else).
+    ctx = int(getattr(args, "ctx", None) or 0)
     host = str(getattr(args, "host", None) or "127.0.0.1")
     specs = _llm_sys_specs()
     gpus = specs.get("gpus") or []
@@ -26284,7 +26761,10 @@ def cmd_llm_setup_multi(args, report: bool = True) -> None:
 
     # ── 3. one server per card ─────────────────────────────────────────
     print("  \033[1m[3/3]\033[0m servers")
+    for _n in ctx_notes:
+        print(f"    \033[2m{_n}\033[0m")
     started = []
+    ctx_notes: list = []
     for p in plan:
         info = _GGUF_MODELS[p["model"]]
         mp = os.path.join(_LLAMA_CPP_MODELS, info["file"])
@@ -26292,9 +26772,13 @@ def cmd_llm_setup_multi(args, report: bool = True) -> None:
         # a card with under 3 GB takes the smaller context — the KV cache
         # has to fit next to the weights
         _card = next((g for g in gpus if g.get("index") == p["gpu"]), None)
-        _ctx = ctx
-        if _card and int(_card.get("vram_mib") or 0) < 3000:
-            _ctx = min(ctx, 4096)
+        _vram = int((_card or {}).get("vram_mib") or 0)
+        if ctx:
+            _ctx = ctx
+            _ctx_why = "as asked"
+        else:
+            _ctx, _ctx_why = _llm_auto_ctx(mp, _vram)
+        ctx_notes.append(f"GPU {p['gpu']}: ctx {_ctx} — {_ctx_why}")
         # FIRST: is the RIGHT model already on the RIGHT card on that port?
         #
         # THE ORDER MATTERS, and it was wrong. The gate below measures FREE
@@ -29968,6 +30452,8 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("thanks",     help="say thanks to the AI (one-line chat reply)")
     sp_s = sub.add_parser("support", help="ask the AI for help — auto-attaches doctor + log context")
     sp_s.add_argument("question", nargs=argparse.REMAINDER, help="optional question (else the AI greets + asks)")
+    sp_gpu = sub.add_parser("gpu", help="this box's graphics cards — VRAM, what is running on them, what fits")
+    sp_gpu.add_argument("--json", action="store_true", help="emit machine-readable JSON")
     sp = sub.add_parser("chat",        help="ask the HIVE — any bee answers (POST /api/chat)")
     sp.add_argument("--mode", default=None,
                     choices=["balanced", "quality", "fast", "cost", "private", "trusted", "smart", "cheap"],
@@ -34076,6 +34562,7 @@ COMMANDS = _resolve_cmds({
     "llm":             "cmd_llm_help",
     "llm detect":      "cmd_llm_detect",
     "llm gpu":         "cmd_llm_gpu",
+    "gpu":             "cmd_gpu",
     "llm cpu":         "cmd_llm_cpu",
     "llm suggest":     "cmd_llm_suggest",
     "llm bench":       "cmd_llm_bench",

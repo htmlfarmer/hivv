@@ -2016,6 +2016,51 @@ class TestLauncherAndCatalog:
         gbody = src.split("def cmd_llm_gpu(")[1].split("\ndef ")[0]
         assert '_llm_config_unset(["ngl"])' in gbody
 
+    # ── the context window is CHOSEN, not typed ─────────────────────────
+    def test_auto_ctx_stays_inside_the_window(self):
+        """Both failure modes are real and both are recorded:
+        too SMALL -> tool requests 400; too BIG -> the KV cache does not
+        fit and llama-server aborts at load."""
+        # a model that cannot hold on a small card
+        ctx, why = hivv._llm_auto_ctx("/nonexistent/big.gguf", 2048)
+        assert ctx >= 2048
+        assert "cannot hold" in why or "conservative" in why
+
+    def test_gguf_reader_reads_the_architecture(self):
+        """The KV geometry lives in the GGUF header — llama.cpp publishes
+        it nowhere else, and it is what makes the context computable."""
+        import struct
+        import tempfile
+        with tempfile.NamedTemporaryFile(suffix=".gguf", delete=False) as fh:
+            fh.write(b"GGUF")
+            fh.write(struct.pack("<I", 3))
+            fh.write(struct.pack("<Q", 0))
+            fh.write(struct.pack("<Q", 1))
+            key = b"general.architecture"
+            fh.write(struct.pack("<Q", len(key)))
+            fh.write(key)
+            fh.write(struct.pack("<I", 8))       # string
+            val = b"gemma4"
+            fh.write(struct.pack("<Q", len(val)))
+            fh.write(val)
+            path = fh.name
+        try:
+            assert hivv._gguf_read(path, {"general.architecture"}) == {
+                "general.architecture": "gemma4"}
+        finally:
+            os.unlink(path)
+
+    def test_restart_leads_with_the_units_the_box_is_IN(self):
+        """A GPU box has llama-gpuN.service ENABLED and llama.service
+        DISABLED. Restarting the DISABLED one silently took the model off
+        the GPU — so the list must lead with the ENABLED units, and every
+        enabled unit must come back (one per card)."""
+        src = CLI_PATH.read_text()
+        assert "_llm_unit_enabled(" in src
+        assert "def _llm_active_units(" in src
+        body = src.split("def _llm_start_component(")[1].split("\ndef ")[0]
+        assert "_started.append(_unit)" in body
+
     def test_stop_falls_back_to_known_ports_without_state(self):
         src = CLI_PATH.read_text()
         assert 'for p in (8080, 8090, 8081, 8082):' in src
@@ -3060,15 +3105,22 @@ class TestVramGate:
         body = CLI_PATH.read_text().split("def _llm_start_component(")[1].split("\ndef ")[0]
         assert '_service_state(_unit)' in body
         # the unit LIST lives in one place now — `hivv llm setup --multi`
-        # creates a unit PER CARD, and start/stop must see those too
-        assert '_llm_unit_names()' in body
+        # creates a unit PER CARD, and start/stop must see those too.
+        # And it must LEAD WITH THE ENABLED UNITS: a GPU box has
+        # llama-gpuN.service enabled and llama.service disabled, and
+        # restarting the disabled one took the model off the GPU.
+        assert '_llm_active_units()' in body
         assert '_systemctl(_scope, "start", _unit)' in body
         # and that list must carry the two units this repo has always known
         assert hivv._llm_unit_names()[:2] == ["llama-server.service", "llama.service"]
         # the unit path must come BEFORE the orphan spawn (Popen)
         assert body.index("_service_state(_unit)") < body.index("subprocess.Popen")
         # and it must not orphan-spawn while a live unit answers on a known port
-        assert "already serving on :{_p} ({_unit})" in body
+        # (the "already serving" case is now COLLECTED, not returned — a
+        # multi-GPU box has one unit per card and every enabled one must
+        # come back, so the first one cannot short-circuit the rest)
+        assert '_already.append(f":{_p} ({_unit})")' in body
+        assert "LLM already serving on " in body
 
 
 # ── is-active can't tell "inactive" from "not-found" (ashy 2026-11-18) ──────
