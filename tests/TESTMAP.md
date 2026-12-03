@@ -137,7 +137,10 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `eval-suites` | `tests/test_eval_bench.py`, `tests/test_eval_routes.py`, `tests/test_llm_factory.py` |
 | `hivv_init_node.sh` | `tests/test_setup_scripts.py` |
 | `ml/data_refresh.py` | `tests/test_llm_factory.py` |
+| `packaging` | `tests/test_packaging_manifests.py` |
 | `packaging/check_deps.py` | `tests/test_binary_contract.py` |
+| `packaging/homebrew/hivv.rb` | `tests/test_packaging_manifests.py` |
+| `packaging/winget` | `tests/test_packaging_manifests.py` |
 | `public_html` | `tests/test_bridge.py`, `tests/test_cli_install.py`, `tests/test_cli_link.py`, `tests/test_console_noise.py`, `tests/test_inline_handlers.py`, `tests/test_models_page.py`, `tests/test_private_docs.py`, `tests/test_tailscale_install.py`, `tests/test_telemetry_tasks_a2a.py`, `tests/test_windows_install.py` |
 | `public_html/.well-known/skills/hivv/SKILL.md` | `tests/test_submission.py` |
 | `public_html/api.html` | `tests/test_api_contract.py`, `tests/test_api_url_guard.py` |
@@ -358,6 +361,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `tests/test_obs_events.py` | `api/lib/obs-event.js`, `api/lib/obs-store.js`, `api/lib/telemetry.js`, `api/migrations/043_hivv_events.sql` |
 | `tests/test_obs_health.py` | `api/lib/obs-health.js`, `api/routes/observatory-routes.js` |
 | `tests/test_observatory.py` | `api/routes/observatory-routes.js`, `public_html/js/hivv-nav.js`, `public_html/js/observatory.js`, `public_html/observatory.html`, `public_html/observatory/index.html` |
+| `tests/test_packaging_manifests.py` | `github/workflows/build-cli-binaries.yml`, `packaging`, `packaging/homebrew/hivv.rb`, `packaging/winget` |
 | `tests/test_panel_update.py` | `public_html/panel.html` |
 | `tests/test_personas.py` | `public_html/chat/app.js`, `public_html/chat/index.html` |
 | `tests/test_portability.py` | `scripts/portability/centre-parity.sh`, `scripts/portability/node-state.sh` |

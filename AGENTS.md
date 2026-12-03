@@ -23,7 +23,10 @@ scripts/refresh-generated.sh  # AFTER adding/renaming a file: regenerates ALL th
 hivv tests-for --diff         # which tests YOUR changed files need — ~90s instead of the full suite
 python3 -m pytest tests/ -q   # the full gate (no network, no $HOME writes)
 scripts/deploy.sh --dry-run   # what would land, change nothing
-scripts/deploy.sh             # land it: rails → merge → restart → health → gate → rollback
+scripts/deploy.sh             # land it: rails → lock → merge → restart → health → gate → rollback
+                             #   (rail 4: ONE deploy at a time — a second one is REFUSED,
+                             #    so one session's rollback can never revert another's
+                             #    green merge)
 ```
 
 > **Before you commit: is your working tree lying to you?** In a shared or
@@ -2045,6 +2048,40 @@ hivv explain kubernetes           # also sends to the LLM
    feedback-#420 law (never expand a possibly-unset password bare) still
    holds. **`deploy: OK` is now evidence the migrations landed** — or that
    there was genuinely no database to land them in.
+
+9. ~~**Two deploys could run in the same tree at once, and one rollback
+   reverted the other's GREEN merge.** Found 2026-12-02 reading
+   `.hivv-production`: it named `8def0c9` while HEAD was `18a0ed5` — and
+   `18a0ed5` is an **ancestor** of `8def0c9`, so HEAD had gone *backwards*
+   under a receipt claiming a gate passed on it. Nothing in `deploy.sh`
+   prevented it: there was **no lock anywhere in the deploy path**. Deploy A
+   fast-forwarded to `8def0c9`, passed its gate and wrote the marker; deploy
+   B — which had captured `old_sha=18a0ed5` *before* A's merge — then failed
+   its own gate and ran `rollback()`'s `git reset --hard 18a0ed5`, undoing A's
+   work while A's receipt survived. `rollback()`'s header has always claimed
+   *"the tree was clean, so reset --hard is exact"* — true only when nothing
+   else can move HEAD, which was never enforced. **The fix is rail 4** in
+   `scripts/deploy.sh`: an atomic `mkdir` lock (not `flock` — macOS, a CI
+   target, does not ship it) held from before the fetch to the EXIT trap, with
+   the holder's PID inside so a SIGKILL'd deploy is *taken over* rather than
+   wedging the box forever. It sits **after** the read-only rails (they fail
+   fast on their own) and **before** the first mutation, and it is gitignored
+   so a stale lock never trips rail 3 — which would mask "another deploy is
+   running" with "uncommitted files", the least useful diagnosis possible.
+   Refusing does **not** delete a lock it does not own. Pinned by
+   `test_deploy_refuses_while_another_deploy_holds_the_lock` (a live `sleep`
+   holder: refuses, names the PID, fetches nothing, leaves their lock intact),
+   `test_deploy_takes_over_a_stale_lock` + `..._a_lock_with_no_pid` (corpse
+   recovery, and the one-re-read grace period that stops a *fresh* holder
+   being mistaken for a stale one — declaring it stale instantly would let
+   two deploys through, the exact bug), `test_deploy_releases_the_lock_when_it_
+   rolls_back` (the `exit 1` path — otherwise one failure strands a lock and
+   becomes an outage), and `test_deploy_takes_and_releases_the_lock`.
+   **Canary-proven**: neutering the rail made the refusal test fail with a
+   concurrent deploy printing `deploy: OK` — the original bug, reproduced.
+   Also fixed `--help`, which printed header lines `2,16p` by number: rail 4
+   grew the header past that and pushed Usage out of range, so it now prints
+   the header **structurally** (up to `set -euo`) and cannot rot again.
 
 ## What's Next
 
