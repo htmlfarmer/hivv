@@ -254,7 +254,8 @@
    "api/tests/quarantine-recovery.test.js",
    "api/tests/traffic-count.test.js",
    "tests/test_hw_fingerprint.py",
-   "tests/test_resume_not_reregister.py"
+   "tests/test_resume_not_reregister.py",
+   "tests/test_set_command.py"
   ],
   "api/lib/perf.js": [
    "api/tests/local-budget.test.js",
@@ -698,6 +699,7 @@
    "tests/test_resume_not_reregister.py",
    "tests/test_rollback.py",
    "tests/test_salah_cli.py",
+   "tests/test_set_command.py",
    "tests/test_ship_event.py",
    "tests/test_speeds_view.py",
    "tests/test_stats_windows.py",
@@ -1660,6 +1662,10 @@
    "api/server.js",
    "api/x.js",
    "scripts/scan_secrets.py"
+  ],
+  "tests/test_set_command.py": [
+   "api/lib/orchestrator.js",
+   "public_html/hivv-cli.py"
   ],
   "tests/test_setup_prompts.py": [
    "scripts/lib/deps.sh",

@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**787 files** · **748 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**788 files** · **749 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -1094,6 +1094,7 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_rollback.py` — Tests for `hivv rollback` and the known-good version pin.
 - `tests/test_salah_cli.py` — The salah CLI surface: hivv salah / hivv sala (HIVV_RITUAL_PLAN.md #1).
 - `tests/test_scan_secrets.py` — Regression tests for the pre-push secret scanner (scripts/scan_secrets.py).
+- `tests/test_set_command.py` — hivv set · name · clear — ONE catalog for every knob this tool can turn.
 - `tests/test_setup_prompts.py` — Interactive-prompt regression tests for the HIVV setup scripts.
 - `tests/test_setup_scripts.py` — Regression tests for the setup/install scripts.
 - `tests/test_ship_event.py` — hivv ship + hivv event — the fast lane, and the dataset it feeds.

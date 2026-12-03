@@ -654,6 +654,30 @@ class Orchestrator {
     if (data.current_problem_id !== undefined) {
       node.current_problem_id = data.current_problem_id;
     }
+    // A bee may rename ITSELF ("hivv name wild"). node_id is the identity and
+    // never moves — honey, keys, provenance, trust and the inbox all key on it
+    // — so only this display label changes. The heartbeat is the truth (the
+    // same law as tailscale_ip): always evaluate it, so a rename lands on the
+    // next beat and a bee that clears it falls back to its hostname.
+    //
+    // The regex is byte-identical to the CLI's _NAME_RE (pinned by a parity
+    // test): a name that fails it is ignored rather than half-applied, and a
+    // name ANOTHER bee already answers to is refused — "hivv node <name>",
+    // "hivv ask <name>" and "hivv reach <name>" all resolve by name, so a
+    // duplicate would make every one of them ambiguous for the whole hive.
+    if (typeof data.name === 'string') {
+      const nm = data.name.trim().toLowerCase();
+      if (/^[a-z0-9][a-z0-9_-]{0,31}$/.test(nm) && nm !== node.name) {
+        const taken = [...this.nodes.values()].some(
+          (o) => o !== node && (o.name === nm || o.node_id === nm));
+        if (taken) {
+          console.warn(`[ORCH] name refused for ${node.node_id}: '${nm}' is already in use`);
+        } else {
+          console.log(`[ORCH] ${node.node_id} renamed -> ${nm}`);
+          node.name = nm;
+        }
+      }
+    }
     // Hardware/location — update if provided (some nodes get detected after registration)
     if (data.lan_ip) node.lan_ip = data.lan_ip;
     // Heartbeat-truth, unlike lan_ip (register-only): always assign, so a bee

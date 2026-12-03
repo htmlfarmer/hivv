@@ -434,3 +434,33 @@ dependencies), conventional scheduling first, **RL/GNN only after the ledger has
 **Start here:** `HIVV_ORBIT_PLAN.md` — laws O1–O11, the run-document contract (§2.1), and the
 three tests that matter most (the disconnect drill · the no-half-run · the ask stall).
 
+
+---
+
+## P. Private company mode — WHAT'S LEFT (2026-12-03, the two-session build)
+
+> Shipped and deployed (`5a803fa`, website synced): **P1–P4** (egress
+> monkey-patch · fail-closed route gate over all 148 routes · bearer auth +
+> loopback bind) · **T1–T5** · **W1–W5** · **I1–I2** · **C1/C3** · D9/D10/D11.
+> Contract + evidence: `HIVV_PRIVATE_PLAN.md`. B's ledger: `HIVV_COMPANY_PRIVATE_TODO.md` (A-numbers).
+> Legend: 🔴 blocks the brother's next step · 🟠 soon · 🟡 nice · Owner A/B.
+
+| # | Task | Where | Pri | Owner | Why it's vital | Est |
+|---|------|-------|-----|-------|----------------|-----|
+| **P6** | Provider UX: `hivv company provider add NAME --endpoint URL` → writes `keys/NAME.json` + appends the host to `HIVV_EGRESS_ALLOW`; routing stays `company_private` (the router clamp already exists) | `hivv-cli.py` + `private-mode.js` | 🔴 | B (A's seam) | His actual first task: point the gateway at his vLLM/key without hand-editing files. M1 "usable with his model" depends on it | 2–3h |
+| **C2** | CLI hub-refusal: when `hivv.env` has `HIVV_PRIVATE=1`, `hivv start / volunteer / nodes / support / update …` print `disabled — this is a private install` and `HUB` resolves to `127.0.0.1:<port>` | `hivv-cli.py` | 🔴 | B | The gateway never dials home, but the **agent still would** — `hivv start` heartbeats to hivv.org. Half the promise is unkept until this lands | 2h |
+| **I3** | Air-gapped bundle: CI builds `hivv-company-<ver>.tar.gz` with vendored `node_modules` (`npm ci --omit=dev`) + sha256 + signature; `install-hivv.sh --offline-bundle FILE` installs with **zero network** (proven under `unshare -n`) | workflows + `companies/install-hivv.sh` | 🔴 | B | The agent guide **promises** "air-gapped bootstrap" — today `npm ci` needs the internet, so the promise is unbacked | 3–4h |
+| **P5** | Default-off audit: one `if (company/strict) return;` at the top of every outbound scheduler — `free-pools*`, `free-probe`, `key-donation`, `github-relay`, `contributors`, `warmer`, `lyrz`, `a2a-client`, `hive-clients`, toolkit network tools, `obs-emit`, `pulse-*`, plus the `ip-api.com` geo call (router.js already guarded) | `api/lib/*` | 🟠 | B | P2 **blocks + logs** today and T3 proves the idle log empty — but P5 is what makes a future dial never *attempt* (the acceptance is an empty `egress-blocked.log`). One guarded line each | 1–2h |
+| **P7** | Keys at rest: `keys/*.json` encrypted with scrypt+AES-GCM, unlocked by `HIVV_KEY_PASSPHRASE`. *(The SQLite question is CLOSED: company ships its own PostgreSQL — plan D3.)* | `local-mode.js` `readLocalKeys` | 🟠 | B | Companies expect encrypted key material; today `keys/*.json` sits plaintext on disk | 2–3h |
+| **P8** | OS backstop recipes: nftables/ufw egress-allow · macOS pf · Windows firewall · systemd `IPAddressDeny=any`+`IPAddressAllow=localhost` unit · `docker-compose` internal network; `hivv company verify-privacy` points at the unit | `docs/PRIVATE-FIREWALL.md` + `companies/PRIVACY.md` | 🟠 | B | The monkey-patch **cannot see** native addons or grandchildren — the kernel is the only true boundary (P2's own documented gap; T3 proves the namespace path) | 2–4h |
+| **I4** | `setup-local.sh` private-aware: `HIVV_PRIVATE=1` ⇒ write `HIVV_PRIVATE=1`+`HIVV_BIND=127.0.0.1` into `hivv.env`, skip the *join the global hive?* prompt (default today: **y**); `--join-hive` + private = explanatory error | `scripts/setup-local.sh` | 🟠 | A | The clone path is the second on-ramp — today it can still talk a private box into joining the hive | 1h |
+| **D2** | README quick-start: two labeled paths — *Join the public hive* vs *Run a private company hive* (→ `companies/`) | `README.md` | 🟠 | A | First thing a GitHub visitor reads; currently hive-only | 20m |
+| **D3** | AGENTS.md law + PR checklist: any **new outbound call** must go through `egress-guard` and be gated by `isPrivate()` | `AGENTS.md` | 🟠 | A | Without it P2's boundary erodes one PR at a time | 20m |
+| **A6.4/A6.7** | Network-isolation suite (no hivv.org/GitHub/cloud/analytics · no node registration · operates with NO internet · reports-never-substitutes) wired to CI — reuse `scripts/no-egress-check.sh` | `api/tests/company-privacy.test.js` | 🟠 | B | T3 ✅ already proves the kernel no-egress path for the gateway; this is the broader behavioral battery B's ledger asks for | 3h |
+
+**Rest of the private work lives in `HIVV_COMPANY_PRIVATE_TODO.md`** (A2.8
+encryption = P7 above · A6.5/6.6/6.8 database+matrix+threat docs · A7.1–A7.10
+CI/release · A9 dashboard · C0–C11 mesh). Priority rule of thumb: 🔴 items are
+what stops the brother from doing his **second** command (add his model) and
+his **worst-case** day (agent heartbeats · air-gap install); everything 🟠 is
+depth behind enforcement that already ships and is CI-proven.
