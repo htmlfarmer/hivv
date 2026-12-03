@@ -5527,7 +5527,11 @@ def cmd_agent(stop_event) -> None:
     except Exception:
         _llm_issues_reg = []
     body = {"id": stable_id, "token": stable_id,
-            "hostname": hostname, "version": VERSION, "name": node_name,
+            "hostname": hostname, "version": VERSION,
+            # The LABEL the operator chose (hivv name wild), else the hostname.
+            # node_id stays the hostname-derived stable_id above — a rename
+            # must never move honey, keys, provenance or the inbox.
+            "name": _display_name(),
             "lan_ip": metrics.get("lan_ip") or "",
             "tailscale_ip": metrics.get("tailscale_ip") or "",
             "location": metrics.get("location") or {},
@@ -5659,6 +5663,11 @@ def cmd_agent(stop_event) -> None:
             except Exception:
                 _hb_issues = []
             hb_body = {"hostname": hostname, "version": VERSION,
+                                       # The heartbeat is the TRUTH about this
+                                       # bee's name (same law as tailscale_ip):
+                                       # send it ALWAYS, so a rename lands on
+                                       # the next beat and never goes stale.
+                                       "name": _display_name(),
                                        "ts": int(time.time()),
                                        "capabilities": capabilities,
                                        "metrics": _hb_metrics,
@@ -16110,6 +16119,458 @@ def cmd_prefs(args) -> None:
             if p.get("hint"):
                 print(f"    \033[2m{p['hint']}\033[0m")
         print()
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# hivv set · name · clear — ONE catalog for every knob this tool can turn
+# ══════════════════════════════════════════════════════════════════════════
+#
+# WHY THIS EXISTS. Three surfaces already did a slice of this — "hivv llm
+# config --set" (this box), "hivv prefs set|privacy|self" (you, on the hub) and
+# a dozen on/off verbs — and NONE of them could answer the first question a
+# person asks: WHAT can I set? Naming a bee did not exist at all: the name was
+# socket.gethostname() frozen at registration, so "hivv name wild" was simply
+# impossible, and finding that out meant opening an AI.
+#
+# ONE catalog, MANY surfaces (the toolkit law): every key declares where it
+# lives and how to write it, and set/name/clear all read this one table — so
+# a key added here is automatically listable, settable and clearable.
+
+# The name is a LABEL, never an identity. node_id comes from state (else the
+# hostname) and is what honey, keys, provenance, trust and the inbox key on —
+# so a rename can never orphan any of them. Kept byte-identical to the hub's
+# own check in api/lib/orchestrator.js (pinned by a parity test).
+_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
+
+# scope: bee = this box's agent · you = your defaults, stored on the hub ·
+# llm = this box's llama/ollama server.
+_SET_KEYS = (
+    {"key": "name", "scope": "bee",
+     "help": "what this bee is called (a label only — the node id never changes)",
+     "choices": None, "stored": "agent state"},
+    {"key": "mode", "scope": "you",
+     "help": "default route mode when a chat does not name one",
+     "choices": ("auto", "balanced", "quality", "fast", "cost", "private",
+                 "trusted", "off"), "stored": "hub, per identity"},
+    {"key": "privacy", "scope": "you",
+     "help": "who is allowed to answer you at all",
+     "choices": ("localhost", "hive", "self", "any", "off"),
+     "stored": "hub, per identity"},
+    {"key": "self", "scope": "you",
+     "help": "which of YOUR bees may answer when privacy=self",
+     "choices": None, "stored": "hub, per identity"},
+    {"key": "volunteer", "scope": "bee",
+     "help": "share this box's spare compute with the hive (your consent)",
+     "choices": ("on", "off"), "stored": "~/.config/hivv/contribute.json"},
+    {"key": "tools", "scope": "bee",
+     "help": "share this bee's local tool server with peers (your consent)",
+     "choices": ("on", "off"), "stored": "the local tool server"},
+    {"key": "np", "scope": "llm",
+     "help": "parallel llama slots — np=1 gives each request the WHOLE context",
+     "choices": None, "stored": "llm-config.json"},
+    {"key": "ctx", "scope": "llm",
+     "help": "context window per slot, in tokens",
+     "choices": None, "stored": "llm-config.json"},
+    {"key": "ngl", "scope": "llm",
+     "help": "GPU layers to offload — 0 means CPU only",
+     "choices": None, "stored": "llm-config.json"},
+    {"key": "port", "scope": "llm",
+     "help": "port the local LLM server listens on",
+     "choices": None, "stored": "llm-config.json"},
+    {"key": "host", "scope": "llm",
+     "help": "bind address — 0.0.0.0 makes it reachable by other bees",
+     "choices": None, "stored": "llm-config.json"},
+    {"key": "model", "scope": "llm",
+     "help": "which local model to serve",
+     "choices": None, "stored": "llm-config.json"},
+)
+
+_SCOPE_LABEL = {"bee": "this bee", "you": "you (hub)", "llm": "this box's LLM"}
+
+
+def _display_name() -> str:
+    """What this bee is CALLED — the operator's override, else the hostname.
+
+    Deliberately does NOT feed node_id: that comes from state (else the
+    hostname), so renaming a bee leaves honey, keys, provenance, trust and the
+    inbox exactly where they are.
+    """
+    try:
+        nm = str((read_state() or {}).get("name") or "").strip().lower()
+    except Exception:
+        nm = ""
+    if nm and _NAME_RE.match(nm):
+        return nm
+    return socket.gethostname().split(".")[0]
+
+
+def _set_pref_values() -> dict:
+    """Your routing defaults from the hub. {} means unreachable — the table
+    then prints a dash with a reason instead of inventing a value."""
+    try:
+        code, p = http("GET", "/api/prefs", timeout=4)
+        if code == 200 and isinstance(p, dict):
+            d = p.get("defaults") or {}
+            return {"mode": d.get("mode"), "privacy": d.get("privacy"),
+                    "self": ", ".join(p.get("self_nodes") or []) or None}
+    except Exception:
+        pass
+    return {}
+
+
+def _set_get(key: str, prefs: dict | None = None):
+    """Current value of one key, or None when it is at its default/unset."""
+    if key == "name":
+        return _display_name()
+    if key in ("mode", "privacy", "self"):
+        return (prefs if prefs is not None else _set_pref_values()).get(key)
+    if key == "volunteer":
+        try:
+            return "on" if _volunteer_load().get("share_cpu") else "off"
+        except Exception:
+            return None
+    if key == "tools":
+        try:
+            return "on" if _tools_running() else "off"
+        except Exception:
+            return None
+    if key in _LLM_CFG_SPEC:
+        try:
+            return _llm_config().get(key)
+        except Exception:
+            return None
+    return None
+
+
+def _set_spec(key: str) -> dict | None:
+    for s in _SET_KEYS:
+        if s["key"] == key:
+            return s
+    return None
+
+
+def _name_taken(new: str) -> str | None:
+    """Another registered bee already answers to this name — hivv node/ask/
+    reach all resolve BY NAME, so a duplicate makes every one of them
+    ambiguous for the whole hive. Returns the other bee, or None."""
+    try:
+        code, p = http("GET", "/api/control/nodes", timeout=5)
+        if code != 200 or not isinstance(p, dict):
+            return None            # hub unreachable: we cannot judge — allow
+        # Read state DIRECTLY rather than _my_node_id(): that helper caches
+        # into a module global on first call, so a value captured before a
+        # state change would misjudge the collision check forever after.
+        me = str((read_state() or {}).get("node_id") or "").lower()
+        for n in p.get("nodes") or []:
+            nid = str(n.get("id") or "").lower()
+            nm = str(n.get("name") or "").lower()
+            if nid and nid == me:
+                continue
+            if new in (nid, nm):
+                return str(n.get("name") or nid)
+    except Exception:
+        return None
+    return None
+
+
+def _set_apply(key: str, value: str) -> tuple[bool, str]:
+    """Write one key. Returns (ok, message) — never raises, never half-writes
+    a value it could not validate."""
+    spec = _set_spec(key)
+    if not spec:
+        return False, f"unknown key {key!r}"
+    v = str(value).strip()
+
+    if key == "name":
+        low = v.lower()
+        if not _NAME_RE.match(low):
+            return False, (f"name must be 1-32 chars of letters, digits, - or _ "
+                           f"and start with a letter or digit (got {v!r})")
+        taken = _name_taken(low)
+        if taken:
+            return False, (f"another bee already answers to {taken!r} — pick a "
+                           f"different name, or address it by its node id")
+        try:
+            st = read_state() or {}
+            st["name"] = low
+            write_state(st)
+        except OSError as e:
+            return False, f"cannot write agent state ({e})"
+        return True, (f"name is now {low!r} — it reaches the hive on the next "
+                      f"heartbeat (node id stays "
+                      f"{(read_state() or {}).get('node_id') or 'unchanged'})")
+
+    if key in ("mode", "privacy", "self"):
+        body = {}
+        if key == "mode":
+            body = {"mode": None if v in ("off", "none", "clear", "auto") else v}
+        elif key == "privacy":
+            body = {"privacy": None if v in ("off", "none", "clear") else v}
+        else:
+            body = {"self_nodes": [] if v in ("off", "none", "clear") else [v]}
+        try:
+            code, p = http("PUT", "/api/prefs", body=body)
+        except Exception as e:
+            return False, f"hub unreachable ({e})"
+        if code == 200 and isinstance(p, dict) and p.get("ok"):
+            return True, f"{key} saved for {p.get('scope', 'you')}"
+        err = p.get("error") if isinstance(p, dict) else p
+        if isinstance(p, dict) and p.get("modes"):
+            err = f"modes: {', '.join(p['modes'])}"
+        return False, f"the hub refused {key}={v} ({err})"
+
+    if key == "volunteer":
+        on = v.lower() in ("on", "yes", "true", "enable", "1")
+        try:
+            ensure_dirs()
+            cfg = _volunteer_load()
+            cfg["share_cpu"] = on
+            if on:
+                cfg["opted_in_at"] = int(time.time())
+            _VOLUNTEER_FILE.write_text(json.dumps(cfg, indent=2))
+        except OSError as e:
+            return False, f"cannot write contribute.json ({e})"
+        return True, ("volunteer is ON — this box shares spare compute"
+                      if on else "volunteer is OFF — this box keeps its compute")
+
+    if key == "tools":
+        on = v.lower() in ("on", "yes", "true", "enable", "1")
+        try:
+            cmd_tools(_ArgNamespace(action="on" if on else "off"))
+        except SystemExit:
+            pass
+        except Exception as e:
+            return False, f"tools server: {e}"
+        now = "on" if _tools_running() else "off"
+        return now == ("on" if on else "off"), f"local tool server is {now}"
+
+    # llm keys — same validator "hivv llm config --set" uses, so one spec.
+    if "=" not in f"{key}={v}":
+        return False, "use key=value"
+    errs = _llm_config_set([f"{key}={v}"])
+    if errs:
+        return False, "; ".join(errs)
+    return True, f"{key} = {v} — takes effect on: {APP} restart llm"
+
+
+def _set_clear(key: str) -> tuple[bool, str]:
+    """Reset one key to its default. Same stores as _set_apply, never a wipe
+    of anything the operator did not name."""
+    spec = _set_spec(key)
+    if not spec:
+        return False, f"unknown key {key!r}"
+    if key == "name":
+        try:
+            st = read_state() or {}
+            st.pop("name", None)
+            write_state(st)
+        except OSError as e:
+            return False, f"cannot write agent state ({e})"
+        return True, (f"name falls back to the hostname "
+                      f"({socket.gethostname().split('.')[0]}) on the next heartbeat")
+    if key in ("mode", "privacy", "self"):
+        return _set_apply(key, "off")
+    if key in ("volunteer", "tools"):
+        return _set_apply(key, "off")
+    if key in _LLM_CFG_SPEC:
+        errs = _llm_config_unset([key])
+        if errs:
+            return False, "; ".join(errs)
+        return True, f"{key} removed from llm-config.json (back to its default)"
+    return False, f"unknown key {key!r}"
+
+
+def _set_autodetect() -> list:
+    """Fill in the COMPUTATION keys this box can work out, and leave the rest
+    alone. Returns [(key, value), ...] that were written.
+
+    Two deliberate limits:
+      * only keys NOBODY has set — auto never overwrites an operator's choice;
+      * never consent (volunteer, tools) or preference (mode, privacy, self) —
+        a detector may choose for the machine, never for the person.
+    """
+    wrote = []
+    cfg = {}
+    try:
+        cfg = _llm_config()
+    except Exception:
+        cfg = {}
+    try:
+        gib = (os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")) / 1024 ** 3
+    except (AttributeError, OSError, ValueError):
+        gib = 0
+    if "ngl" not in cfg:
+        try:
+            ngl = "99" if _llm_gpus() else "0"
+        except Exception:
+            ngl = "0"
+        errs = _llm_config_set([f"ngl={ngl}"])
+        if not errs:
+            wrote.append(("ngl", ngl))
+    if "ctx" not in cfg and gib:
+        ctx = "16384" if gib >= 32 else ("8192" if gib >= 16 else
+                                         ("4096" if gib >= 8 else "2048"))
+        errs = _llm_config_set([f"ctx={ctx}"])
+        if not errs:
+            wrote.append(("ctx", ctx))
+    return wrote
+
+
+def _set_row(spec: dict, prefs: dict, wide: bool = False) -> str:
+    key = spec["key"]
+    val = _set_get(key, prefs)
+    shown = "—" if val in (None, "") else str(val)
+    if key == "name" and val:
+        shown = f"{val}  (node id {(read_state() or {}).get('node_id') or '?'})"
+    line = f"  {key:<10} {shown:<34}"
+    if wide:
+        line += f" {spec['stored']:<26} {spec['help']}"
+    else:
+        line += f" [{_SCOPE_LABEL[spec['scope']]}]"
+    return line
+
+
+def cmd_set(args) -> None:
+    """hivv set [KEY [VALUE]] | help | all | auto — every knob this tool turns.
+
+    hivv set            the table: every key, its current value, where it lives
+    hivv set help       the same, with what each key means
+    hivv set all        verbose: value, where it is stored, what it does
+    hivv set auto       detect THIS box and fill in only the keys nobody set
+    hivv set <key>      one key: current value, choices, how to clear it
+    hivv set <key> <v>  set it (validated before anything is written)
+    hivv clear <key>    back to the default
+    """
+    import difflib   # function scope on purpose (the module never imports it,
+                     # and a bare use below would be a NameError at runtime)
+    key = (getattr(args, "key", None) or "").strip().lower()
+    values = [str(v) for v in (getattr(args, "values", None) or [])]
+    prefs = None
+
+    if not key:
+        prefs = _set_pref_values()
+        print(f"\n\033[1m{APP} set\033[0m — every knob this tool can turn\n")
+        print(f"  {'KEY':<10} {'CURRENT':<34} SCOPE")
+        print(f"  {'─'*10} {'─'*34} {'─'*12}")
+        for s in _SET_KEYS:
+            print(_set_row(s, prefs))
+        print(f"\n  set one:    {APP} set name wild   ·   {APP} set mode fast")
+        print(f"  see one:    {APP} set ctx          ·   {APP} set help")
+        print(f"  reset one:  {APP} clear ctx        ·   everything: {APP} set all\n")
+        return
+
+    if key in ("help", "?", "-h"):
+        prefs = _set_pref_values()
+        print(f"\n\033[1m{APP} set help\033[0m — what each key means\n")
+        for s in _SET_KEYS:
+            val = _set_get(s["key"], prefs)
+            cur = "—" if val in (None, "") else str(val)
+            print(f"  \033[1m{s['key']:<10}\033[0m {s['help']}")
+            print(f"             now: {cur} · stored in: {s['stored']}")
+            if s["choices"]:
+                print(f"             one of: {' | '.join(s['choices'])}")
+            print(f"             {APP} set {s['key']} <value>   ·   {APP} clear {s['key']}")
+        print(f"\n  also: {APP} name <new-name>  (short for {APP} set name ...)")
+        print(f"        {APP} set auto         (fill in what this box can work out)")
+        print(f"        {APP} set all          (the same, with storage + help)\n")
+        return
+
+    if key == "all":
+        prefs = _set_pref_values()
+        print(f"\n\033[1m{APP} set all\033[0m — every key, where it lives, what it does\n")
+        print(f"  {'KEY':<10} {'CURRENT':<30} {'STORED':<26} MEANING")
+        print(f"  {'─'*10} {'─'*30} {'─'*26} {'─'*40}")
+        for s in _SET_KEYS:
+            print(_set_row(s, prefs, wide=True))
+        print(f"\n  \033[2mset: {APP} set <key> <value> · reset: {APP} clear <key>"
+              f" · detect: {APP} set auto\033[0m\n")
+        return
+
+    if key == "auto":
+        wrote = _set_autodetect()
+        print(f"\n\033[1m{APP} set auto\033[0m — detected this box\n")
+        if wrote:
+            for k, v in wrote:
+                print(f"  \033[32m✓\033[0m {k} = {v}")
+            print(f"\n  \033[2mapplies on next restart: {APP} restart llm\033[0m")
+        else:
+            print("  · nothing to fill in — every detectable key is already set")
+        print(f"  \033[2mleft alone on purpose: volunteer, tools, mode, privacy, self"
+              f" (consent and preference are yours, not this box's to guess)\033[0m")
+        print(f"  \033[2malso left alone: keys you already set — auto never overwrites"
+              f" an operator's choice\033[0m\n")
+        return
+
+    spec = _set_spec(key)
+    if not spec:
+        close = difflib.get_close_matches(key, [s["key"] for s in _SET_KEYS],
+                                          n=1, cutoff=0.6)
+        hint = f" — did you mean {APP} set {close[0]}?" if close else ""
+        print(f"  \033[31m✗\033[0m no such key {key!r}{hint}")
+        print(f"    every key: {APP} set   ·   what it means: {APP} set help")
+        return
+
+    if not values:                      # show one key
+        prefs = _set_pref_values()
+        val = _set_get(key, prefs)
+        cur = "—" if val in (None, "") else str(val)
+        print(f"\n  \033[1m{key}\033[0m = {cur}")
+        print(f"    {spec['help']}")
+        print(f"    stored in: {spec['stored']}")
+        if spec["choices"]:
+            print(f"    one of:    {' | '.join(spec['choices'])}")
+        print(f"    set:       {APP} set {key} <value>")
+        print(f"    reset:     {APP} clear {key}\n")
+        return
+
+    value = " ".join(values)            # names may contain spaces? no — but be kind
+    if spec["choices"] and value.lower() not in spec["choices"]:
+        print(f"  \033[31m✗\033[0m {key} must be one of: "
+              f"{' | '.join(spec['choices'])}")
+        return
+    ok, msg = _set_apply(key, value)
+    mark = "\033[32m✓\033[0m" if ok else "\033[31m✗\033[0m"
+    print(f"  {mark} {msg}\n")
+    if ok and key in ("np", "ctx", "ngl", "port", "host", "model"):
+        print(f"  \033[2mverify with: {APP} llm config\033[0m\n")
+
+
+def cmd_clear(args) -> None:
+    """hivv clear [KEY] — reset a key (or show what is currently set)."""
+    key = (getattr(args, "key", None) or "").strip().lower()
+    if not key:
+        prefs = _set_pref_values()
+        set_now = [(s["key"], _set_get(s["key"], prefs)) for s in _SET_KEYS]
+        custom = [(k, v) for k, v in set_now
+                  if v not in (None, "") and not (k == "name")]
+        print(f"\n\033[1m{APP} clear\033[0m — nothing is cleared until you name it\n")
+        if custom:
+            print(f"  {'KEY':<10} CURRENT")
+            for k, v in custom:
+                print(f"  {k:<10} {v}")
+            print(f"\n  reset one:  {APP} clear <key>")
+            print(f"  reset many: {APP} clear <key>   (repeat the command)")
+        else:
+            print("  · every key is at its default — nothing to clear")
+        print(f"\n  \033[2m{APP} name <new-name> also works for the bee's name\033[0m\n")
+        return
+    ok, msg = _set_clear(key)
+    mark = "\033[32m✓\033[0m" if ok else "\033[31m✗\033[0m"
+    print(f"  {mark} {msg}\n")
+
+
+def cmd_set_name(args) -> None:
+    """hivv name [NEW-NAME] — what this bee is called (alias of set name)."""
+    vals = [str(v) for v in (getattr(args, "values", None) or [])]
+    if not vals:
+        st = read_state() or {}
+        print(f"\n  this bee is \033[1m{_display_name()}\033[0m"
+              f"   (node id {st.get('node_id') or '?'})")
+        print(f"  change it: {APP} name <new-name>\n")
+        return
+    ok, msg = _set_apply("name", " ".join(vals))
+    mark = "\033[32m✓\033[0m" if ok else "\033[31m✗\033[0m"
+    print(f"  {mark} {msg}\n")
 
 
 # ── which window did they ask for? ────────────────────────────────────────────
@@ -31375,6 +31836,16 @@ def build_parser() -> argparse.ArgumentParser:
     sp_p.add_argument("action", nargs="?", help="show (default) | set | privacy | self | clear")
     sp_p.add_argument("values", nargs="*",
                       help="set: <mode> · privacy: <localhost|hive|self|any|off> · self: <bee...>|off")
+    sp_set = sub.add_parser("set", help="EVERY knob this tool can turn — list, set, auto-detect (hivv set help)")
+    sp_set.add_argument("key", nargs="?", metavar="KEY",
+                        help="a key from the list | help | all | auto")
+    sp_set.add_argument("values", nargs="*", metavar="VALUE",
+                        help="the value to write (omit to just show the key)")
+    sp_nm = sub.add_parser("name", help="what this bee is called — hivv name wild (a label; the node id never changes)")
+    sp_nm.add_argument("values", nargs="*", metavar="NAME",
+                       help="the new name (letters, digits, - and _); omit to show")
+    sp_cl = sub.add_parser("clear", help="reset a key to its default — hivv clear ctx (omit the key to see what is set)")
+    sp_cl.add_argument("key", nargs="?", metavar="KEY")
     sp_s = sub.add_parser("stats",      help="show per-node stats and cluster totals")
     sp_s.add_argument("stats_window", nargs="?", metavar="WINDOW",
                       help="min|hour|today|week|month|year|all, or a day count "
@@ -35689,6 +36160,9 @@ COMMANDS = _resolve_cmds({
     "selftest":        "cmd_selftest",
     "test":            "cmd_test",
     "volunteer":       "cmd_volunteer",
+    "set":             "cmd_set",
+    "clear":           "cmd_clear",
+    "name":            "cmd_set_name",
     "share":           "cmd_share",
     "honey":           "cmd_honey",
     "events":          "cmd_events",
