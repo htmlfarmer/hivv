@@ -7025,6 +7025,17 @@ def _llm_stop_component() -> tuple[bool, str]:
         if p not in ports:
             ports.append(p)
     did, msgs = False, []
+    # 0. macOS: unload the LaunchAgent FIRST — a bare kill of its child gets
+    # resurrected by KeepAlive (the same reason systemd units go first).
+    if sys.platform == "darwin" and _launchd_loaded():
+        try:
+            subprocess.run(["launchctl", "bootout",
+                            f"gui/{os.getuid()}/org.hivv.llm"],
+                           capture_output=True, timeout=20)
+            did = True
+            msgs.append("org.hivv.llm unloaded (launchd)")
+        except Exception as e:
+            msgs.append(f"org.hivv.llm: bootout failed ({e})")
     # 1. units first — stopping through systemd, so nothing can resurrect them
     for unit in _llm_active_units():
         stt = _service_state(unit)
@@ -7695,6 +7706,32 @@ def _llm_start_component() -> tuple[bool, str]:
                                   f":{_p}{_more}")
         return True, (f"{', '.join(_started)} started (systemd) — still "
                       f"loading; verify: {APP} llm status")
+    # macOS: a LaunchAgent is the managed unit — start THROUGH launchd
+    # (one owner, both directions — the same rule as the systemd loop).
+    if sys.platform == "darwin" and _llm_launchd_plist().exists():
+        uid = f"gui/{os.getuid()}"
+        if not _launchd_loaded():
+            subprocess.run(["launchctl", "bootout", f"{uid}/org.hivv.llm"],
+                           capture_output=True, timeout=20)
+            r = subprocess.run(["launchctl", "bootstrap", uid,
+                                str(_llm_launchd_plist())],
+                               capture_output=True, text=True, timeout=20)
+            if r.returncode != 0:
+                subprocess.run(["launchctl", "load", "-w",
+                                str(_llm_launchd_plist())],
+                               capture_output=True, timeout=20)
+        if not _llm_alive_port(port):
+            subprocess.run(["launchctl", "start", "org.hivv.llm"],
+                           capture_output=True, timeout=20)
+        for _ in range(120):      # big GGUFs load slowly
+            if _llm_alive_port(port):
+                _llm_state_set(model=model or None, port=port,
+                               host=host, ctx=ctx)
+                return True, (f"org.hivv.llm started (launchd) — serving on "
+                              f":{port}")
+            time.sleep(0.5)
+        return True, ("org.hivv.llm loaded (launchd) — still loading; "
+                      f"verify: {APP} llm status")
     if not model:
         # no unit either — nothing manages an LLM here
         return False, f"no LLM configured — set one up: {APP} llm setup"
@@ -23773,10 +23810,12 @@ def _llm_gpu_offload_default() -> bool:
     default is 0, and the installer was building a CPU-only binary anyway.
 
     A box with NO usable GPU gets no -ngl at all — 0 is the honest answer
-    there.
+    there. Same rule on a legacy Mac (macOS < 11): it builds CPU-only, so
+    `-ngl 99` would be offload requested of a binary with nothing to
+    offload to.
     """
     if sys.platform == "darwin":
-        return True
+        return not _darwin_legacy()
     for g in _llm_gpus():
         if g.get("backend") in ("cuda", "vulkan", "hip"):
             return True
@@ -24015,6 +24054,12 @@ _GGUF_MODELS = {
         "repo":  "bartowski/google_gemma-3-1b-it-GGUF",
         "file":  "google_gemma-3-1b-it-Q4_K_M.gguf",
         "size_gb": 0.81,
+    },
+    "qwen2.5:0.5b": {
+        "desc":  "~0.46 GB, Qwen 2.5 0.5B Instruct — THE 0.5B, weakest hardware, still useful",
+        "repo":  "Qwen/Qwen2.5-0.5B-Instruct-GGUF",
+        "file":  "qwen2.5-0.5b-instruct-q4_k_m.gguf",
+        "size_gb": 0.46,
     },
     "qwen3:0.6b": {
         "desc":  "~0.4 GB, Qwen 3 0.6B — smallest useful model",
@@ -24976,6 +25021,84 @@ def cmd_llm_suggest(args):
         print(f"    ollama pull {models[0][0]}")
 
 
+def _llm_gen_probe(timeout: float = 60.0) -> dict | None:
+    """One real generation against THIS box's local server — the speed the
+    hive asks for (tok/s), read from llama-server's OWN `timings`, never
+    guessed from word counts (the hive-wide benchmark's fallback splits on
+    spaces, which counts a sentence, not a token).
+
+    Returns {"tps", "ttft_ms", "tokens", "model", "port"} or None when
+    nothing local is serving. Never raises — a bench that cannot reach its
+    own LLM prints the hardware it measured and moves on."""
+    ports = []
+    try:
+        st = read_state() or {}
+        _p = int((st.get("llm") or {}).get("port") or 0)
+        if _p:
+            ports.append(_p)
+    except Exception:
+        pass
+    for _p in (8080, 8090, 8081, 8082, 11434, 1234):
+        if _p not in ports:
+            ports.append(_p)
+    for port in ports:
+        if not _llm_alive_port(port):
+            continue
+        try:
+            req = urllib.request.Request(f"http://127.0.0.1:{port}/v1/models",
+                                         headers={"accept": "application/json"})
+            with urllib.request.urlopen(req, timeout=3) as r:
+                _m = json.loads(r.read().decode("utf-8", errors="replace"))
+            name = str(((_m.get("models") or [{}])[0]).get("id") or "local")
+        except Exception:
+            name = "local"
+        payload = json.dumps({
+            "model": name,
+            "prompt": "Write one short sentence about honey bees.",
+            "max_tokens": 96, "temperature": 0, "stream": False,
+        }).encode()
+        req = urllib.request.Request(f"http://127.0.0.1:{port}/v1/completions",
+                                     data=payload,
+                                     headers={"Content-Type": "application/json"})
+        t0 = time.perf_counter()
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                data = json.loads(r.read().decode("utf-8", errors="replace"))
+        except Exception:
+            return None
+        wall = time.perf_counter() - t0
+        tim = data.get("timings") or {}
+        try:
+            pred_n = int(tim.get("predicted_n") or 0)
+        except (TypeError, ValueError):
+            pred_n = 0
+        try:
+            pred_ms = float(tim.get("predicted_ms") or 0)
+        except (TypeError, ValueError):
+            pred_ms = 0.0
+        try:
+            prompt_ms = float(tim.get("prompt_ms") or 0)
+        except (TypeError, ValueError):
+            prompt_ms = 0.0
+        if pred_n > 0 and pred_ms > 0:
+            # llama-server measured the run itself: prompt_ms IS the wait
+            # before the first token, predicted_ms the generation window.
+            tps = pred_n / (pred_ms / 1000.0)
+            ttft = prompt_ms
+        else:
+            # Another OpenAI-shaped server without timings: honest wall
+            # clock over the words that actually came back.
+            _txt = str(((data.get("choices") or [{}])[0]).get("text") or "")
+            gen_tokens = len(_txt.split())
+            tps = (gen_tokens / wall) if (wall > 0 and gen_tokens) else 0.0
+            ttft = wall * 1000.0
+        if tps <= 0:
+            return None
+        return {"tps": round(tps, 1), "ttft_ms": int(ttft),
+                "tokens": pred_n or None, "model": name, "port": port}
+    return None
+
+
 def cmd_llm_bench(args):
     import hashlib, tempfile
     specs = _llm_sys_specs()
@@ -25053,6 +25176,19 @@ def cmd_llm_bench(args):
         print(f"  GPU         : (none detected — CPU-only inference)")
     if specs.get("ram_gb"):
         print(f"  RAM         : {specs['ram_gb']} GB")
+
+    # GENERATION — the number the hive actually asks for (tok/s on THIS
+    # box's model). One real completion against the local server, timed by
+    # llama-server itself. None = nothing serving; a measured "no LLM here"
+    # beats a hardware table that implies speed it never showed.
+    gen = _llm_gen_probe()
+    if gen:
+        _tk = (f"{gen['tokens']} tokens" if gen.get("tokens")
+               else "server timings")
+        print(f"  GENERATION  : \033[1m{gen['tps']} tok/s\033[0m · first-token "
+              f"~{gen['ttft_ms']} ms  ({gen['model']} on :{gen['port']}, {_tk})")
+    else:
+        print("  GENERATION  : (no local LLM serving — run: hivv llm setup)")
 
 
 def cmd_llm_status(args):
@@ -25635,7 +25771,9 @@ def cmd_llm_install(args):
     if sysname == "Linux":
         cmd = ["sh", "-c", "curl -fsSL https://ollama.com/install.sh | sh"]
     elif sysname == "Darwin":
-        cmd = ["brew", "install", "ollama"]
+        # brew may simply not be installed — calling it anyway raises
+        # FileNotFoundError (a raw traceback) instead of advice.
+        cmd = ["brew", "install", "ollama"] if shutil.which("brew") else None
     elif sysname.startswith("MINGW") or sysname.startswith("MSYS") or sysname == "Windows":
         if _llm_which("winget"):
             cmd = ["winget", "install", "--id", "Ollama.Ollama",
@@ -25677,6 +25815,9 @@ def cmd_llm_install(args):
     print(f"\033[1m{APP} llm install --auto\033[0m — installing ollama on {sysname}")
     print(f"  \033[2m(this installs OLLAMA — for the hive's default path use: {APP} llm install-llama --auto)\033[0m")
     if cmd is None:
+        if sysname == "Darwin":
+            die(f"no Homebrew on this Mac — the hive's path builds llama.cpp instead:\n"
+                f"    {APP} llm install-llama --auto")
         die(f"no native installer known for {sysname}; try `{APP} llm install --docker --auto`")
     print(f"  $ {' '.join(cmd)}")
     rc = _sp.call(cmd)
@@ -25931,6 +26072,48 @@ def _build_tool_run_privileged(cmd: list, mode: str, quiet: bool = False) -> boo
         return False
 
 
+def _darwin_pip_install_cmake() -> bool:
+    """`python3 -m pip install --user cmake`, then put its bin on PATH.
+
+    Returns True when `cmake` is runnable afterwards. Never raises — a pip
+    without network, a pip-less python, or a wheel that cannot load on THIS
+    macOS all return False and the caller falls through to the printed hint.
+
+    WHY pip: on a Mac with no Homebrew there is no package manager to
+    escalate to, yet python.org's installer (or Xcode's python) already
+    put pip there — and cmake ships as a prebuilt wheel, so nothing has to
+    be compiled to install the thing that compiles everything else.
+    (eden, 2026-12-03: brew missing, every prebuilt llama.cpp dying at
+    dyld — the source build needed cmake from somewhere.)"""
+    import subprocess as _sp
+    for py in (sys.executable, shutil.which("python3"),
+               "/usr/local/bin/python3", "/opt/homebrew/bin/python3"):
+        if not py or not os.path.isfile(py):
+            continue
+        try:
+            r = _sp.run([py, "-m", "pip", "install", "--user", "cmake"],
+                        capture_output=True, text=True, timeout=600)
+        except Exception:
+            continue
+        if r.returncode != 0:
+            continue
+        # pip --user on macOS lands in ~/Library/Python/<ver>/bin — never
+        # on PATH, which is exactly how an install can "succeed" and the
+        # next line still say: cmake: command not found.
+        try:
+            out = _sp.run([py, "-c", "import site; print(site.USER_BASE)"],
+                          capture_output=True, text=True, timeout=20).stdout
+            base = out.strip().splitlines()[-1]
+        except Exception:
+            base = ""
+        cand = os.path.join(base, "bin", "cmake") if base else ""
+        if cand and os.path.isfile(cand):
+            os.environ["PATH"] = (os.path.dirname(cand) + os.pathsep
+                                  + os.environ.get("PATH", ""))
+            return shutil.which("cmake") is not None
+    return shutil.which("cmake") is not None
+
+
 def _ensure_build_tools(tools: list) -> bool:
     """Guarantee the build tools exist. Returns True when all are present.
 
@@ -25963,6 +26146,21 @@ def _ensure_build_tools(tools: list) -> bool:
                 print(f"  \033[32m✓\033[0m installed: {', '.join(names)}")
                 return True
 
+    # macOS WITHOUT Homebrew: pip is the package manager this Mac already
+    # has. cmake is a wheel — no compiler needed to install it — and this
+    # is the only escalation path on a brew-less Mac. Skipped under the
+    # suite (a test must never reach for the network on its own).
+    if (sys.platform == "darwin" and not pm and "cmake" in missing
+            and not os.environ.get("PYTEST_CURRENT_TEST")
+            and not os.environ.get("CI")):
+        print("  \033[33m→\033[0m installing cmake via pip --user "
+              "(no Homebrew needed)…")
+        if _darwin_pip_install_cmake():
+            still = [t for t in missing if not _build_tool_present(t)]
+            if not still:
+                print(f"  \033[32m✓\033[0m installed: {', '.join(names)} (pip --user)")
+                return True
+
     # Could not auto-install — print the EXACT command (never a traceback).
     hint = _BUILD_TOOL_HINTS.get(pm, "")
     if not hint and sys.platform == "darwin":
@@ -25983,9 +26181,18 @@ def _ensure_build_tools(tools: list) -> bool:
               file=sys.stderr)
         print("        brew install cmake", file=sys.stderr)
         print(file=sys.stderr)
-        print(f"      \033[1mor skip the build entirely\033[0m — llama.cpp ships "
-              f"prebuilt macOS binaries (no Homebrew):", file=sys.stderr)
-        print(f"        {APP} llm install-llama --auto", file=sys.stderr)
+        if _darwin_legacy():
+            # Prebuilt binaries need macOS 11+ — they cannot rescue THIS
+            # Mac, so do not send the user back to a path that is known to
+            # fail here (it is the loop that produced this hint).
+            print("      \033[1mno Homebrew?\033[0m pip can install cmake "
+                  "instead:", file=sys.stderr)
+            print("        python3 -m pip install --user cmake", file=sys.stderr)
+            print(file=sys.stderr)
+        else:
+            print(f"      \033[1mor skip the build entirely\033[0m — llama.cpp ships "
+                  f"prebuilt macOS binaries (no Homebrew):", file=sys.stderr)
+            print(f"        {APP} llm install-llama --auto", file=sys.stderr)
         print()
         return False
     if not hint:
@@ -26025,6 +26232,20 @@ def _ensure_build_tools(tools: list) -> bool:
 # never in the 5-minute auto-update loop.
 
 _LLAMA_RELEASES_API = "https://api.github.com/repos/ggerganov/llama.cpp/releases?per_page=10"
+
+# The last llama.cpp release whose llama-server closure compiles on a
+# legacy Mac (macOS < 11). Those Macs ship a libc++ with NO <filesystem>
+# at all (eden, 10.13.6: "fatal error: 'filesystem' file not found"), and
+# the disease spread through the tree: by b4400 ggml-backend-reg.cpp and
+# common/common.cpp include it unconditionally, by b7870 twelve files in
+# the closure do. b4200's only hit is common/json.hpp behind
+# `#elif JSON_HAS_FILESYSTEM`, which evaluates to 0 where the header is
+# absent — so nothing actually includes it. b4200 still carries qwen2
+# (arch landed 2024-04) and the GGML_ACCELERATE gate. The prebuilt
+# releases are no rescue either — every one tested (b9000 → b12969)
+# carries LC_DYLD_CHAINED_FIXUPS and refuses to load below macOS 11.
+# Newer is not better here: newer cannot compile.
+_LLAMA_LEGACY_TAG = "b4200"
 
 
 def _llama_server_bin(bin_dir: str | None = None) -> str:
@@ -26309,6 +26530,11 @@ def _llama_prebuilt_install() -> bool:
                                                         "CMakeLists.txt")) else "missing"
     if state == "occupied":
         return False                    # never touch it — the caller names it
+    if _darwin_legacy():
+        # Every release binary needs macOS 11+ dyld (LC_DYLD_CHAINED_FIXUPS)
+        # — downloading one to rediscover that is a 12 MB formality. The
+        # source build below is the real path on this Mac.
+        return False
 
     tag, url = _llama_prebuilt_asset()
     if not url:
@@ -26390,6 +26616,32 @@ def _llama_prebuilt_install() -> bool:
                     if os.path.isfile(_llama_server_bin(c))), None)
         if src is None:
             return False                # not a llama.cpp release layout
+
+        # A prebuilt that cannot RUN must not be installed. The payload is
+        # still in the temp dir — probe it HERE, before anything moves into
+        # ~/llama.cpp: the old code installed blind, `llm setup` reported
+        # "✓ llama.cpp built", and the first serve died with "Abort trap: 6"
+        # (eden, 2026-12-03 — dyld refused the binary on macOS 10.13).
+        _probe = _llama_server_bin(src)
+        try:
+            os.chmod(_probe, 0o755)
+        except OSError:
+            pass
+        # rc, not merely "did exec start": a dyld refusal (macOS 10.13 vs
+        # LC_DYLD_CHAINED_FIXUPS) EXECUTES fine, prints its error, and
+        # aborts with rc=-6 — the post-copy probe below only catches
+        # OSError, so it waves that one through. The message is left on
+        # stderr on purpose: "dyld: cannot load …" IS the diagnosis.
+        try:
+            _rc = subprocess.call([_probe, "--version"],
+                                  stdout=subprocess.DEVNULL,
+                                  stderr=subprocess.DEVNULL, timeout=30)
+        except (OSError, subprocess.SubprocessError):
+            _rc = -1
+        if _rc != 0:
+            print(f"  \033[33m…\033[0m the prebuilt won't run on this Mac "
+                  f"(exit {_rc}) — building from source instead")
+            return False
 
         # Into ~/llama.cpp/build/bin — precisely where _llama_tree_state and
         # every serve path already look, so nothing else has to learn this.
@@ -26568,6 +26820,37 @@ def _llm_path_advice() -> str:
             f"    source {rc}")
 
 
+def _darwin_legacy() -> bool:
+    """True on a Mac the modern llama.cpp path cannot reach (macOS < 11).
+
+    TWO walls, both proven live on eden (2011 iMac, 10.13.6, Apple LLVM
+    10.0.0, 2026-12-03):
+
+      · the OFFICIAL PREBUILT dies at dyld — "cannot load 'llama-server'
+        (load command 0x80000034 is unknown)" — LC_DYLD_CHAINED_FIXUPS,
+        understood only by macOS 11+'s dyld. Every prebuilt release tested
+        (b9000 → b12969) carries it;
+      · a SOURCE build cannot compile the SDK headers llama.cpp pulls in:
+        GGML_ACCELERATE drags Accelerate → vImage → CoreVideo/AppleEvents/
+        SecTrust, whose availability-attribute syntax this clang predates,
+        and cpp-httplib's macOS-keychain include hits the same SecTrust.h.
+
+    A legacy box therefore builds CPU-only (no Metal, no Accelerate, no
+    BLAS), from the last tag that compiles there (_LLAMA_LEGACY_TAG), with
+    the one define that unblocks SecTrust. CPU-only is slow, never broken."""
+    if sys.platform != "darwin":
+        return False
+    ver = platform.mac_ver()[0]
+    if not ver:
+        # Not a real Mac (a faked platform, or a mac_ver that answered with
+        # nothing): never assume the legacy path from absent evidence.
+        return False
+    try:
+        return int(ver.split(".")[0] or 0) < 11
+    except (ValueError, IndexError):
+        return False
+
+
 def _llm_cmake_gpu_flags() -> tuple[list, list]:
     """(flags, notes) — the cmake flags that make llama.cpp USE the GPU.
 
@@ -26594,6 +26877,28 @@ def _llm_cmake_gpu_flags() -> tuple[list, list]:
     """
     notes = []
     if sys.platform == "darwin":
+        if _darwin_legacy():
+            # The whole modern path (prebuilt + Metal + Accelerate/BLAS) is
+            # unavailable on this Mac — see _darwin_legacy. GGML_ACCELERATE
+            # and GGML_BLAS are OFF *explicitly*: both default ON for Apple
+            # and both drag in SDK headers this clang cannot parse.
+            # CMAKE_CXX_FLAGS carries three no-ops-when-unneeded fixes,
+            # each earned on a real failure (eden, 2026-12-03):
+            #   API_TO_BE_DEPRECATED — SDK availability syntax this clang
+            #     predates (cpp-httplib's keychain include, SecTrust.h);
+            #   -include errno.h — gguf.cpp used strerror(errno) behind a
+            #     transitive include this libc++ does not provide;
+            #   -UCPPHTTPLIB_…_KEYCHAIN — the target's -D lands BEFORE our
+            #     flags on the command line, so this -U wins and drops the
+            #     __SecCertificate block this clang cannot parse.
+            return (["-DGGML_METAL=OFF", "-DGGML_ACCELERATE=OFF",
+                     "-DGGML_BLAS=OFF",
+                     "-DCMAKE_CXX_FLAGS=-DAPI_TO_BE_DEPRECATED=100000 "
+                     "-include errno.h "
+                     "-UCPPHTTPLIB_USE_CERTS_FROM_MACOSX_KEYCHAIN"],
+                    ["old macOS (< 11): building CPU-only — this Mac's "
+                     "compiler cannot parse the SDK headers the GPU/BLAS "
+                     "backends include (proven: eden, 10.13.6)"])
         return (["-DGGML_METAL=ON"], [])
     if shutil.which("nvcc") and shutil.which("nvidia-smi"):
         return (["-DGGML_CUDA=ON"], [])
@@ -26612,6 +26917,98 @@ def _llm_cmake_gpu_flags() -> tuple[list, list]:
     return ([], notes)
 
 
+def _llm_legacy_patch_sources() -> tuple[bool, str]:
+    """Patch the legacy tag where an OLD toolchain gets it wrong.
+
+    Three real failures, each found live on eden (2011 iMac, 10.13.6,
+    Apple LLVM 10.0.0, building b4200 — 2026-12-03):
+
+      1. server.cpp builds std::string from a nlohmann::json value in two
+         places (sampler_names.emplace_back(name) / sampler_string += name).
+         On a modern libc++ the implicit conversion ranks cleanly; on this
+         one it is AMBIGUOUS (json → string AND → const char* AND → the
+         string's self-view): 2 errors. Both sites sit behind
+         name.is_string(), so get<std::string>() is exactly the meaning.
+      2. common.h + sampling.cpp: clang 10 emits a REFERENCE to the
+         implicit common_params_sampling destructor and never a definition —
+         "Undefined symbols ... ~common_params_sampling()" at link time.
+         Declaring the dtor in the class and defaulting it out-of-line in
+         sampling.cpp gives the linker the symbol it already asks for.
+
+    Every recipe is (old, new, guard): patch only when old is present AND
+    guard is absent (idempotent; a guard that arrived from upstream is
+    left alone). old gone AND guard gone = upstream restructured → an
+    honest note, and the compiler's own output stays the truth. Returns
+    (changed, message)."""
+    if not _darwin_legacy():
+        return False, ""
+    _json_pairs = [
+        ("sampler_names.emplace_back(name);",
+         "sampler_names.emplace_back(name.get<std::string>());", None),
+        ("sampler_string += name;",
+         "sampler_string += name.get<std::string>();", None),
+    ]
+    recipes = [
+        ("examples/server/server.cpp", _json_pairs),
+        ("tools/server/server.cpp", _json_pairs),
+        ("common/common.h", [
+            ("struct common_params_sampling {",
+             "struct common_params_sampling {\n"
+             "    ~common_params_sampling(); // legacy toolchain: force an "
+             "out-of-line dtor",
+             "~common_params_sampling"),
+        ]),
+        ("common/sampling.cpp", [
+            # the ANCHOR carries its own leading "struct " — inserting
+            # before a mid-line match glues the keyword onto the definition
+            # (a real bug in the first version of this patch, eden).
+            ("struct common_sampler * common_sampler_init(",
+             "common_params_sampling::~common_params_sampling() = default;\n\n"
+             "struct common_sampler * common_sampler_init(",
+             "common_params_sampling::~common_params_sampling()"),
+        ]),
+    ]
+    notes, total, any_drift = [], 0, False
+    for rel, pairs in recipes:
+        path = os.path.join(_LLAMA_CPP_DIR, rel)
+        if not os.path.isfile(path):
+            continue
+        try:
+            with open(path, encoding="utf-8") as f:
+                src = f.read()
+        except OSError as e:
+            notes.append(f"  \033[33m!\033[0m could not read {rel}: {e}")
+            continue
+        changed, drift = 0, False
+        for old, new, guard in pairs:
+            g = guard or new
+            if old in src and g not in src:
+                src = src.replace(old, new)
+                changed += 1
+            elif old not in src and g not in src:
+                drift = True
+        if changed:
+            try:
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write(src)
+            except OSError as e:
+                notes.append(f"  \033[33m!\033[0m could not patch {rel}: {e}")
+                continue
+            total += changed
+            notes.append(f"  \033[32m✓\033[0m patched {rel} for the old "
+                         f"toolchain ({changed} site(s))")
+        if drift:
+            any_drift = True
+            notes.append(f"  \033[33m!\033[0m {rel}: the old-Mac patch no "
+                         f"longer matches upstream — if the build fails "
+                         f"below, its output is the truth")
+    if total:
+        return True, "\n".join(notes)
+    if any_drift:
+        return False, "\n".join(notes)
+    return False, ""              # already patched (or no relevant files)
+
+
 def cmd_llm_install_llama(args):
     """Print (and optionally run) the steps to build llama.cpp from source."""
     import subprocess as _sp
@@ -26620,7 +27017,16 @@ def cmd_llm_install_llama(args):
     _gpu_flags, _gpu_notes = _llm_cmake_gpu_flags()
     build_cmd = ["cmake", "-B", "build", "-DCMAKE_BUILD_TYPE=Release",
                  "-DLLAMA_SERVER_VERBOSE=ON"] + _gpu_flags
-    compile_cmd = ["cmake", "--build", "build", "--config", "Release", "-j", str(os.cpu_count() or 4)]
+    # Old Macs do not survive a full-throttle compile: eden (4-core 2011
+    # iMac) rebooted TWICE at -j4 mid-build — thermal/PSU sag in a
+    # 15-year-old box, whatever the exact trip is. -j2 does the same work
+    # a little slower and the machine stays on (proven: the -j2 resume
+    # finished the build the -j4 runs did not).
+    _jobs = os.cpu_count() or 4
+    if _darwin_legacy():
+        _jobs = min(_jobs, 2)
+    compile_cmd = ["cmake", "--build", "build", "--config", "Release",
+                   "-j", str(_jobs)]
 
     _prebuilt_arch = _llama_prebuilt_arch()
     print(f"\033[1m{APP} llm install-llama\033[0m — install llama.cpp")
@@ -26739,14 +27145,26 @@ def cmd_llm_install_llama(args):
         # dies mid-pack on any flaky link — "RPC failed; curl 56 … early
         # EOF" (asher@wahi 2026-11-24). --depth 1 is ~60 MB instead of
         # ~400 MB; install-hivv.sh has cloned this way all along.
+        # Legacy Macs get the last tag that compiles THERE — see
+        # _LLAMA_LEGACY_TAG (b7880 added an unconditional <filesystem>
+        # include; macOS < 11's libc++ ships none).
+        _clone_branch = (["--branch", _LLAMA_LEGACY_TAG]
+                         if _darwin_legacy() else [])
+        if _clone_branch:
+            print(f"  \033[2mlegacy macOS — cloning {_LLAMA_LEGACY_TAG} "
+                  f"(the last release that builds here)\033[0m")
         last_rc = None
         for attempt in range(1, 4):
             if os.path.isdir(_LLAMA_CPP_DIR):
                 shutil.rmtree(_LLAMA_CPP_DIR, ignore_errors=True)   # attempt N-1's leftovers
             print(f"  \033[1m[1/3]\033[0m cloning… (attempt {attempt}/3, shallow)")
             try:
+                # *inside* the literal on purpose: the source-shape tests
+                # walk for a literal list whose head is "git" (the clone),
+                # and a list-concat BinOp is not an ast.List.
                 rc = _sp.call(["git", "-c", "http.version=HTTP/1.1", "clone",
-                               "--depth", "1", git_url, _LLAMA_CPP_DIR])
+                               "--depth", "1", *_clone_branch,
+                               git_url, _LLAMA_CPP_DIR])
             except (OSError, FileNotFoundError) as e:
                 die(f"git clone could not start: {e}\n"
                     f"    install git, then re-run: {APP} llm install-llama --auto")
@@ -26762,6 +27180,9 @@ def cmd_llm_install_llama(args):
                     f"    check the network, then re-run: {APP} llm install-llama --auto")
         _llm_hand_back(_LLAMA_CPP_DIR)
 
+    _patched, _pmsg = _llm_legacy_patch_sources()
+    if _pmsg:
+        print(_pmsg)
     print(f"  \033[1m[2/3]\033[0m configuring…")
     try:
         rc = _sp.call(build_cmd, cwd=_LLAMA_CPP_DIR)
@@ -26771,7 +27192,7 @@ def cmd_llm_install_llama(args):
     if rc != 0:
         die(f"cmake configure failed (rc={rc})")
 
-    print(f"  \033[1m[3/3]\033[0m compiling ({os.cpu_count() or 4} threads)…")
+    print(f"  \033[1m[3/3]\033[0m compiling ({_jobs} threads)…")
     try:
         rc = _sp.call(compile_cmd, cwd=_LLAMA_CPP_DIR)
     except (OSError, FileNotFoundError) as e:
@@ -27021,6 +27442,7 @@ def _gguf_menu(compact: bool = False) -> str:
     choice (Qwen vs Meta/facebook vs gemma), not just the default. compact=True
     returns just the small-key line for banners."""
     small = [
+        ("qwen2.5:0.5b", "~0.46 GB", "Qwen 2.5 0.5B — THE 0.5B, weakest hardware"),
         ("qwen3:0.6b", "~0.5 GB", "Qwen3 0.6B — weakest hardware, still useful"),
         ("qwen3:1.7b", "~1.2 GB", "Qwen3 1.7B — best small Qwen on CPU"),
         ("llama-3.2:1b", "~0.8 GB", "Meta (facebook) Llama 3.2 1B — tiniest Llama"),
@@ -27458,11 +27880,138 @@ def _llm_active_units() -> list:
     return enabled + rest
 
 
+def _llm_launchd_plist() -> Path:
+    """Where the LLM's LaunchAgent lives — the macOS twin of llama.service."""
+    return Path.home() / "Library" / "LaunchAgents" / "org.hivv.llm.plist"
+
+
+def _launchd_loaded(label: str = "org.hivv.llm") -> bool:
+    """Is `label` loaded in this login session's launchd? Never raises."""
+    try:
+        r = subprocess.run(["launchctl", "list"], capture_output=True,
+                           text=True, timeout=10)
+        return label in (r.stdout or "")
+    except Exception:
+        return False
+
+
+def _plist_esc(s) -> str:
+    """XML text escaping for a plist <string> — paths may hold & or <."""
+    return (str(s).replace("&", "&amp;").replace("<", "&lt;")
+            .replace(">", "&gt;"))
+
+
+def _llm_launchd_enable(parts: list, port: int) -> tuple[bool, str]:
+    """Install + load the LaunchAgent for llama-server — macOS's `boot on`.
+
+    launchd has NO "enable without starting": the job runs RunAtLoad the
+    instant it is bootstrapped. So this takes the port over deliberately —
+    ONE owner, the same rule the systemd path keeps: OUR standalone server
+    is stopped and handed to launchd, a stranger on the port is a refusal
+    (never kill what isn't ours), and a server already launchd's stays put.
+    The plist is the boot truth; a re-run rewrites it and lets the NEXT
+    login pick up the new argv instead of bouncing a serving model."""
+    plist_path = _llm_launchd_plist()
+    _prog = "".join(f"      <string>{_plist_esc(p)}</string>\n" for p in parts)
+    log_path = STATE_DIR / "llama-launchd.log"
+    content = f"""<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>org.hivv.llm</string>
+  <key>ProgramArguments</key>
+  <array>
+{_prog}  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>StandardOutPath</key>
+  <string>{_plist_esc(log_path)}</string>
+  <key>StandardErrorPath</key>
+  <string>{_plist_esc(log_path)}</string>
+</dict>
+</plist>
+"""
+    try:
+        plist_path.parent.mkdir(parents=True, exist_ok=True)
+        plist_path.write_text(content)
+    except OSError as e:
+        return False, f"could not write {plist_path}: {e}"
+
+    uid = f"gui/{os.getuid()}"
+    if _llm_alive_port(port):
+        owner = _llm_listener_pid(port)
+        st = read_state() or {}
+        our = int(((st.get("llm") or {}).get("pid") or 0))
+        if owner and owner == our:
+            # OUR standalone server — stop it; launchd takes the port over.
+            try:
+                os.kill(owner, signal.SIGTERM)
+                for _ in range(50):
+                    if not pid_alive(owner):
+                        break
+                    time.sleep(0.1)
+                if pid_alive(owner):
+                    os.kill(owner, signal.SIGKILL)
+            except OSError:
+                pass
+        elif not _launchd_loaded():
+            return False, (f"another program is serving on :{port} — stop it, "
+                           f"then re-run: {APP} llm boot on")
+    if _launchd_loaded():
+        # Re-run of `boot on` — the plist was just rewritten, so the next
+        # login gets the new argv; this session keeps its serving model.
+        if not _llm_alive_port(port):
+            subprocess.run(["launchctl", "start", "org.hivv.llm"],
+                           capture_output=True, timeout=20)
+    else:
+        # Stale session state (an earlier bootout) must not block a load.
+        subprocess.run(["launchctl", "bootout", f"{uid}/org.hivv.llm"],
+                       capture_output=True, timeout=20)
+        r = subprocess.run(["launchctl", "bootstrap", uid, str(plist_path)],
+                           capture_output=True, text=True, timeout=20)
+        if r.returncode != 0:
+            r = subprocess.run(["launchctl", "load", "-w", str(plist_path)],
+                               capture_output=True, text=True, timeout=20)
+            if r.returncode != 0:
+                return False, (f"launchctl could not load {plist_path} — "
+                               f"{(r.stderr or '').strip() or 'unknown error'}")
+        if not _llm_alive_port(port):
+            subprocess.run(["launchctl", "start", "org.hivv.llm"],
+                           capture_output=True, timeout=20)
+
+    for _ in range(60):              # 30s — a big GGUF cold-loads slowly
+        if _llm_alive_port(port):
+            break
+        time.sleep(0.5)
+    if not _llm_alive_port(port):
+        return False, (f"org.hivv.llm loaded but not answering on :{port} "
+                       f"— see {log_path}")
+    return True, (f"LaunchAgent org.hivv.llm enabled — the LLM now starts "
+                  f"automatically at login (unit: {plist_path})")
+
+
 def _llm_boot_probe() -> tuple[str, str]:
     """(state, unit) of this box's llama boot unit:
 
     enabled · disabled · foreign (a SYSTEM-scope unit we don't own) ·
     none · unsupported (no systemd / not Linux)."""
+    if sys.platform == "darwin":
+        # The LaunchAgent IS the boot unit on macOS — same words as the
+        # agent's own `hivv boot` probe. RunAtLoad in the plist is the
+        # "auto-start at login" truth; launchd loads ~/Library/LaunchAgents
+        # at every login by itself.
+        plist = _llm_launchd_plist()
+        if not plist.exists():
+            return "none", ""
+        try:
+            txt = plist.read_text()
+        except OSError:
+            return "none", ""
+        auto = bool(re.search(r"<key>RunAtLoad</key>\s*<true/>", txt))
+        return ("enabled" if auto else "disabled", "LaunchAgent org.hivv.llm")
     if sys.platform != "linux" or not shutil.which("systemctl"):
         return "unsupported", ""
     for unit in ("llama.service", "llama-server.service") + tuple(
@@ -27547,6 +28096,10 @@ def _llm_boot_enable(model: str, port: int, host: str, ctx: int,
         _cfg["np"] = int(np)
     parts = [srv_bin, "-m", model_path, "-c", str(ctx),
              "--host", host, "--port", str(port)] + _llm_extra_args(_cfg)
+    if sys.platform == "darwin":
+        # launchd takes the raw argv (no shell, no % escaping) — the plist
+        # is written and loaded by the macOS twin of this function.
+        return _llm_launchd_enable(parts, port)
     cmdline = " ".join(shlex.quote(p.replace("%", "%%")) for p in parts)
     # The GPU pin is an ENVIRONMENT variable, not an argument — so the unit
     # has to carry it or the service comes back on the wrong card.
@@ -27592,6 +28145,24 @@ def _llm_boot_disable() -> tuple[bool, str]:
     """Turn boot auto-start OFF. The RUNNING server is left alone (it stops at
     reboot); `boot on` re-enables the same unit file."""
     state, unit = _llm_boot_probe()
+    if sys.platform == "darwin":
+        plist = _llm_launchd_plist()
+        if not plist.exists():
+            return False, "no LLM boot unit installed"
+        try:
+            txt = plist.read_text()
+            new = re.sub(r"(<key>RunAtLoad</key>\s*)<true/>", r"\1<false/>",
+                         txt, count=1)
+            if new != txt:
+                plist.write_text(new)
+        except OSError as e:
+            return False, f"could not update {plist}: {e}"
+        # Flip the plist ONLY — `launchctl bootout` would KILL the serving
+        # model, and the promise (same as systemd) is "the RUNNING server
+        # keeps serving until reboot". `hivv stop llm` bootouts for real.
+        return True, ("LaunchAgent org.hivv.llm disabled — boot start OFF; "
+                      "the RUNNING server keeps serving until reboot "
+                      f"(stop it: {APP} stop llm)")
     if state == "unsupported":
         return False, "no systemd here — nothing to disable"
     if state == "none":
@@ -27741,7 +28312,7 @@ def cmd_llm_boot(args) -> None:
             die(f"no LLM configured — set one up first: {APP} llm setup")
         okb, msg = _llm_boot_enable(model, port, host, ctx)
         print(("  \033[32m✓\033[0m " if okb else "  \033[31m✗\033[0m ") + msg)
-        if okb:
+        if okb and sys.platform.startswith("linux"):
             print(f"  hint: headless box? start without any login: sudo loginctl enable-linger $USER")
         sys.exit(0 if okb else 1)
 
@@ -28048,7 +28619,8 @@ def cmd_llm_setup(args) -> None:
     if _LLM_HOME_OWNER:
         print(f"  \033[33mvia sudo — everything installs for {_LLM_HOME_OWNER} ({_LLM_HOME}), not root\033[0m")
     print(f"  \033[2mchoices (<3B): {_gguf_menu(compact=True)}\033[0m")
-    if sys.platform == "darwin" and _llm_config().get("ngl") in (None, ""):
+    if (sys.platform == "darwin" and _llm_gpu_offload_default()
+            and _llm_config().get("ngl") in (None, "")):
         print(f"  \033[2mnote: default is Metal offload (-ngl 99) — if replies come back as"
               f" garbage/corrupt tokens: {APP} llm config --set ngl=0 && {APP} restart llm"
               f"  (seen: Radeon Vega on Intel Macs)\033[0m")
@@ -28169,7 +28741,9 @@ def cmd_llm_setup(args) -> None:
             okb, bmsg = _llm_boot_enable(model, port, host, ctx)
             mark = "\033[32m✓\033[0m " if okb else "\033[31m✗\033[0m "
             print(f"  boot:    {mark}{bmsg}")
-            if okb:
+            if okb and sys.platform.startswith("linux"):
+                # loginctl is systemd's word — on macOS launchd's
+                # LaunchAgents load at every login by themselves.
                 print(f"           headless box? make it start without login: sudo loginctl enable-linger $USER")
 
     print()
