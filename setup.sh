@@ -441,13 +441,19 @@ if [[ "$MODE" == "local" ]]; then
             *":$CLI_PREFIX/bin:"*) ;;
             *)
                 export PATH="$CLI_PREFIX/bin:$PATH"
-                d_ensure_path "$CLI_PREFIX/bin" >/dev/null
-                print_success "Added $CLI_PREFIX/bin to PATH (this shell + your rc file)"
+                # capture WHICH rc got the line — the old message claimed
+                # "(this shell + your rc file)", but setup.sh is a CHILD of
+                # your terminal: its export dies with it, and only the rc
+                # file reaches future shells. Say the source line out loud.
+                HIVV_RC="$(d_ensure_path "$CLI_PREFIX/bin")"
+                print_success "Added $CLI_PREFIX/bin to PATH — saved to ${HIVV_RC:-your rc file}"
+                print_hint "for THIS terminal: source ${HIVV_RC:-~/.bashrc}   (new terminals get it automatically)"
                 ;;
         esac
         # Prove the command actually resolves — the whole point of this step.
         if command -v hivv >/dev/null 2>&1; then
             print_success "'hivv' resolves → $(command -v hivv)"
+            print_hint "next: type hivv — see everything it can do"
         else
             print_warning "'hivv' is not on PATH in this shell — run: export PATH=\"$CLI_PREFIX/bin:\$PATH\""
         fi

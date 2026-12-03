@@ -35,8 +35,22 @@ FALLBACK_URL="${HIVV_FALLBACK_URL:-https://raw.githubusercontent.com/htmlfarmer/
 CLIENT_FILE="${HIVV_CLIENT_FILE:-$PARENT_LIB/hivv-cli.py}"
 
 need_python() {
+    # 3.8+ is the CLI's floor (the installer gates the same way). Checking
+    # only "python3 exists" let a 3.5/2.7 through to a raw SyntaxError the
+    # user could not act on — say what's wrong AND how to fix it, per OS.
+    # The probe is py2-safe (ternary works on 2.5+), so it never crashes
+    # while checking a broken interpreter.
     if ! command -v python3 >/dev/null 2>&1; then
-        echo "[hivv] python3 not found. install it (apt install python3 / brew install python3 / winget install Python.Python.3.12)" >&2
+        echo "[hivv] python3 not found — hivv needs Python 3.8+:" >&2
+        echo "[hivv]   brew install python3        (macOS)" >&2
+        echo "[hivv]   sudo apt install python3   (Debian/Ubuntu)" >&2
+        echo "[hivv]   winget install Python.Python.3.12  (Windows)" >&2
+        echo "[hivv]   …or download: https://www.python.org/downloads/" >&2
+        exit 1
+    fi
+    if ! python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 8) else 1)' 2>/dev/null; then
+        echo "[hivv] python3 $(python3 -V 2>&1 || echo '?') found, but hivv needs 3.8+. Upgrade it:" >&2
+        echo "[hivv]   brew install python3 / apt install python3 / winget install Python.Python.3.12" >&2
         exit 1
     fi
 }
