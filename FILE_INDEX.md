@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**749 files** · **710 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**753 files** · **714 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -165,6 +165,7 @@ _the engines — router, policy gate, toolkit, honey, telemetry, task queue, cli
 - `api/lib/degenerate.js` — api/lib/degenerate.js — deterministic garbage detector for model output.
 - `api/lib/dream.js` — api/lib/dream.js — the African login notice.
 - `api/lib/edge.js` — api/lib/edge.js — THE EDGE: one request, one id, one measurement.
+- `api/lib/egress-guard.js` — api/lib/egress-guard.js — THE privacy boundary for HIVV_PRIVATE=1.
 - `api/lib/embed.js` — api/lib/embed.js — THE OPTIONAL NEURAL LAYER (HIVV_MATCH_PLAN.md §4).
 - `api/lib/error-log.js` — api/lib/error-log.js — structured, queryable error log.
 - `api/lib/eval-grade.js` — api/lib/eval-grade.js — the deterministic graders, in JS.
@@ -223,6 +224,7 @@ _the engines — router, policy gate, toolkit, honey, telemetry, task queue, cli
 - `api/lib/place-tz.js` — ── place → IANA timezone ───────────────────────────────────────────────────
 - `api/lib/policy.js` — api/lib/policy.js — §3 of HIVV_CAPABILITY_POLICY_PLAN.md.
 - `api/lib/polite.js` — api/lib/polite.js — the responsible-fetch layer: robots.txt + per-host throttle.
+- `api/lib/private-mode.js` — api/lib/private-mode.js — HIVV_PRIVATE=1, "company mode".
 - `api/lib/proposal-funnel.js` — api/lib/proposal-funnel.js — THE FUNNEL.
 - `api/lib/proposal-study.js` — api/lib/proposal-study.js — ONE proposal, and everything it touches.
 - `api/lib/proposal.js` — api/lib/proposal.js — THE PROPOSAL STATE MACHINE.
@@ -393,6 +395,7 @@ _live-gateway test suite (node:test — needs a running gateway)_
 - `api/tests/degenerate.test.js` — Degenerate-output guard — the HUB twin of the CLI's `_looks_degenerate`.
 - `api/tests/dream-routes.test.js` — The dream wall routes — big wild ideas, honestly stored.
 - `api/tests/edge.test.js` — api/tests/edge.test.js — THE EDGE (K1.1/K1.2/K1.3 of
+- `api/tests/egress-guard.test.js` — api/tests/egress-guard.test.js — the privacy boundary (HIVV_PRIVATE_PLAN R1/P2).
 - `api/tests/embed-model.test.js` — An EMBEDDING model is not a chat candidate — hub side.
 - `api/tests/eval-snapshot.test.js` — api/tests/eval-snapshot.test.js — the eval ledger as the ROUTER sees it.
 - `api/tests/fast-scan.test.js` — api/tests/fast-scan.test.js — deterministic AI-free scanner.
@@ -430,6 +433,7 @@ _live-gateway test suite (node:test — needs a running gateway)_
 - `api/tests/oprf.test.js` — api/tests/oprf.test.js — the PSI blind-fingerprint math (lib/oprf.js).
 - `api/tests/place-tz.test.js` — ── place → timezone, and the clock that must never lie ─────────────────────
 - `api/tests/polite.test.js` — api/tests/polite.test.js — the responsible-fetch layer.
+- `api/tests/private-mode.test.js` — api/tests/private-mode.test.js — HIVV_PRIVATE (company mode) contracts.
 - `api/tests/proposal-auth.test.js` — api/tests/proposal-auth.test.js — who may act on a proposal.
 - `api/tests/proposal-funnel.test.js` — api/tests/proposal-funnel.test.js — pins THE FUNNEL and THE RELAY.
 - `api/tests/proposal-page.test.js` — api/tests/proposal-page.test.js — the PUBLIC proposals page.

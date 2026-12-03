@@ -32,6 +32,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/lib/db-analysis.js` | `tests/test_database_analysis.py` |
 | `api/lib/degenerate.js` | `api/tests/degenerate.test.js` |
 | `api/lib/edge.js` | `api/tests/edge.test.js` |
+| `api/lib/egress-guard.js` | `api/tests/egress-guard.test.js` |
 | `api/lib/embed.js` | `api/tests/match.test.js` |
 | `api/lib/eval-grade.js` | `tests/test_eval_parity.py` |
 | `api/lib/eval-runs.js` | `api/tests/eval-snapshot.test.js`, `tests/test_eval_bench.py` |
@@ -57,7 +58,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/lib/leaderboard.js` | `tests/test_leaderboard.py` |
 | `api/lib/licenses.js` | `api/tests/licenses.test.js` |
 | `api/lib/live-bus.js` | `api/tests/live-stream.test.js` |
-| `api/lib/local-mode.js` | `api/tests/local-mode.test.js` |
+| `api/lib/local-mode.js` | `api/tests/local-mode.test.js`, `api/tests/private-mode.test.js` |
 | `api/lib/locked-llm.js` | `api/tests/locked-llm.test.js` |
 | `api/lib/match-ontology.js` | `api/tests/match.test.js` |
 | `api/lib/match.js` | `api/tests/match.test.js`, `api/tests/mind.test.js` |
@@ -78,6 +79,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/lib/place-tz.js` | `api/tests/place-tz.test.js` |
 | `api/lib/policy.js` | `api/tests/github-relay.test.js`, `api/tests/proposal-funnel.test.js`, `tests/test_chat_attachments.py` |
 | `api/lib/polite.js` | `api/tests/polite.test.js` |
+| `api/lib/private-mode.js` | `api/tests/private-mode.test.js` |
 | `api/lib/proposal-funnel.js` | `api/tests/proposal-funnel.test.js` |
 | `api/lib/proposal.js` | `api/tests/proposal-funnel.test.js`, `api/tests/proposal.test.js` |
 | `api/lib/providers.js` | `api/tests/free-pools.test.js`, `tests/test_chat_attachments.py` |
@@ -211,6 +213,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/tests/degenerate.test.js` | `api/lib/degenerate.js` |
 | `api/tests/dream-routes.test.js` | `api/routes/party-routes.js` |
 | `api/tests/edge.test.js` | `api/lib/edge.js`, `api/lib/telemetry.js` |
+| `api/tests/egress-guard.test.js` | `api/lib/egress-guard.js` |
 | `api/tests/embed-model.test.js` | `api/lib/capabilities.js`, `api/lib/model-kind.js`, `api/lib/router.js` |
 | `api/tests/eval-snapshot.test.js` | `api/lib/eval-runs.js`, `api/lib/eval-snapshot.js`, `api/lib/model-board.js`, `api/lib/router.js` |
 | `api/tests/fast-scan.test.js` | `api/lib/fast-scan.js` |
@@ -248,6 +251,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/tests/oprf.test.js` | `api/lib/oprf.js` |
 | `api/tests/place-tz.test.js` | `api/lib/place-tz.js`, `api/lib/toolkit.js` |
 | `api/tests/polite.test.js` | `api/lib/polite.js`, `api/lib/toolkit.js` |
+| `api/tests/private-mode.test.js` | `api/lib/local-mode.js`, `api/lib/private-mode.js` |
 | `api/tests/proposal-auth.test.js` | `api/lib/attest.js`, `api/lib/identity.js`, `api/routes/proposal-routes.js` |
 | `api/tests/proposal-funnel.test.js` | `api/lib/attest.js`, `api/lib/github-relay.js`, `api/lib/identity.js`, `api/lib/policy.js`, `api/lib/proposal-funnel.js`, `api/lib/proposal.js` |
 | `api/tests/proposal-page.test.js` | *(no static source reference — part of the full suite)* |

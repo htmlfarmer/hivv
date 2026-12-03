@@ -94,6 +94,9 @@
   "api/lib/edge.js": [
    "api/tests/edge.test.js"
   ],
+  "api/lib/egress-guard.js": [
+   "api/tests/egress-guard.test.js"
+  ],
   "api/lib/embed.js": [
    "api/tests/match.test.js"
   ],
@@ -186,7 +189,8 @@
    "api/tests/live-stream.test.js"
   ],
   "api/lib/local-mode.js": [
-   "api/tests/local-mode.test.js"
+   "api/tests/local-mode.test.js",
+   "api/tests/private-mode.test.js"
   ],
   "api/lib/locked-llm.js": [
    "api/tests/locked-llm.test.js"
@@ -261,6 +265,9 @@
   ],
   "api/lib/polite.js": [
    "api/tests/polite.test.js"
+  ],
+  "api/lib/private-mode.js": [
+   "api/tests/private-mode.test.js"
   ],
   "api/lib/proposal-funnel.js": [
    "api/tests/proposal-funnel.test.js"
@@ -811,6 +818,9 @@
    "api/lib/edge.js",
    "api/lib/telemetry.js"
   ],
+  "api/tests/egress-guard.test.js": [
+   "api/lib/egress-guard.js"
+  ],
   "api/tests/embed-model.test.js": [
    "api/lib/capabilities.js",
    "api/lib/model-kind.js",
@@ -942,6 +952,10 @@
   "api/tests/polite.test.js": [
    "api/lib/polite.js",
    "api/lib/toolkit.js"
+  ],
+  "api/tests/private-mode.test.js": [
+   "api/lib/local-mode.js",
+   "api/lib/private-mode.js"
   ],
   "api/tests/proposal-auth.test.js": [
    "api/lib/attest.js",
