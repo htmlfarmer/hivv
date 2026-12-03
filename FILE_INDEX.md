@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**775 files** · **736 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**778 files** · **739 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -199,6 +199,7 @@ _the engines — router, policy gate, toolkit, honey, telemetry, task queue, cli
 - `api/lib/leaderboard.js` — api/lib/leaderboard.js — THE AI LEADERBOARD: nine honest rankings.
 - `api/lib/licenses.js` — api/lib/licenses.js — what we know about model licenses, and our preference.
 - `api/lib/live-bus.js` — api/lib/live-bus.js — the in-process event bus behind GET /api/live/stream.
+- `api/lib/llm-health.js` — api/lib/llm-health.js — "your LLM is advertised, but it can never answer"
 - `api/lib/local-mode.js` — api/lib/local-mode.js — "local-first" operation for self-hosted HIVV.
 - `api/lib/locked-llm.js` — ── keyed ("locked") LLM detection → incident plan ─────────────────────────
 - `api/lib/lyrz.js` — api/lib/lyrz.js — HIVV → LYRz settlement bridge.
@@ -1051,6 +1052,7 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_leaderboard.py` — tests/test_leaderboard.py — THE AI LEADERBOARD (hivv.org/leaderboard/).
 - `tests/test_llm_build_tools.py` — Regression tests: installing the local LLM must NEVER dead-end.
 - `tests/test_llm_factory.py` — Regression tests: the LLM FACTORY — Phase 1 (HIVV_LLM_FACTORY_PLAN.md).
+- `tests/test_llm_selfcheck.py` — The LLM self-check: an advertised model that can never answer must SAY SO.
 - `tests/test_location_independence.py` — Location independence — the repo must work from ANY clone path.
 - `tests/test_measure.py` — tests/test_measure.py — the Observatory's MEASURE door and the telemetry
 - `tests/test_memory.py` — tests/test_memory.py — HIVV-MEMORY (HIVV_MEMORY_PLAN.md): universal
@@ -1107,6 +1109,7 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_windows_install.py` — Windows install on the main site — every OS gets a command that WORKS there.
 - `tests/test_work_cmd.py` — hivv work — WHERE to work, and the guardian that keeps the production tree clean.
 - `tests/test_workflow_runner_labels.py` — tests/test_workflow_runner_labels.py — retired runner labels must never
+- `tests/test_wrapper_resolution.py` — Which file does the `hivv` wrapper actually exec? (CLIENT_FILE resolution)
 
 ## `tests/local_install/`
 

@@ -566,7 +566,8 @@
   ],
   "public_html/hivv": [
    "tests/test_cli_install.py",
-   "tests/test_fallback.py"
+   "tests/test_fallback.py",
+   "tests/test_wrapper_resolution.py"
   ],
   "public_html/hivv-cli.py": [
    "tests/test_add_personal.py",
@@ -610,6 +611,7 @@
    "tests/test_installer_ci.py",
    "tests/test_llm_build_tools.py",
    "tests/test_llm_factory.py",
+   "tests/test_llm_selfcheck.py",
    "tests/test_location_independence.py",
    "tests/test_memory.py",
    "tests/test_mind.py",
@@ -1363,6 +1365,9 @@
    "ml/data_refresh.py",
    "public_html/hivv-cli.py"
   ],
+  "tests/test_llm_selfcheck.py": [
+   "public_html/hivv-cli.py"
+  ],
   "tests/test_location_independence.py": [
    "api/ecosystem.config.js",
    "api/server.js",
@@ -1616,6 +1621,9 @@
    "public_html/hivv-cli.py",
    "scripts/deploy.sh"
   ],
-  "tests/test_workflow_runner_labels.py": []
+  "tests/test_workflow_runner_labels.py": [],
+  "tests/test_wrapper_resolution.py": [
+   "public_html/hivv"
+  ]
  }
 }
