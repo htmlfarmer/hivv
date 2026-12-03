@@ -4405,8 +4405,7 @@ def _llm_slot_floor() -> int:
         return 5000
 
 
-def llm_selfcheck(models=None, *, tools_port=0, bind_probe=None,
-                  floor=None) -> list:
+def llm_selfcheck(models=None, *, bind_probe=None, floor=None) -> list:
     """THE SENTENCE AN OPERATOR SHOULD NEVER HAVE TO ASK AN AI FOR.
 
     Detect the two faults that make an ADVERTISED LLM unusable to the hive —
@@ -4494,21 +4493,15 @@ def llm_selfcheck(models=None, *, tools_port=0, bind_probe=None,
                  f"{APP} llm config --set np=1 --set ctx="
                  f"{max(8192, flr)} && {APP} restart llm")
 
-    # 3. the tools server — a bee that shares tools on a loopback port is
-    #    advertised but unreachable exactly like a loopback LLM.
-    try:
-        tp = int(tools_port or 0)
-    except (TypeError, ValueError):
-        tp = 0
-    if tp:
-        try:
-            addrs = list(probe(tp) or [])
-        except Exception:
-            addrs = []
-        if any(a in _LOOPBACK_ADDRS for a in addrs):
-            _add("llm_tools_loopback", "medium",
-                 f"tools port {tp} bound to loopback — peers get connection refused",
-                 f"{APP} doctor --fix")
+    # NOTE on the TOOLS port (18789): deliberately NOT checked. Loopback is
+    # its documented DEFAULT — hivv-tools.py says HIVV_TOOLS_HOST=0.0.0.0
+    # "only when the node's tools must be callable from" elsewhere, and the
+    # systemd unit writes 127.0.0.1 on purpose. Flagging it would cry wolf on
+    # every correctly-configured box (measured 2026-12-03: ashy/yalla/ishq/
+    # khoji loopback, masjid open — the outlier is the open one), and the
+    # fix we would print, "hivv doctor --fix", does not touch that unit.
+    # An advertised LLM is different: it exists to serve the HIVE, and the
+    # doctor's --fix really does rewrite its bind.
     return issues
 
 
@@ -5467,8 +5460,7 @@ def cmd_agent(stop_event) -> None:
     # only one who can read its own bind, so it ships the diagnosis WITH the
     # advertisement instead of leaving the hub to guess from a model name.
     try:
-        _llm_issues_reg = llm_selfcheck(
-            local_models, tools_port=TOOLS_PORT if _tools_reg else 0)
+        _llm_issues_reg = llm_selfcheck(local_models)
     except Exception:
         _llm_issues_reg = []
     body = {"id": stable_id, "token": stable_id,
@@ -5600,8 +5592,7 @@ def cmd_agent(stop_event) -> None:
             # bind, and whoever runs `hivv nodes` is usually on a DIFFERENT
             # machine from the LLM that needs fixing (ishq, 2026-12-03).
             try:
-                _hb_issues = llm_selfcheck(
-                    _hb_models, tools_port=TOOLS_PORT if _tools_hb else 0)
+                _hb_issues = llm_selfcheck(_hb_models)
             except Exception:
                 _hb_issues = []
             hb_body = {"hostname": hostname, "version": VERSION,
@@ -19997,11 +19988,7 @@ def cmd_doctor(args) -> None:
         _sc_models = _detect_local_ai()
     except Exception:
         _sc_models = []
-    try:
-        _sc_tools = TOOLS_PORT if _shared_tools() else 0
-    except Exception:
-        _sc_tools = 0
-    _sc = llm_selfcheck(_sc_models, tools_port=_sc_tools)
+    _sc = llm_selfcheck(_sc_models)
     if _sc:
         for i in _sc:
             _mark = "\033[31m✗\033[0m" if i.get("severity") == "high" else "\033[33m!\033[0m"

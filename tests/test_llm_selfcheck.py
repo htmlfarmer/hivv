@@ -110,11 +110,22 @@ class TestSelfcheckFindsWhatKilledIshq:
         assert _codes(out) == ["llm_bind_loopback"]
         assert "OLLAMA_HOST" in out[0]["fix"]
 
-    def test_a_loopback_tools_port_is_reported(self):
-        out = hivv.llm_selfcheck([], tools_port=18788,
-                                 bind_probe=lambda p: ["127.0.0.1"])
-        assert _codes(out) == ["llm_tools_loopback"]
-        assert "18788" in out[0]["evidence"]
+    def test_the_tools_port_is_deliberately_NOT_checked(self):
+        """Loopback is the tools server's documented DEFAULT
+        (hivv-tools.py: HIVV_TOOLS_HOST=0.0.0.0 'only when the node's tools
+        must be called from' elsewhere), so reporting it would cry wolf on
+        every correctly-configured box — and 'hivv doctor --fix' does not
+        touch that unit, so we would be printing a fix that fixes nothing.
+        Measured 2026-12-03: ashy/yalla/ishq/khoji loopback, masjid open."""
+        src = CLI_PATH.read_text()
+        assert "llm_tools_loopback" not in src
+        # every CALL, not every occurrence — _identity_manifest legitimately
+        # carries tools_port (the first draft asserted on the raw substring
+        # and tripped over that one).
+        import re
+        calls = re.findall(r"llm_selfcheck\([^)]*\)", src)
+        assert calls, "the self-check must actually be called somewhere"
+        assert all("tools_port" not in c for c in calls), calls
 
     def test_hostile_models_and_a_throwing_probe_never_raise(self):
         """This runs inside the heartbeat every 60s -- it must never take the
