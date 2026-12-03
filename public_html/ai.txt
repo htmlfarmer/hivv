@@ -73,6 +73,28 @@ private_verify:
 # https://hivv.org/v1 for private company inference — that endpoint belongs
 # to the public hive. A company's inference endpoint is its OWN:
 #   http://<company-server>:3011/v1/chat/completions
+# PRIVATE MESH — several company machines, one private network.
+# For a single box, skip this: strict-local (the default) is what you want.
+private_mesh:
+  when: "the company has 2+ machines and wants them to share work"
+  env:
+    HIVV_MESH_MODE: private-mesh      # strict-local | private-mesh | public-hive
+    HIVV_ALLOWED_PEERS: node2.corp.local,10.0.0.5,node:abcd1234
+  installer: |
+    bash https://hivv.org/companies/install-hivv.sh \
+      --private-mesh --peers 'node2.corp.local,10.0.0.5'
+  rules:
+    - a mesh with an EMPTY allowlist REFUSES TO START — it would look
+      connected while reaching nobody
+    - a mesh NEVER joins the public hive: HIVV_HIVE_JOIN=1 under
+      private-mesh is a startup rejection, not a preference
+    - routes reach loopback + company space + the allowlist ONLY;
+      relay, free pools, cloud AI and external APIs are out of scope
+    - mutual authentication between peers is mandatory
+  verify:
+    status: GET /api/privacy/status -> mesh: private-mesh, mesh_peers: 3
+    cli:    hivv company status     (prints mesh + peer count)
+
 private_docs:
   guide_for_agents: https://hivv.org/companies/AGENTS.md
   page:             https://hivv.org/companies/

@@ -10,6 +10,9 @@ let orchestrator = null;
 // Measured speed — the perf EWMA. Required at module scope exactly as
 // honey-routes.js does: this is where `avg_tokens_per_second` comes from.
 const perf = require('../lib/perf');
+// What is wrong with a bee's advertised LLM — the bee's own report merged
+// with what the hub can see for itself (slot geometry). See lib/llm-health.js.
+const llmHealth = require('../lib/llm-health');
 
 router.inject = (orch) => { orchestrator = orch; };
 
@@ -183,7 +186,17 @@ router.get('/nodes', async (req, res) => {
       status: n.status, registered_at: n.registered_at, last_heartbeat: n.last_heartbeat,
       heartbeat_age_s: n.last_heartbeat ? Math.round((now - n.last_heartbeat) / 1000) : null,
       capabilities: n.capabilities.slice(0, 8), local_models: n.local_models,
+      // An advertised LLM that can never answer, with the command that fixes
+      // it. Empty list = nothing detected (NOT "healthy" — see llm-health.js:
+      // a fact we do not have is never rendered as a fact we do).
+      llm_issues: llmHealth.issuesFor(n),
       system: { cpus: n.system?.cpus, arch: n.system?.arch, platform: n.system?.platform,
+                // OS detail for the OS column of `hivv nodes` + the os: line
+                // of `hivv node <name>` — the roster already stores all three
+                // (metrics → system.* at register and every heartbeat); the
+                // projection just stopped short of them (2026-12-03).
+                distro: n.system?.distro || null, kernel: n.system?.kernel || null,
+                python: n.metrics?.python || null,
                 cpu_physical: n.metrics?.cpu_physical || n.system?.cpu_physical || 0,
                 cpu_freq_mhz: n.metrics?.cpu_freq_mhz || n.system?.cpu_freq_mhz || 0 },
       gpus: n.gpus || n.metrics?.gpus || [],

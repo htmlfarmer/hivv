@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**776 files** · **737 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**781 files** · **742 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -199,6 +199,7 @@ _the engines — router, policy gate, toolkit, honey, telemetry, task queue, cli
 - `api/lib/leaderboard.js` — api/lib/leaderboard.js — THE AI LEADERBOARD: nine honest rankings.
 - `api/lib/licenses.js` — api/lib/licenses.js — what we know about model licenses, and our preference.
 - `api/lib/live-bus.js` — api/lib/live-bus.js — the in-process event bus behind GET /api/live/stream.
+- `api/lib/llm-health.js` — api/lib/llm-health.js — "your LLM is advertised, but it can never answer"
 - `api/lib/local-mode.js` — api/lib/local-mode.js — "local-first" operation for self-hosted HIVV.
 - `api/lib/locked-llm.js` — ── keyed ("locked") LLM detection → incident plan ─────────────────────────
 - `api/lib/lyrz.js` — api/lib/lyrz.js — HIVV → LYRz settlement bridge.
@@ -1017,6 +1018,7 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_database_analysis.py` — Database analysis — the laws, pinned where the deploy gate can see them.
 - `tests/test_database_page.py` — Database page — the click law, and the zero law, pinned.
 - `tests/test_db_doors.py` — The database-backed doors must contain VALID SQL, not just plausible SQL.
+- `tests/test_details_and_llm_switch.py` — `hivv details` · bare `hivv <bee>` · `hivv tasks` · `hivv llm upgrade|downgrade|revert`.
 - `tests/test_dev_tools.py` — git + gh at install time — for people who want to work with the source.
 - `tests/test_dial_setup.py` — P2P default for OpenCode: the local dial shim, with the hub as the fallback.
 - `tests/test_dial_startup.py` — The dial shim must not depend on DNS to start.
@@ -1047,11 +1049,13 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_inline_handlers.py` — Inline handlers — the repo-wide guard, after database.html broke twice.
 - `tests/test_install_handoff.py` — The install must leave you ABLE to run `hivv` — and SAY SO (2026-12-03).
 - `tests/test_installer_ci.py` — CI must run the ONE-LINE installers on every OS we ship them for.
+- `tests/test_installer_path.py` — The installer must leave `hivv` working in the NEXT terminal, not this one.
 - `tests/test_isolation_fixes.py` — The cross-user isolation fixes — pinned where the deploy gate can see them.
 - `tests/test_knowledge_observatory.py` — tests/test_knowledge_observatory.py — the CROSS-CUTTING laws of
 - `tests/test_leaderboard.py` — tests/test_leaderboard.py — THE AI LEADERBOARD (hivv.org/leaderboard/).
 - `tests/test_llm_build_tools.py` — Regression tests: installing the local LLM must NEVER dead-end.
 - `tests/test_llm_factory.py` — Regression tests: the LLM FACTORY — Phase 1 (HIVV_LLM_FACTORY_PLAN.md).
+- `tests/test_llm_selfcheck.py` — The LLM self-check: an advertised model that can never answer must SAY SO.
 - `tests/test_location_independence.py` — Location independence — the repo must work from ANY clone path.
 - `tests/test_measure.py` — tests/test_measure.py — the Observatory's MEASURE door and the telemetry
 - `tests/test_memory.py` — tests/test_memory.py — HIVV-MEMORY (HIVV_MEMORY_PLAN.md): universal
@@ -1108,6 +1112,7 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_windows_install.py` — Windows install on the main site — every OS gets a command that WORKS there.
 - `tests/test_work_cmd.py` — hivv work — WHERE to work, and the guardian that keeps the production tree clean.
 - `tests/test_workflow_runner_labels.py` — tests/test_workflow_runner_labels.py — retired runner labels must never
+- `tests/test_wrapper_resolution.py` — Which file does the `hivv` wrapper actually exec? (CLIENT_FILE resolution)
 
 ## `tests/local_install/`
 

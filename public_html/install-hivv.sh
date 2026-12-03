@@ -1091,19 +1091,53 @@ _spin "installing" bash -c "$SUDO chmod 0755 '$CLIENT_FILE' '$WRAPPER'"
 # the user's shell actually reads — bash LOGIN shells (macOS Terminal,
 # ssh) read .bash_profile/.profile, NEVER .bashrc — and (2) the success
 # card prints the one `source` line that fixes the CURRENT terminal.
-NEEDS_PATH=0
-if [[ ":$PATH:" != *":$BIN_DIR:"* ]]; then NEEDS_PATH=1; fi
-
-RC_FILE=""       # the rc this $SHELL reads (primary, for messages)
+# Detect rc file FIRST — NEEDS_PATH has to ask the rc file, not just $PATH
+# (the half PR #111 shipped the same week): a piped install can have
+# BIN_DIR already on PATH — an earlier run exported it (the LLM step
+# below exports into this shell) or the user added it by hand — while
+# NO rc file carries the line. Checking only $PATH then reported
+# "nothing to do", the write never ran, and every new terminal stayed
+# broken while the install looked green.
+RC_FILE=""       # the rc this $SHELL reads (rc check, source line, messages)
 RC_SOURCE=""     # first file that actually took the line (for `source`)
 PATH_SAVED=0
-if [[ "$NEEDS_PATH" -eq 1 ]] && [[ "$NO_PATH" -eq 0 ]]; then
+RC_IS_BASH=0     # bash needs the login file AND .bashrc (the write below)
+NEEDS_PATH=0
+if [[ ":$PATH:" != *":$BIN_DIR:"* ]]; then NEEDS_PATH=1; fi
+if [[ "$NO_PATH" -eq 0 ]]; then
+    # bash reads a DIFFERENT file depending on how the shell starts. A
+    # LOGIN shell — which is what macOS Terminal, ssh and `bash -l` all
+    # open — reads .bash_profile, then .bash_login, then .profile, and
+    # NEVER .bashrc. Writing only to .bashrc is why a fresh macOS window
+    # said "hivv: command not found" right after a successful install.
+    # So RC_FILE = the login rc that already exists (never shadow a
+    # user's .profile with a new .bash_profile), creating .bash_profile
+    # only when the machine has none of the three (#111's selection).
     case "${SHELL:-/bin/bash}" in
         */zsh)  RC_FILE="$HOME/.zshrc" ;;
         */fish) RC_FILE="$HOME/.config/fish/config.fish" ;;
-        *)      RC_FILE="$HOME/.bashrc" ;;
+        *)
+            RC_IS_BASH=1
+            RC_FILE="$HOME/.bashrc"
+            for _login_rc in "$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.profile"; do
+                if [[ -f "$_login_rc" ]]; then RC_FILE="$_login_rc"; break; fi
+            done
+            if [[ ! -f "$HOME/.bash_profile" && ! -f "$HOME/.bash_login" && ! -f "$HOME/.profile" ]]; then
+                RC_FILE="$HOME/.bash_profile"
+            fi
+            ;;
     esac
+    if ! grep -qF "$BIN_DIR" "$RC_FILE" 2>/dev/null; then NEEDS_PATH=1; fi
+fi
 
+# ── PATH persistence ──────────────────────────────────────────────────
+# The write lives HERE — right after chmod, BEFORE the join-proof, the
+# service install and everything else that can kill the script. #111 kept
+# it late and relied on the join `|| true` to get there; both survive,
+# but a save that happens FIRST cannot be skipped by anything below.
+# Not gated on --yes: the documented `curl … | bash` must persist too;
+# --no-path opts out; grep-guarded so a re-run never duplicates.
+if [[ "$NEEDS_PATH" -eq 1 ]] && [[ "$NO_PATH" -eq 0 ]]; then
     # the LINE differs per shell — fish cannot parse `export PATH=…`
     if [[ "$RC_FILE" == *.fish ]]; then
         _path_line="contains -- \"$BIN_DIR\" \$PATH; or set -gx PATH \"$BIN_DIR\" \$PATH"
@@ -1111,14 +1145,12 @@ if [[ "$NEEDS_PATH" -eq 1 ]] && [[ "$NO_PATH" -eq 0 ]]; then
         _path_line=$(printf 'export PATH="%s:$PATH"' "$BIN_DIR")
     fi
 
-    # every rc this shell reads: login bash never reads .bashrc alone
+    # every rc this shell reads: the login file AND .bashrc — an
+    # interactive NON-login bash (GNOME Terminal, `bash` as a child)
+    # reads only .bashrc, so a login-only write misses it.
     _rc_files=("$RC_FILE")
-    if [[ "$RC_FILE" == "$HOME/.bashrc" ]]; then
-        if   [[ -f "$HOME/.bash_profile" ]]; then _rc_files+=("$HOME/.bash_profile")
-        elif [[ -f "$HOME/.bash_login"  ]]; then _rc_files+=("$HOME/.bash_login")
-        elif [[ -f "$HOME/.profile"     ]]; then _rc_files+=("$HOME/.profile")
-        else                                     _rc_files+=("$HOME/.bash_profile")
-        fi
+    if [[ "$RC_IS_BASH" -eq 1 && "$RC_FILE" != "$HOME/.bashrc" ]]; then
+        _rc_files+=("$HOME/.bashrc")
     fi
 
     for _rc_f in "${_rc_files[@]}"; do

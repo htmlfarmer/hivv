@@ -274,25 +274,41 @@ test('C: off by config, and no free lunch without provenance', () => {
 });
 
 test('C: a neglected pair climbs to the cap, an attempted one starts at zero', () => {
-  const r = makeRouter();
-  r.orchestrator = { nodes: new Map([['yalla', bee('yalla', Date.now() - 10 * 3600 * 1000)]]) };
-  const t = target('yalla', 'm');
-  const cfg = r._routeCfg;
-  const st = { ptps: 600 };
+  // ONE INSTANT FOR THE WHOLE TEST. Every assertion here is an exact
+  // equality against a formula driven by Date.now() — cap * idle / ramp —
+  // so a real clock that ticks between two adjacent statements turns
+  // exactness into a race. CI measured it on a loaded runner: 4 ms elapsed
+  // between the set and the read gave 200 * 4ms / 2h = 1.111e-4 and
+  // strictEqual(0) failed. The halfway case carried a 1e-6 tolerance for
+  // the same disease (a 4 ms tick there drifts it by 2.78e-5/ms, which is
+  // well past that tolerance too); freezing the clock cures both instead of
+  // widening either assertion.
+  const realNow = Date.now;
+  const now = realNow();
+  Date.now = () => now;
+  try {
+    const r = makeRouter();
+    r.orchestrator = { nodes: new Map([['yalla', bee('yalla', now - 10 * 3600 * 1000)]]) };
+    const t = target('yalla', 'm');
+    const cfg = r._routeCfg;
+    const st = { ptps: 600 };
 
-  const full = r._starvationBoost(t, 'yalla::m', {}, st, cfg);
-  assert.strictEqual(full, cfg.starvation, 'never served, registered 10h ago → the full cap');
+    const full = r._starvationBoost(t, 'yalla::m', {}, st, cfg);
+    assert.strictEqual(full, cfg.starvation, 'never served, registered 10h ago → the full cap');
 
-  // Halfway up the ramp.
-  r._lastAttempt.set('yalla::m', Date.now() - AIRouter.STARVATION_RAMP_MS / 2);
-  const half = r._starvationBoost(t, 'yalla::m', {}, st, cfg);
-  assert.ok(Math.abs(half - cfg.starvation / 2) < 1e-6,
-    'the bonus must ramp with the silence, got ' + half);
+    // Halfway up the ramp — exact now that the instant is.
+    r._lastAttempt.set('yalla::m', now - AIRouter.STARVATION_RAMP_MS / 2);
+    const half = r._starvationBoost(t, 'yalla::m', {}, st, cfg);
+    assert.strictEqual(half, cfg.starvation / 2,
+      'the bonus must ramp with the silence, got ' + half);
 
-  // Just attempted → no bonus. This is what stops a failing candidate from
-  // monopolising every request while it is "due a go".
-  r._lastAttempt.set('yalla::m', Date.now());
-  assert.strictEqual(r._starvationBoost(t, 'yalla::m', {}, st, cfg), 0);
+    // Just attempted → no bonus. This is what stops a failing candidate from
+    // monopolising every request while it is "due a go".
+    r._lastAttempt.set('yalla::m', now);
+    assert.strictEqual(r._starvationBoost(t, 'yalla::m', {}, st, cfg), 0);
+  } finally {
+    Date.now = realNow;
+  }
 });
 
 test('C: withheld when the candidate cannot finish THIS prompt', () => {

@@ -86,7 +86,10 @@ class TestJoinProofCannotKillTheInstall:
 def _path_block():
     """The installer's PATH-persist code, sliced out and run standalone."""
     src = INSTALLER.read_text(encoding="utf-8")
-    start = src.index("NEEDS_PATH=0")
+    # same marker as test_installer_path: the comment leads the block, and
+    # the variable inits (RC_FILE/RC_SOURCE/…) sit right under it — slicing
+    # at NEEDS_PATH=0 would orphan them and trip set -u.
+    start = src.index("# Detect rc file FIRST")
     end = src.index("configure ollama to listen")
     assert start < end, "PATH block markers out of order"
     return src[start:end]

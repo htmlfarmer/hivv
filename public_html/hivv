@@ -34,6 +34,25 @@ CLIENT_URL="${HIVV_CLIENT_URL:-https://hivv.org/hivv-cli.py}"
 FALLBACK_URL="${HIVV_FALLBACK_URL:-https://raw.githubusercontent.com/htmlfarmer/hivv/main/public_html/hivv-cli.py}"
 CLIENT_FILE="${HIVV_CLIENT_FILE:-$PARENT_LIB/hivv-cli.py}"
 
+# WHICH CLIENT — and it must be the SAME ONE THE AGENT USES.
+#
+# A system-wide install (/usr/local) is ROOT-OWNED: the agent cannot write
+# it, so it self-heals into ~/.local/lib/hivv instead. If the wrapper kept
+# pointing at the root copy, the operator's `hivv` would run the OLD code
+# forever while the agent behind it ran the NEW one — two versions of the
+# same tool on one box, and the one you type is the stale one.
+#
+# So: when the install directory is not ours to write, prefer the
+# user-local copy — the one that actually stays fresh. A user-local install
+# (the wrapper is in ~/.local/bin) is unchanged, and a custom prefix we DO
+# own is unchanged.
+if [[ -z "${HIVV_CLIENT_FILE:-}" ]]; then
+  _user_cli="$HOME/.local/lib/hivv/hivv-cli.py"
+  if [[ ! -w "$PARENT_LIB" && -f "$_user_cli" ]]; then
+    CLIENT_FILE="$_user_cli"
+  fi
+fi
+
 need_python() {
     # 3.8+ is the CLI's floor (the installer gates the same way). Checking
     # only "python3 exists" let a 3.5/2.7 through to a raw SyntaxError the
