@@ -270,6 +270,14 @@
           <div class="pc-value" style="color:var(--green)" id="pv-ok">--</div>
           <div class="pc-sub">last 72h</div>
         </div>
+        <!-- C7 (HIVV_BACKLOG #7.4-5): this week vs LAST week — the
+             "ashy is 12% faster than last week" tile. Same hive, prior
+             7-day window; request-weighted bucket means. -->
+        <div class="pulse-card" id="pc-delta" title="source: /api/hive/timeline — last 7 days vs the 7 before it, request-weighted bucket means">
+          <div class="pc-label">📈 vs prior 7d</div>
+          <div class="pc-value" style="color:var(--purple)" id="pv-delta">--</div>
+          <div class="pc-sub" id="ps-delta">comparing windows…</div>
+        </div>
       </div>
 
       <!-- METRIC CARDS -->
@@ -1134,6 +1142,60 @@ function _countUp(el, to, fmt) {
 }
 function _fmtInt(n) { n = Math.round(n); return n >= 1e6 ? (n/1e6).toFixed(2)+'M' : n >= 1e3 ? (n/1e3).toFixed(1)+'K' : String(n); }
 
+// ── C7: this week vs LAST week (HIVV_BACKLOG #7.4-5) ─────────────────────
+// "12% faster than last week" — two 7-day windows of the SAME timeline,
+// request-weighted so a busy day counts more than a quiet one. The honest
+// nulls: a window with no traffic is NO DATA (—), never 0%.
+async function _refreshDelta() {
+  const el = document.getElementById('pv-delta');
+  const sub = document.getElementById('ps-delta');
+  if (!el || !sub) return;
+  const d = await fetchJSON('/api/hive/timeline?hours=336');
+  const tl = (d && d.timeline) || [];
+  const now = Date.now();
+  const WEEK = 7 * 24 * 3600 * 1000;
+  // [weighted tps numerator, request denominator, same for avg p95]
+  const win = { cur: [0, 0, 0, 0], prv: [0, 0, 0, 0] };
+  for (const b of tl) {
+    const req = Number(b.requests || 0);
+    if (!req) continue;
+    const t = new Date(b.t).getTime();
+    if (!Number.isFinite(t)) continue;
+    const slot = t > now - WEEK ? 'cur' : (t > now - 2 * WEEK ? 'prv' : null);
+    if (!slot) continue;
+    const tps = Number(b.avg_tps || 0);
+    const p95 = Number(b.p95 || 0);
+    win[slot][0] += tps * req;
+    win[slot][1] += req;
+    if (p95 > 0) { win[slot][2] += p95 * req; win[slot][3] += req; }
+  }
+  const [curTpsN, curN, curLatN, curLatNn] = win.cur;
+  const [prvTpsN, prvN, prvLatN, prvLatNn] = win.prv;
+  if (!curN || !prvN) {
+    el.textContent = '—';
+    el.style.color = '';
+    sub.textContent = 'needs two weeks of traffic to compare';
+    return;
+  }
+  const cur = curTpsN / curN, prv = prvTpsN / prvN;
+  const pct = prv > 0 ? ((cur - prv) / prv) * 100 : null;
+  if (pct == null) {
+    el.textContent = '—';
+    el.style.color = '';
+    sub.textContent = 'prior week has no measured speed';
+    return;
+  }
+  const rounded = Math.round(pct);
+  el.textContent = (rounded > 0 ? '+' : '') + rounded + '%';
+  // faster = green, slower = red — but ±0.5% is noise, not news
+  el.style.color = Math.abs(rounded) < 1 ? 'var(--text-dim)'
+    : rounded > 0 ? 'var(--green)' : 'var(--red)';
+  const latNow = curLatNn ? Math.round(curLatN / curLatNn) : null;
+  const latPrv = prvLatNn ? Math.round(prvLatN / prvLatNn) : null;
+  sub.textContent = Math.round(prv) + ' → ' + Math.round(cur) + ' t/s'
+    + (latNow != null && latPrv != null ? ' · avg p95 ' + latPrv + ' → ' + latNow + ' ms' : '');
+}
+
 // ── LIVE HIVE PULSE (KPI strip) + charts from the aggregated timeline ──
 async function refreshPulse() {
   const d = await fetchJSON('/api/hive/timeline?hours=72');
@@ -1171,6 +1233,10 @@ async function refreshPulse() {
   }
   const tw = document.getElementById('tp-window');
   if (tw) tw.textContent = d.hours + 'h · ' + d.unit;
+
+  // C7 — the vs-prior-7d tile rides the same cadence (server caches the
+  // timeline20s, so this is the same cheap query twice, not a new load).
+  await _refreshDelta();
 }
 
 // ── LIVE REQUEST TICKER (deduped stream from /api/public/activity) ──
