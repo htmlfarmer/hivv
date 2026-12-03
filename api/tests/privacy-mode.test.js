@@ -547,6 +547,66 @@ test('the installer emits real newlines, not a printf placeholder', () => {
   assert.ok(!/COMPANY PRIVATE\S/.test(out), 'no character may follow the banner');
 });
 
+
+// TWO ENDPOINTS MUST NOT TELL TWO TRUTHS ABOUT ONE BOX.
+//
+// Found live 2026-12-03: production listened on 0.0.0.0:3011 while
+// /api/privacy/status reported bind 127.0.0.1 — /api/health reported 0.0.0.0.
+// Three expressions for one socket. A posture that lies about a bind is the
+// worst kind of lie, because a reader acts on it ("it is loopback-only, so
+// the LAN is safe"). privacy-mode now mirrors private-mode.effectiveBind(),
+// and THIS test is what keeps them mirroring.
+test('privacy-mode bind == private-mode.effectiveBind() for every case', () => {
+  const privateMode = require('../lib/private-mode');
+  const cases = [
+    [{}, 'no config — the hosted default'],
+    [{ HIVV_EDITION: 'company' }, 'company edition'],
+    [{ HIVV_PRIVATE: '1' }, 'the D9 switch'],
+    [{ HIVV_BIND_HOST: '127.0.0.1' }, 'explicit loopback'],
+    [{ HIVV_BIND_HOST: '10.0.0.5' }, 'explicit LAN address'],
+    [{ HIVV_BIND: '192.168.1.9' }, 'the older HIVV_BIND name wins too'],
+    [{ HIVV_EDITION: 'company', HIVV_BIND_HOST: '0.0.0.0' },
+      'an explicit widen overrides even company'],
+  ];
+  const prev = { ...process.env };
+  try {
+    for (const [env, why] of cases) {
+      // effectiveBind() reads process.env; resolve() takes it as an argument.
+      for (const k of ['HIVV_EDITION', 'HIVV_PRIVATE', 'HIVV_BIND', 'HIVV_BIND_HOST']) delete process.env[k];
+      Object.assign(process.env, env);
+      privacyMode.reset();
+      const mine = privacyMode.resolve(env).bind.host;
+      const theirs = privateMode.effectiveBind();
+      assert.equal(mine, theirs,
+        `bind disagree for ${why}: privacy-mode says ${mine}, the socket says ${theirs}`);
+    }
+  } finally {
+    for (const k of ['HIVV_EDITION', 'HIVV_PRIVATE', 'HIVV_BIND', 'HIVV_BIND_HOST']) delete process.env[k];
+    Object.assign(process.env, prev);
+    privacyMode.reset();
+  }
+});
+
+// And the door itself must serve the socket's truth, not a configured guess.
+test('/api/privacy/status reports the bind the socket actually took', () => {
+  const privateMode = require('../lib/private-mode');
+  const prev = { ...process.env };
+  try {
+    delete process.env.HIVV_BIND_HOST;
+    delete process.env.HIVV_BIND;
+    delete process.env.HIVV_EDITION;
+    delete process.env.HIVV_PRIVATE;
+    privacyMode.reset();
+    // the hosted case: socket is 0.0.0.0, so the door must not say loopback
+    assert.equal(privacyMode.status().bind, privateMode.effectiveBind());
+    assert.equal(privacyMode.status().bind, '0.0.0.0',
+      'a hosted box binds 0.0.0.0 — claiming loopback would be a lie');
+  } finally {
+    Object.assign(process.env, prev);
+    privacyMode.reset();
+  }
+});
+
 test('the two installers are never confused in the docs', () => {
   // The PRIVATE installer must be present and DISTINGUISHED from the public
   // one in every surface that mentions both.

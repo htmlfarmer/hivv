@@ -331,10 +331,23 @@ function resolve(env) {
     ? env.HIVV_DB_REQUIRED !== '0'   // company keeps accounts/usage/audit → real Postgres
     : env.HIVV_DB_REQUIRED === '1';
 
-  // ── Bind address. Loopback by default; a company box only listens on the
-  //    LAN when the operator names an interface themselves (L6: we report the
-  //    truth, we don't guess at a firewall we cannot see). ─
-  const bindHost = env.HIVV_BIND_HOST || '127.0.0.1';
+  // ── Bind address. THIS MUST EQUAL what app.listen() actually does. ─
+  //    socket + gate + posture all read private-mode.effectiveBind(); this
+  //    mirrors that rule so /api/privacy/status cannot report a bind the box
+  //    did not take. Found live 2026-12-03: production listened on 0.0.0.0
+  //    while this door said 127.0.0.1 — two endpoints, two truths, and one of
+  //    them lying about a security control. api/tests/privacy-mode.test.js
+  //    pins this against private-mode.effectiveBind() so the two cannot
+  //    drift apart again.
+  //      explicit HIVV_BIND / HIVV_BIND_HOST wins;
+  //      else loopback when the box is private, the historical 0.0.0.0 if not.
+  //    `isPrivate` here reads the RAW env exactly as private-mode does —
+  //    using the resolved edition instead would disagree with the socket for
+  //    a box that sets only HIVV_PRIVACY_MODE=strict.
+  const explicitBind = String(env.HIVV_BIND || env.HIVV_BIND_HOST || '').trim();
+  const boxIsPrivate = truthy(env.HIVV_PRIVATE)
+    || String(env.HIVV_EDITION || '').trim().toLowerCase() === 'company';
+  const bindHost = explicitBind || (boxIsPrivate ? '127.0.0.1' : '0.0.0.0');
   const loopbackBind = bindHost === '127.0.0.1' || bindHost === '::1' || bindHost === 'localhost';
 
   const policy = {
