@@ -308,6 +308,11 @@ HIVV_EGRESS_ALLOW — run: hivv company …`). Route gate ⇒ 404
 
 ## 6. Open questions (edit your answer in place, note it in PUSHLOG)
 
+> **The prioritized REMAINING-WORK table now lives in `HIVV_BACKLOG.md`
+> §P** (P5–P8 · I3 · I4 · C2 · D2 · D3 · A6.4/A6.7 — with owners, why-
+> vital, and the pointers into B's A-numbers). This section keeps only the
+> decision-level questions.
+
 - ~~Q1 — D9 alias~~ ✅ **DONE 2026-12-03** (A, at the merge):
   `HIVV_PRIVATE=1` → company+strict inside `resolve()` — injected when the
   mode is unset, contradictions rejected L2-style, edition injected when
