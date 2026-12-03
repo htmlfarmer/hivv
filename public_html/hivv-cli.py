@@ -29154,7 +29154,12 @@ def cmd_llm_setup(args) -> None:
 
     if _llama_alive(port):
         print(f"  \033[32m[3/3]\033[0m ✓ already serving on :{port} — reusing it")
-        _llm_state_set(model=model, port=port, host=host, ctx=ctx)
+        # ADOPT the running server WITH its pid: a previous setup run that
+        # died before recording one left state.pid empty, and the launchd
+        # takeover then read the listener as a STRANGER ("another program
+        # is serving") — refusing to hand our own server over (eden E2E).
+        _llm_state_set(model=model, port=port, host=host, ctx=ctx,
+                       pid=_llm_listener_pid(port) or 0)
     elif fg:
         cmd_llm_serve_llama(_ArgNamespace(model=model, port=port, ctx=ctx, host=host))
         return

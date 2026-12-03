@@ -1995,6 +1995,23 @@ class TestV1ModelsShapes:
         assert mod._v1_models_names(None) == []
 
 
+class TestSetupAdoption:
+    """Reusing a serving LLM must record WHO is serving it.
+
+    A setup run that dies between spawn and _llm_state_set leaves
+    state.llm.pid empty while its llama-server keeps running (eden E2E).
+    The reuse branch then has to ADOPT the listener's pid — otherwise the
+    launchd takeover reads our own server as a stranger and refuses."""
+
+    def test_reuse_branch_adopts_the_listener_pid(self):
+        src = CLI.read_text(encoding="utf-8", errors="replace")
+        body = src.split("def cmd_llm_setup(", 1)[1].split("\ndef ", 1)[0]
+        tail = body.split("already serving on :{port} — reusing it", 1)[1]
+        assert "_llm_listener_pid(port)" in tail[:900], (
+            "the reuse branch must record the listener pid, or the boot "
+            "takeover refuses our own server as a stranger")
+
+
 class TestLegacyMacPath:
     """macOS < 11 cannot take the modern path — proven live on eden
     (2011 iMac, 10.13.6, Apple LLVM 10.0.0, 2026-12-03):
