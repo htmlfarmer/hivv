@@ -33,7 +33,10 @@ if [ "${NO_EGRESS_IN_NS:-0}" != "1" ] && [ "${NO_EGRESS_NO_UNSHARE:-0}" != "1" ]
         exec env NO_EGRESS_IN_NS=1 unshare -rn bash "$0" "$IDLE"
     elif command -v sudo >/dev/null 2>&1 && sudo -n unshare -n true 2>/dev/null; then
         echo "[no-egress] re-exec under: sudo -n unshare -n (privileged namespace)"
-        exec sudo -n env NO_EGRESS_IN_NS=1 SUDO_UID="$(id -u)" unshare -n bash "$0" "$IDLE"
+        # PATH must be passed explicitly: sudo's secure_path would drop the
+        # runner's setup-node directory and `node` would vanish as root.
+        exec sudo -n env PATH="$PATH" HOME="$HOME" NO_EGRESS_IN_NS=1 \
+            SUDO_UID="$(id -u)" unshare -n bash "$0" "$IDLE"
     else
         echo "[no-egress] WARNING: unshare unavailable — running WITHOUT a namespace (weaker proof)" >&2
     fi
