@@ -1981,6 +1981,18 @@ class TestLauncherAndCatalog:
         assert "_llama_gpu_backend_present()" in body
         assert "NO GPU backend" in body
 
+    def test_the_toolkit_test_uses_THIS_BOX_timezone(self):
+        # The fixture was a hardcoded Asia/Karachi, so a Pacific box read
+        # "current_time ... Asia/Karachi +05:00" and thought the hive had
+        # the wrong idea about where it was. The tools were right; the
+        # FIXTURE was misleading.
+        src = CLI_PATH.read_text()
+        body = src.split("def _test_toolkit(")[1].split("\ndef ")[0]
+        assert "_local_tz_name()" in body
+        assert '"Asia/Karachi"' not in body
+        # and the machine's zone is discoverable
+        assert hivv._local_tz_name() != "" or not os.path.exists("/etc/timezone")
+
     def test_stop_falls_back_to_known_ports_without_state(self):
         src = CLI_PATH.read_text()
         assert 'for p in (8080, 8090, 8081, 8082):' in src

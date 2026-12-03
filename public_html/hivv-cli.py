@@ -20741,6 +20741,33 @@ def _test_ai_contract(_chk) -> None:
         _chk("history --json parses (operator)", False)
 
 
+def _local_tz_name() -> str:
+    """This machine's IANA timezone, or "" when it cannot be read.
+
+    /etc/timezone first (Debian/Ubuntu), then $TZ, then the /etc/localtime
+    symlink — which usually carries the zone name in its path. A name that
+    zoneinfo cannot open is returned as-is; the caller decides what to do
+    with it.
+    """
+    try:
+        with open("/etc/timezone") as f:
+            z = f.read().strip()
+            if z:
+                return z
+    except OSError:
+        pass
+    tz = (os.environ.get("TZ") or "").strip()
+    if tz:
+        return tz
+    try:
+        p = os.path.realpath("/etc/localtime")
+        if "/zoneinfo/" in p:
+            return p.split("/zoneinfo/", 1)[1]
+    except OSError:
+        pass
+    return ""
+
+
 def _test_toolkit() -> int:
     """`hivv tools test` — the toolkit end to end, on THIS box.
 
@@ -20834,19 +20861,26 @@ def _test_toolkit() -> int:
 
     # ── 3. tool calls through the HUB ─────────────────────────────────────
     print("\033[1m%s tools test — tool calls (hub)\033[0m\n" % APP)
+    print("  \033[2mthis box's timezone: %s\033[0m\n" % (_local_tz_name() or "unknown"))
     code, resp = _hub("calculator", {"expression": "(12+8)*3/7"})
     _chk("calculator", code == 200 and resp.get("ok") and
          abs(float(resp.get("data", {}).get("result", 0)) - 60 / 7) < 1e-6,
          str(resp.get("data", {}).get("result") or resp.get("error", "")))
 
-    code, resp = _hub("current_time", {"timezone": "Asia/Karachi"})
+    # THIS BOX's zone. The old fixture was a hardcoded Asia/Karachi — a
+    # fixed zone, so the assertion was deterministic, but the OUTPUT told
+    # every operator on a Pacific box that the hive thought they were in
+    # Karachi. The tools were never wrong; the FIXTURE was misleading.
+    _tz = _local_tz_name() or "UTC"
+    code, resp = _hub("current_time", {"timezone": _tz})
     d = resp.get("data") or {}
     _chk("current_time", code == 200 and resp.get("ok") and d.get("human"),
          ("%s %s %s" % (d.get("human", ""), d.get("timezone", ""), d.get("utc_offset", ""))).strip()
          or str(resp.get("error", "")))
 
+    _other = "Europe/Paris" if _tz != "Europe/Paris" else "Asia/Tokyo"
     code, resp = _hub("timezone_convert",
-                      {"timezone": "Europe/Paris", "from_timezone": "Asia/Karachi"})
+                      {"timezone": _other, "from_timezone": _tz})
     d = resp.get("data") or {}
     _chk("timezone_convert", code == 200 and resp.get("ok") and d.get("difference"),
          "%s vs %s = %s" % (d.get("local", ""), d.get("from_local", ""), d.get("difference", ""))
