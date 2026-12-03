@@ -242,12 +242,23 @@ function reliabilityFactor({ okRate } = {}) {
 // about what "measured quality" means. Below the evidence floor the
 // snapshot returns null, which lands here as "no evidence" — noise must not
 // move traffic.
-function qualityFactor({ qualityScore, qualityMeasured } = {}) {
+function qualityFactor({ qualityScore, qualityMeasured, qualityWisdom } = {}) {
   const q = firstFinite(qualityScore) ?? 5;
   const prior = clamp01(0.5 + (q - 5) / 10);
+
+  // Three MULTIPLIERS, each centred on 1.0 so "no evidence" costs nothing:
+  //   measured = 0.5 + wilson   benchmark correctness, per MODEL (Phase A)
+  //   wisdom   = 0.5 + bayes    benchmark correctness, per (node, model,
+  //                             BUCKET) — the task-specificity §2 asks for
+  // Absent → 1.0 → byte-identical to the router before any of this existed,
+  // which is the property that lets all three ship behind kill switches.
+  let mult = 1;
   const m = firstFinite(qualityMeasured);
-  if (m == null) return prior;              // absent → inert, exactly as before
-  return clamp01(prior * (0.5 + clamp01(m)));
+  if (m != null) mult *= 0.5 + clamp01(m);
+  const w = firstFinite(qualityWisdom);
+  if (w != null) mult *= 0.5 + clamp01(w);
+
+  return clamp01(prior * mult);
 }
 
 // COST — actual price or donated quota. Local and peer bees are DONATED

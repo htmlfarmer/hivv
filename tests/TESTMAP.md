@@ -304,6 +304,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `tests/test_data_catalog.py` | `scripts/gen_data_catalog.py` |
 | `tests/test_database_analysis.py` | `api/lib/db-analysis.js`, `api/routes/database-routes.js`, `public_html/database.html` |
 | `tests/test_database_page.py` | `public_html/database.html` |
+| `tests/test_db_doors.py` | *(no static source reference — part of the full suite)* |
 | `tests/test_dev_tools.py` | `public_html/hivv-cli.py`, `public_html/install-hivv.sh`, `scripts/lib/deps.sh`, `scripts/setup-local.sh` |
 | `tests/test_dial_setup.py` | `public_html/hivv-cli.py` |
 | `tests/test_dial_startup.py` | `public_html/hivv-cli.py` |

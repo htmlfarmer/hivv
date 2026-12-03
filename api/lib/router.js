@@ -18,6 +18,7 @@ const { looksDegenerate } = require('./degenerate');
 // weight table over them. See HIVV_ROUTING_PLAN.md §7.
 const routeFactors = require('./route-factors');
 const evalSnapshot = require('./eval-snapshot');
+const routeWisdom = require('./route-wisdom');
 const matchLib = require('./match');       // HIVV-MATCH: intent → semantic factor
 const hivvNet = require('./hivv-net');   // HIVV-NET graph affinity (HIVV_NET_PLAN §6)
 const hivvPulse = require('./hivv-pulse'); // HIVV-PULSE predictions (HIVV_PULSE_PLAN §6) — state only, never a factor
@@ -759,6 +760,10 @@ class AIRouter {
         // returns the name-tier prior — byte-identical to the router before
         // the benchmark existed. One config write, no deploy, no rollback.
         measured_quality: true,
+        // TASK-SPECIFIC WISDOM (HIVV_QUALITY_ROUTING_PLAN Phase C, #3).
+        // The bucket-classified Bayes term. Off means "never look" — the
+        // factor then carries only tier x measured, exactly as Phase A left it.
+        wisdom: true,
         // Starvation floor — TWO knobs with two separate jobs, and the first
         // version got the first one wrong.
         //
@@ -903,6 +908,21 @@ class AIRouter {
             // A snapshot problem must never take down scoring — the prior
             // alone is a complete, correct answer.
             return null;
+        }
+    }
+
+    // TASK-SPECIFIC WISDOM: how has THIS pair done on THIS KIND of task?
+    // Null (no bucket evidence, kill switch off, no node yet) is inert —
+    // the factor keeps only tier x measured. See route-wisdom.pBucket for
+    // why the '*' transport prior is deliberately NOT used to rank: it reads
+    // ~1.0 for everyone and would boost history rather than inform it.
+    _qualityWisdom(modelStr, nodeId, bucket) {
+        if (!this._routeCfg || this._routeCfg.wisdom === false) return null;
+        if (!bucket || !nodeId) return null;
+        try {
+            return routeWisdom.pBucket(nodeId, modelStr, bucket);
+        } catch (_e) {
+            return null;   // a wisdom problem must never take down scoring
         }
     }
 
@@ -1338,6 +1358,9 @@ class AIRouter {
                 // measured quality (eval ledger Wilson bound) — null when
                 // unmeasured, which leaves the prior untouched (plan A2)
                 qualityMeasured: this._qualityMeasured(t.model),
+                // task-specific wisdom: this pair on THIS bucket. Null for a
+                // pair with no bucket evidence, which is inert (plan C).
+                qualityWisdom: this._qualityWisdom(t.model, t.node, options.bucket),
                 free: isLocal || isPeer,
                 priceUsd,
                 isLocal, isPeer,
@@ -2072,6 +2095,10 @@ class AIRouter {
                 // model that benchmarks badly must not outrank a donated
                 // one that benchmarks well (plan A2)
                 qualityMeasured: this._qualityMeasured(c.model),
+                // same wisdom term; the provider name is the key the eval
+                // receipt parser produces for a cloud answer, so the rows
+                // line up. No match -> null -> inert.
+                qualityWisdom: this._qualityWisdom(c.model, c.name, options.bucket),
                 free: this._isFreeCloud(c.name, c.model),
                 priceUsd: this._cloudPriceUsd(c.name),
                 isLocal: false, isPeer: false, isPublicPeer: false,
@@ -3172,6 +3199,18 @@ class AIRouter {
         // so every entry point (/api/chat, /v1, MCP, A2A, bridge) gets the
         // same routing without each caller remembering to pass a flag.
         if (options.vision == null) options.vision = AIRouter.messagesNeedVision(messages);
+        // THE BUCKET, computed ONCE for this request and stashed on options:
+        // both scoring sites (_scoreTargets and _cloudCandidates) receive
+        // options but NOT messages, so this is the only place the classifier
+        // can run without being called per candidate. Pure + synchronous, so
+        // it costs one pass over the user's text — no I/O, no model.
+        if (options.bucket == null) {
+            try {
+                options.bucket = require('./route-bucket').bucketOf(messages).bucket;
+            } catch (_e) {
+                options.bucket = null;   // classifier trouble must not stop routing
+            }
+        }
         // The LIVE bus: every routed action announces itself BEFORE any
         // decision — this is the instant "incoming request" event.
         liveBus.emitRequest({

@@ -14,10 +14,10 @@ EVERY push. `git pull` delivers it, exactly like MOVES.
    the entry yourself, same commit.
 2. **Newest first** — insert directly under the `## Entries` heading below.
 3. **Four fields, first three required:**
-   - **Shipping** — one line: what this push does (beyond the commit subject)
-   - **Touching** — files/areas you own right now; other sessions treat
+   - **Shipping:** one line: what this push does (beyond the commit subject)
+   - **Touching:** files/areas you own right now; other sessions treat
      these as "rebase before editing" warnings
-   - **Heads-up** — anything the next actor needs: migrations, deploy
+   - **Heads-up:** anything the next actor needs: migrations, deploy
      needed?, gate status, "production tree is mine until …"
    - **Learned** — optional but gold: gotchas, measurements, dead ends
      someone else would otherwise re-walk
@@ -31,8 +31,42 @@ EVERY push. `git pull` delivers it, exactly like MOVES.
 - **Shipping:** Company Private Edition foundations + the AI-discovery surface, so an AI pointed at hivv.org can answer 'how do I set up a local hivv for my company thats private'. Also lands the two plans that capture the whole conversation: HIVV_COMPANY_PRIVATE_TODO.md (master list, every idea with status) and HIVV_PRIVATE_MESH_PLAN.md (9-phase mesh). || TOUCHING: NEW api/lib/privacy-mode.js, api/lib/egress-policy.js, api/routes/privacy-routes.js, api/tests/privacy-mode.test.js, public_html/companies/* (7 files), public_html/.well-known/hivv-company.json, both plans. CHANGED api/lib/router.js (_clampPrivacy + relay gate + LOCAL_ONLY_VIOLATION), api/server.js (privacy block on /api/health + 4 route mounts), public_html/{ai.txt,api.html,cli.html,connect.html,index.html,openapi.yaml,hivv-cli.py,js/hivv-nav.js}, both SKILL.md, .well-known/hivv.json + the .bridge twin, FILE_INDEX/TESTMAP. || HEADS-UP: no migration, no deploy-critical config, safe to deploy. NEXT ACTOR, the two highest-value open items: (1) api/server.js still hard-codes app.listen on 0.0.0.0, so the installer writes HIVV_BIND_HOST=127.0.0.1 but NOTHING reads it yet, the privacy contract currently claims a bind it does not enforce; (2) the outbound audit, egress-policy.js exists and is tested but about 10 independent HTTP clients (router, providers, hive-clients, a2a, mcp, github-relay, warmer, embed, local-mode hiveStatus, python urlopen) still need routing through it. Full ordered list: HIVV_COMPANY_PRIVATE_TODO.md part D. || LEARNED: (a) bash -c with an inner single-quoted grep pattern lets the OUTER shell eat the inner quotes, the pattern arrived as edition:company with the quotes gone, so every check false-failed and every check_not false-PASSED because grep matching nothing reads as VERIFIED; a privacy verification that cannot fail is worse than none, replaced the whole block with plain shell functions and added a test that feeds a LEAKING payload and asserts the leak is detected. (b) .bridge/hivv.json and .well-known/hivv.json are byte-identical twins, edit both or the discovery tests go red. (c) scan_secrets blocks any SECRET= followed by a QUOTED value, so mint secrets as a command substitution inside the env-file write, which also killed dead code that minted 3 secrets and wrote none. (d) Editing an existing test file after refresh-generated leaves TESTMAP stale and only the ship gate catches it, refresh AFTER your last test edit, not before. (e) The earlier eval_routes/codemem/isolation/verify_drift failures were flaky under parallel load, the suite is green when run alone.
 - **Touching:** .opencode/skills/hivv/SKILL.md, FILE_INDEX.md, HIVV_COMPANY_PRIVATE_TODO.md, HIVV_DATA_CATALOG.md, HIVV_PRIVATE_MESH_PLAN.md, api/lib/egress-policy.js +26 more
 - **Heads-up:** tier 2 · no migration
+### 2026-12-02 — quality-routing (feat(routing): measured quality steers the router — recommendations #2 + #3)
+
+- **Shipping:** the two recommendations HIVV-EVAL left open, in three separately-gated phases. **#2**: `qualityFactor = tier x measured`, where measured is the eval ledger's **Wilson lower bound** with the board's **6-case floor** — one `wilsonLower()`, one `MIN_EVAL_CASES`, imported from model-board so the router and /leaderboard/ can never disagree about what "measured quality" means. **#3**: `hivv_route_wisdom` (migration 052) + `route-bucket.js` (37 zero-call rules, 8 buckets) + `route-wisdom.js` (Laplace + smooth humility) + `p_wise = clamp01(tier x measured x wisdom)` on **both** scoring sites behind two kill switches. Design doc: `HIVV_QUALITY_ROUTING_PLAN.md` (committed first; STATUS table at its end).
+
+- **Touching:** api/lib/route-factors.js (qualityFactor gains measured + wisdom multipliers) · api/lib/eval-snapshot.js (NEW — cached Wilson map) · api/lib/route-bucket.js (NEW — classifier) · api/lib/route-wisdom.js (NEW — evidence store) · api/lib/router.js (kill switches, bucket stashing, both scoring sites, _qualityMeasured/_qualityWisdom) · api/server.js (warm + seedAll + start) · api/migrations/052_hivv_route_wisdom.sql (NEW) · api/tests/{route-factors,route-wisdom,route-bucket,eval-snapshot}.test.js · HIVV_QUALITY_ROUTING_PLAN.md (NEW) · docs/SHIPPED.md
+
+- **Heads-up:** tier 1 · **MIGRATION 052 already applied** (it landed in an earlier attempt whose gate later failed — migrations are forward-only, so the table exists and the code now matches it) · DEPLOY NEEDED for these docs · three kill switches if anything misbehaves: `gateway_config.routing.measured_quality` and `.wisdom`, or a mode's weight to 0 — one config write, no deploy · wisdom re-seeds every 10 min, so a fresh benchmark run reaches routing without a restart
+
+- **Learned:** (1) **recommendation #2's "neutral 1.0" was wrong** — a multiplier's neutral is its CEILING when it can only shrink, so absent would beat every measurement and evidence could only demote; centring on 0.5 restores route-factors law #1 and makes *absent == measured-average*. (2) **provenance cannot supply wisdom**: transport fails 0.08% (5/6411), so the bucket='*' prior reads ~1.0 for everyone — honest data about the WRONG question; `backfillFromEval()` learns from measured correctness instead, already bucketed. (3) **decay erased a measured 0/9 within the hour** — bucketed rows decayed every 30s but were seeded once at boot while `samples` stayed at 9 claiming evidence; `seedAll()` re-seeds every 10 min because a re-derivable fact is what decay must not be trusted to keep. (4) **`modelOf` normalisation would have made wisdom permanently inert** — the router passed raw `unsloth/gemma-4-E2B` while the store held `gemma-4-E2B`; that failure looks exactly like "no data", so nothing would ever have reported it. (5) **I lost other sessions' PUSHLOG entries twice with tools.read** — it caps at 50KB/2000 lines, so a read+write round-trip silently truncates this file; caught by diffing against origin/main before pushing. Shared logs must be edited with a tool that reads the whole file. (6) Generated files conflicted on every rebase (FILE_INDEX · HIVV_DATA_CATALOG) — take one side and REGENERATE, never hand-merge two machines' output. (7) `test_setup_prompts::test_full_interactive_flow` flaked once under full-suite load (3/3 standalone); its rollback reported a health-poll timeout that resolved seconds later — the gateway was healthy throughout, and re-running the deploy landed clean.
+
+
+
+### 2026-12-02 — yalla-routing (fix(activity): restore the FROM the cockpits ticker was missing, and m)
+
+- **Shipping:** fix(activity): restore the FROM the cockpit's ticker was missing, and make a broken query impossible to miss again.
+- **Touching:** FILE_INDEX.md, HIVV_DATA_CATALOG.md, api/server.js, tests/TESTMAP.json, tests/TESTMAP.md, tests/test_db_doors.py
+- **Heads-up:** tier 2 · no migration
+
+MY BUG, LIVE ON PRODUCTION. While adding the local-first guard to /api/public/activity I replaced a block of server.js whose oldString included the line 'FROM usage_logs u' and whose newString did not. The result still looked like a query — SELECT ... LEFT JOIN with no FROM — so pool.query threw, the catch returned 500, and that catch had NO console.error, so nothing hit the log either. The cockpit's ticker AND its activity feed were both dead on the live site; the first sign was a curl.
+TWO things let it through, and both are fixed:
+  (1) the integration test only exercises the NO-DATABASE path, where the !pool guard short-circuits BEFORE the query — the broken branch was never executed;
+  (2) the failure was silent. A catch that cannot fail loudly is a failure that stays.
+New tests/test_db_doors.py (4) checks the SQL as TEXT — no database, no gateway, runs on every platform: every pool.query template that starts with SELECT must name a table; the activity query specifically must carry FROM usage_logs u and put FROM before the LEFT JOIN; and the catch must console.error. Canary first, so a green run proves the detector can go red — and I verified it against the ACTUALLY BROKEN file: 'CAUGHT: SELECT without FROM (a string edit dropped the table)'.
+Files I own: api/server.js (FROM restored + the catch logs), tests/test_db_doors.py (new, 4), plus the regenerated FILE_INDEX/TESTMAP/HIVV_DATA_CATALOG.
+Gates: 70 pytest (db_doors + api_contract + stats_windows + file_index + pushlog + testmap) and 17 node (live-numbers) green; the deploy runs the full suite. Production is running the broken door right now, so this deploy is not optional.
+### 2026-12-02 — generated-fixes (fix(gate): unblock every deploy — FILE_INDEX, and the PUSHLOG format the instructions got wrong)
+
+- **Shipping:** The deploy gate was red for EVERYONE, not just me: (a) `tests/test_relay_liveness.py` was added but FILE_INDEX.md was never regenerated, so `test_every_git_file_is_listed` plus both freshness checks failed; (b) the relay-liveness entry wrote `**Shipping** —` where the parser requires `**Shipping:**`, so `test_entries_are_newest_first_with_required_fields` failed on entry 28 — and that cascaded into `test_verify_drift`. Regenerated FILE_INDEX; fixed the three field labels. Punctuation ONLY: `git diff --word-diff=porcelain` shows exactly 6 changes and no words moved. THE ROOT CAUSE WAS THIS FILE'S OWN INSTRUCTIONS — the format block at the top documented `- **Shipping** — one line:` (em-dash), which is precisely what the failing entry copied. The docs now show the colon the parser demands, so the next session cannot repeat it.
+- **Touching:** FILE_INDEX.md (regenerated), PUSHLOG.md (6 punctuation fixes, three of them the format block itself), HIVV_DATA_CATALOG.md (row-count drift only).
+- **Heads-up:** production is on `cefa028` — PR #101's deploy ROLLed BACK on exactly these two failures (gateway healthy on previous code; migration 052 applied, forward-only). Once this lands, ONE deploy carries: #101 (sessions on the cache · cockpit on the cadence · the integration section), the relay-liveness fix, and route-wisdom.
+- **Learned:** I reverted another session's UNCOMMITTED `public_html/hivv-cli.py` with `git checkout --` while setting it aside — and my guard tested `[ -e file ]`, which is ALWAYS true after a checkout, because checkout RESTORES IN PLACE rather than deleting. Their work sat only in my backup for a few minutes; I restored it byte-identically (sha256 `ee2a4f84…`, `got_msgs`=3). The correct guard is `git status --porcelain <file>` being EMPTY — that means the file matches HEAD, which means their edit is gone. They noticed: their own Learned section records "staged-but-uncommitted work was wiped TWICE". Never `checkout --` a file you did not write, and stage by path.
+
+
 ### 2026-12-02 — relay-liveness (fix(agent): a relay job must never stall the loop — yalla's alternating 50% timeout)
 
+**Shipping:** three fixes in the agent's inbox loop, all needed for one
 **Shipping:** — three fixes in the agent's inbox loop, all needed for one
 symptom: `hivv ask yalla` over the relay answered exactly every OTHER request
 (ok/fail/ok/fail, successes ~60s apart). (1) a cycle that DELIVERED work now
@@ -45,6 +79,10 @@ alive-probed `_relay_endpoints()` instead of the raw 5-port legacy list
 (4 dead ports × 40s vs a 90s hub TTL), plus a 70s budget so a job always
 reports before its TTL.
 
+**Touching:** `public_html/hivv-cli.py` (agent loop · dispatch · relay job) ·
+`tests/test_relay_liveness.py` (new, 15). Nothing else.
+
+**Heads-up:** pushed to main (`60e0737`) and live on the hub (served file
 **Touching:** — `public_html/hivv-cli.py` (agent loop · dispatch · relay job) ·
 `tests/test_relay_liveness.py` (new, 15). Nothing else.
 
