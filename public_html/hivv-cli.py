@@ -24385,19 +24385,25 @@ def _llama_prebuilt_install() -> bool:
         # this whole change is about: the build succeeds, the installer
         # reports success, and every model quietly runs on the CPU while
         # `-ngl 99` offloads nothing. Do NOT accept it — REPLACE it.
-        # The old tree is MOVED ASIDE, never deleted: it is the user's.
+        # ONLY THE BUILD DIRECTORY is MOVED ASIDE, never deleted: it is the
+        # user's. The rest of the tree — and above all the MODELS, which are
+        # gigabytes — must stay exactly where they are. Moving the whole tree
+        # took the downloaded GGUFs with it, and the operator's 3 GB model
+        # vanished from the place the CLI looks for it.
         print("  \033[33m!\033[0m the installed llama.cpp has NO GPU backend "
               "— replacing it with the GPU build")
-        _old = _LLAMA_CPP_DIR + ".cpu-only"
+        _bdir = os.path.join(_LLAMA_CPP_DIR, "build")
+        _old = os.path.join(_LLAMA_CPP_DIR, "build.cpu-only")
         try:
             if os.path.isdir(_old):
-                _old = f"{_LLAMA_CPP_DIR}.cpu-only-{int(__import__('time').time())}"
-            os.rename(_LLAMA_CPP_DIR, _old)
+                _old = f"{_old}-{int(__import__('time').time())}"
+            os.rename(_bdir, _old)
             print(f"     \033[2mthe old build is at {_old} (nothing deleted)\033[0m")
         except OSError as e:
             print(f"  \033[31m✗\033[0m cannot move the old build aside: {e}")
             return False
-        state = "missing"
+        state = "source" if os.path.isfile(os.path.join(_LLAMA_CPP_DIR,
+                                                        "CMakeLists.txt")) else "missing"
     if state == "occupied":
         return False                    # never touch it — the caller names it
 
