@@ -76,6 +76,25 @@ HUB_NAME  = "HIVV.org"
 # --version, not by anything automated... until tests/test_release_version.py).
 CLI_VERSION = "0.3.0"
 # Version is content-derived — changes on every update
+def _hub_client_version(timeout: float = 8.0) -> str:
+    """The version the hub is SERVING right now, or "" (offline / no answer).
+
+    Used by the doctor to answer the question an operator actually has:
+    "is the copy I am running the copy the hive is on?" — because on a
+    root-owned install the agent self-heals into ~/.local/lib/hivv while
+    the operator's `hivv` may still be the root copy, so the two can drift
+    apart silently.
+    """
+    try:
+        req = urllib.request.Request(
+            f"{HUB.rstrip('/')}/{APP}-cli.py",
+            headers={"User-Agent": f"{APP}/{VERSION}"})
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return _get_version(r.read())
+    except Exception:
+        return ""
+
+
 def _get_version(data: bytes | None = None):
     try:
         # Derive a short, content-based version so updates always change the
@@ -2320,6 +2339,41 @@ def _apply_update_frozen(data: bytes, expected_sha256=None, source: str = "") ->
         return (True, f"applied (frozen, source={source}, version={VERSION})", target)
     except Exception as e:
         return _fail_update(f"unexpected: {e}", target, exc=e, data=data)
+
+
+def _refresh_wrapper() -> tuple[bool, str]:
+    """Refresh the LAUNCHER when we are allowed to write it.
+
+    The launcher (the `hivv` bash wrapper) decides WHICH client runs. If it
+    is old, it points the operator at an old client — and the operator is
+    the one who reads the output and runs the next command. The agent
+    self-heals its own client, so a stale wrapper means the person at the
+    keyboard and the agent behind it run DIFFERENT versions of the same
+    tool.
+
+    Only the WRAPPER we can write is touched: a user-local install refreshes
+    its own; a root-owned one is left alone and the doctor says so.
+    """
+    try:
+        w = shutil.which(APP)
+        if not w:
+            return False, ""
+        wp = Path(w)
+        if not os.access(wp, os.W_OK):
+            return False, "the launcher is root-owned — refresh it with: sudo install -m 0755 <new> " + str(wp)
+        src = INSTALL_DIR.parent / "public_html" / APP
+        if not src.exists():
+            return False, ""
+        new = src.read_bytes()
+        if new == wp.read_bytes():
+            return False, ""
+        tmp = wp.with_suffix(wp.suffix + ".new")
+        tmp.write_bytes(new)
+        os.chmod(tmp, 0o755)
+        os.replace(tmp, wp)
+        return True, f"launcher refreshed: {wp}"
+    except Exception as e:
+        return False, str(e)[:80]
 
 
 def _apply_update(data: bytes, expected_sha256=None, source: str = "") -> tuple:
@@ -19590,6 +19644,49 @@ def cmd_doctor(args) -> None:
         print(f"    {_own_hint}")
     cfg = Path.home() / ".config" / APP
     st  = Path.home() / ".local" / "share" / APP
+    # --- THE TWO THINGS AN OPERATOR HAS TO KNOW ONCE ----------------------
+    # 1. Is the copy the OPERATOR runs the copy the AGENT runs? On a
+    #    root-owned install the agent self-heals into ~/.local/lib/hivv,
+    #    while the operator's `hivv` may still run the root copy — so the
+    #    person and the agent run DIFFERENT versions of the same tool, and
+    #    the one you type is the stale one. Say it, with the exact fix.
+    try:
+        _cli_path = Path(__file__).resolve()
+        _hub_cli = _hub_client_version()
+        if _hub_cli and _hub_cli != VERSION:
+            _fresh = ""
+            for _c in (USER_INSTALL_DIR / f"{APP}-cli.py",):
+                try:
+                    if _c.exists() and _get_version(_c.read_bytes()) == _hub_cli:
+                        _fresh = str(_c)
+                except Exception:
+                    pass
+            if _fresh:
+                print(f"  \033[33m!\033[0m this copy is OLD ({VERSION}); the hub "
+                      f"is at {_hub_cli}")
+                print(f"    the fresh copy is already here: {_fresh}")
+                print(f"    point the launcher at it: "
+                      f"sudo install -m 0755 {_fresh} {BIN_DIR / APP}")
+            else:
+                print(f"  \033[33m!\033[0m this copy is OLD ({VERSION}); the hub "
+                      f"is at {_hub_cli} — run: {APP} update")
+    except Exception:
+        pass
+    # 2. Is the GPU actually being used? A CPU-only llama.cpp looks
+    #    EXACTLY like a GPU one — it answers, on the CPU, silently.
+    try:
+        _gpus = _llm_gpus()
+        if _gpus:
+            _be = _llama_gpu_backend_present()
+            if _be:
+                print(f"  \033[32m✓\033[0m GPU backend: {_be} "
+                      f"({len(_gpus)} card(s)) — models run on the GPU")
+            else:
+                print("  \033[33m!\033[0m the GPU is there but llama.cpp has NO "
+                      "GPU backend — models run on the CPU")
+                print(f"    fix it (one command, per box): {APP} llm gpu")
+    except Exception:
+        pass
     print(f"  config:   {cfg}   " + (_ok("exists") if cfg.exists() else _warn("missing (will be created on first run)")))
     print(f"  state:    {st}   " + (_ok("exists") if st.exists() else _warn("missing")))
 
@@ -26920,6 +27017,8 @@ def cmd_llm_setup_multi(args, report: bool = True) -> None:
                 except Exception:
                     pass
 
+    for _n in ctx_notes:
+        print(f"    \033[2m{_n}\033[0m")
     # The GPU units own the ports now — the single CPU unit must not also
     # be enabled, or both fight for :8080 at every boot.
     for _n in _llm_unit_mode("gpu"):
