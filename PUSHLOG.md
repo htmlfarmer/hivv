@@ -26,6 +26,13 @@ EVERY push. `git pull` delivers it, exactly like MOVES.
 
 ## Entries (newest first)
 
+### 2026-12-03 — macos-llm-install follow-up (fix(llm): both /v1/models shapes count as "serving")
+
+- **Shipping:** found live while running the eden E2E: `hivv llm setup` probed a SERVING llama-server with 200 responses for 60s and then reported "not answering" — the alive checks (`_llm_alive_port`, setup's `_llama_alive`) demanded a `models` key (the ollama-ish shape ashy:8090 wears) but llama-server answers the OpenAI `{"object":"list","data":[...]}`. Every stop/start/boot/status path built on `_llm_alive_port` believed an occupied port was empty (and `boot on` would have started a second server into a bind fight). One helper `_v1_models_names()` now reads either list; also fixed the /v1/models id-extraction in detect + the gen-probe's model name.
+- **Touching:** public_html/hivv-cli.py · tests/test_llm_build_tools.py (+TestV1ModelsShapes, 2). Rebase before editing.
+- **Heads-up:** DEPLOY NEEDED (the eden E2E continues right after). No migration, API change. Targeted gate 153/153.
+- **Learned:** when a liveness probe fails against 200s, the body SHAPE is the suspect, not the server — capture the actual payload before theorizing.
+
 ### 2026-12-03 — ai-packaging (feat(dashboard): C7 — vs-prior-7d speed delta tile (the 12%-faster-tha)
 
 - **Shipping:** Shipping: C7 closed — the "vs prior 7d" pulse tile on the command center ("ashy is 12% faster than last week"). _refreshDelta() pulls /api/hive/timeline?hours=336, splits buckets into last-7-days vs the 7 before at now-7d, request-weighted bucket means (busy days count more), speed delta colored green/red with <1% as dim noise, sub-line carries the raw 43 -> 48 t/s plus avg p95 both windows. Honest nulls: an empty window reads a dash with "needs two weeks of traffic", never 0%. Rides the existing 30s cc-pulse cadence; the timeline is cached 20s server-side so it is the same cheap query twice. Touching: public_html/command-center.html (card + _refreshDelta + one await in refreshPulse) · HIVV_BACKLOG (C7 row). Heads-up: Batch 1 (A5/A6/A9 + S12 + K3 + K4.2 + C7) is now fully on this branch — PR #117 carries it; next after merge+deploy is Batch 2 (S7 donor spend controls, S8 PULSE v1). Mapped set 92 passed (console-noise/inline-handlers/migration-gate/etc) + the page script node --check.

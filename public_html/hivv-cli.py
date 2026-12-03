@@ -6937,14 +6937,29 @@ def _llm_state_set(**kw) -> None:
         pass
 
 
+def _v1_models_names(d) -> list:
+    """The model entries of a /v1/models body, whichever shape it wears.
+
+    llama-server answers the OpenAI shape {"object":"list","data":[...]}
+    (eden, b4200 — verified live) while ollama-shaped servers answer
+    {"models":[...]}. Checking ONLY "models" rejected a genuinely serving
+    llama-server: llm setup probed 200s for 60s and then reported
+    "not answering" (eden, 2026-12-03). Both are lists of dicts; anything
+    else is nobody's model list."""
+    if not isinstance(d, dict):
+        return []
+    lst = d.get("models") or d.get("data") or []
+    return [m for m in lst if isinstance(m, dict)] if isinstance(lst, list) else []
+
+
 def _llm_alive_port(port: int) -> bool:
-    """OpenAI-shaped /v1/models answering on loopback:port (never a web app)."""
+    """A real model server answering /v1/models on loopback:port (never a web app)."""
     try:
         req = urllib.request.Request(f"http://127.0.0.1:{port}/v1/models",
                                      headers={"accept": "application/json"})
         with urllib.request.urlopen(req, timeout=2) as r:
             d = json.loads(r.read().decode("utf-8", errors="replace"))
-        return isinstance(d, dict) and bool(d.get("models"))
+        return bool(_v1_models_names(d))
     except Exception:
         return False
 
@@ -25521,7 +25536,9 @@ def _llm_gen_probe(timeout: float = 60.0) -> dict | None:
                                          headers={"accept": "application/json"})
             with urllib.request.urlopen(req, timeout=3) as r:
                 _m = json.loads(r.read().decode("utf-8", errors="replace"))
-            name = str(((_m.get("models") or [{}])[0]).get("id") or "local")
+            _lst = _v1_models_names(_m)
+            name = str((_lst[0].get("id") or _lst[0].get("name")
+                        or "local")) if _lst else "local"
         except Exception:
             name = "local"
         payload = json.dumps({
@@ -25730,8 +25747,8 @@ def _llm_running_key(port: int) -> str | None:
         return None
     try:
         data = json.loads(blob)
-        ids = [str(m.get("id") or "").lower()
-               for m in (data.get("models") or []) if isinstance(m, dict)]
+        ids = [str(m.get("id") or m.get("name") or "").lower()
+               for m in _v1_models_names(data)]
     except Exception:
         ids = [blob.lower()]              # not JSON — fall back to a sweep
     if not ids:
@@ -29076,14 +29093,17 @@ def cmd_llm_setup(args) -> None:
             return False
 
     def _llama_alive(p: int) -> bool:
-        """True only when an OpenAI-shaped /v1/models answers — a random web
-        app squatting on the port must not count as 'my LLM is up'."""
+        """True only when a real /v1/models answers — a random web app
+        squatting on the port must not count as 'my LLM is up'. BOTH
+        shapes count (llama-server's "data", ollama's "models"): this
+        check once rejected a serving llama-server for 60s straight
+        (eden, 2026-12-03)."""
         try:
             req = urllib.request.Request(f"http://127.0.0.1:{p}/v1/models",
                                          headers={"accept": "application/json"})
             with urllib.request.urlopen(req, timeout=2) as r:
                 d = json.loads(r.read().decode("utf-8", errors="replace"))
-            return isinstance(d, dict) and bool(d.get("models"))
+            return bool(_v1_models_names(d))
         except Exception:
             return False
 

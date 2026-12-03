@@ -1949,6 +1949,52 @@ class TestWindowsPrebuilt:
             'a completed install must read as built, or the next run'
             'demands a compiler again')
 
+class TestV1ModelsShapes:
+    """/v1/models has two real shapes and BOTH mean "serving".
+
+    llama-server answers {"object":"list","data":[...]} (verified live on
+    eden, b4200); ollama-shaped servers answer {"models":[...]}. The alive
+    check accepted ONLY "models", so llm setup probed 200s for 60s against
+    a serving llama-server and then reported "not answering" (eden,
+    2026-12-03) — and every stop/start/boot/status path built on
+    _llm_alive_port believed the port was empty."""
+
+    LLAMA = '{"object":"list","data":[{"id":"m.gguf","object":"model"}]}'
+    OLLAMA = '{"models":[{"name":"m:latest"}]}'
+    HTML = "<!DOCTYPE html><html>hi</html>"
+
+    def _fake_urlopen(self, monkeypatch, mod, body):
+        class R:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def read(self):
+                return body.encode()
+        monkeypatch.setattr(mod.urllib.request, "urlopen",
+                            lambda *a, **k: R())
+
+    def test_both_shapes_are_alive_and_html_is_not(self, monkeypatch):
+        mod = _load_cli()
+        for body in (self.LLAMA, self.OLLAMA):
+            self._fake_urlopen(monkeypatch, mod, body)
+            assert mod._llm_alive_port(8080) is True, body
+        self._fake_urlopen(monkeypatch, mod, self.HTML)
+        assert mod._llm_alive_port(8080) is False
+
+    def test_helper_reads_either_list(self):
+        import json
+        mod = _load_cli()
+        assert mod._v1_models_names(json.loads(self.LLAMA))[0]["id"] == "m.gguf"
+        assert mod._v1_models_names(json.loads(self.OLLAMA))[0]["name"] == "m:latest"
+        assert mod._v1_models_names("<html>") == []
+        assert mod._v1_models_names({"data": "nope"}) == []
+        assert mod._v1_models_names({}) == []
+        assert mod._v1_models_names(None) == []
+
+
 class TestLegacyMacPath:
     """macOS < 11 cannot take the modern path — proven live on eden
     (2011 iMac, 10.13.6, Apple LLVM 10.0.0, 2026-12-03):
