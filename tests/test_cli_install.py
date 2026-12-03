@@ -174,6 +174,32 @@ class TestInstallLayout:
 
 
 # ── 2. the setup scripts put the COMMAND on PATH ────────────────────────
+class TestWrapperPythonDiscovery:
+    """python3 on macOS lives OUTSIDE the default PATH — the python.org
+    installer and Homebrew both land in /usr/local/bin, and an SSH
+    non-login shell (or cron) adds nothing — so the wrapper reported
+    "python3 not found" on eden (2011 iMac) which had a working python3.12
+    sitting in /usr/local/bin (2026-12-03). The wrapper must probe the
+    known install locations BEFORE giving up, and put what it finds on
+    PATH so the version probe and the final exec use the same interpreter."""
+
+    def test_wrapper_probes_the_macos_locations(self):
+        src = read(WRAPPER)
+        assert "/usr/local/bin/python3" in src
+        assert "/opt/homebrew/bin/python3" in src
+        assert "export PATH" in src, "the found python3 must reach the exec"
+        # discovery runs BEFORE the hard failure, and the failure survives
+        # (match the echo line — the comment above the loop QUOTES the
+        # phrase "python3 not found" when it tells the eden story)
+        assert src.index("for _p in /usr/local/bin/python3") < \
+            src.index('echo "[hivv] python3 not found')
+
+    def test_wrapper_still_parses(self):
+        r = subprocess.run(["bash", "-n", str(WRAPPER)],
+                           capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr
+
+
 class TestSetupInstallsTheCommand:
     """A clone without `hivv` on PATH is a dead end the scripts must not
     leave behind — they used to print "hivv chat ..." as the next step
