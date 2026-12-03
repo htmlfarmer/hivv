@@ -135,6 +135,51 @@ A caller may always ask for *less* egress; never for more.
 
 ---
 
+## Private mesh — several company machines, one network
+
+**Skip this if you have one machine.** `strict-local` (the default) is what you
+want; a mesh is only for a company with 2+ boxes that want to share work.
+
+```ini
+HIVV_MESH_MODE=private-mesh          # strict-local | private-mesh | public-hive
+HIVV_ALLOWED_PEERS=node2.corp.local,10.0.0.5,node:abcd1234
+```
+
+Or at install time:
+
+```bash
+bash install-hivv.sh --private-mesh --peers 'node2.corp.local,10.0.0.5'
+```
+
+**Four rules, all enforced at startup — not documented, enforced:**
+
+| Rule | What happens if you break it |
+|---|---|
+| A mesh needs ≥1 peer | **startup refusal** — an empty allowlist would look connected while reaching nobody |
+| A mesh never joins the public hive | `HIVV_HIVE_JOIN=1` under `private-mesh` is a **startup rejection** |
+| A mesh reaches only company space + the allowlist | relay, free pools, cloud AI and external APIs are **out of scope** |
+| Peers authenticate mutually | mandatory — a peer is never trusted on address alone |
+
+**What a `private_mesh` route may touch:**
+
+```
+ALLOW   loopback · RFC1918/Tailscale · the HIVV_ALLOWED_PEERS allowlist
+DENY    relay · free pools · cloud AI · external APIs · the public hive
+```
+
+A peer matches by **hostname** (`node2.corp.local`), by **IP** (`10.0.0.5`),
+or by **node id** (`node:abcd1234` — matched against the bee's id, not its
+address, so a machine behind NAT still authenticates correctly).
+
+**Verify:**
+
+```bash
+curl -s localhost:3011/api/privacy/status | grep -E '"mesh"|mesh_peers'
+hivv company status        # prints mesh + peer count
+```
+
+---
+
 ## Verify — do not trust the config file alone
 
 ```bash

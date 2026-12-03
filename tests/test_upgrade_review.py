@@ -2061,6 +2061,29 @@ class TestLauncherAndCatalog:
         body = src.split("def _llm_start_component(")[1].split("\ndef ")[0]
         assert "_started.append(_unit)" in body
 
+    # ── the OPERATOR should never have to remember a manual step ───────
+    def test_the_wrapper_prefers_the_self_healing_client(self):
+        """On a root-owned install the agent self-heals into
+        ~/.local/lib/hivv, while the operator's `hivv` may still run the
+        root copy — so the person and the agent run DIFFERENT versions of
+        the same tool, and the one you type is the stale one. The wrapper
+        must therefore prefer the user-local copy when the install dir is
+        not ours to write."""
+        src = (REPO / "public_html" / "hivv").read_text(encoding="utf-8")
+        assert "_user_cli=" in src
+        assert "! -w \"$PARENT_LIB\"" in src
+        assert 'CLIENT_FILE="$_user_cli"' in src
+
+    def test_doctor_explains_the_two_one_time_steps(self):
+        """The doctor is where an operator looks BEFORE things break, so the
+        answer must be there: is my copy stale, and is the GPU actually
+        being used?"""
+        src = CLI_PATH.read_text()
+        body = src.split("def cmd_doctor(")[1].split("\ndef ")[0]
+        assert "_hub_client_version()" in body
+        assert "llm gpu" in body
+        assert "_llama_gpu_backend_present()" in body
+
     def test_stop_falls_back_to_known_ports_without_state(self):
         src = CLI_PATH.read_text()
         assert 'for p in (8080, 8090, 8081, 8082):' in src
