@@ -1494,7 +1494,27 @@ class AIRouter {
         }
         if (targets.length < 2) return targets;
         const scored = await this._scoreTargets(targets, mode, options);
+        // S12 — keep the VERDICT, not just the order. _scoreTargets computes
+        // an 11..13-dim factor vector per candidate and this line used to be
+        // the end of it: only `s.t` survived, so "why THIS bee" was
+        // answerable in the dry-run but never after the fact. `options` is
+        // per-request, so concurrent requests never see each other's rows.
+        options._scored = scored;
         return scored.map(s => s.t);
+    }
+
+    /**
+     * S12 — the chosen candidate's verdict, for the provenance ledger.
+     * Returns { score, factors } for the target THIS request scored, or null
+     * when it did not come from the factor vector (relay / custom endpoint /
+     * fewer than two candidates). Null means "not computed" — never an
+     * all-zero vector, which would read as a measured worst case.
+     */
+    _winnerFactors(options, t) {
+        const rows = options && Array.isArray(options._scored) ? options._scored : null;
+        const row = rows ? rows.find((r) => r.t === t) : null;
+        if (!row || !row.dbg) return null;
+        return { score: Number(row.score.toFixed(2)), factors: row.dbg.factors || null };
     }
 
     // ── K3/K4 (HIVV_PERSONAL_MODELS_PLAN.md §6) ─────────────────────────────
@@ -2746,6 +2766,7 @@ class AIRouter {
 
                 return { ok: true, provider: local.model || local.name, tokensPerSec, totalTokens,
                          servedModel: routeModel,
+                         routeFactors: this._winnerFactors(options, local),
                          answeredBy: `${routeNode}/${routeModel} (direct)` };
             } catch (err) {
                 const msg = String((err && err.message) || err);
@@ -3581,6 +3602,9 @@ class AIRouter {
                 ok: true,
                 provider: res.provider,
                 answeredBy: res.answeredBy || null,
+                // S12: the winner's factor vector reaches every provenance
+                // recorder through this one seam (both tails below).
+                routeFactors: res.routeFactors || null,
                 servedModel: res.servedModel || null,
                 // The gate's receipt must reach the caller even on the
                 // non-streaming path — a GUI tool (or any OpenAI client) uses
@@ -3608,6 +3632,7 @@ class AIRouter {
 
         return { ok: true, provider: res.provider, servedModel: res.servedModel || null,
                  answeredBy: res.answeredBy || null,
+                 routeFactors: res.routeFactors || null,
                  policyReceipt: policyReceipt,
                  totalTokens: res.totalTokens || 0, tokensPerSec: res.tokensPerSec || 0 };
     }

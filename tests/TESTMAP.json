@@ -6,6 +6,7 @@
    "tests/test_file_index.py",
    "tests/test_free_pools.py",
    "tests/test_mind.py",
+   "tests/test_policy_bypass.py",
    "tests/test_private_docs.py",
    "tests/test_pushlog.py",
    "tests/test_repo_scripts.py"
@@ -298,7 +299,8 @@
   ],
   "api/lib/request-provenance.js": [
    "api/tests/provenance-schema.test.js",
-   "api/tests/request-provenance.test.js"
+   "api/tests/request-provenance.test.js",
+   "api/tests/route-verdict.test.js"
   ],
   "api/lib/route-bucket.js": [
    "api/tests/route-bucket.test.js"
@@ -306,7 +308,8 @@
   "api/lib/route-factors.js": [
    "api/tests/free-pools.test.js",
    "api/tests/hivv-net-factor.test.js",
-   "api/tests/route-factors.test.js"
+   "api/tests/route-factors.test.js",
+   "api/tests/route-verdict.test.js"
   ],
   "api/lib/route-wisdom.js": [
    "api/tests/route-wisdom.test.js"
@@ -320,6 +323,7 @@
    "api/tests/privacy-mode.test.js",
    "api/tests/route-factors.test.js",
    "api/tests/route-prefs.test.js",
+   "api/tests/route-verdict.test.js",
    "api/tests/traffic-count.test.js",
    "api/tests/warm-cache.test.js",
    "tests/test_chat_attachments.py",
@@ -397,11 +401,19 @@
    "tests/test_graph.py"
   ],
   "api/routes/a2a-routes.js": [
-   "api/tests/interop.test.js"
+   "api/tests/interop.test.js",
+   "tests/test_policy_bypass.py"
+  ],
+  "api/routes/bridge-routes.js": [
+   "tests/test_policy_bypass.py"
   ],
   "api/routes/code-routes.js": [
    "api/tests/code-store.test.js",
-   "tests/test_codemem.py"
+   "tests/test_codemem.py",
+   "tests/test_policy_bypass.py"
+  ],
+  "api/routes/coding-routes.js": [
+   "tests/test_policy_bypass.py"
   ],
   "api/routes/control-routes.js": [
    "api/tests/control-metrics.test.js",
@@ -411,9 +423,18 @@
   "api/routes/database-routes.js": [
    "tests/test_database_analysis.py"
   ],
+  "api/routes/dial-routes.js": [
+   "tests/test_policy_bypass.py"
+  ],
+  "api/routes/dog-routes.js": [
+   "tests/test_policy_bypass.py"
+  ],
   "api/routes/eval-routes.js": [
    "tests/test_contribution.py",
    "tests/test_eval_bench.py"
+  ],
+  "api/routes/files-routes.js": [
+   "tests/test_policy_bypass.py"
   ],
   "api/routes/guard-routes.js": [
    "tests/test_console_noise.py"
@@ -422,9 +443,20 @@
    "tests/test_contribution.py",
    "tests/test_eval_bench.py",
    "tests/test_failure_diagnostics.py",
-   "tests/test_leaderboard.py"
+   "tests/test_leaderboard.py",
+   "tests/test_policy_bypass.py"
+  ],
+  "api/routes/identity-routes.js": [
+   "tests/test_policy_bypass.py"
+  ],
+  "api/routes/lyrz-routes.js": [
+   "tests/test_policy_bypass.py"
+  ],
+  "api/routes/match-routes.js": [
+   "tests/test_policy_bypass.py"
   ],
   "api/routes/mcp-routes.js": [
+   "tests/test_policy_bypass.py",
    "tests/test_submission.py"
   ],
   "api/routes/memory-routes.js": [
@@ -433,6 +465,9 @@
   "api/routes/mind-routes.js": [
    "tests/test_contribution.py"
   ],
+  "api/routes/music-routes.js": [
+   "tests/test_policy_bypass.py"
+  ],
   "api/routes/observatory-routes.js": [
    "api/tests/observatory.test.js",
    "tests/test_measure.py",
@@ -440,12 +475,17 @@
    "tests/test_obs_health.py",
    "tests/test_observatory.py"
   ],
+  "api/routes/partner-routes.js": [
+   "tests/test_policy_bypass.py"
+  ],
   "api/routes/party-routes.js": [
    "api/tests/dream-routes.test.js",
-   "tests/test_dreams.py"
+   "tests/test_dreams.py",
+   "tests/test_policy_bypass.py"
   ],
   "api/routes/policy-routes.js": [
-   "tests/test_console_noise.py"
+   "tests/test_console_noise.py",
+   "tests/test_policy_bypass.py"
   ],
   "api/routes/proposal-routes.js": [
    "api/tests/proposal-auth.test.js"
@@ -453,8 +493,35 @@
   "api/routes/pulse-routes.js": [
    "api/tests/pulse.test.js"
   ],
+  "api/routes/purpose-routes.js": [
+   "tests/test_policy_bypass.py"
+  ],
+  "api/routes/relay-routes.js": [
+   "tests/test_policy_bypass.py"
+  ],
+  "api/routes/scan-routes.js": [
+   "tests/test_policy_bypass.py"
+  ],
+  "api/routes/stt-routes.js": [
+   "tests/test_policy_bypass.py"
+  ],
+  "api/routes/telemetry-routes.js": [
+   "tests/test_policy_bypass.py"
+  ],
   "api/routes/tile-routes.js": [
    "api/tests/tile.test.js"
+  ],
+  "api/routes/tips-routes.js": [
+   "tests/test_policy_bypass.py"
+  ],
+  "api/routes/tool-routes.js": [
+   "tests/test_policy_bypass.py"
+  ],
+  "api/routes/transcriptions-routes.js": [
+   "tests/test_policy_bypass.py"
+  ],
+  "api/routes/tts-routes.js": [
+   "tests/test_policy_bypass.py"
   ],
   "api/server.js": [
    "api/tests/observatory.test.js",
@@ -469,6 +536,7 @@
    "tests/test_location_independence.py",
    "tests/test_measure.py",
    "tests/test_nodes_offline.py",
+   "tests/test_policy_bypass.py",
    "tests/test_private_routes.py",
    "tests/test_repo_scripts.py",
    "tests/test_scan_secrets.py",
@@ -1056,6 +1124,11 @@
   "api/tests/route-prefs.test.js": [
    "api/lib/router.js"
   ],
+  "api/tests/route-verdict.test.js": [
+   "api/lib/request-provenance.js",
+   "api/lib/route-factors.js",
+   "api/lib/router.js"
+  ],
   "api/tests/route-wisdom.test.js": [
    "api/lib/route-wisdom.js"
   ],
@@ -1478,6 +1551,35 @@
   "tests/test_personas.py": [
    "public_html/chat/app.js",
    "public_html/chat/index.html"
+  ],
+  "tests/test_policy_bypass.py": [
+   "AGENTS.md",
+   "api/routes/a2a-routes.js",
+   "api/routes/bridge-routes.js",
+   "api/routes/code-routes.js",
+   "api/routes/coding-routes.js",
+   "api/routes/dial-routes.js",
+   "api/routes/dog-routes.js",
+   "api/routes/files-routes.js",
+   "api/routes/honey-routes.js",
+   "api/routes/identity-routes.js",
+   "api/routes/lyrz-routes.js",
+   "api/routes/match-routes.js",
+   "api/routes/mcp-routes.js",
+   "api/routes/music-routes.js",
+   "api/routes/partner-routes.js",
+   "api/routes/party-routes.js",
+   "api/routes/policy-routes.js",
+   "api/routes/purpose-routes.js",
+   "api/routes/relay-routes.js",
+   "api/routes/scan-routes.js",
+   "api/routes/stt-routes.js",
+   "api/routes/telemetry-routes.js",
+   "api/routes/tips-routes.js",
+   "api/routes/tool-routes.js",
+   "api/routes/transcriptions-routes.js",
+   "api/routes/tts-routes.js",
+   "api/server.js"
   ],
   "tests/test_portability.py": [
    "scripts/portability/centre-parity.sh",

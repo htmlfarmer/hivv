@@ -10,7 +10,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 
 | source | covers |
 |---|---|
-| `AGENTS.md` | `tests/test_board.py`, `tests/test_bridge.py`, `tests/test_file_index.py`, `tests/test_free_pools.py`, `tests/test_mind.py`, `tests/test_private_docs.py`, `tests/test_pushlog.py`, `tests/test_repo_scripts.py` |
+| `AGENTS.md` | `tests/test_board.py`, `tests/test_bridge.py`, `tests/test_file_index.py`, `tests/test_free_pools.py`, `tests/test_mind.py`, `tests/test_policy_bypass.py`, `tests/test_private_docs.py`, `tests/test_pushlog.py`, `tests/test_repo_scripts.py` |
 | `FILE_INDEX.md` | `tests/test_file_index.py` |
 | `OWNERS.md` | `tests/test_board.py` |
 | `PUSHLOG.md` | `tests/test_pushlog.py` |
@@ -87,11 +87,11 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/lib/providers.js` | `api/tests/free-pools.test.js`, `tests/test_chat_attachments.py` |
 | `api/lib/rate-limiter.js` | `api/tests/provider-mgmt.test.js` |
 | `api/lib/relay.js` | `api/tests/observatory.test.js`, `tests/test_codemem.py` |
-| `api/lib/request-provenance.js` | `api/tests/provenance-schema.test.js`, `api/tests/request-provenance.test.js` |
+| `api/lib/request-provenance.js` | `api/tests/provenance-schema.test.js`, `api/tests/request-provenance.test.js`, `api/tests/route-verdict.test.js` |
 | `api/lib/route-bucket.js` | `api/tests/route-bucket.test.js` |
-| `api/lib/route-factors.js` | `api/tests/free-pools.test.js`, `api/tests/hivv-net-factor.test.js`, `api/tests/route-factors.test.js` |
+| `api/lib/route-factors.js` | `api/tests/free-pools.test.js`, `api/tests/hivv-net-factor.test.js`, `api/tests/route-factors.test.js`, `api/tests/route-verdict.test.js` |
 | `api/lib/route-wisdom.js` | `api/tests/route-wisdom.test.js` |
-| `api/lib/router.js` | `api/tests/embed-model.test.js`, `api/tests/eval-snapshot.test.js`, `api/tests/hivv-net-factor.test.js`, `api/tests/key-isolation.test.js`, `api/tests/local-budget.test.js`, `api/tests/privacy-mode.test.js`, `api/tests/route-factors.test.js`, `api/tests/route-prefs.test.js`, `api/tests/traffic-count.test.js`, `api/tests/warm-cache.test.js`, `tests/test_chat_attachments.py`, `tests/test_ship_event.py` |
+| `api/lib/router.js` | `api/tests/embed-model.test.js`, `api/tests/eval-snapshot.test.js`, `api/tests/hivv-net-factor.test.js`, `api/tests/key-isolation.test.js`, `api/tests/local-budget.test.js`, `api/tests/privacy-mode.test.js`, `api/tests/route-factors.test.js`, `api/tests/route-prefs.test.js`, `api/tests/route-verdict.test.js`, `api/tests/traffic-count.test.js`, `api/tests/warm-cache.test.js`, `tests/test_chat_attachments.py`, `tests/test_ship_event.py` |
 | `api/lib/routes/hivv-routes.js` | `api/tests/hivv-ownership.test.js` |
 | `api/lib/salah.js` | `api/tests/ritual.test.js`, `api/tests/salah.test.js` |
 | `api/lib/ssrf.js` | `api/tests/interop.test.js`, `api/tests/key-donation.test.js`, `tests/test_muhasabah.py` |
@@ -113,23 +113,42 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/migrations/044_hivv_free_pools.sql` | `tests/test_free_pools.py` |
 | `api/migrations/049_hivv_eval_runs.sql` | `tests/test_eval_bench.py` |
 | `api/migrations/050_hivv_graph_edges.sql` | `tests/test_graph.py` |
-| `api/routes/a2a-routes.js` | `api/tests/interop.test.js` |
-| `api/routes/code-routes.js` | `api/tests/code-store.test.js`, `tests/test_codemem.py` |
+| `api/routes/a2a-routes.js` | `api/tests/interop.test.js`, `tests/test_policy_bypass.py` |
+| `api/routes/bridge-routes.js` | `tests/test_policy_bypass.py` |
+| `api/routes/code-routes.js` | `api/tests/code-store.test.js`, `tests/test_codemem.py`, `tests/test_policy_bypass.py` |
+| `api/routes/coding-routes.js` | `tests/test_policy_bypass.py` |
 | `api/routes/control-routes.js` | `api/tests/control-metrics.test.js`, `tests/test_hw_fingerprint.py`, `tests/test_llm_build_tools.py` |
 | `api/routes/database-routes.js` | `tests/test_database_analysis.py` |
+| `api/routes/dial-routes.js` | `tests/test_policy_bypass.py` |
+| `api/routes/dog-routes.js` | `tests/test_policy_bypass.py` |
 | `api/routes/eval-routes.js` | `tests/test_contribution.py`, `tests/test_eval_bench.py` |
+| `api/routes/files-routes.js` | `tests/test_policy_bypass.py` |
 | `api/routes/guard-routes.js` | `tests/test_console_noise.py` |
-| `api/routes/honey-routes.js` | `tests/test_contribution.py`, `tests/test_eval_bench.py`, `tests/test_failure_diagnostics.py`, `tests/test_leaderboard.py` |
-| `api/routes/mcp-routes.js` | `tests/test_submission.py` |
+| `api/routes/honey-routes.js` | `tests/test_contribution.py`, `tests/test_eval_bench.py`, `tests/test_failure_diagnostics.py`, `tests/test_leaderboard.py`, `tests/test_policy_bypass.py` |
+| `api/routes/identity-routes.js` | `tests/test_policy_bypass.py` |
+| `api/routes/lyrz-routes.js` | `tests/test_policy_bypass.py` |
+| `api/routes/match-routes.js` | `tests/test_policy_bypass.py` |
+| `api/routes/mcp-routes.js` | `tests/test_policy_bypass.py`, `tests/test_submission.py` |
 | `api/routes/memory-routes.js` | `api/tests/memory.test.js` |
 | `api/routes/mind-routes.js` | `tests/test_contribution.py` |
+| `api/routes/music-routes.js` | `tests/test_policy_bypass.py` |
 | `api/routes/observatory-routes.js` | `api/tests/observatory.test.js`, `tests/test_measure.py`, `tests/test_obs_advice.py`, `tests/test_obs_health.py`, `tests/test_observatory.py` |
-| `api/routes/party-routes.js` | `api/tests/dream-routes.test.js`, `tests/test_dreams.py` |
-| `api/routes/policy-routes.js` | `tests/test_console_noise.py` |
+| `api/routes/partner-routes.js` | `tests/test_policy_bypass.py` |
+| `api/routes/party-routes.js` | `api/tests/dream-routes.test.js`, `tests/test_dreams.py`, `tests/test_policy_bypass.py` |
+| `api/routes/policy-routes.js` | `tests/test_console_noise.py`, `tests/test_policy_bypass.py` |
 | `api/routes/proposal-routes.js` | `api/tests/proposal-auth.test.js` |
 | `api/routes/pulse-routes.js` | `api/tests/pulse.test.js` |
+| `api/routes/purpose-routes.js` | `tests/test_policy_bypass.py` |
+| `api/routes/relay-routes.js` | `tests/test_policy_bypass.py` |
+| `api/routes/scan-routes.js` | `tests/test_policy_bypass.py` |
+| `api/routes/stt-routes.js` | `tests/test_policy_bypass.py` |
+| `api/routes/telemetry-routes.js` | `tests/test_policy_bypass.py` |
 | `api/routes/tile-routes.js` | `api/tests/tile.test.js` |
-| `api/server.js` | `api/tests/observatory.test.js`, `tests/test_api_contract.py`, `tests/test_board.py`, `tests/test_chat_attachments.py`, `tests/test_contribution.py`, `tests/test_eval_bench.py`, `tests/test_file_index.py`, `tests/test_graph.py`, `tests/test_hw_fingerprint.py`, `tests/test_location_independence.py`, `tests/test_measure.py`, `tests/test_nodes_offline.py`, `tests/test_private_routes.py`, `tests/test_repo_scripts.py`, `tests/test_scan_secrets.py`, `tests/test_ship_event.py`, `tests/test_system_activity.py`, `tests/test_trust_proxy.py` |
+| `api/routes/tips-routes.js` | `tests/test_policy_bypass.py` |
+| `api/routes/tool-routes.js` | `tests/test_policy_bypass.py` |
+| `api/routes/transcriptions-routes.js` | `tests/test_policy_bypass.py` |
+| `api/routes/tts-routes.js` | `tests/test_policy_bypass.py` |
+| `api/server.js` | `api/tests/observatory.test.js`, `tests/test_api_contract.py`, `tests/test_board.py`, `tests/test_chat_attachments.py`, `tests/test_contribution.py`, `tests/test_eval_bench.py`, `tests/test_file_index.py`, `tests/test_graph.py`, `tests/test_hw_fingerprint.py`, `tests/test_location_independence.py`, `tests/test_measure.py`, `tests/test_nodes_offline.py`, `tests/test_policy_bypass.py`, `tests/test_private_routes.py`, `tests/test_repo_scripts.py`, `tests/test_scan_secrets.py`, `tests/test_ship_event.py`, `tests/test_system_activity.py`, `tests/test_trust_proxy.py` |
 | `docs/HELP.md` | `tests/test_fallback.py` |
 | `docs/INSTALL.md` | `tests/test_private_docs.py` |
 | `docs/INTEGRATION-CONTRACT.md` | `tests/test_cross_network.py` |
@@ -275,6 +294,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/tests/route-bucket.test.js` | `api/lib/route-bucket.js` |
 | `api/tests/route-factors.test.js` | `api/lib/route-factors.js`, `api/lib/router.js` |
 | `api/tests/route-prefs.test.js` | `api/lib/router.js` |
+| `api/tests/route-verdict.test.js` | `api/lib/request-provenance.js`, `api/lib/route-factors.js`, `api/lib/router.js` |
 | `api/tests/route-wisdom.test.js` | `api/lib/route-wisdom.js` |
 | `api/tests/salah.test.js` | `api/lib/attendance.js`, `api/lib/salah.js` |
 | `api/tests/suggestions.test.js` | `api/lib/suggestions.js` |
@@ -369,6 +389,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `tests/test_packaging_manifests.py` | `github/workflows/build-cli-binaries.yml`, `packaging`, `packaging/homebrew/hivv.rb`, `packaging/winget` |
 | `tests/test_panel_update.py` | `public_html/panel.html` |
 | `tests/test_personas.py` | `public_html/chat/app.js`, `public_html/chat/index.html` |
+| `tests/test_policy_bypass.py` | `AGENTS.md`, `api/routes/a2a-routes.js`, `api/routes/bridge-routes.js`, `api/routes/code-routes.js`, `api/routes/coding-routes.js`, `api/routes/dial-routes.js`, `api/routes/dog-routes.js`, `api/routes/files-routes.js`, `api/routes/honey-routes.js`, `api/routes/identity-routes.js`, `api/routes/lyrz-routes.js`, `api/routes/match-routes.js`, `api/routes/mcp-routes.js`, `api/routes/music-routes.js`, `api/routes/partner-routes.js`, `api/routes/party-routes.js`, `api/routes/policy-routes.js`, `api/routes/purpose-routes.js`, `api/routes/relay-routes.js`, `api/routes/scan-routes.js`, `api/routes/stt-routes.js`, `api/routes/telemetry-routes.js`, `api/routes/tips-routes.js`, `api/routes/tool-routes.js`, `api/routes/transcriptions-routes.js`, `api/routes/tts-routes.js`, `api/server.js` |
 | `tests/test_portability.py` | `scripts/portability/centre-parity.sh`, `scripts/portability/node-state.sh` |
 | `tests/test_prefs_cli.py` | `public_html/hivv-cli.py` |
 | `tests/test_private_docs.py` | `AGENTS.md`, `docs/INSTALL.md`, `public_html`, `public_html/companies/AGENTS.md`, `public_html/companies/manifest.js`, `public_html/openapi.yaml` |
@@ -448,37 +469,18 @@ Editing one of these has no dedicated test — the full suite is your gate.
 - `api/lib/textparse.js`
 - `api/lib/tool-stream.js`
 - `api/lib/usage-tracker.js`
-- `api/routes/bridge-routes.js`
 - `api/routes/capability-discovery.js`
 - `api/routes/capability-routes.js`
-- `api/routes/coding-routes.js`
-- `api/routes/dial-routes.js`
-- `api/routes/dog-routes.js`
 - `api/routes/earth-routes.js`
-- `api/routes/files-routes.js`
 - `api/routes/free-routes.js`
 - `api/routes/github-routes.js`
 - `api/routes/graph-routes.js`
-- `api/routes/identity-routes.js`
 - `api/routes/inbox-routes.js`
 - `api/routes/live-routes.js`
-- `api/routes/lyrz-routes.js`
-- `api/routes/match-routes.js`
-- `api/routes/music-routes.js`
-- `api/routes/partner-routes.js`
 - `api/routes/prefs-routes.js`
 - `api/routes/privacy-routes.js`
 - `api/routes/provenance-routes.js`
-- `api/routes/purpose-routes.js`
-- `api/routes/relay-routes.js`
-- `api/routes/scan-routes.js`
-- `api/routes/stt-routes.js`
 - `api/routes/suggestion-routes.js`
-- `api/routes/telemetry-routes.js`
-- `api/routes/tips-routes.js`
-- `api/routes/tool-routes.js`
-- `api/routes/transcriptions-routes.js`
-- `api/routes/tts-routes.js`
 - `api/start.sh`
 - `docs/usability-evidence/capture.py`
 - `docs/usability-evidence/contrast.py`

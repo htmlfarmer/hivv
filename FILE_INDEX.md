@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**781 files** · **742 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**784 files** · **745 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -456,6 +456,7 @@ _live-gateway test suite (node:test — needs a running gateway)_
 - `api/tests/route-bucket.test.js` — api/tests/route-bucket.test.js — the zero-call classifier.
 - `api/tests/route-factors.test.js` — api/tests/route-factors.test.js — the routing factor vector.
 - `api/tests/route-prefs.test.js` — K3/K4 — per-principal route defaults + privacy 'self'
+- `api/tests/route-verdict.test.js` — S12 — route verdict features (HIVV_BACKLOG.md §S): the factor vector was
 - `api/tests/route-wisdom.test.js` — api/tests/route-wisdom.test.js — p_wise's evidence store.
 - `api/tests/salah.test.js` — api/tests/salah.test.js — the salah SURFACE: attendance math + the route.
 - `api/tests/suggestions.test.js` — api/tests/suggestions.test.js — pins the ONE suggestions engine.
@@ -599,7 +600,7 @@ _OS packaging — winget + homebrew manifests_
 
 _homebrew tap formula_
 
-- `packaging/homebrew/hivv.rb` — homebrew tap formula — publish at hivv/homebrew-tap/Formula/hivv.rb
+- `packaging/homebrew/hivv.rb` — homebrew tap formula — published at htmlfarmer/homebrew-tap/Formula/hivv.rb
 
 ## `packaging/winget/`
 
@@ -992,6 +993,7 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/TESTMAP.md` — TESTMAP — which tests to run when you edit a file
 - `tests/gen_testmap.py` — gen_testmap.py — build the source → tests map.
 - `tests/inspector.py` — HIVE INSPECTOR — continuously test both APIs for security and resilience.
+- `tests/policy_scan.js` — tests/policy_scan.js — K3's no-bypass invariant, mechanically.
 - `tests/pty_drive.py` — Drive an interactive script through a pty and answer its prompts.
 - `tests/test_add_personal.py` — Tests for `hivv add --personal` + the honest donation messaging (K2).
 - `tests/test_api_contract.py` — openapi.yaml PROMISES these endpoints — this proves they exist.
@@ -1072,6 +1074,7 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_packaging_manifests.py` — tests/test_packaging_manifests.py — the winget + homebrew manifests are
 - `tests/test_panel_update.py` — Tests for the POCKET PANEL (public_html/panel.html) + POST
 - `tests/test_personas.py` — Tests for PERSONAS — named personalities that stay private.
+- `tests/test_policy_bypass.py` — K3 — the no-bypass invariant, in code instead of prose (HIVV_BACKLOG §K3).
 - `tests/test_portability.py` — Portability scripts: node-state.sh · centre-parity.sh.
 - `tests/test_prefs_cli.py` — Tests for `hivv prefs` — the per-principal routing defaults (K3/K4).
 - `tests/test_private_docs.py` — T4 — the AI-discovery contract (HIVV_PRIVATE_PLAN.md, from TODO W1/W3/W4).
