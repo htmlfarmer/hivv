@@ -566,7 +566,8 @@
   ],
   "public_html/hivv": [
    "tests/test_cli_install.py",
-   "tests/test_fallback.py"
+   "tests/test_fallback.py",
+   "tests/test_wrapper_resolution.py"
   ],
   "public_html/hivv-cli.py": [
    "tests/test_add_personal.py",
@@ -1620,6 +1621,9 @@
    "public_html/hivv-cli.py",
    "scripts/deploy.sh"
   ],
-  "tests/test_workflow_runner_labels.py": []
+  "tests/test_workflow_runner_labels.py": [],
+  "tests/test_wrapper_resolution.py": [
+   "public_html/hivv"
+  ]
  }
 }
