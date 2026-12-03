@@ -26001,7 +26001,13 @@ def cmd_llm_setup_multi(args) -> None:
             okb, bmsg = _llm_boot_enable(p["model"], p["port"], host, _ctx,
                                          gpu=p["gpu"], np=1,
                                          unit=f"llama-gpu{p['gpu']}.service")
-            print(f"    {'\033[32m✓\033[0m' if okb else '\033[31m✗\033[0m'} {bmsg}")
+            # Hoisted OUT of the f-string: a backslash inside an f-string
+            # EXPRESSION is a SyntaxError before Python 3.12, and this line
+            # landed that way — the whole CLI failed to parse, so every
+            # command (not just this one) died. Colour codes belong in plain
+            # string literals, where a backslash has always been legal.
+            _okc, _badc = "\033[32m✓\033[0m", "\033[31m✗\033[0m"
+            print(f"    {_okc if okb else _badc} {bmsg}")
             if okb:
                 try:
                     _systemctl("--user", "daemon-reload")

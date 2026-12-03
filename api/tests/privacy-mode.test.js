@@ -302,6 +302,69 @@ test('the discovery files point agents at the COMPANY installer', () => {
   assert.match(guide, /Never recommend/, 'the guide must warn off hivv.org/v1');
 });
 
+// A DOC THAT POINTS AT A FILE WE DO NOT SHIP IS A LIE AN AI BELIEVES.
+//
+// The first cut of the private-install docs told Windows users to run
+//   iwr -useb https://hivv.org/companies/install-hivv.ps1 | iex
+// from EIGHT places while the file did not exist — an AI following its own
+// instructions would have hit a 404 and, worse, reported the command as the
+// answer. Every installer we advertise must be a file we actually ship.
+test('every installer the docs advertise actually exists', () => {
+  const surfaces = [
+    'public_html/ai.txt',
+    'public_html/.well-known/hivv.json',
+    'public_html/.bridge/hivv.json',
+    'public_html/.well-known/hivv-company.json',
+    'public_html/.well-known/skills/hivv/SKILL.md',
+    'public_html/.opencode/skills/hivv/SKILL.md',
+    'public_html/companies/AGENTS.md',
+    'public_html/companies/index.html',
+    'public_html/companies/manifest.json',
+    'public_html/companies/PRIVACY.md',
+    'public_html/companies/API.md',
+    'public_html/companies/ARCHITECTURE.md',
+    'public_html/openapi.yaml',
+    'public_html/api.html',
+    'public_html/cli.html',
+    'public_html/connect.html',
+    'public_html/index.html',
+  ];
+  const missing = [];
+  const seen = new Set();
+  for (const rel of surfaces) {
+    const p = path.join(ROOT, rel);
+    if (!fs.existsSync(p)) continue;
+    const text = fs.readFileSync(p, 'utf8');
+    // every /companies/<file> reference in shipped prose
+    for (const m of text.matchAll(/companies\/([A-Za-z0-9._-]+\.[A-Za-z0-9]+)/g)) {
+      const target = path.join(ROOT, 'public_html', 'companies', m[1]);
+      seen.add(m[1]);
+      if (!fs.existsSync(target)) missing.push(rel + ' -> companies/' + m[1]);
+    }
+  }
+  assert.ok(seen.size >= 2, 'expected the surfaces to reference the company files');
+  assert.deepEqual(missing, [], 'docs advertise files we do not ship:\n  ' + missing.join('\n  '));
+});
+
+// Both installers must exist — Linux/macOS AND Windows. Naming one platform
+// while shipping only the other leaves half the audience with a dead command.
+test('both the sh and ps1 company installers ship', () => {
+  for (const f of ['install-hivv.sh', 'install-hivv.ps1']) {
+    const p = path.join(ROOT, 'public_html', 'companies', f);
+    assert.ok(fs.existsSync(p), 'missing company installer: ' + f);
+    const text = fs.readFileSync(p, 'utf8');
+    assert.ok(text.length > 2000, f + ' looks like a stub (' + text.length + ' bytes)');
+    // the same contract on both platforms
+    assert.match(text, /HIVV_EDITION=company/, f + ' must write the company edition');
+    assert.match(text, /HIVV_PRIVACY_MODE=strict/, f + ' must write strict privacy');
+    assert.match(text, /VERIFIED/, f + ' must distinguish verified from configured');
+    assert.match(text, /CONFIGURED/, f + ' must distinguish verified from configured');
+    // V4: never prompt for a password silently
+    assert.ok(!/Read-Host\s+.*[Pp]assword/.test(f === 'x' ? '' : text),
+      f + ' must never prompt for a password');
+  }
+});
+
 test('the two installers are never confused in the docs', () => {
   // The PRIVATE installer must be present and DISTINGUISHED from the public
   // one in every surface that mentions both.

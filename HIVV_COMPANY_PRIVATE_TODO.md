@@ -60,11 +60,17 @@ this conversation onward. Nothing here is lost; nothing is tracked twice.
 
 ### A1 — open
 
-- [ ] **A1.11** ⬜ **`install-hivv.ps1`** — the Windows twin (referenced in docs, not written)
+- [x] **A1.11** ✅ **`public_html/companies/install-hivv.ps1`** — the Windows twin.
+      Same strict contract; ACLs instead of chmod, Scheduled Task instead of
+      systemd, USER-scope env instead of a service file, same VERIFIED vs
+      CONFIGURED checks including the real outbound probe. Pinned by a test
+      asserting every installer the docs advertise actually ships.
 - [ ] **A1.12** ⬜ `companies/README.md` · `checksums.txt`
 - [ ] **A1.13** ⬜ **Signed release artifacts** + pinned versions + signature verification
       (currently: sha256 when published, warn when not)
 - [ ] **A1.14** ⬜ Downloadable **air-gap bundle** actually produced and published
+      — **docs no longer advertise a URL that 404s** (they now show how to BUILD
+      the bundle from a checkout); publishing signed bundles is still open
 - [ ] **A1.15** ⬜ `--with-llm` implemented (flag parses, body not wired)
 - [ ] **A1.16** ⬜ Encrypted backups + documented restoration
 - [ ] **A1.17** ⬜ **Make `--bind` default loopback in the PUBLIC installer too** —
@@ -147,16 +153,18 @@ this conversation onward. Nothing here is lost; nothing is tracked twice.
 
 ### Open
 
-- [ ] **A5.15** ⬜ **`cli.html`** — separate "join the hive" from "run a private company HIVV"
-- [ ] **A5.16** ⬜ **`connect.html`** — same separation
-- [ ] **A5.17** ⬜ **`index.html`** — a "Private / Company" callout beside *"3 Ways to Join the Hive"*
+- [x] **A5.15** ✅ **`cli.html`** — §5 now carries an amber callout: *this page is
+      about JOINING the hive*, with the private installer + guarantees beside it
+- [x] **A5.16** ✅ **`connect.html`** — 🔒 card: a private company instance never
+      registers, heartbeats or bridges
+- [x] **A5.17** ✅ **`index.html`** — 🔒 *Private Company HIVV* card in the explore grid
       (the homepage currently offers only hive-joining paths)
 - [ ] **A5.18** ⬜ **`.well-known/agent-card.json`** + **`agent.json`** + **`hive.json`**
       — advertise the private path (they currently only describe the public hive)
 - [ ] **A5.19** ⬜ **`companies/quickstart.json`** — machine-readable copy-paste steps
 - [ ] **A5.20** ⬜ **`companies/INSTALL.md`** · **`MCP.md`** · **`SECURITY.md`**
 - [ ] **A5.21** ⬜ **`/openapi.yaml` auto-generated** from the routes (stops drift)
-- [ ] **A5.22** ⬜ Homepage footer + explore-grid door for `/companies/`
+- [x] **A5.22** ✅ Homepage explore-grid door for `/companies/` (added)
 
 ## A6 · Security verification & testing 🚧
 
@@ -417,12 +425,31 @@ reliability · job completion · contributions · **privacy violations** · bloc
 
 # PART D — Suggested order (if only one session)
 
-**The two that unblock everything else:**
+**⚠ BOTH of the top two are ALREADY CLAIMED by another session — do not duplicate.**
 
-1. **A1.17 + A2.4** — make `server.js` actually read `HIVV_BIND_HOST` (default loopback).
-   Without it, the privacy contract claims a bind it does not enforce.
-2. **A0.9** — audit every outbound call site through `egress-policy`. This is the
-   difference between "we have a policy" and "the policy is the only path out."
+The `ai-private-plan` branch (worktree `hivv-private-core`, HEAD `6c8f3f0`) is
+actively building them, with uncommitted work in flight:
+
+| Item | Their file | State |
+|---|---|---|
+| **A1.17 / A2.4** — read `HIVV_BIND_HOST` | `api/server.js` (bind + route gate) | uncommitted |
+| **A0.9** — outbound audit | `api/lib/egress-guard.js` — patches **http/https/fetch/net/dns before any module opens a socket** | uncommitted |
+| route gate + bearer auth | `api/lib/private-mode.js` + `tests/test_private_routes.py` (drift test) | uncommitted |
+
+Their commit is titled *"the two-session reconciliation"* — they have already
+seen `privacy-mode.js` / `egress-policy.js` and built these as the **enforcement
+layer on top**. Their branch is stale vs `main`; rebasing it is theirs to do.
+
+**So the next actor should take what nobody holds:**
+
+1. **C0.1–C0.9** — the private-mesh config surface (`HIVV_MESH_MODE` ·
+   `HIVV_ALLOWED_PEERS` · fail-closed empty allowlist · `private_mesh` routing
+   scope · `--private-mesh` flag · docs beside `--company-private`).
+   Nothing in any worktree touches this.
+2. **A6.4** — `api/tests/company-privacy.test.js`, the network-isolation suite.
+3. **A9.5** — the Privacy Observatory panel (makes the posture legible to a human).
+
+**Still open and unclaimed:**
 
 **Then, in order:**
 

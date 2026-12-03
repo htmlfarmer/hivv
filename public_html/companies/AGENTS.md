@@ -198,12 +198,21 @@ only ever appears after a probe that actually failed to leave the box.
 
 ### Air-gapped installation
 
+There is **no published tarball to download yet** — signed, versioned release
+bundles are an open item. Until that lands, build the bundle yourself on a
+connected machine and carry it across:
+
 ```bash
-# on a connected machine
-curl -fsSL https://hivv.org/companies/hivv-company-latest.tar.gz -o hivv-company.tar.gz
-# copy it to the isolated network, then
+# on a CONNECTED machine — from your own checkout of the repo
+tar -czf hivv-company.tar.gz \
+    --exclude=.git --exclude=node_modules --exclude='*.pyc' \
+    -C /path/to/hivv .
+# copy hivv-company.tar.gz to the isolated network, then
 bash install-hivv.sh --bundle hivv-company.tar.gz
 ```
+
+Or skip the tarball entirely and point the installer at an internal mirror
+that serves the same layout as hivv.org (see below). Never requires GitHub.
 
 Or point at an internal mirror:
 
