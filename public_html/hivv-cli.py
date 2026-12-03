@@ -1949,6 +1949,31 @@ def _agent_pids() -> list:
             pids.append(int(tok))
     return sorted(set(pids))
 
+def _agent_live_pid() -> int | None:
+    """The pid of a RUNNING agent for this install — pidfile first, the
+    process table second.
+
+    The pidfile is a CACHE of the truth, not the truth. It goes missing or
+    stale while the agent keeps running (a restart that adopted a dying
+    launcher's pid, a duplicate that unlinked it on the way out), and every
+    consumer that trusted it alone answered "agent not running" about a bee
+    that was heartbeating — khoji 2026-12-03: hub roster ONLINE with an
+    84-second-old heartbeat, `hivv test` red on `llm/agent`. Self-repair
+    re-adopts the file on its ~10th cycle; until then the process table
+    still knows.
+
+    Scoped exactly like `_agent_pids` (THIS install's CLI path) so a second
+    install on the same box is never claimed as ours. Never raises: a box
+    with no pgrep is a box with no answer, not a crash."""
+    pid = read_pid()
+    if pid:
+        return pid
+    try:
+        live = _agent_pids()
+    except Exception:
+        return None
+    return live[0] if live else None
+
 def _systemd_agent_main_pid() -> int | None:
     """Main PID of hivv-agent.service per systemd, or None (no systemd unit /
     bus unreachable). The reaper prefers this as keeper — killing systemd's
@@ -4825,6 +4850,13 @@ def _self_repair(log_path) -> list:
             except OSError:
                 pass
             fixes.append((True, f"pidfile was missing/stale — live agent {os.getpid()} re-adopted it (no duplicate spawned)"))
+            # RETURN. Without it this block fell through to the spawn below,
+            # so one pass re-adopted the file AND started a SECOND agent —
+            # the exact pile-up this branch exists to prevent (masjid/ashy
+            # 2026-11-14), and the mechanism behind a pidfile that keeps
+            # going missing: the duplicate unlinks it on exit while the
+            # survivor keeps heartbeating (khoji 2026-12-03).
+            return fixes
         elif len(crash_log) >= CRASH_MAX:
             msg = (f"CRASH LOOP DETECTED — {len(crash_log)} restarts in {CRASH_WINDOW_S}s. "
                    f"Stopped auto-restart. Run `hivv status` to investigate. "
@@ -7450,7 +7482,10 @@ def cmd_boot(args) -> None:
 
 
 def cmd_status(args) -> None:
-    pid = read_pid()
+    pidfile_pid = read_pid()
+    # Same truth as `hivv test`'s agent check: a running agent whose pidfile
+    # went missing is ONLINE, not stopped (khoji 2026-12-03).
+    pid = _agent_live_pid()
     st  = read_state()
     print(f"  hub:           {HUB}")
     # WHICH copy is running — the answer to 'did my clone edits take effect?'
@@ -7465,7 +7500,9 @@ def cmd_status(args) -> None:
               f" run `{APP} link` to restore it\033[0m")
     print(f"  state:         {'online' if pid else 'stopped'}")
     if pid:
-        print(f"  pid:           {pid}")
+        print(f"  pid:           {pid}"
+              + ("" if pidfile_pid
+                 else "  \033[33m(pidfile missing — self-repair re-adopts it)\033[0m"))
         uptime_s = int(time.time()) - st.get("started_at", int(time.time()))
         print(f"  uptime:        {uptime_s}s")
         rss = _process_rss_kb(pid)
@@ -17813,6 +17850,12 @@ def _selftest_run() -> dict:
         add("disk", True, "unknown")
 
     pid = read_pid()
+    # THE PIDFILE IS NOT THE AGENT. A live agent outlives the file that
+    # points at it (a restart that adopted a dying pid, a duplicate that
+    # unlinked it on exit), and answering from the file alone reported
+    # "agent not running" about a bee that was heartbeating — khoji
+    # 2026-12-03, hub roster ONLINE, `hivv test` red on `llm/agent`.
+    live = _agent_live_pid()
     hb = st.get("last_heartbeat") or 0
     # unit trap: the local agent writes SECONDS (st["last_heartbeat"] =
     # int(time.time())) while the hub's registry uses MILLISECONDS under the
@@ -17821,9 +17864,19 @@ def _selftest_run() -> dict:
         hb = hb / 1000
     age = int(time.time()) - int(hb) if hb else -1
     fresh = 0 <= age <= 240
-    add("agent", bool(pid) and fresh,
-        (f"pid {pid}, last heartbeat {age}s ago" if pid else "agent not running")
-        + ("" if fresh else f" (hb age {age}s)"))
+    if live and fresh:
+        detail = f"pid {live}, last heartbeat {age}s ago"
+        if not pid:
+            detail += " (pidfile missing — self-repair re-adopts it)"
+    elif live:
+        detail = f"pid {live}, last heartbeat {age}s ago (hb age {age}s)"
+    else:
+        # Say what to DO, not just what is wrong: this line is the only
+        # red a healthy box ever sees in `hivv test`.
+        detail = f"agent not running — start it with: {APP} start"
+        if not fresh:
+            detail += f" (hb age {age}s)"
+    add("agent", bool(live) and fresh, detail)
 
     rep = {"ts": int(time.time()), "ok": all(c["ok"] for c in checks),
            "checks": checks}
@@ -23978,7 +24031,22 @@ def cmd_llm_bench(args):
             except Exception:
                 pass
 
-    if specs.get("gpu"):
+    # EVERY card, not only the biggest. `gpu` is deliberately the largest
+    # card (the tier logic reasons about it) and `gpus` the full inventory —
+    # but bench printed only `gpu`, so a two-GPU box read as a one-GPU box:
+    # khoji 2026-12-03 has a 4 GB Lexa beside a 2 GB Oland and showed one line.
+    _gpus = specs.get("gpus") or []
+    if _gpus:
+        for _i, _g in enumerate(_gpus):
+            _gv = "CUDA" if _g.get("vendor") == "nvidia" else (
+                "Metal" if _g.get("vendor") == "darwin" else "GPU")
+            _label = f"GPU {_g.get('index', _i)}" if len(_gpus) > 1 else "GPU"
+            print(f"  {_label:<12}: {_g.get('name') or '?'}  "
+                  f"({round((_g.get('vram_mib') or 0) / 1024, 1)} GB VRAM, {_gv})")
+        if len(_gpus) > 1:
+            _tot = round(sum(_g.get("vram_mib") or 0 for _g in _gpus) / 1024, 1)
+            print(f"  {'VRAM total':<12}: {_tot} GB across {len(_gpus)} GPUs")
+    elif specs.get("gpu"):
         _gv = "CUDA" if specs["gpu"].get("vendor") == "nvidia" else (
             "Metal" if specs["gpu"].get("vendor") == "darwin" else "GPU")
         print(f"  GPU         : {specs['gpu']['name']}  ({specs['gpu']['vram_gb']} GB VRAM, {_gv})")
