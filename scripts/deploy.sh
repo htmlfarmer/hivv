@@ -6,10 +6,14 @@
 #   commit → push to hivv (from ANY machine) → run this on the gateway box.
 # Never edit this tree by hand — see MOVES.md / CONTRIBUTING.md.
 #
-# Order: rails → fetch → merge --ff-only → new migrations → deps if changed →
-#        pm2 restart → health poll → pytest gate. A red test gate or a dead
-#        health check ROLLS BACK automatically (the tree was clean, so
-#        reset --hard is exact). Migrations are forward-only and NOT reverted.
+# Order: rails → ONE-DEPLOY-AT-A-TIME LOCK → fetch → merge --ff-only → new
+#        migrations → deps if changed → pm2 restart → health poll → pytest
+#        gate. A red test gate or a dead health check ROLLS BACK automatically
+#        (the tree was clean, so reset --hard is exact — and rail 4 is what
+#        keeps it clean: without a lock a second deploy can capture an old
+#        old_sha, then roll back over the first one's GREEN merge, leaving
+#        .hivv-production naming a commit that is no longer running).
+#        Migrations are forward-only and NOT reverted.
 #
 # Usage: scripts/deploy.sh [--dry-run] [--fast]
 #   --dry-run  show incoming commits and the plan; change nothing
@@ -22,7 +26,9 @@ for a in "$@"; do
   case "$a" in
     --dry-run) DRY=1 ;;
     --fast) FAST=1 ;;
-    -h|--help) sed -n '2,16p' "$0"; exit 0 ;;
+    # Print the whole header comment — structurally, so growing the header
+    # (rail 4 did) can never push the Usage lines out of range again.
+    -h|--help) awk 'NR==1{next} /^set -euo/{exit} {print}' "$0"; exit 0 ;;
     *) echo "deploy: unknown option: $a (see --help)" >&2; exit 2 ;;
   esac
 done
@@ -82,6 +88,58 @@ if [ -n "$dirty" ]; then
   } >&2
   exit 1
 fi
+
+# ── rail 4: only ONE deploy at a time ──────────────────────────────────────
+# Two deploys in this tree at once is how a green receipt came to name a
+# commit that was NOT running (2026-12-02): deploy A fast-forwarded to
+# 8def0c9, passed its gate and wrote .hivv-production — while deploy B, which
+# had captured old_sha=18a0ed5 BEFORE A's merge, later failed its own gate
+# and rolled back with `git reset --hard 18a0ed5`, undoing A's green deploy.
+# 18a0ed5 is an ancestor of 8def0c9: HEAD went backwards under a green
+# receipt, and rollback() is only exact when nothing else can move HEAD.
+#
+# mkdir(2) is atomic on every POSIX, so a lock DIRECTORY works without
+# flock(1) — which macOS (a CI target) does not ship. The holder records its
+# PID; a PID that is no longer alive means the deploy died holding the lock,
+# and the next one takes over rather than wedging the box forever.
+#
+# Acquired AFTER the rails (they are read-only and should fail fast on their
+# own) and BEFORE the first mutation (fetch/merge). The lock is gitignored so
+# a stale one never trips rail 3 — that would mask the real message with
+# "uncommitted files".
+LOCKDIR=.deploy.lock
+if ! mkdir "$LOCKDIR" 2>/dev/null; then
+  holder=$(cat "$LOCKDIR/pid" 2>/dev/null || true)
+  if [ -z "$holder" ]; then
+    # The holder may be between mkdir and writing its pid (microseconds).
+    # Look once more before declaring the lock stale — a false "stale" would
+    # let two deploys run at once, which is the exact bug this rail exists
+    # to prevent.
+    sleep 1
+    holder=$(cat "$LOCKDIR/pid" 2>/dev/null || true)
+  fi
+  if [ -n "$holder" ] && kill -0 "$holder" 2>/dev/null; then
+    {
+      echo "deploy: REFUSED — another deploy is already running (pid $holder)."
+      echo "  Wait for it, or inspect it: ps -p $holder -o pid,etime,cmd"
+      echo "  If that process is gone the lock is stale — clear it with:"
+      echo "    rm -rf $LOCKDIR"
+    } >&2
+    exit 1
+  fi
+  echo "==> stale $LOCKDIR (pid ${holder:-unknown} is gone) — taking it over."
+  rm -rf "$LOCKDIR"
+  mkdir "$LOCKDIR" 2>/dev/null || {
+    echo "deploy: REFUSED — another deploy took the lock first." >&2
+    exit 1
+  }
+fi
+printf '%s\n' "$$" > "$LOCKDIR/pid"
+# Release on EVERY exit path — rollback()'s `exit 1` included. SIGKILL cannot
+# be trapped; the PID check above is what recovers from that.
+trap 'rm -rf "$LOCKDIR" 2>/dev/null || true' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 # mark THIS tree as the production tree (box-local, gitignored) —
 # hivv's guardian refuses commits here so nobody's scratch blocks a deploy

@@ -96,3 +96,7 @@ public_html/bridge-status.json
 
 # ── box-local: marks THE deploy source tree (the guardian reads it) ────────
 .hivv-production
+# deploy.sh's one-deploy-at-a-time lock (rail 4). Gitignored so a STALE lock
+# left by a crashed deploy is recovered by the PID check instead of tripping
+# rail 3's dirty-tree refusal and hiding the real message.
+.deploy.lock

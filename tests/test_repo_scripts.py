@@ -106,6 +106,12 @@ def test_deploy_flags_and_rails_present():
     assert "git status --porcelain" in text, "dirty-tree rail"
     assert "api/health" in text, "health poll"
     assert "rollback" in text, "automatic rollback"
+    # rail 4 — without it two deploys can interleave and one rollback reverts
+    # the other's green merge (the 2026-12-02 marker/HEAD divergence).
+    assert "rail 4:" in text, "one-deploy-at-a-time rail"
+    assert 'mkdir "$LOCKDIR"' in text, "the lock must be an atomic mkdir"
+    assert "trap " in text and "EXIT" in text, (
+        "the lock must be released on every exit path")
 
 
 def test_sync_flags_and_safety_present():
@@ -328,10 +334,15 @@ def _deploy_fixture(tmp_path: Path, *, with_migration: bool = False):
     """origin → base (script on main) → prod clone, the shape every
     end-to-end deploy test needs. `.gitignore` covers `.hivv-production`
     the way the real repo does — without it the marker this script WRITES
-    would be an untracked file and rail 3 would refuse the second run."""
+    would be an untracked file and rail 3 would refuse the second run.
+
+    It covers `.deploy.lock` for the same reason, and that one is load-
+    bearing for the LOCK tests specifically: rail 3 runs BEFORE rail 4, so
+    an unignored lock would trip "uncommitted files" and hide the
+    "another deploy is running" message the lock exists to print."""
     origin = _bare_origin(tmp_path)
     base = init_repo(tmp_path / "base")
-    commit_file(base, ".gitignore", ".hivv-production\n")
+    commit_file(base, ".gitignore", ".hivv-production\n.deploy.lock\n")
     commit_file(base, "x.txt", "hi")
     install_script(base, DEPLOY)
     git(base, "add", "-A")
@@ -617,6 +628,146 @@ def test_a_fast_deploy_does_not_record_a_gate_that_never_ran(tmp_path):
     assert "python3" in log.read_text(), "the gate must actually run now"
     assert f"sha={head}" in (prod / ".hivv-production").read_text()
 
+
+def _dead_pid() -> str:
+    """A PID that is genuinely gone: spawn a child, reap it, prove it.
+
+    Reuse is theoretically possible, so we VERIFY with os.kill rather than
+    assuming — a test that guessed wrong would silently exercise the live
+    path instead of the stale one, and pass for the wrong reason.
+    """
+    for _ in range(10):
+        p = subprocess.Popen(["git", "--version"],
+                             stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL)
+        p.wait()
+        try:
+            os.kill(p.pid, 0)
+        except OSError:
+            return str(p.pid)
+    raise AssertionError("could not produce a dead PID on this box")
+
+
+def test_deploy_takes_and_releases_the_lock(tmp_path):
+    """A clean deploy must leave NO lock behind.
+
+    The lock is the fix for 2026-12-02: two deploys ran in this tree at once,
+    A merged 8def0c9 and wrote a green .hivv-production, then B — holding an
+    old_sha of 18a0ed5 captured BEFORE A's merge — failed its own gate and
+    rolled back with git reset --hard 18a0ed5. 18a0ed5 is an ANCESTOR of
+    8def0c9, so HEAD went backwards while the receipt still claimed a gate
+    had passed on it.
+    """
+    prod, _origin, _base = _deploy_fixture(tmp_path)
+    env, log = _fake_bin(tmp_path, "#!/bin/sh\nexit 0\n", python_gate=True)
+    script = prod / "scripts" / "deploy.sh"
+
+    proc = run([script], prod, env=env, check=False)
+    out = proc.stdout + proc.stderr
+    assert proc.returncode == 0, out
+    assert "deploy: OK" in out, out
+    assert not (prod / ".deploy.lock").exists(), (
+        "the EXIT trap must release the lock, or the next deploy is blocked")
+
+
+def test_deploy_refuses_while_another_deploy_holds_the_lock(tmp_path):
+    """The rail itself: a second deploy must stop BEFORE any mutation."""
+    prod, _origin, _base = _deploy_fixture(tmp_path)
+    lock = prod / ".deploy.lock"
+    lock.mkdir()
+    holder = subprocess.Popen(["sleep", "60"])
+    (lock / "pid").write_text(str(holder.pid), encoding="utf-8")
+    env, log = _fake_bin(tmp_path, "#!/bin/sh\nexit 0\n", python_gate=True)
+    script = prod / "scripts" / "deploy.sh"
+
+    try:
+        proc = run([script], prod, env=env, check=False)
+    finally:
+        holder.kill()
+        holder.wait()
+
+    out = proc.stdout + proc.stderr
+    assert proc.returncode != 0, f"a concurrent deploy must be refused: {out}"
+    assert "another deploy is already running" in out, out
+    assert str(holder.pid) in out, "the message must name the holder's PID"
+    # stopped BEFORE the first mutation — no fetch, no merge, no restart
+    assert "fetching" not in proc.stdout, out
+    assert not log.exists() or "pm2" not in log.read_text(), out
+    # and it must not have deleted a lock it does not own
+    assert lock.exists(), "refusing must leave the holder's lock intact"
+    assert (lock / "pid").read_text(encoding="utf-8").strip() == str(holder.pid)
+
+
+def test_deploy_takes_over_a_stale_lock(tmp_path):
+    """A deploy that died holding the lock must not wedge the box forever.
+
+    SIGKILL cannot be trapped, so a crashed deploy DOES leave the lock
+    behind. The PID check is what distinguishes still-running from corpse,
+    and taking over is the only self-healing option.
+    """
+    prod, _origin, _base = _deploy_fixture(tmp_path)
+    lock = prod / ".deploy.lock"
+    lock.mkdir()
+    (lock / "pid").write_text(_dead_pid(), encoding="utf-8")
+    env, log = _fake_bin(tmp_path, "#!/bin/sh\nexit 0\n", python_gate=True)
+    script = prod / "scripts" / "deploy.sh"
+
+    proc = run([script], prod, env=env, check=False)
+    out = proc.stdout + proc.stderr
+    assert proc.returncode == 0, out
+    assert "stale .deploy.lock" in out, "the takeover must be visible"
+    assert "deploy: OK" in out, out
+    assert not lock.exists(), "the taken-over lock must still be released"
+
+
+def test_deploy_takes_over_a_lock_with_no_pid(tmp_path):
+    """A lock dir with no pid file is the crash window between mkdir and
+    writing the PID. It is waited out (one re-read) before being declared
+    stale — declaring it stale instantly would let TWO deploys through,
+    which is the exact bug the lock exists to prevent."""
+    prod, _origin, _base = _deploy_fixture(tmp_path)
+    (prod / ".deploy.lock").mkdir()
+    env, log = _fake_bin(tmp_path, "#!/bin/sh\nexit 0\n", python_gate=True)
+    script = prod / "scripts" / "deploy.sh"
+
+    proc = run([script], prod, env=env, check=False)
+    out = proc.stdout + proc.stderr
+    assert proc.returncode == 0, out
+    assert "stale .deploy.lock" in out, out
+    assert "deploy: OK" in out, out
+
+
+def test_deploy_releases_the_lock_when_it_rolls_back(tmp_path):
+    """rollback() ends in exit 1 — the EXIT trap must still fire.
+
+    Otherwise every FAILED deploy would strand a lock, and the next deploy
+    would refuse against a corpse, turning one failure into an outage.
+    """
+    prod, _origin, _base = _deploy_fixture(tmp_path, with_migration=True)
+    env, log = _fake_bin(tmp_path, "#!/bin/sh\nexit 1\n")
+    # A password is REQUIRED to reach the migration itself: without one the
+    # deploy stops at "cannot connect" and rolls back by a different branch.
+    # Both release the lock, but only this one exercises Known Issue 6's
+    # path — the migration actually ran and failed.
+    env["HIVV_DB_PASSWORD"] = "dummy"
+    script = prod / "scripts" / "deploy.sh"
+
+    proc = run([script], prod, env=env, check=False)
+    out = proc.stdout + proc.stderr
+    assert proc.returncode != 0, out
+    assert "MIGRATION FAILED" in out, out
+    assert "rolling back to" in out, out
+    assert not (prod / ".deploy.lock").exists(), (
+        "a rolled-back deploy must release its lock: " + out)
+
+
+def test_deploy_lock_is_gitignored():
+    """Rail 3 runs BEFORE rail 4, so an unignored lock would trip
+    "uncommitted files" and hide the "another deploy is running" message —
+    the least useful diagnosis possible for the thing you need to read."""
+    text = (REPO / ".gitignore").read_text(encoding="utf-8")
+    assert ".deploy.lock" in text, (
+        ".gitignore must cover .deploy.lock or rail 3 masks rail 4")
 
 def test_deploy_help_lists_flags():
     # --help exits during argument parsing, before any git/network work
