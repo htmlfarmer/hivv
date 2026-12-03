@@ -4330,11 +4330,91 @@ def _real_model(target: str, timeout: float = 2.0) -> str:
     return "local"
 
 
+def _drm_gpu_info(timeout: float = 3.0) -> list[dict]:
+    """The same shape as _gpu_info(), read from the DRM sysfs — for the cards
+    nvidia-smi cannot see: AMD and Intel.
+
+    WITHOUT THIS, A BEE WITH TWO AMD CARDS REPORTS "GPU: none" IN THE HIVE
+    while it is running a model on one of them. The heartbeat is the ONLY
+    thing that fills the hive's GPU column, and it only knew nvidia-smi.
+    """
+    import glob
+    out = []
+    names = {}
+    # ONE lspci call for the names — the sysfs has the PCI id, not the model.
+    try:
+        r = subprocess.run(["lspci", "-mm"], capture_output=True, text=True,
+                           timeout=timeout)
+        for line in (r.stdout or "").splitlines():
+            if not line.startswith("Slot:"):
+                continue
+            slot = line.split(":", 1)[1].strip()
+            dev = ""
+            for ln in (r.stdout or "").splitlines():
+                if ln.startswith("Device:"):
+                    dev = ln.split(":", 1)[1].strip()
+                    break
+            if dev:
+                names[slot] = dev
+    except Exception:
+        names = {}
+    for card_dir in sorted(glob.glob("/sys/class/drm/card[0-9]*")):
+        card = os.path.basename(card_dir)
+        dev = os.path.join(card_dir, "device")
+        try:
+            with open(os.path.join(dev, "uevent")) as fh:
+                ue = fh.read()
+        except OSError:
+            continue
+        m = re.search(r"^DRIVER=(\S+)", ue, re.M)
+        driver = m.group(1) if m else ""
+        if driver not in ("amdgpu", "radeon", "nvidia", "i915", "xe"):
+            continue
+        m = re.search(r"^PCI_SLOT_NAME=(\S+)", ue, re.M)
+        slot = m.group(1) if m else ""
+        total = 0
+        used = 0
+        try:
+            with open(os.path.join(dev, "mem_info_vram_total")) as fh:
+                total = int(fh.read().strip()) // (1024 * 1024)
+        except (OSError, ValueError):
+            total = 0
+        try:
+            with open(os.path.join(dev, "mem_info_vram_used")) as fh:
+                used = int(fh.read().strip()) // (1024 * 1024)
+        except (OSError, ValueError):
+            used = 0
+        if not total:
+            # An iGPU shares system RAM and publishes no mem_info — there is
+            # no number to report, so there is nothing to say.
+            continue
+        # temperature, when the driver publishes it
+        temp = 0
+        for hw in sorted(glob.glob(os.path.join(dev, "hwmon", "hwmon*",
+                                              "temp1_input"))):
+            try:
+                with open(hw) as fh:
+                    temp = int(int(fh.read().strip()) / 1000)
+                break
+            except (OSError, ValueError):
+                continue
+        out.append({
+            "index": len(out),
+            "name": names.get(slot, f"{driver.upper()} GPU {slot}".strip()),
+            "mem_total_mb": total,
+            "mem_used_mb": used,
+            "util_pct": 0,
+            "temp_c": temp,
+            "pci": slot,
+        })
+    return out
+
+
 def _gpu_info(timeout: float = 3.0) -> list[dict]:
-    """Return [{index, name, mem_total_mb, mem_used_mb, util_pct, temp_c}] via nvidia-smi.
-    Empty list if no NVIDIA GPU or nvidia-smi missing. Never raises.
-    macOS (no nvidia-smi ever) falls back to system_profiler — VRAM yes,
-    utilization no (util_known=False)."""
+    """Return [{index, name, mem_total_mb, mem_used_mb, util_pct, temp_c}].
+
+    nvidia-smi first (it reports utilisation and temperature), then the DRM
+    sysfs for the cards nvidia-smi cannot see — AMD and Intel. Never raises."""
     try:
         import subprocess
         r = subprocess.run(
@@ -4343,9 +4423,11 @@ def _gpu_info(timeout: float = 3.0) -> list[dict]:
              "--format=csv,noheader,nounits"],
             capture_output=True, text=True, timeout=timeout)
     except (FileNotFoundError, subprocess.TimeoutExpired, OSError):
-        return _darwin_gpu_info(timeout)
+        gpus = _darwin_gpu_info(timeout)
+        return gpus + _drm_gpu_info(timeout)
     if r.returncode != 0 or not r.stdout.strip():
-        return _darwin_gpu_info(timeout)
+        gpus = _darwin_gpu_info(timeout)
+        return gpus + _drm_gpu_info(timeout)
     gpus = []
     for line in r.stdout.strip().splitlines():
         parts = [p.strip() for p in line.split(",")]
@@ -4362,7 +4444,15 @@ def _gpu_info(timeout: float = 3.0) -> list[dict]:
             })
         except ValueError:
             continue
+    # The NVIDIA cards are in; now ADD the ones nvidia-smi cannot see (an
+    # AMD card on a box that also has an NVIDIA one). Without this, the
+    # hive's GPU column shows one card and hides the other.
+    for d in _drm_gpu_info(timeout):
+        if not any(g.get("pci") and g["pci"] == d.get("pci") for g in gpus):
+            d["index"] = len(gpus)
+            gpus.append(d)
     return gpus
+
 
 def _collect_metrics() -> dict:
     """Single-pass snapshot of system state for the heartbeat payload.
@@ -14688,6 +14778,7 @@ def cmd_node_chat(args) -> None:
             ttft = None
             tokens = 0
             tool_deltas: list = []
+            model_name = ""
             req = urllib.request.Request(url, data=payload.encode(),
                                          headers={"Content-Type": "application/json"})
             with urllib.request.urlopen(req, timeout=30) as resp:
@@ -14697,6 +14788,14 @@ def cmd_node_chat(args) -> None:
                         continue
                     try:
                         evt = json.loads(line[6:])
+                        # WHICH MODEL ANSWERED. The reply alone does not
+                        # say: "Hello! I am a large language model" is
+                        # gemma-4 AND qwen AND llama, and the operator has
+                        # no other way to tell which brain just spoke.
+                        if not model_name and evt.get("model"):
+                            # the FILE NAME, not the path — the path is
+                            # the same on every box and says nothing
+                            model_name = os.path.basename(str(evt["model"]))
                         delta = evt.get("choices", [{}])[0].get("delta", {})
                         if delta.get("tool_calls"):
                             tool_deltas.extend(delta.get("tool_calls") or [])
@@ -14728,6 +14827,7 @@ def cmd_node_chat(args) -> None:
             elapsed = time.time() - start_time
             tps = tokens / elapsed if elapsed > 0 else 0
             tx.update(ok=True, endpoint=url, reply="".join(buf), tokens=tokens,
+                      model=model_name or "",
                       duration_s=round(elapsed, 2),
                       ttft_s=round(ttft, 2) if ttft is not None else None,
                       tok_per_s=round(tps, 1))
@@ -14738,6 +14838,8 @@ def cmd_node_chat(args) -> None:
             if details:
                 print(f"\n  \033[1m── transaction ──\033[0m")
                 print(f"  endpoint   {url}")
+                if model_name:
+                    print(f"  model      {model_name}")
                 print(f"  thinking   {'off (HIVV_THINK=1 to enable)' if think_off else 'ON'}")
                 print(f"  transport  direct ({'loopback' if ip == '127.0.0.1' else 'lan'}: {ip}:{port})")
                 if ttft is not None:
@@ -14747,6 +14849,9 @@ def cmd_node_chat(args) -> None:
             elif not quiet:
                 _tnoun = "token" if tokens == 1 else "tokens"
                 foot = f"{tokens} {_tnoun} · {tps:.1f} tok/s · {elapsed:.1f}s"
+                if model_name:
+                    # WHICH BRAIN SPOKE. The reply alone cannot say.
+                    foot = f"{model_name} · " + foot
                 if ttft is not None:
                     foot += f" · first token {ttft:.2f}s"
                 print(f"\n  \033[2m{foot}\033[0m\n")
@@ -26168,16 +26273,19 @@ def cmd_llm_setup_multi(args, report: bool = True) -> None:
         _ctx = ctx
         if _card and int(_card.get("vram_mib") or 0) < 3000:
             _ctx = min(ctx, 4096)
-        g_ok, g_msg = _llm_vram_gate(mp, p["port"], gpu=p["gpu"])
-        if not g_ok:
-            warn(g_msg)
-            continue
+        # FIRST: is the RIGHT model already on the RIGHT card on that port?
+        #
+        # THE ORDER MATTERS, and it was wrong. The gate below measures FREE
+        # VRAM — and the model ITSELF is what occupies the card once it is
+        # loaded. So on a box already serving gemma-4 on the 4 GB card and
+        # Qwen3 on the 2 GB card, the 2 GB card had 473 MiB free (the model
+        # was using it) and the gate said "GPU is full — the server would
+        # abort" — about a server that was answering happily.
+        #
+        # So: already right? Then it is DONE, and the gate has nothing to
+        # say about it. (Checking only "something answers" is not enough: a
+        # CPU server left over from `hivv llm cpu` answers on :8080 too.)
         if _llm_port_matches(p["port"], info["file"], env):
-            # The RIGHT model, on the RIGHT card, already on that port —
-            # nothing to do. (Checking only "something answers" is not
-            # enough: a CPU server left over from `hivv llm cpu` answers on
-            # :8080 too, and skipping it would leave the box on the CPU
-            # while the report says GPU.)
             print(f"    \033[32m✓\033[0m GPU {p['gpu']}  {p['model']}  "
                   f":{p['port']}  (already serving)")
             started.append((p, 0, ""))
@@ -26197,6 +26305,13 @@ def cmd_llm_setup_multi(args, report: bool = True) -> None:
                         break
             except Exception:
                 pass
+        # NOW the gate — the card is free, or the model is already on it.
+        g_ok, g_msg = _llm_vram_gate(mp, p["port"], gpu=p["gpu"])
+        if not g_ok:
+            warn(g_msg)
+            continue
+        if g_msg:
+            warn(g_msg)
         res, err = _llm_spawn_server(mp, p["port"], host, _ctx, env,
                                      log_name=f"llama-gpu{p['gpu']}.log",
                                      np=1)
