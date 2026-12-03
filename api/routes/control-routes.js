@@ -184,6 +184,12 @@ router.get('/nodes', async (req, res) => {
       heartbeat_age_s: n.last_heartbeat ? Math.round((now - n.last_heartbeat) / 1000) : null,
       capabilities: n.capabilities.slice(0, 8), local_models: n.local_models,
       system: { cpus: n.system?.cpus, arch: n.system?.arch, platform: n.system?.platform,
+                // OS detail for the OS column of `hivv nodes` + the os: line
+                // of `hivv node <name>` — the roster already stores all three
+                // (metrics → system.* at register and every heartbeat); the
+                // projection just stopped short of them (2026-12-03).
+                distro: n.system?.distro || null, kernel: n.system?.kernel || null,
+                python: n.metrics?.python || null,
                 cpu_physical: n.metrics?.cpu_physical || n.system?.cpu_physical || 0,
                 cpu_freq_mhz: n.metrics?.cpu_freq_mhz || n.system?.cpu_freq_mhz || 0 },
       gpus: n.gpus || n.metrics?.gpus || [],

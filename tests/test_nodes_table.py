@@ -16,6 +16,7 @@ is pinned here.
 
 Pure formatting + pure arithmetic: no network, no hub.
 """
+import ast
 import hashlib
 import importlib.util
 import json
@@ -338,3 +339,196 @@ class TestBuiltColumn:
         )
         assert r.returncode == 0, r.stdout + r.stderr
         assert "ok" in r.stdout, r.stdout
+
+
+class TestOsName:
+    """`hivv nodes` must say what OS each bee runs, with the detailed
+    version when the bee reported one (asked for 2026-12-03).
+
+    The data has always flowed (metrics.os/kernel/distro on every register
+    and heartbeat -> node.system.*); only the projection and the display
+    were missing. No data must render as em-dash, never as a guess."""
+
+    def test_linux_distro_is_the_cell(self):
+        n = {"system": {"platform": "Linux", "distro": "Ubuntu 26.04.1 LTS",
+                        "kernel": "7.3.0-1004-oem", "arch": "x86_64"}}
+        assert hivv._os_name(n) == "Ubuntu 26.04.1 LTS"
+
+    def test_windows_platform_shape_is_pretty(self):
+        """platform.platform() emits 'Windows-11-10.0.22631-SP0' - the build
+        number is the detailed version a Windows operator wants, so it must
+        read as a version, not a hyphen salad."""
+        n = {"system": {"platform": "Windows",
+                        "distro": "Windows-11-10.0.22631-SP0"}}
+        assert hivv._os_name(n) == "Windows 11 (10.0.22631)"
+
+    def test_macos_platform_shape_is_pretty(self):
+        n = {"system": {"platform": "Darwin",
+                        "distro": "macOS-14.5-x86_64-64bit"}}
+        assert hivv._os_name(n) == "macOS 14.5"
+
+    def test_distroless_bee_falls_back_to_platform_and_kernel(self):
+        """A bee with no /etc/os-release answer still says something
+        version-y instead of a bare 'Linux'."""
+        n = {"system": {"platform": "Linux", "kernel": "6.8.0-45-generic"}}
+        assert hivv._os_name(n) == "Linux 6.8.0-45-generic"
+
+    def test_darwin_without_distro_is_macos_not_a_darwin_build(self):
+        """platform.release() on a Mac is a DARWIN build (23.5.0), not a
+        macOS version (14.5) - pairing them would invent a version."""
+        n = {"system": {"platform": "Darwin", "kernel": "23.5.0"}}
+        assert hivv._os_name(n) == "macOS"
+
+    def test_no_data_is_empty_not_a_guess(self):
+        assert hivv._os_name({}) == ""
+        assert hivv._os_name({"system": None}) == ""
+        assert hivv._os_name({"system": {"arch": "x86_64"}}) == ""
+
+    def test_summary_counts_and_orders(self):
+        nodes = ([{"system": {"distro": "Ubuntu 24.04 LTS"}}] * 2
+                 + [{"system": {"distro": "Debian 12"}}])
+        assert hivv._os_summary(nodes) == "2\u00d7 Ubuntu 24.04 LTS \u00b7 Debian 12"
+
+    def test_summary_counts_unknown_but_never_prints_all_unknown(self):
+        """A bee that never sent platform specs is its own 'unknown' entry
+        (no data is not zero, and not silently dropped either) - but when
+        NOTHING is known the line must not appear at all: no claim."""
+        assert "unknown" in hivv._os_summary(
+            [{"system": {"distro": "Ubuntu 24.04 LTS"}}, {"system": {}}])
+        assert hivv._os_summary([{"system": {}}, {"id": "x"}]) == ""
+
+    def test_hub_projects_distro_kernel_python(self):
+        """The list door must carry the detail - the roster stores it all
+        (metrics -> system.*), but /api/control/nodes projects an explicit
+        object, so anything it omits never reaches the CLI."""
+        src = (REPO / "api" / "routes" / "control-routes.js").read_text()
+        assert "distro: n.system?.distro" in src
+        assert "kernel: n.system?.kernel" in src
+        assert "python: n.metrics?.python" in src
+
+    def test_detail_view_prints_the_os_line(self):
+        """`hivv node <name>` shows the full string plus kernel/arch/python
+        - the place 'detailed version if possible' fully lands."""
+        src = CLI_PATH.read_text()
+        body = src.split("def cmd_node(", 1)[1].split("\ndef ", 1)[0]
+        assert "_os_name(n)" in body, "hivv node <name> must show the OS"
+        assert "os:         {_os}" in body
+
+
+class TestColumnAlignment:
+    """HEADERS, IDEAL, the per-bee row and the TOTALS row must agree.
+
+    The BUILT column shipped 2026-11-23 without a matching TOTALS cell, so
+    every totals value sat one column to the LEFT of its header (tps under
+    BUILT, RAM under Q, GPU with no cell at all) - silently, because
+    nothing rendered the alignment. Pinned by STRUCTURE (AST), not
+    spelling: a new column must land in all four lists at once."""
+
+    @staticmethod
+    def _lists() -> dict:
+        tree = ast.parse(CLI_PATH.read_text())
+        fn = next(n for n in ast.walk(tree)
+                  if isinstance(n, ast.FunctionDef) and n.name == "cmd_nodes")
+        found: dict = {}
+        for nd in ast.walk(fn):
+            if (isinstance(nd, ast.Assign) and len(nd.targets) == 1
+                    and isinstance(nd.targets[0], ast.Name)
+                    and nd.targets[0].id in ("HEADERS", "IDEAL", "tot_row")
+                    and isinstance(nd.value, ast.List)):
+                found.setdefault(nd.targets[0].id, nd.value)
+            if (isinstance(nd, ast.Call) and isinstance(nd.func, ast.Attribute)
+                    and nd.func.attr == "append"
+                    and isinstance(nd.func.value, ast.Name)
+                    and nd.func.value.id == "table_rows"
+                    and nd.args and isinstance(nd.args[0], ast.List)):
+                found.setdefault("row", nd.args[0])
+        return found
+
+    @staticmethod
+    def _values(lst) -> list:
+        return [e.value for e in lst.elts if isinstance(e, ast.Constant)]
+
+    def test_four_lists_agree_on_the_column_count(self):
+        found = self._lists()
+        want = {"HEADERS", "IDEAL", "tot_row", "row"}
+        assert want <= set(found), f"missing lists: {sorted(want - set(found))}"
+        lens = {k: len(v.elts) for k, v in found.items()}
+        assert len(set(lens.values())) == 1, f"column lists disagree: {lens}"
+
+    def test_os_column_sits_after_last_hb_at_width_20(self):
+        found = self._lists()
+        headers = self._values(found["HEADERS"])
+        ideal = self._values(found["IDEAL"])
+        i = headers.index("OS")
+        assert headers[i - 1] == "LAST HB", "OS is identity, not live ops - after LAST HB"
+        assert ideal[i] == 20, "OS carries full distro strings (up to 26 visible chars)"
+
+
+class TestOsRender:
+    """End-to-end: the table shows each bee's OS, and the hive's OS mix
+    survives a terminal too narrow for the OS COLUMN."""
+
+    @staticmethod
+    def _render(monkeypatch, capsys, nodes, columns) -> str:
+        monkeypatch.setenv("HIVV_COLUMNS", columns)
+        monkeypatch.setattr(hivv, "_fetch_nodes",
+                            lambda: (200, {"nodes": nodes, "total": len(nodes),
+                                           "online": len(nodes)}, "cache"))
+        hivv.cmd_nodes(type("A", (), {"json_output": False})())
+        # NB: the module-level vis() here returns the WIDTH (int); this
+        # class needs the stripped TEXT.
+        return ANSI.sub("", capsys.readouterr().out)
+
+    @staticmethod
+    def _bee(name, **system):
+        n = node(name=name)
+        n["system"].update(system)
+        return n
+
+    @staticmethod
+    def _header_line(out: str) -> str:
+        return next(ln for ln in out.splitlines()
+                    if "NAME" in ln and "STATUS" in ln)
+
+    def test_os_column_and_mix_line_at_wide_terminal(self, monkeypatch, capsys):
+        out = self._render(
+            monkeypatch, capsys,
+            [self._bee("a", platform="Linux", distro="Ubuntu 26.04.1 LTS",
+                       kernel="7.3.0-1004-oem"),
+             self._bee("b", platform="Linux", distro="Ubuntu 26.04.1 LTS",
+                       kernel="7.3.0-1004-oem"),
+             self._bee("c", platform="Windows",
+                       distro="Windows-11-10.0.22631-SP0")],
+            columns="400")
+        assert "OS" in self._header_line(out).split()
+        assert "Ubuntu 26.04.1 LTS" in out          # the per-bee column
+        assert "2\u00d7 Ubuntu 26.04.1 LTS" in out   # the mix line counts the pair
+        assert "Windows 11 (10.0.22631)" in out     # full string - the column may truncate
+
+    def test_mix_line_survives_a_terminal_that_drops_the_column(self, monkeypatch, capsys):
+        """The two-tier law: at 50 cols the OS COLUMN cannot fit and is
+        dropped like any tail column - but the hive's OS mix still gets
+        answered in full below the totals, because a wrapped line fits any
+        terminal."""
+        out = self._render(
+            monkeypatch, capsys,
+            [self._bee("a", platform="Linux", distro="Ubuntu 26.04.1 LTS"),
+             self._bee("b", platform="Darwin", distro="macOS-14.5-x86_64-64bit")],
+            columns="50")
+        assert "OS" not in self._header_line(out).split()
+        joined = " ".join(out.split())   # reassemble what _wrap_text wrapped
+        assert "os:" in joined
+        assert "Ubuntu 26.04.1 LTS" in joined
+        assert "macOS 14.5" in joined
+
+    def test_no_platform_specs_anywhere_does_not_crash_or_lie(self, monkeypatch, capsys):
+        """Old bees that never sent platform specs: empty cells, and NO mix
+        line at all - no data must not print a claim."""
+        out = self._render(monkeypatch, capsys,
+                           [node(name="old1"), node(name="old2")],
+                           columns="400")
+        assert "os:" not in out
+        header = self._header_line(out)
+        assert "OS" in header.split()   # the column still exists...
+        rows = [ln for ln in out.splitlines() if ln.strip().startswith("old1")]
+        assert rows and "\u2014" in rows[0]  # ...and honestly empty
