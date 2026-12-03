@@ -610,6 +610,7 @@
    "tests/test_installer_ci.py",
    "tests/test_llm_build_tools.py",
    "tests/test_llm_factory.py",
+   "tests/test_llm_selfcheck.py",
    "tests/test_location_independence.py",
    "tests/test_memory.py",
    "tests/test_mind.py",
@@ -1361,6 +1362,9 @@
   "tests/test_llm_factory.py": [
    "eval-suites",
    "ml/data_refresh.py",
+   "public_html/hivv-cli.py"
+  ],
+  "tests/test_llm_selfcheck.py": [
    "public_html/hivv-cli.py"
   ],
   "tests/test_location_independence.py": [

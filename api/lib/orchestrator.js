@@ -5,6 +5,9 @@ const crypto = require('crypto');
 // K1.4: node lifecycle → the canonical event store (fire-and-forget, ids
 // from the edge context — see obs-emit.js).
 const { emitObs } = require('./obs-emit');
+// "your LLM is advertised but can never answer" — the bee's own report,
+// shaped (it is untrusted input) before it is stored on the roster.
+const llmHealth = require('./llm-health');
 const fs = require('fs');
 const path = require('path');
 
@@ -385,6 +388,10 @@ class Orchestrator {
       capabilities: nodeData.capabilities || [],
       volunteer: nodeData.volunteer ?? existing?.volunteer ?? false,
       local_models: nodeData.local_models || [],
+      // The bee's diagnosis of its own LLM (bind / slot size). Additive: an
+      // agent that never sends it just leaves an empty list here, and
+      // llm-health.issuesFor() still derives whatever the hub can see.
+      llm_issues: llmHealth.sanitizeReported(nodeData.llm_issues),
       system: incoming,
       max_concurrent_jobs: nodeData.max_concurrent_jobs || 10,
       status: 'online',
@@ -551,6 +558,12 @@ class Orchestrator {
     // would show "no local models" for a box serving gemma on :8080.
     if (Array.isArray(data.local_models)) {
       node.local_models = data.local_models;
+    }
+    // The bee's own LLM diagnosis. Assigned whenever it rides (the heartbeat
+    // is the truth — a bee that FIXED its bind must clear the issue, exactly
+    // like tailscale_ip), left alone when an old agent omits it.
+    if (Array.isArray(data.llm_issues)) {
+      node.llm_issues = llmHealth.sanitizeReported(data.llm_issues);
     }
     // Capabilities and identity are stable, but a bee that re-registers
     // with a different set must not keep the old one forever.
