@@ -194,6 +194,141 @@ Uninstall: `--uninstall` (Windows: `-Uninstall`). Config is kept.
 
 ---
 
+## 2b. The local AI on your GPU(s)
+
+HIVV runs a real model on your own machine through
+[llama.cpp](https://github.com/ggml-org/llama.cpp) — open weights, open
+source, no big-tech. This section is the one that matters on a box with a
+graphics card, because the difference between "GPU" and "CPU" here is
+**3–4× the speed**, and the difference used to be invisible.
+
+### See what you have
+
+```
+hivv llm gpu
+```
+
+```
+  GPU 0  AMD Radeon RX 550 / 550 Series (RADV POLARIS12)
+        4096 MiB VRAM (4.0 GB)  ·  vulkan backend
+        pci 0000:01:00.0  ·  backend index 0 (verified)
+        fits: gemma-4:e2b (3.11 GB), qwen3:4b (2.5 GB), gemma4:e2b (2.49 GB)
+
+  GPU 1  AMD Radeon R7 200 Series (RADV OLAND)
+        2048 MiB VRAM (2.0 GB)  ·  vulkan backend
+        pci 0000:05:00.0  ·  backend index 1 (verified)
+        fits: gemma-1b (0.81 GB), qwen3:1.7b (1.11 GB), qwen3:0.6b (0.4 GB)
+
+  total VRAM: 6144 MiB across 2 GPU(s)
+
+  one model per card (the plan that uses both):
+    GPU 0  gemma-4:e2b (3.11 GB)  →  :8080
+          hivv llm serve-llama gemma-4:e2b --gpu 0 --port 8080
+    GPU 1  qwen3:1.7b (1.11 GB)  →  :8081
+          hivv llm serve-llama qwen3:1.7b --gpu 1 --port 8081
+```
+
+It names every card, how much VRAM each one has, and which models actually
+**fit** on it (weights + room for the KV cache and the compute buffer — the
+same rule the VRAM gate uses before it lets a server start).
+
+### Check the build can see a GPU
+
+This is the one command worth running. A llama.cpp built without a GPU
+backend is a **CPU-only binary**: it loads the model happily, it answers
+happily, and it answers on the CPU while `-ngl 99` offloads nothing.
+
+```
+llama-server --list-devices
+```
+
+```
+Available devices:
+  Vulkan0: AMD Radeon RX 550 / 550 Series (RADV POLARIS12) (4096 MiB, 4085 MiB free)
+  Vulkan1: AMD Radeon R7 200 Series (RADV OLAND) (2048 MiB, 2038 MiB free)
+```
+
+`(none)` means the build has no GPU backend. Fix it:
+
+```
+hivv llm install-llama --auto --no-prebuilt
+```
+
+`--no-prebuilt` forces a source build with the right `-DGGML_VULKAN=ON`
+(or `-DGGML_CUDA=ON` / `-DGGML_HIP=ON`) flag for the card you have.
+
+### Which backend is used
+
+| Card | Backend | What it needs |
+|---|---|---|
+| NVIDIA | CUDA | `nvcc` + the CUDA toolkit |
+| NVIDIA, no toolkit | Vulkan | Mesa/NVIDIA's Vulkan driver — nothing else |
+| AMD (any generation) | **Vulkan** | `mesa-vulkan-drivers` + `libvulkan1` |
+| Intel iGPU | Vulkan | `mesa-vulkan-drivers` + `libvulkan1` |
+| Apple | Metal | built in |
+
+Vulkan is the default on Linux because it needs no vendor toolkit and it is
+the one backend that reaches **old** AMD cards (Oland, Lexa, Polaris) that
+ROCm dropped years ago. `mesa-vulkan-drivers` + `libvulkan1` is all it takes.
+
+On Ubuntu/Debian:
+
+```
+sudo apt-get install -y mesa-vulkan-drivers libvulkan1 vulkan-tools
+```
+
+`vulkan-tools` gives you `vulkaninfo`, and `vulkaninfo` is what tells HIVV
+the **order** the Vulkan loader numbers your cards in. That order is what
+`--gpu N` refers to, so without it a pin can land on the wrong card.
+
+### One model per card, or one model across all of them
+
+With two cards, the best use is usually **two models** — one per card, on
+two ports. Splitting a single model across both cards is possible, but it
+pays a cross-device copy on every layer, which is a bad trade on slow cards.
+
+```
+# one model per card
+hivv llm serve-llama gemma-4:e2b --gpu 0 --port 8080
+hivv llm serve-llama gemma-1b   --gpu 1 --port 8081
+
+# one model across both, weighted by VRAM (4 GB : 2 GB)
+hivv llm serve-llama gemma-4:e2b --split 4,2
+```
+
+Make it permanent:
+
+```
+hivv llm config --set gpu=0          # pin the default server to card 0
+hivv llm config --set split=layer --set tensor_split=4,2
+hivv restart llm
+```
+
+`--gpu N` sets `GGML_VK_VISIBLE_DEVICES` (or `CUDA_VISIBLE_DEVICES` /
+`HIP_VISIBLE_DEVICES`) for the server, and the systemd unit carries it, so
+the pin survives a reboot.
+
+### Turn it off when you need to
+
+```
+hivv llm config --set ngl=0     # force the CPU path
+hivv restart llm
+```
+
+Or for one run: `HIVV_LLM_NGL=0 hivv restart llm`.
+
+### If the model does not fit
+
+The VRAM gate refuses to start a server that cannot hold the model, and
+says what to do:
+
+```
+GPU is full: 120/4096 MiB free — llama-server would abort on its first prompt
+```
+
+Either free the card (`hivv stop llm`) or pick a smaller model from
+`hivv llm gpu` — the "fits:" line only lists models that actually fit.
+
 ## 3. Use the hosted hive
 
 Any OpenAI client works:
