@@ -583,6 +583,7 @@
    "tests/test_codemem.py",
    "tests/test_contribution.py",
    "tests/test_contributors.py",
+   "tests/test_details_and_llm_switch.py",
    "tests/test_dev_tools.py",
    "tests/test_dial_setup.py",
    "tests/test_dial_startup.py",
@@ -1204,6 +1205,9 @@
    "public_html/database.html"
   ],
   "tests/test_db_doors.py": [],
+  "tests/test_details_and_llm_switch.py": [
+   "public_html/hivv-cli.py"
+  ],
   "tests/test_dev_tools.py": [
    "public_html/hivv-cli.py",
    "public_html/install-hivv.sh",

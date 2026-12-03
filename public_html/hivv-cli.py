@@ -14316,6 +14316,34 @@ def _load_nodes_cache() -> dict | None:
         pass
     return None
 
+def _cached_bee(word: str) -> dict | None:
+    """The bee this bare word NAMES — from the on-disk roster, no network.
+
+    EXACT id/name only: this path sits in front of the chat fallback, so a
+    substring match would hijack ordinary words (`hivv is` → ishq). Partial
+    matching stays in `hivv details <partial>`, where the user already said
+    they mean a bee. The ask this serves (2026-12-03): *"why can't I just
+    type hivv khoji?"* — you can, once the roster is on disk (any
+    `hivv nodes` or `hivv chat` writes it)."""
+    try:
+        cache = _load_nodes_cache()
+        nodes = ((cache or {}).get("payload") or {}).get("nodes") or []
+    except Exception:
+        return None
+    if not nodes or not word or len(word) < 2:
+        return None
+    w = word.lower()
+    if w in _CHAT_WORDS:
+        return None                      # `hivv hello` still greets
+    for n in nodes:
+        if not isinstance(n, dict):
+            continue
+        if (str(n.get("id") or "").lower() == w
+                or str(n.get("name") or "").lower() == w):
+            return n
+    return None
+
+
 def _rederive_lan_status(payload: dict) -> None:
     """Re-derive status + pings of a SNAPSHOT by probing the LAN right now.
 
@@ -14714,6 +14742,54 @@ def cmd_nodes(args) -> None:
         for ln in bee_lines:
             print(ln)
     print()
+
+def _print_details_chooser(as_json: bool = False) -> None:
+    """`hivv details` with no bee — every door that SHOWS something, in one place.
+
+    The ask this serves (2026-12-03): "have that in help CLEARLY defined —
+    how to get details on a specific node, or logs, or tasks, or the last
+    few requests, or various speed tests between various nodes". One menu,
+    so the answer to "how do I see X?" is always the same word."""
+    items = [
+        (f"{APP} details <bee>",       "one bee: hardware, models, identity, trust, honey (alias: node · bee)"),
+        (f"{APP} <bee>",               "same card, bare — hivv khoji (works after one hivv nodes)"),
+        (f"{APP} logs [N] [-f]",       "THIS box's agent log — tail / follow"),
+        (f"{APP} tasks",               "the live task queue — what the hive is working on now"),
+        (f"{APP} history [--limit N]", "the last requests: who answered, how long, tok/s"),
+        (f"{APP} speeds [--days N]",   "request speed log per bee — full-reply · first-token · tok/s"),
+        (f"{APP} speed",               "latency benchmark: DNS · TLS · hub ping · chat TTFB"),
+        (f"{APP} benchmark",           "speed-test EVERY bee from here — who is fastest"),
+        (f"{APP} reach <bee>",         "can I reach this bee? (alias: waggle)"),
+        (f"{APP} stats [--detail]",    "per-bee latency / success / cost for a window"),
+        (f"{APP} debug",               "full local snapshot: hub, agent, local AI, network"),
+    ]
+    if as_json:
+        print(json.dumps({"details": [{"cmd": c, "what": w} for c, w in items]},
+                         indent=2))
+        return
+    B, R = "\033[1m", "\033[0m"
+    print()
+    print(f"{B}{APP} details{R} — what do you want the details ON?")
+    print()
+    for c, w in items:
+        print(f"  {B}{c:<34}{R} {w}")
+    print()
+    print(f"  one bee by name:  {APP} details khoji   ·   {APP} details par (partial match)")
+    print(f"  machine-readable: {APP} details --json")
+    print()
+
+
+def cmd_details(args) -> None:
+    """`hivv details` — the chooser; `hivv details <bee>` — that bee's card.
+
+    ONE spelling for "show me", so the answer to "how do I get details on
+    X?" is always the same word (2026-12-03). A name (or a chat verb, or
+    --json) hands straight to cmd_node, which already owns all three."""
+    if not getattr(args, "name", None):
+        _print_details_chooser(bool(getattr(args, "json_output", False)))
+        return
+    return cmd_node(args)
+
 
 def cmd_node(args) -> None:
     """Show detailed info about a specific node.
@@ -18533,6 +18609,55 @@ def cmd_history(args) -> None:
     if len(hist) > 1:
         print(f"  local: {len(hist)} iq take(s) on record — details: {APP} iq --show")
     print(f"  \033[2mfull ledger: {APP} speeds · board: {APP} iq --board\033[0m\n")
+
+
+def cmd_tasks(args) -> None:
+    """The live task queue — what the hive is working on RIGHT NOW.
+
+    GET /api/telemetry/tasks is a PUBLIC door and projects the SHAPE of
+    work only (never a payload, never a principal). The window is
+    in-memory and clears on a gateway restart — the response says so and
+    we repeat it, because an empty list after a restart means "cleared",
+    not "the hive has no work" (absence and zero are different truths)."""
+    limit = max(1, min(200, int(getattr(args, "limit", 20) or 20)))
+    qs = f"?limit={limit}"
+    for k in ("worker", "state", "kind"):
+        v = getattr(args, k, None)
+        if v:
+            qs += f"&{k}={urllib.parse.quote(str(v))}"
+    code, p = http("GET", f"/api/telemetry/tasks{qs}", timeout=10, sign=False)
+    if code != 200 or not isinstance(p, dict):
+        die(f"task queue unavailable: {p}")
+    if getattr(args, "json_output", False):
+        print(json.dumps(p, indent=2))
+        return
+    rows = [t for t in (p.get("tasks") or []) if isinstance(t, dict)]
+    B, R = "\033[1m", "\033[0m"
+    print()
+    print(f"{B}{APP} tasks{R} — {len(rows)} task(s) · {p.get('window', 'live window')}")
+    print()
+    if not rows:
+        print("  (nothing in the queue right now)")
+        print(f"  filter: --worker <w> · --state queued|running|done|failed · --kind <k>")
+        print()
+        return
+    print(f"  {'KIND':<18} {'STATE':<10} {'TRY':>6} {'WORKER':<16} {'DUR':>8} {'AGE':>7}")
+    now = int(time.time() * 1000)
+    for t in rows:
+        kind = str(t.get("kind") or "?")[:18]
+        state = str(t.get("state") or "?")[:10]
+        tr = f"{t.get('attempts')}/{t.get('max_attempts')}"
+        wk = str(t.get("lease_worker") or "—")[:16]
+        dur = t.get("duration_ms")
+        dur_s = f"{int(dur)}ms" if isinstance(dur, (int, float)) else "—"
+        created = t.get("created_at_ms")
+        age = (f"{max(0, (now - int(created)) // 1000)}s"
+               if isinstance(created, (int, float)) else "—")
+        print(f"  {kind:<18} {state:<10} {tr:>6} {wk:<16} {dur_s:>8} {age:>7}")
+    print()
+    print(f"  window: {p.get('window', 'live')} — in-memory, cleared on restart")
+    print(f"  filter: --worker <w> · --state queued|running|done|failed · --kind <k>")
+    print()
 
 
 def _ctx_size(ip, port, margin=512, info: dict | None = None):
@@ -24146,6 +24271,10 @@ your box. works with ollama or hand-built llama.cpp.
   llm serve-llama <model> [--port 8080] [--ctx 4096]
                              launch llama-server with a GGUF model
                              (safe to re-run — detects one already serving)
+  llm upgrade [--to K] [--yes]   a MORE capable model than the one running
+  llm downgrade [--to K] [--yes] a FASTER model than the one running
+  llm revert [--yes]             back to the previous model
+                             (default SUGGESTS and changes nothing; --yes switches)
 
 \033[1mllama.cpp quickstart (gemma-4:e2b example):\033[0m
   {APP} llm setup                       # all three steps in one command
@@ -24572,6 +24701,442 @@ def cmd_llm_status(args):
     cmd_llm_bench(args)
     print()
     cmd_llm_suggest(args)
+
+
+# ── llm upgrade / downgrade / revert — move THIS box between models ──────────
+#
+# `llm suggest` answers "what should this hardware run?". These three answer
+# the question people ask AFTER they have been running one:
+#
+#   hivv llm upgrade     a MORE capable model than the one you have
+#   hivv llm downgrade   a FASTER   model than the one you have
+#   hivv llm revert      the model you had before the last switch
+#
+# THE LADDER is the catalog sorted by download size: at one quant a bigger
+# file means more parameters (smarter) AND more bytes to move per token
+# (slower), so ONE order answers both directions. It is a heuristic and it
+# says so — `--to KEY` is the exact-answer escape hatch.
+#
+# DEFAULT = SUGGEST: print the plan and the exact commands, change nothing.
+# `--yes`  = DO IT: fetch if missing → record prev → config → stop → rewrite
+# the boot unit → start → VERIFY what is actually serving. Nothing here
+# downloads gigabytes or restarts a server without being told.
+
+
+def _llm_ladder() -> list[str]:
+    """Catalog keys ordered small/fast → big/smart, by download size."""
+    return [k for k, _ in sorted(_GGUF_MODELS.items(),
+                                 key=lambda kv: (round(float(kv[1]["size_gb"]), 2),
+                                                 kv[0]))]
+
+
+def _llm_fits_here(key: str, specs: dict) -> bool:
+    """Will this model leave room to be FAST here — not merely loadable?
+
+    Discrete card → weights PLUS the KV/compute floor must fit it (the same
+    `_llm_model_fits` the tiers use). No card (CPU / unified memory) → the
+    byte budget `_ollama_budget` computes: half of RAM, capped."""
+    if not specs:
+        return True                      # no specs → no evidence against it
+    vram_mib = int(((specs.get("gpu") or {}).get("vram_mib")) or 0)
+    if vram_mib:
+        return _llm_model_fits(key, vram_mib)
+    size = float((_GGUF_MODELS.get(key) or {}).get("size_gb") or 0)
+    return size <= _ollama_budget(specs)
+
+
+def _llm_running_key(port: int) -> str | None:
+    """The catalog key actually being served on `port`, or None.
+
+    llama-server's `/v1/models` id is the file path OR the GGUF's own
+    `general.name` — and the name DROPS the quant suffix the file carries
+    (`google_gemma-3-4b-it`, not `google_gemma-3-4b-it-Q4_K_M`), which is
+    exactly the case that used to resolve to nothing. Each id is matched
+    against all three spellings of every catalog entry."""
+    try:
+        req = urllib.request.Request(f"http://127.0.0.1:{port}/v1/models",
+                                     headers={"accept": "application/json"})
+        with urllib.request.urlopen(req, timeout=0.8) as r:
+            blob = r.read().decode("utf-8", errors="replace")
+    except Exception:
+        return None
+    try:
+        data = json.loads(blob)
+        ids = [str(m.get("id") or "").lower()
+               for m in (data.get("models") or []) if isinstance(m, dict)]
+    except Exception:
+        ids = [blob.lower()]              # not JSON — fall back to a sweep
+    if not ids:
+        return None
+    for key, info in _GGUF_MODELS.items():
+        fname = str(info.get("file") or "")
+        stem = fname[:-5] if fname.lower().endswith(".gguf") else fname
+        bare = re.sub(r"[-.]q[3458][a-z0-9_]*$", "", stem, flags=re.I)
+        for tok in (fname, stem, bare):
+            if tok and any(tok.lower() in lid for lid in ids):
+                return key
+    return None
+
+
+def _llm_current_model() -> tuple[str | None, str]:
+    """(catalog key or None, where the answer came from).
+
+    The RUNNING server beats configuration: a config that says `qwen3:8b`
+    while llama-server serves gemma is a stale config, and every
+    suggestion built on it would start from a fiction."""
+    llm = dict((read_state() or {}).get("llm") or {})
+    cfg = _llm_config()
+    ports: list = []
+    for p in (llm.get("port"), cfg.get("port"), 8080, 8090, 8081, 8082):
+        try:
+            p = int(p)
+        except (TypeError, ValueError):
+            continue
+        if p and p not in ports:
+            ports.append(p)
+    for p in ports:
+        k = _llm_running_key(p)
+        if k:
+            return k, f"running on :{p}"
+    for src, val in (("config", cfg.get("model")), ("state", llm.get("model"))):
+        if val in _GGUF_MODELS:
+            return val, src
+    return None, "not set"
+
+
+def _llm_step(current: str, direction: int, specs: dict) -> dict:
+    """The next REAL step up (+1) or down (−1) from `current` — pure, testable.
+
+    Near-ties are skipped: a file within 10% of the current one is neither
+    an upgrade nor a downgrade, it is the same model in a different box, and
+    recommending one would be recommending nothing. Returns
+    `{"target", "options", "fit"}` — `fit` is EVERY fitting neighbour in
+    that direction, which is what the messages quote when only ties remain."""
+    out = {"target": None, "options": [], "fit": []}
+    ladder = _llm_ladder()
+    if current not in ladder:
+        return out
+    i = ladder.index(current)
+    cur = float(_GGUF_MODELS[current]["size_gb"])
+    pool = ladder[i + 1:] if direction > 0 else list(reversed(ladder[:i]))
+    fit = [k for k in pool if _llm_fits_here(k, specs)]
+    out["fit"] = fit
+    if direction > 0:
+        real = [k for k in fit if float(_GGUF_MODELS[k]["size_gb"]) >= cur * 1.10]
+    else:
+        real = [k for k in fit if float(_GGUF_MODELS[k]["size_gb"]) <= cur * 0.90]
+    out["options"] = real
+    out["target"] = real[0] if real else None
+    return out
+
+
+def _llm_measured_tps(key: str) -> float | None:
+    """This box's measured tok/s for `key`, from the hive perf ledger.
+
+    Best-effort and NEVER zero-filled: an unreachable hub or an unmeasured
+    pair returns None and the caller prints nothing — "never measured" and
+    "measured zero" are different truths."""
+    st = read_state() or {}
+    mine = {str(st.get("node_id") or ""), socket.gethostname()}
+    try:
+        code, p = _hub_get("/api/hive/perf", timeout=3.0, sign=False)
+    except Exception:
+        return None
+    if code != 200 or not isinstance(p, dict):
+        return None
+    info = _GGUF_MODELS.get(key) or {}
+    fname = str(info.get("file") or "").lower()
+    stem = fname[:-5] if fname.endswith(".gguf") else fname
+    for row in (p.get("samples") or []):
+        if not isinstance(row, dict):
+            continue
+        if str(row.get("node_id") or "") not in mine:
+            continue
+        model = str(row.get("model") or "").lower()
+        if key.lower() in model or (stem and stem in model):
+            try:
+                return float(row.get("ewma_tps"))
+            except (TypeError, ValueError):
+                return None
+    return None
+
+
+def _llm_switch_plan(direction: str, current: str | None, specs: dict,
+                     to: str | None = None) -> dict:
+    """What `llm upgrade|downgrade` WOULD do — pure, no I/O.
+
+    `direction` is "up" or "down"; `to` pins the target (validated by the
+    caller) and beats every heuristic below, INCLUDING "topped out" — an
+    explicit answer to "which model?" is not a question the ladder gets to
+    refuse. The dict is what the human printer and `--json` both read."""
+    plan = {"direction": direction, "current": current, "target": None,
+            "options": [], "reason": "", "error": None, "note": "",
+            "current_size_gb": (float(_GGUF_MODELS[current]["size_gb"])
+                                if current in _GGUF_MODELS else None),
+            "budget_gb": (_ollama_budget(specs) if specs else None)}
+    ladder = _llm_ladder()
+    if current is None:
+        if direction == "up":
+            tier = ((_llm_pick_model(specs)[1] if specs else []) or [])
+            cands = [k for k, _ in tier if k in _GGUF_MODELS] or ladder[-1:]
+            plan["target"] = cands[0]
+            plan["options"] = [[k, float(_GGUF_MODELS[k]["size_gb"])]
+                               for k in cands[:4]]
+            plan["reason"] = ("no llama.cpp model configured yet — "
+                              "this is what your box should run")
+        else:
+            plan["error"] = "no_current_model"
+            plan["reason"] = "no llama.cpp model configured — nothing to go faster than"
+    elif current not in _GGUF_MODELS:
+        plan["error"] = "unknown_current"
+        plan["reason"] = (f"current model {current!r} is not in the llama.cpp "
+                          f"catalog — try `{APP} llm suggest`")
+    else:
+        step = _llm_step(current, 1 if direction == "up" else -1, specs)
+        plan["options"] = [[k, float(_GGUF_MODELS[k]["size_gb"])]
+                           for k in step["options"]]
+        plan["target"] = step["target"]
+        if plan["target"] is None:
+            if direction == "up":
+                plan["error"] = "topped_out"
+                near = ""
+                if step["fit"]:
+                    nk = step["fit"][0]
+                    near = (f" — nearest bigger is {nk} "
+                            f"({float(_GGUF_MODELS[nk]['size_gb']):.1f} GB, within 10%: "
+                            f"`--to {nk}`)")
+                plan["reason"] = (
+                    f"{current} ({plan['current_size_gb']:.1f} GB) is already the most "
+                    f"capable model this box can run{near}. "
+                    f"`{APP} llm downgrade` buys speed")
+            else:
+                plan["error"] = "already_fastest"
+                plan["reason"] = f"{current} is already the smallest model in the catalog"
+        else:
+            plan["reason"] = ("bigger file = more parameters = smarter, and slower"
+                              if direction == "up" else
+                              "smaller file = fewer bytes per token = faster, and less capable")
+    if to:
+        if plan["error"]:
+            plan["error"] = None
+            plan["reason"] = "your explicit choice (the ladder had no answer)"
+        plan["target"] = to
+        if plan["current_size_gb"] is not None:
+            bigger = float(_GGUF_MODELS[to]["size_gb"]) > plan["current_size_gb"]
+            if (direction == "up") != bigger:
+                plan["note"] = (f"`{to}` is not actually a "
+                                f"{'bigger' if direction == 'up' else 'smaller'} step "
+                                f"from {current} — using your explicit choice")
+        # An explicit choice is still checked against the box: recommending
+        # (even by the user's own hand) a model that will OOM says so first.
+        if plan.get("budget_gb") is not None and not _llm_fits_here(to, specs):
+            over = (f"{to} ({float(_GGUF_MODELS[to]['size_gb']):.1f} GB) is over this "
+                    f"box's fast budget ({plan['budget_gb']} GB) — expect it to crawl or OOM")
+            plan["note"] = (plan["note"] + " · " + over) if plan.get("note") else over
+    return plan
+
+
+def _llm_switch_report(plan: dict, specs: dict, src: str) -> None:
+    """The human screen for upgrade/downgrade — one printer for both verbs."""
+    verb = "upgrade" if plan["direction"] == "up" else "downgrade"
+    head = "a MORE capable model" if plan["direction"] == "up" else "a FASTER model"
+    print(f"\n\033[1m{APP} llm {verb}\033[0m — {head} for this box")
+    cur = plan.get("current")
+    if cur:
+        sz = plan.get("current_size_gb")
+        line = f"  current   {cur}" + (f"  {sz:.1f} GB" if sz is not None else "")
+        tps = plan.get("current_tps")
+        line += f"   ({src}" + (f" · {tps:.1f} tok/s measured)" if tps else ")")
+        print(line)
+    if plan.get("budget_gb") is not None:
+        gpus = specs.get("gpus") or []
+        hw = (f"{specs.get('cpu_count')}c CPU, {specs.get('ram_gb')} GB RAM"
+              + (f", {len(gpus)}× GPU" if gpus else ", no GPU"))
+        print(f"  your box  {hw} → fast budget {plan['budget_gb']} GB")
+    if plan.get("target"):
+        tsz = float(_GGUF_MODELS[plan["target"]]["size_gb"])
+        print(f"  recommend {plan['target']}  {tsz:.1f} GB")
+        opts = [o for o in (plan.get("options") or []) if o[0] != plan["target"]]
+        if opts:
+            shown = " · ".join(f"{k} {s:.1f}" for k, s in opts[:3])
+            more = f" · +{len(opts) - 3} more" if len(opts) > 3 else ""
+            print(f"  also fits {shown}{more}")
+        if plan.get("note"):
+            print(f"  note      {plan['note']}")
+        if plan.get("reason"):
+            print(f"  {plan['reason']}")
+    else:
+        print(f"  {plan.get('reason') or 'nothing to suggest'}")
+        if plan.get("error") == "no_current_model":
+            print(f"  set one up: {APP} llm setup · {APP} llm suggest")
+    print(f"  switch:    {APP} llm {verb} --yes"
+          + ("   ·   choose yourself: --to <key>" if plan.get("target") else ""))
+
+
+def _llm_switch_model(key: str, *, yes: bool = False) -> tuple[bool, str]:
+    """Move this box onto `key` → (ok, what happened).
+
+    The ORDER is the whole point: the FILE first (a switch that cannot load
+    is not a switch), then the CONFIG (`_llm_start_component` reads it
+    first), then STOP, then the BOOT UNIT — a unit carries the old model in
+    ExecStart, and a unit nobody rewrote is a reboot that silently undoes
+    the switch — then START, then VERIFY what is actually serving."""
+    info = _GGUF_MODELS[key]
+    path = os.path.join(_LLAMA_CPP_MODELS, info["file"])
+    cur, _src = _llm_current_model()
+    if key == cur:
+        return True, f"already serving {key}"
+    if not os.path.exists(path):
+        if not yes:
+            return False, (f"{key} is not downloaded yet ({info['size_gb']} GB) — "
+                           f"re-run with --yes to fetch it, or "
+                           f"`{APP} llm pull-gguf {key}` first")
+        print(f"  downloading {key} ({info['size_gb']} GB)…")
+        cmd_llm_pull_gguf(_ArgNamespace(model=key))
+        if not os.path.exists(path):
+            return False, f"download failed — re-run: `{APP} llm pull-gguf {key}`"
+    if cur:
+        _llm_state_set(prev_model=cur)      # `hivv llm revert` reads this
+    errs = _llm_config_set([f"model={key}"])
+    if errs:
+        return False, "could not save the model choice: " + "; ".join(errs)
+    _llm_component("llm", "stop")
+    _m, port, host, ctx = _llm_effective()
+    bstate, bunit = _llm_boot_probe()
+    if bstate in ("enabled", "disabled") and bunit:
+        if bunit.startswith("llama-gpu"):
+            warn(f"{bunit} is a per-card unit — move every card with "
+                 f"`{APP} llm setup --multi` (the config now says {key})")
+        else:
+            okb, msg = _llm_boot_enable(key, port, host, ctx, unit=bunit)
+            if okb and bstate == "disabled":
+                # We only REWROTE the file: boot was off before this switch
+                # and must stay off (`_llm_boot_enable` always enables).
+                _systemctl("--user", "disable", bunit)
+            if not okb:
+                warn(f"boot unit not rewritten: {msg}")
+    _did, msg = _llm_component("llm", "start")
+    up = False
+    for _ in range(20):                   # 10s — start already waited its own
+        if _llm_alive_port(port):
+            up = True
+            break
+        time.sleep(0.5)
+    if not up:
+        return False, (f"not answering on :{port} yet — a big GGUF can take "
+                       f"minutes to load; watch it with `{APP} llm status` ({msg})")
+    served = _llm_running_key(port)
+    if served == key:
+        return True, f"{key} is live on :{port}"
+    if served:
+        return False, (f":{port} is serving {served}, not {key} — "
+                       f"something else owns that port")
+    return True, (f"serving on :{port} (the server did not name its model — "
+                  f"confirm with `{APP} llm status`)")
+
+
+def _llm_offer_switch(target: str, args, verb: str, *, prompt: bool) -> tuple[bool, str]:
+    """Decide whether to SWITCH, then do it.
+
+    Default is suggest-only (the plan above already printed the commands).
+    `--yes` switches; a TTY gets ONE y/N — and the question names the
+    download when the file is missing, because "switch?" and "fetch 5 GB?"
+    are different questions. A pipe or `--json` never blocks on an answer."""
+    yes = bool(getattr(args, "yes", False))
+    if not yes and prompt and sys.stdin.isatty():
+        info = _GGUF_MODELS[target]
+        missing = not os.path.exists(os.path.join(_LLAMA_CPP_MODELS, info["file"]))
+        q = (f"  switch to {target}"
+             + (f" (downloads {info['size_gb']} GB)" if missing else "") + "? [y/N] ")
+        try:
+            yes = input(q).strip().lower() in ("y", "yes")
+        except EOFError:
+            yes = False
+    if not yes:
+        return False, f"suggested — run: {APP} llm {verb} --yes"
+    if bool(getattr(args, "json_output", False)):
+        # Keep stdout PURE json: the switch prints progress (downloads, unit
+        # rewrites) and warn() writes to stdout too — park it all on stderr
+        # for the duration so a script can parse the one object.
+        import contextlib
+        with contextlib.redirect_stdout(sys.stderr):
+            return _llm_switch_model(target, yes=True)
+    return _llm_switch_model(target, yes=True)
+
+
+def _llm_switch_cmd(args, direction: str) -> None:
+    """The shared body of `llm upgrade` / `llm downgrade`."""
+    verb = "upgrade" if direction == "up" else "downgrade"
+    as_json = bool(getattr(args, "json_output", False))
+    specs = _llm_sys_specs()
+    cur, src = _llm_current_model()
+    to = getattr(args, "to", None)
+    if to and to not in _GGUF_MODELS:
+        die(f"unknown model {to!r} — pick one:\n{_gguf_menu()}")
+    plan = _llm_switch_plan(direction, cur, specs, to=to)
+    plan["current_source"] = src
+    plan["current_tps"] = None
+    if plan.get("current") in _GGUF_MODELS and not plan.get("error"):
+        plan["current_tps"] = _llm_measured_tps(plan["current"])
+    if not as_json:
+        _llm_switch_report(plan, specs, src)
+    applied, outcome = False, ""
+    if plan.get("target") and not plan.get("error"):
+        applied, outcome = _llm_offer_switch(plan["target"], args, verb,
+                                             prompt=not as_json)
+    if as_json:
+        plan["applied"] = applied
+        plan["outcome"] = outcome
+        print(json.dumps(plan, indent=2))
+        return
+    if outcome:
+        mark = "\033[32m✓\033[0m" if applied else "\033[2m·\033[0m"
+        print(f"  {mark} {outcome}")
+    print()
+
+
+def cmd_llm_upgrade(args) -> None:
+    """A MORE capable model than the one this box is running."""
+    _llm_switch_cmd(args, "up")
+
+
+def cmd_llm_downgrade(args) -> None:
+    """A FASTER model than the one this box is running."""
+    _llm_switch_cmd(args, "down")
+
+
+def cmd_llm_revert(args) -> None:
+    """Back to the model this box ran before the last switch."""
+    as_json = bool(getattr(args, "json_output", False))
+    st = read_state() or {}
+    prev = str((st.get("llm") or {}).get("prev_model") or "")
+    if prev not in _GGUF_MODELS:
+        die("no previous model recorded on this box"
+            + (f" (it was {prev!r}, not in the catalog)" if prev else "")
+            + f"\n    choose one: {APP} llm downgrade · {APP} llm setup --model <key>")
+    cur, src = _llm_current_model()
+    if prev == cur:
+        msg = f"already on {prev} — nothing to revert"
+        if as_json:
+            print(json.dumps({"current": cur, "target": prev,
+                              "applied": False, "outcome": msg}, indent=2))
+        else:
+            print(f"  {msg}")
+        return
+    if not as_json:
+        print(f"\n\033[1m{APP} llm revert\033[0m — back to the previous model")
+        print(f"  current   {cur or '(none)'} ({src})")
+        print(f"  revert to {prev}  {float(_GGUF_MODELS[prev]['size_gb']):.1f} GB")
+        print(f"  switch:    {APP} llm revert --yes")
+    applied, outcome = _llm_offer_switch(prev, args, "revert", prompt=not as_json)
+    if as_json:
+        print(json.dumps({"current": cur, "target": prev,
+                          "applied": applied, "outcome": outcome}, indent=2))
+        return
+    if outcome:
+        mark = "\033[32m✓\033[0m" if applied else "\033[2m·\033[0m"
+        print(f"  {mark} {outcome}")
+    print()
 
 
 # ── ollama FAMILY resolution: "qwen" → the best small/fast tag for THIS box ─
@@ -30370,6 +30935,12 @@ def build_parser() -> argparse.ArgumentParser:
     sp_bee = sub.add_parser("bee",       help="inspect a specific bee — alias for node")
     sp_bee.add_argument("name", nargs="+", help="bee name or id")
     sp_bee.add_argument("--json", dest="json_output", action="store_true", help="output raw JSON")
+    # ONE word for "show me": `hivv details <bee>` is the node card, and a
+    # bare `hivv details` is the menu of every detail view (2026-12-03).
+    sp_dt = sub.add_parser("details",
+                           help="everything about ONE bee — or a menu of every detail view")
+    sp_dt.add_argument("name", nargs="*", help="bee name or id (bare `hivv details` = the menu)")
+    sp_dt.add_argument("--json", dest="json_output", action="store_true", help="output raw JSON")
     sp_swarm = sub.add_parser("swarm",    help="swarm a question to multiple models — alias for hive-mind 🧠")
     sp_swarm.add_argument("message", nargs="+", help="question to swarm")
     sp_swarm.add_argument("--json", dest="json_output", action="store_true")
@@ -30378,6 +30949,16 @@ def build_parser() -> argparse.ArgumentParser:
     sp_waggle.add_argument("name", nargs="+", help="bee name or id to waggle at")
     sp_drone = sub.add_parser("drone",    help="your volunteer status — are you a worker bee? 🐝")
     sub.add_parser("debug",      help="show debug info: hub, agent, local AI, network nodes")
+    sp_tk = sub.add_parser("tasks",      help="the live task queue — what the hive is working on right now")
+    sp_tk.add_argument("--worker", default=None, help="only tasks leased by this worker")
+    sp_tk.add_argument("--state", default=None,
+                       choices=["queued", "running", "done", "failed", "expired",
+                                "rejected", "canceled"],
+                       help="only tasks in this state")
+    sp_tk.add_argument("--kind", default=None, help="only tasks of this kind (a2a · bridge · …)")
+    sp_tk.add_argument("--limit", type=int, default=20,
+                       help="rows to show (default 20, max 200)")
+    sp_tk.add_argument("--json", dest="json_output", action="store_true", help="output raw JSON")
     sp_a = sub.add_parser("add",        help="add any AI to the hivv network (cloud or local)")
     sp_a.add_argument("provider", nargs="?", help="provider: openai, anthropic, google, groq, ollama, llamacpp, custom")
     sp_a.add_argument("api_key", nargs="?", help="API key or token")
@@ -30844,6 +31425,23 @@ def build_parser() -> argparse.ArgumentParser:
     sp_cf.add_argument("--unset", dest="unset", action="append", default=[], metavar="KEY",
                        help="remove a value (repeatable)")
     sp_cf.add_argument("--json", dest="json_output", action="store_true", help="machine-readable output (pure JSON on stdout)")
+
+    # upgrade / downgrade / revert — move THIS box between models. The
+    # default is suggest-only (print the plan + the commands); --yes switches.
+    for _sub, _help in (("upgrade",   "suggest a MORE capable model than the one running"),
+                        ("downgrade", "suggest a FASTER model than the one running")):
+        _sp = sp_llm.add_parser(_sub, help=_help)
+        _sp.add_argument("--to", default=None, metavar="KEY",
+                         help="switch to this model instead of the suggested one")
+        _sp.add_argument("--yes", "-y", action="store_true",
+                         help="perform the switch (fetches if needed, restarts the server)")
+        _sp.add_argument("--json", dest="json_output", action="store_true",
+                         help="machine-readable plan/result")
+    _sp = sp_llm.add_parser("revert", help="switch back to the previous model")
+    _sp.add_argument("--yes", "-y", action="store_true",
+                     help="perform the switch (fetches if needed, restarts the server)")
+    _sp.add_argument("--json", dest="json_output", action="store_true",
+                     help="machine-readable result")
 
     return p
 
@@ -34641,11 +35239,13 @@ COMMANDS = _resolve_cmds({
     "flag":            "cmd_flag",
     "nodes":           "cmd_nodes",
     "node":            "cmd_node",
+    "details":         "cmd_details",
     "node-chat":       "cmd_node_chat",
     "ask":             "cmd_node_chat",
     "talk":            "cmd_node_chat",
     "bees":            "cmd_nodes",
     "bee":             "cmd_node",
+    "tasks":           "cmd_tasks",
     "swarm":           "cmd_hive_mind",
     "waggle":          "cmd_reach",
     "drone":           "cmd_drone",
@@ -34739,6 +35339,9 @@ COMMANDS = _resolve_cmds({
     "llm pull-gguf":      "cmd_llm_pull_gguf",
     "llm serve-llama":   "cmd_llm_serve_llama",
     "llm setup":         "cmd_llm_setup",
+    "llm upgrade":       "cmd_llm_upgrade",
+    "llm downgrade":     "cmd_llm_downgrade",
+    "llm revert":        "cmd_llm_revert",
     "llm boot":          "cmd_llm_boot",
     "llm doctor":        "cmd_llm_doctor",
     "llm config":        "cmd_llm_config",
@@ -35004,6 +35607,17 @@ def main(argv: list[str]) -> None:
         cmd_name = "request"
         argv[0] = "request"
 
+    # `hivv khoji` — a bare bee NAME opens that bee's details card. The
+    # roster is already on disk after any `hivv nodes` / `hivv chat`, so this
+    # costs no network; no cache (or not a bee) → the normal rules below
+    # apply unchanged — a typo still fails LOUD, it never silently chats.
+    if (cmd_name not in COMMANDS and not cmd_name.startswith("-")
+            and len([a for a in argv if not a.startswith("-")]) == 1
+            and " " not in cmd_name and "?" not in cmd_name
+            and _cached_bee(cmd_name)):
+        argv = ["node"] + argv
+        cmd_name = "node"
+
     # Smart default: if argv[0] doesn't match a known subcommand and isn't a flag,
     # treat the whole argv as a chat message to hivv.org. So:
     #   hivv whats the meaning of life
@@ -35226,12 +35840,22 @@ hub = {HUB}   version = {VERSION}
 
 \033[1mNetwork / cluster:\033[0m
   nodes / bees       table view of all registered bees in the hive
-  node / bee <name>  inspect a specific bee (hardware, models, location)
+  details <name>     everything about ONE bee (alias: node · bee)
+  <bee-name>         same card, bare — hivv khoji works too
   ask / talk <n> MSG  chat with ONE bee (pins it); node-chat = alias
   chat MSG            ask the HIVE — any bee answers
   reach / waggle <n> test connectivity to another bee on the network
   stats              show per-node stats and cluster totals
   debug              full debug info: hub, agent, local AI, network
+
+\033[1mLogs · requests · speed tests:\033[0m
+  details            every "show me" command in one menu (or: details <bee>)
+  logs [N] [-f]      tail this box's agent log (last N lines; -f to follow)
+  tasks              the live task queue — what the hive is working on now
+  history [--limit N]  the last requests: who answered, how long, tok/s
+  speeds [--days N]  request speed log per bee — full-reply · first-token · tok/s
+  speed              latency benchmark: DNS · TLS · hub ping · chat TTFB
+  benchmark          speed-test EVERY bee from here — who is fastest
 
 \033[1mSecurity:\033[0m
   firewall           check firewall + binding + tailscale status
@@ -35278,13 +35902,18 @@ hub = {HUB}   version = {VERSION}
   llm suggest        recommend a model for this hardware (CPU/RAM/GPU)
   llm bench          quick CPU / RAM / disk benchmark
   llm status         detect + bench + suggest in one shot
+  llm upgrade        a MORE capable model than the one running (--yes switches)
+  llm downgrade      a FASTER model than the one running (--yes switches)
+  llm revert         back to the previous model (--yes switches)
   llm install [--docker]   print install commands for the detected OS
   llm pull <model>         ollama pull <model>
   llm serve [model] [--port]   ollama serve in the foreground
 
 \033[1mExamples:\033[0m
   hivv bees                      see all bees in the hive
-  hivv bee yalla                  inspect a specific bee
+  hivv details yalla              everything about one bee
+  hivv details                    every "show me" command, in one menu
+  hivv tasks                      what the hive is working on right now
   hivv ask yalla "hello"         chat with ONE bee (pins it)
   hivv chat 'what is the weather?'  ask the whole hive
   hivv waggle masjid              test if a bee is reachable
@@ -35447,7 +36076,9 @@ def _print_sub_help(cmd: str) -> None:
         "propose":    "send a PROPOSAL to the hive — signed, screened, deduped, filed\n  usage: hivv propose \"the thing I noticed\" --evidence \"pid 42335, Sep 16\"\n         hivv propose mypro.md        (a WRITTEN-UP proposal: .md, .txt, .rst…\n                                       the first heading becomes the title)\n         hivv propose \"title\" --type suggestion|bug|patch [--patch FILE]\n         hivv propose \"title\" --staged | --file F | --stdin [--dry-run]\n  alias: hivv proposal <file>\n  flags: --check      ask the HUB to run the whole funnel and report what\n                      WOULD happen — creates nothing, mints no grant\n         --dry-run    local only, talk to nobody\n         --red-team   TAG as hostile-testing traffic: recorded + badged,\n                      kept off the public page, NEVER weakens a check\n  the node only SIGNS and reports. the HUB does everything else:\n         verify -> rate limit -> dedupe -> fastScan -> model board -> policy gate\n         -> filed as a GitHub issue, held for a human, or never filed\n  five bees with the same idea become ONE issue carrying +5 votes\n  read them all in the open: https://hivv.org/proposals/\n  nodes never hold a GitHub credential: --push is refused by design",
         "proposals":  "what I sent to the hive, and where each one got to\n  usage: hivv proposals [--all] [--contributors] [--json]\n  prints each proposal's state, verdict, vote count and issue URL\n  a merged one prints:  ✓ merged — lands in your next hivv update\n  flag: --contributors   who is changing the hive, ranked by merged",
         "contribute": "set up to change the source of the hive\n  usage: hivv contribute [--install] [--clone DIR] [--json]\n  reports git / gh / clone / gh auth, and prints the whole loop\n  nothing here needs a credential - that is the point",
-        "node":      "show details about a specific node\n  usage: hivv node <name> [--json]\n  also: hivv node chat <bee> <msg>  → chats with that bee instead",
+        "details":   "everything about ONE bee — or the menu of every detail view\n  usage: hivv details [<bee>] [--json]\n  same card: hivv details <bee> == hivv node <bee> == hivv bee <bee>\n  bare hivv <bee> opens it too (needs one `hivv nodes` first)\n  bare `hivv details` lists them all: logs · tasks · history · speeds · speed · benchmark",
+        "tasks":     "the live task queue — what the hive is working on right now\n  usage: hivv tasks [--worker W] [--state S] [--kind K] [--limit N] [--json]\n  window: live/in-memory — cleared on a gateway restart",
+        "node":      "show details about a specific node\n  usage: hivv node <name> [--json]   (aliases: details · bee)\n  also: hivv node chat <bee> <msg>  → chats with that bee instead",
         "ask":       "chat with ONE bee — or a whole HIVE when the name is a brand/domain\n  usage: hivv ask <bee|hive> <message>\n  e.g.  hivv ask yalla \"whas up\"  ·  hivv ask kwaai \"whats up homes?\"\n  alias: talk · node-chat\n  note: `hivv chat <msg>` asks this hive's own bees; `hivv ask <hive>` crosses the bridge",
         "talk":      "chat with ONE bee — alias of ask\n  usage: hivv talk <bee> <message>",
         "node-chat": "chat with ONE bee — alias of ask\n  usage: hivv node-chat <bee> <message>",
@@ -35487,6 +36118,9 @@ def _print_sub_help(cmd: str) -> None:
         "suggest":   "alias: send a suggestion/idea to the hub (same queue as hivv request)\n  usage: hivv suggest \"<idea>\" [--subject S] [--json]   ·  model picks: hivv llm suggest",
         "selftest":  "full node health battery — local or REMOTELY on a bee\n  usage: hivv selftest [bee] [--wait N] [--json]\n  remote = signed allowlisted op; result rides the heartbeat back",
         "llm setup": "ONE-SHOT local LLM: build llama.cpp → download GGUF → serve in background\n  usage: hivv llm setup [--model KEY] [--port N] [--ctx N] [--yes] [--fg]\n  alias: hivv install llm   · default model: gemma4:e2b",
+        "llm upgrade": "a MORE capable model than the one running — suggest, or --yes switch\n  usage: hivv llm upgrade [--to KEY] [--yes] [--json]\n  the ladder is size-ranked: bigger file = smarter AND slower",
+        "llm downgrade": "a FASTER model than the one running — suggest, or --yes switch\n  usage: hivv llm downgrade [--to KEY] [--yes] [--json]\n  skips near-ties (within 10% of the current size) — those are not a step",
+        "llm revert": "back to the model this box ran before the last switch\n  usage: hivv llm revert [--yes] [--json]\n  reads the prev_model every switch records",
         "test":      "end-to-end smoke test: doctor, speed, LLM, contract, network, tools\n  usage: hivv test [all|everything|tools]\n  tools = just the toolkit (catalog · local server · real tool calls · policy · a MODEL using one)",
         "tools":     "the toolkit: local tool server + the whole hive catalog\n  usage: hivv tools [list|status|on|off|share|test]\n  test = the diagnostic: checks the catalog, the local server, real tool\n         calls both ways, policy posture, SSRF — then asks a MODEL",
         "watch":     "the watchdog — restart a stuck local service, never in a loop\n  usage: hivv watch [status|on|off|run|reset]\n  watches: tools · llama · agent(report-only) · restarts only what you turned ON\n  loop-breaker: 2 failed probes → restart, growing backoff, then a hard\n         restart budget → QUARANTINE (a human must look, not a loop)",
