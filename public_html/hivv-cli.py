@@ -18731,6 +18731,165 @@ def _fix_llama_script(script_path) -> bool:
     return fixed
 
 
+def cmd_company(args) -> None:
+    """Company-private install: status · privacy · verify-privacy.
+
+    The whole point of this command is that it does NOT trust the config
+    file. Every PASS below is a probe against the RUNNING gateway — a config
+    that says "disabled" while the box is still phoning home must not read
+    as a pass.
+    """
+    import json as _json
+    import urllib.request as _urlreq
+
+    action = getattr(args, "action", None) or "status"
+    if action == "doctor":
+        action = "verify-privacy"
+
+    base = os.environ.get("HIVV_GATEWAY_URL") or \
+        f"http://127.0.0.1:{os.environ.get('HIVV_PORT', os.environ.get('PORT', '3011'))}"
+
+    def _get(path: str, timeout: float = 4.0):
+        """GET a local door. Returns (ok, payload|error_string)."""
+        try:
+            with _urlreq.urlopen(base + path, timeout=timeout) as r:
+                return True, _json.loads(r.read().decode("utf-8", "replace"))
+        except Exception as e:  # noqa: BLE001 — any failure is "not verified"
+            return False, str(e)
+
+    def _env_file():
+        for p in ("/etc/hivv/hivv.env",
+                  str(Path.home() / ".config" / "hivv" / "hivv.env")):
+            if Path(p).exists():
+                return p
+        return None
+
+    # ── status / privacy ────────────────────────────────────────────────
+    if action in ("status", "privacy"):
+        ok, payload = _get("/api/privacy/status")
+        print(f"\n\033[1m{APP} company {action}\033[0m")
+        if not ok:
+            print(f"  gateway not reachable at {base}")
+            print(f"  ({payload})")
+            print("  start it, or set HIVV_GATEWAY_URL")
+            return
+        d = payload.get("data", payload)
+        rows = [
+            ("edition", d.get("edition")),
+            ("privacy mode", d.get("privacy_mode")),
+            ("profile", d.get("profile")),
+            ("data location", d.get("data_location")),
+            ("external egress", d.get("external_egress")),
+            ("public hive", d.get("hive")),
+            ("cloud AI", d.get("cloud_ai")),
+            ("telemetry", d.get("telemetry")),
+            ("database", d.get("database")),
+            ("bind", d.get("bind")),
+            ("routing mode", d.get("routing_mode")),
+        ]
+        for k, v in rows:
+            print(f"  {k:.<34} {v}")
+        print(f"\n  full contract: {base}/api/privacy/status")
+        return
+
+    # ── verify-privacy ──────────────────────────────────────────────────
+    print(f"\n\033[1mHIVV COMPANY PRIVACY VERIFICATION\033[0m")
+    print(f"  gateway: {base}\n")
+
+    results = []  # (label, passed, detail)
+
+    ok, st = _get("/api/privacy/status")
+    if ok:
+        d = st.get("data", st)
+        results.append(("Company edition active", d.get("edition") == "company",
+                        f"edition={d.get('edition')}"))
+        results.append(("Strict privacy enabled", d.get("privacy_mode") == "strict",
+                        f"mode={d.get('privacy_mode')}"))
+        results.append(("Public hive disabled", d.get("hive") is False,
+                        f"hive={d.get('hive')}"))
+        results.append(("Cloud routing disabled", d.get("cloud_ai") is False,
+                        f"cloud={d.get('cloud_ai')}"))
+        results.append(("External telemetry disabled", d.get("telemetry") is False,
+                        f"telemetry={d.get('telemetry')}"))
+        results.append(("Local model routing enforced",
+                        d.get("routing_mode") in ("company_private", "local_only"),
+                        f"routing={d.get('routing_mode')}"))
+        results.append(("External egress denied", d.get("external_egress") is False,
+                        f"egress={d.get('external_egress')}"))
+        results.append(("Bind is loopback", d.get("bind") in ("127.0.0.1", "localhost", "::1"),
+                        f"bind={d.get('bind')}"))
+    else:
+        results.append(("Gateway answers /api/privacy/status", False, str(st)[:90]))
+
+    # The egress matrix — the destinations that must be refused.
+    ok, eg = _get("/api/privacy/egress")
+    if ok:
+        dests = {x.get("class"): x for x in eg.get("data", {}).get("destinations", [])}
+        for cls in ("cloud_ai", "public_hub", "external_telemetry", "cloud_metadata"):
+            row = dests.get(cls)
+            if row is None:
+                results.append((f"{cls} destination BLOCKED", False, "not reported"))
+            else:
+                results.append((f"{cls} destination BLOCKED", row.get("allowed") is False,
+                                row.get("reason", "")[:70]))
+        local = dests.get("local_ai")
+        results.append(("local AI destination ALLOWED",
+                        bool(local) and local.get("allowed") is True,
+                        (local or {}).get("reason", "not reported")[:70]))
+    else:
+        results.append(("Gateway answers /api/privacy/egress", False, str(eg)[:90]))
+
+    # Filesystem: the config and the data dir must not be world-readable.
+    ef = _env_file()
+    if ef:
+        mode = oct(Path(ef).stat().st_mode & 0o777)
+        results.append(("privacy config is 0600", mode == "0o600", f"{ef} = {mode}"))
+        txt = Path(ef).read_text(encoding="utf-8", errors="replace")
+        joined = [l for l in txt.splitlines() if l.strip().startswith("HIVV_HIVE_JOIN=1")]
+        results.append(("no HIVV_HIVE_JOIN=1 in config", not joined,
+                        joined[0] if joined else "absent"))
+    else:
+        results.append(("privacy config file found", False, "no /etc/hivv/hivv.env"))
+
+    data_dir = os.environ.get("HIVV_DATA_DIR") or str(Path.home() / ".local" / "share" / "hivv")
+    if Path(data_dir).exists():
+        mode = oct(Path(data_dir).stat().st_mode & 0o777)
+        results.append(("data directory is 0700", mode == "0o700", f"{data_dir} = {mode}"))
+    else:
+        results.append(("data directory exists", False, data_dir))
+
+    # A real outbound probe: try to LEAVE the box. This is the check that
+    # earns the words "external egress blocked" — config inspection alone
+    # cannot prove a network is closed.
+    try:
+        _urlreq.urlopen("https://api.openai.com/v1/models", timeout=4).read()
+        results.append(("OUTBOUND to api.openai.com fails", False,
+                        "the connection SUCCEEDED — this box can still reach the internet"))
+    except Exception:  # noqa: BLE001 — refusal IS the pass here
+        results.append(("OUTBOUND to api.openai.com fails", True,
+                        "connection refused/timed out"))
+
+    # ── print ───────────────────────────────────────────────────────────
+    npass = 0
+    for label, passed, detail in results:
+        tag = "\033[32m[PASS]\033[0m" if passed else "\033[31m[FAIL]\033[0m"
+        print(f"  {tag} {label}")
+        if not passed and detail:
+            print(f"         {detail}")
+        if passed:
+            npass += 1
+
+    all_pass = npass == len(results) and bool(results)
+    _verdict = "\033[32mPASS\033[0m" if all_pass else "\033[31mFAIL\033[0m"
+    print(f"\n  RESULT: {_verdict}  ({npass}/{len(results)})")
+    if not all_pass:
+        print("  A FAIL here means data could still leave this box.")
+        print("  Fix it, or do not put company data on it.")
+    print()
+    if not all_pass:
+        raise SystemExit(1)
+
+
 def cmd_doctor(args) -> None:
     """One-glance health report: install + hub + agent + local bee + version.
     Output is pasteable for support — pure text + ANSI colors only."""
@@ -27977,6 +28136,11 @@ def build_parser() -> argparse.ArgumentParser:
     sp_m.add_argument("--provider", default=None, help="filter by provider (e.g. openai, anthropic, groq, local)")
     sp_m.add_argument("--local", action="store_true", help="show only your local models")
     sp_m.add_argument("--bees", action="store_true", help="only show which models run on which bees")
+    sp_co = sub.add_parser("company", help="company-private install: status / privacy / verify-privacy / doctor")
+    sp_co.add_argument("action", nargs="?", default="status",
+                       choices=["status", "privacy", "verify-privacy", "doctor"],
+                       help="status = posture summary · privacy = the contract · "
+                            "verify-privacy = PASS/FAIL per control · doctor = alias")
     sp_doc = sub.add_parser("doctor",     help="full health report with auto-fix")
     sp_doc.add_argument("--fix", action="store_true", help="auto-fix all detected issues")
     sp_fw = sub.add_parser("firewall", help="check/configure firewall so other hivv nodes can reach your LLMs")
@@ -32166,6 +32330,11 @@ COMMANDS = _resolve_cmds({
     "whoami":          "cmd_whoami",
     "models":          "cmd_models",
     "doctor":          "cmd_doctor",
+    "company":         "cmd_company",
+    "company status":  "cmd_company",
+    "company privacy": "cmd_company",
+    "company verify-privacy": "cmd_company",
+    "company doctor":  "cmd_company",
     "firewall":        "cmd_firewall",
     "donate":          "cmd_donate",
     "help":            "cmd_help",
@@ -32965,6 +33134,7 @@ def _print_sub_help(cmd: str) -> None:
         "completions":"POST /v1/chat/completions (OpenAI-compatible)\n  usage: hivv completions 'hello world'",
         "whoami":    "GET /api/control/health (cheap liveness check)",
         "doctor":    "one-glance health report (install + hub + agent + bee + version)\n  output is pasteable for support",
+        "company":   "company-private install: `hivv company verify-privacy` proves external egress is off",
         "eval":      "study bench: golden questions × route modes, scored\n  usage: hivv eval run [--modes smart,fast] [--repeat N] [--suite FILE]\n  cases: hivv eval cases [--suite FILE]",
         "eval run":  "run a suite across route modes and score the answers\n  flags: --modes a,b,c · --model PIN (gemma-4, qwen…) · --suite FILE · --repeat N · --timeout S · --json · --no-save · --strict",
         "eval cases": "print the cases in a suite (default: builtin)\n  usage: hivv eval cases [--suite FILE]",

@@ -804,6 +804,79 @@ while (true) {
     </div>
   </section>
 
+  <!-- 6. Private / Company Install -->
+  <section class="doc-section" id="local-install">
+    <h2>🔒 6. Private / Company Install (100% local)</h2>
+    <p>
+      <b>The endpoints above belong to the public hive at hivv.org.</b> A company whose data must never leave its own hardware runs an <b>independent instance</b> instead — installed with a different script, with its own database, its own models and its own API.
+    </p>
+
+    <div class="endpoint-bar" style="border-left:3px solid #fbbf24">
+      <span class="method-badge" style="background:#fbbf24;color:#111">INSTALL</span>
+      <code style="color:#fbbf24">curl -fsSL https://hivv.org/companies/install-hivv.sh | bash</code>
+    </div>
+
+    <div class="callout" style="border-left:3px solid #ef4444;padding:12px 16px;margin:16px 0;background:rgba(239,68,68,.08);border-radius:6px">
+      <b>⚠ Two installers, opposite goals.</b>
+      <code>https://hivv.org/install-hivv.sh</code> installs the CLI/node agent that <b>joins the global hive</b> and heartbeats to hivv.org.
+      <code>https://hivv.org/companies/install-hivv.sh</code> runs a <b>private company instance</b>.
+      If data must not leave, use the second.
+    </div>
+
+    <p>The company installer writes <code>/etc/hivv/hivv.env</code> — the entire privacy contract:</p>
+    <pre><code>HIVV_EDITION=company        HIVV_PRIVACY_MODE=strict
+HIVV_MODE=local             HIVV_DB_REQUIRED=1
+HIVV_BIND_HOST=127.0.0.1    HIVV_CLOUD_MODE=disabled
+HIVV_TELEMETRY=disabled     HIVV_EXTERNAL_TOOLS=disabled
+# HIVV_HIVE_JOIN is ABSENT on purpose: setting it to 1 under strict
+# makes the gateway REFUSE TO START rather than quietly join the hive.</code></pre>
+
+    <h3 style="margin-top:24px">Guarantees</h3>
+    <ul>
+      <li><b>100% local</b> — company data and processing stay on company-controlled infrastructure.</li>
+      <li><b>100% private</b> — no company data is transmitted to HIVV.org or any external service.</li>
+      <li><b>Company owns</b> its databases, files, credentials, models, memory and backups.</li>
+      <li><b>No public hive</b> · <b>no cloud AI</b> · <b>no telemetry</b> · egress <b>deny by default</b>.</li>
+      <li><b>Fails closed</b> — if no approved local model answers, the gateway returns
+        <code>LOCAL_ONLY_VIOLATION</code> (503) and <b>never</b> silently hands the request to an external AI.</li>
+      <li><b>Loopback by default</b> — binds <code>127.0.0.1</code>; widening to a LAN address is explicit (<code>--bind</code>) and warns about TLS + auth.</li>
+    </ul>
+
+    <h3 style="margin-top:24px">Privacy verification doors</h3>
+    <p>Read-only, no database required. On the <i>company's own</i> instance, not this host.</p>
+
+    <div class="endpoint-bar">
+      <span class="method-badge">GET</span>
+      <span class="endpoint-path">/api/privacy/status</span>
+    </div>
+    <p>Edition, privacy mode, profile, and every egress gate — from runtime truth, not a restatement of env vars.</p>
+
+    <div class="endpoint-bar">
+      <span class="method-badge">GET</span>
+      <span class="endpoint-path">/api/privacy/egress</span>
+    </div>
+    <p>Every destination class with a live allow/deny verdict, produced by the real classifier.</p>
+
+    <div class="endpoint-bar">
+      <span class="method-badge">GET</span>
+      <span class="endpoint-path">/api/privacy/audit</span>
+    </div>
+    <p>Blocked attempts — <b>host + purpose + time only</b>. Never a path, body, prompt or model output.</p>
+
+    <div class="endpoint-bar">
+      <span class="method-badge">GET</span>
+      <span class="endpoint-path">/api/company/manifest</span>
+    </div>
+    <p>Who owns this instance, its privacy posture, and where its endpoints are.</p>
+
+    <p style="margin-top:16px">
+      Verify a running install with <code>hivv company verify-privacy</code>.<br>
+      Full guide for AI agents: <a href="/companies/AGENTS.md">/companies/AGENTS.md</a> ·
+      page: <a href="/companies/">/companies/</a> ·
+      discovery: <code>/.well-known/hivv-company.json</code>
+    </p>
+  </section>
+
   <!-- Footer -->
   <footer>
     <p>HIVV.org — Autonomous Agent Governance &amp; High-Throughput Inference</p>

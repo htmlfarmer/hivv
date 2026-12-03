@@ -228,6 +228,20 @@ hivv test        <span class="comment"># doctor + speed + a remote chat</span></
     <li><strong>Graceful degrade</strong> — older hubs without inbox support see heartbeats only; no errors, no crashes.</li>
   </ul>
 
+  <div style="border:1px solid #fbbf24;border-radius:8px;padding:16px;margin:20px 0;background:rgba(251,191,36,.06)">
+    <strong style="color:#fbbf24">🔒 This page is about JOINING the hive.</strong>
+    <p style="margin:8px 0;color:#44403c">Everything above installs a node that <strong>heartbeats to hivv.org</strong>. That is the opposite of what a company wants.</p>
+    <p style="margin:8px 0;color:#44403c"><strong>If your data must never leave your own hardware</strong>, use the private company installer instead:</p>
+    <pre class="install-cmd" style="margin:10px 0">curl <span class="flag">-fsSL</span> https://hivv.org/companies/install-hivv.sh | bash</pre>
+    <ul style="margin:10px 0 0 22px;color:#44403c">
+      <li><strong>100% local</strong> — data stays on company-controlled infrastructure.</li>
+      <li><strong>100% private</strong> — no hive registration, no cloud AI, no telemetry.</li>
+      <li><strong>Fails closed</strong> — if no local model answers it returns <code>LOCAL_ONLY_VIOLATION</code> rather than quietly using an external AI.</li>
+      <li>Verify any time: <code>hivv company verify-privacy</code></li>
+    </ul>
+    <p style="margin:10px 0 0;color:#44403c">Full guide: <a href="/companies/" style="color:#fbbf24">/companies/</a> · for AI agents: <a href="/companies/AGENTS.md" style="color:#fbbf24">/companies/AGENTS.md</a></p>
+  </div>
+
   <h2><span class="num">6</span>For developers</h2>
   <div class="cmd-list">
     <div class="cmd-row"><span class="name">OpenAPI spec</span><span class="desc"><a href="/openapi.yaml" style="color:#fbbf24">/openapi.yaml</a> · Swagger UI at <a href="/docs" style="color:#fbbf24">/docs</a></span></div>

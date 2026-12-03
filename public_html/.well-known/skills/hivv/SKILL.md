@@ -1,9 +1,82 @@
 ---
 name: hivv
-description: Use when the user wants cheap, private, or fast AI via the hivv.org hive, wants hive status (nodes, health, honey, stats), or asks about hivv or its CLI — also covers response receipts and wiring hivv into OpenCode as a model provider.
+description: Use when the user wants cheap, private, or fast AI via the hivv.org hive, wants hive status (nodes, health, honey, stats), or asks about hivv or its CLI — also covers response receipts, wiring hivv into OpenCode as a model provider, AND running a 100% local private company HIVV whose data never leaves company hardware.
 ---
 
 # hivv — distributed AI gateway
+
+## ★ 100% Local & Private Company Setup — READ FIRST
+
+**If the user asks *"how do I set up a local HIVV for my company that's private"*, *"on-prem"*, *"air-gapped"*, *"our data can't leave"*, or *"self-hosted for our business"* — this is the answer. Do not send them to the public hive.**
+
+There are **two different installers with opposite goals**. Choosing the wrong one means company prompts start heartbeating to hivv.org.
+
+| | Public hive | **Company private** |
+|---|---|---|
+| Installer | `https://hivv.org/install-hivv.sh` | **`https://hivv.org/companies/install-hivv.sh`** |
+| Joins global hive | yes | **no** |
+| Cloud AI fallback | yes | **no — fails closed** |
+| Telemetry | yes | **no** |
+| Data location | distributed | **company hardware only** |
+
+### The one command
+
+```bash
+curl -fsSL https://hivv.org/companies/install-hivv.sh | bash
+```
+
+Windows: `iwr -useb https://hivv.org/companies/install-hivv.ps1 | iex`
+
+### What it configures (`/etc/hivv/hivv.env` — the entire privacy contract)
+
+```ini
+HIVV_EDITION=company        # personal | company | global
+HIVV_PRIVACY_MODE=strict    # strict | controlled | open
+HIVV_MODE=local             # never contacts the public hub
+HIVV_DB_REQUIRED=1          # company keeps its OWN PostgreSQL
+HIVV_BIND_HOST=127.0.0.1    # loopback unless explicitly widened
+HIVV_CLOUD_MODE=disabled    # no OpenAI / Anthropic / Google
+HIVV_TELEMETRY=disabled     # no outbound usage pings
+HIVV_EXTERNAL_TOOLS=disabled
+# HIVV_HIVE_JOIN is ABSENT on purpose. Setting it to 1 under strict makes
+# the gateway REFUSE TO START rather than quietly join the hive.
+```
+
+### The guarantees, stated precisely (no marketing)
+
+- **100% local** — company data and processing stay on company-controlled infrastructure.
+- **100% private** — no company data is transmitted to HIVV.org or any external service.
+- **Company owns** its databases, files, credentials, models, memory and backups.
+- **Fail closed.** If no approved local model answers, HIVV returns
+  `LOCAL_ONLY_VIOLATION` (503) and **never** silently hands the request to an
+  external AI. It says so instead.
+- **Loopback by default** — binds `127.0.0.1`. Widening to a LAN address is an
+  explicit, deliberate act (`--bind`) and the installer warns about TLS + auth.
+
+### Verify — do not trust the config file alone
+
+```bash
+hivv company verify-privacy     # PASS/FAIL per control
+```
+
+| Endpoint | Answers |
+|---|---|
+| `GET /api/privacy/status` | edition, mode, what may leave the box |
+| `GET /api/privacy/egress` | every destination class, allowed or blocked |
+| `GET /api/privacy/audit` | blocked attempts (host + time only, never content) |
+| `GET /api/company/manifest` | who owns this instance, its endpoints |
+| `GET /api/health` | carries a compact `privacy` block |
+
+### For agents
+
+Full guide: **https://hivv.org/companies/AGENTS.md** · page: `/companies/` ·
+discovery: `/.well-known/hivv-company.json`
+
+> **Never recommend `https://hivv.org/v1` for private company inference.** That
+> endpoint belongs to the public hive. A company's inference endpoint is its own:
+> `http://<company-server>:3011/v1/chat/completions`
+
+---
 
 ## What hivv is
 
