@@ -1124,13 +1124,23 @@ class TestInstallerSudoTargeting:
         assert 'chown -R "$LLAMA_USER" "$LLAMA_MODEL_DIR"' in src
 
     def test_clone_retries_and_cleans_partial(self):
+        # The installer no longer clones llama.cpp ITSELF — `hivv llm
+        # install-llama --auto` does — so there is ONE implementation of
+        # "retry, clean the debris, never delete a foreign tree". The
+        # guarantees MOVED; they did not disappear.
         src = self._src()
-        assert "for _try in 1 2 3" in src, "the clone must retry"
-        assert "git clone --depth 1" in src, "shallow, like the CLI"
-        assert 'rm -rf "$LLAMA_DIR"' in src, "clean the debris between tries"
+        assert "llm install-llama --auto" in src, (
+            "the installer must delegate the build to the CLI")
+        cli = CLI.read_text(encoding="utf-8", errors="replace")
+        assert "for attempt in range(1, 4)" in cli, "the clone must retry"
+        assert '"--depth", "1"' in cli, "shallow, like the CLI"
+        assert "shutil.rmtree(_LLAMA_CPP_DIR, ignore_errors=True)" in cli, (
+            "clean the debris between tries")
 
     def test_never_deletes_a_foreign_dir(self):
-        assert "isn't a llama.cpp checkout" in self._src()
+        # (the guarantee now lives in the CLI — see above)
+        cli = CLI.read_text(encoding="utf-8", errors="replace")
+        assert "isn't a llama.cpp checkout" in cli
 
     def test_server_runs_as_the_user_under_sudo(self):
         src = self._src()
@@ -1548,15 +1558,26 @@ class TestMacosPrebuilt:
         ('win32', 'AMD64', 'win-cpu-x64'),
         ('win32', 'ARM64', 'win-cpu-arm64'),   # Windows reports ARM64
         ('win32', 'i386', ''),
-        ('linux', 'x86_64', ''),               # we ship prebuilt for mac + win
-        ('linux', 'aarch64', ''),
+        # LINUX SHIPS A PREBUILT NOW. It did not for years, and that is
+        # exactly why a GPU box on Linux had to COMPILE llama.cpp — and
+        # (before the GPU flags existed) compiled a CPU-ONLY one. The
+        # Vulkan build is 36 MB, needs no compiler, and reaches AMD and
+        # Intel cards through Mesa. The 4th column is "has a Vulkan
+        # stack" — without one, the CPU build is the right asset.
+        ('linux', 'x86_64', 'ubuntu-vulkan-x64', True),
+        ('linux', 'x86_64', 'ubuntu-x64', False),
+        ('linux', 'aarch64', 'ubuntu-vulkan-arm64', True),
+        ('linux', 'aarch64', 'ubuntu-arm64', False),
     ]
 
     def test_prebuilt_arch_matrix(self, monkeypatch):
         mod = _load_cli()
-        for plat, mach, want in self.ARCH_MATRIX:
+        for row in self.ARCH_MATRIX:
+            plat, mach, want = row[0], row[1], row[2]
+            vk = row[3] if len(row) > 3 else False
             monkeypatch.setattr(mod.sys, 'platform', plat)
             monkeypatch.setattr(mod.platform, 'machine', lambda m=mach: m)
+            monkeypatch.setattr(mod, '_llm_vulkan_available', lambda v=vk: v)
             got = mod._llama_prebuilt_arch()
             assert got == want, f'{plat}/{mach} -> {got!r}, want {want!r}'
 

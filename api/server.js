@@ -27,6 +27,7 @@ const UsageTracker = require('./lib/usage-tracker');
 const requestProvenance = require('./lib/request-provenance');
 const matchLib = require('./lib/match');
 const localMode = require('./lib/local-mode');
+const privacyMode = require('./lib/privacy-mode');   // THE privacy contract (edition + mode)
 const errorLog = require('./lib/error-log');
 const { encryptKey, decryptKey, hashToken } = require('./lib/crypto-utils');
 const { createCache } = require('./lib/cache');
@@ -1165,6 +1166,30 @@ function escapeHtml(str) {
     return String(str).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
 
+// The privacy posture /api/health reports. Deliberately TINY: the full
+// contract lives at /api/privacy/status, but every client already calls
+// /api/health, so the three facts that matter travel with every liveness
+// probe — an operator should never have to know a second URL to learn
+// whether their box may phone home.
+function privacyPosture() {
+    const p = privacyMode.current();
+    if (p.failed) {
+        return { ok: false, error: p.error, note: 'invalid privacy configuration' };
+    }
+    return {
+        ok: true,
+        edition: p.edition,
+        privacy_mode: p.privacyMode,
+        profile: p.profile,
+        external_egress: p.egress.mode === 'allow',
+        public_hive: p.hive.enabled,
+        cloud_ai: p.cloud.enabled,
+        telemetry: p.telemetry.enabled,
+        bind: p.bind.host,
+        more: '/api/privacy/status',
+    };
+}
+
 app.get('/api/health', async (req, res) => {
     // LOCAL MODE: no database is not an error — the gateway is still healthy
     // and serving local models. Only report unhealthy when a database WAS
@@ -1177,6 +1202,7 @@ app.get('/api/health', async (req, res) => {
             providers: router.providers.size,
             local_first: true,
             offline_capable: true,
+            privacy: privacyPosture(),
         });
         return;
     }
@@ -1194,7 +1220,7 @@ app.get('/api/health', async (req, res) => {
                 if (t.unref) { t.unref(); }
             })
         ]);
-        res.json({ status: 'healthy', database: 'connected', providers: router.providers.size });
+        res.json({ status: 'healthy', database: 'connected', providers: router.providers.size, privacy: privacyPosture() });
     } catch (err) {
         if (localMode.isLocalOnly() || process.env.HIVV_DB_REQUIRED === '0') {
             res.json({
@@ -1205,6 +1231,7 @@ app.get('/api/health', async (req, res) => {
                 providers: router.providers.size,
                 local_first: true,
                 offline_capable: true,
+                privacy: privacyPosture(),
             });
             return;
         }
@@ -1434,6 +1461,7 @@ app.get('/api/public/activity', async (req, res) => {
         const result = await pool.query(`
             SELECT u.model, u.total_tokens, u.latency_ms, u.status, u.created_at,
                    p.display_name AS provider
+            FROM usage_logs u
             LEFT JOIN ai_providers p ON u.provider_id = p.id
             ORDER BY u.created_at DESC
             LIMIT 20
@@ -1453,6 +1481,11 @@ app.get('/api/public/activity', async (req, res) => {
         await cache.set('public:activity', payload, 10000);
         res.json(payload);
     } catch (err) {
+        // LOG IT. This catch returned a bare 500 with nothing in the log, so
+        // the cockpit's ticker and activity feed were silently dead on
+        // production and the first sign was a curl — a failure that cannot
+        // fail loudly is a failure that stays.
+        console.error('[ACTIVITY] public/activity failed:', err && err.message);
         res.status(500).json({ ok: false, error: 'activity_unavailable' });
     }
 });
@@ -4501,15 +4534,16 @@ require('./lib/eval-snapshot').refresh().catch(() => { /* inert by design */ });
 // 'no database' as humility (p = 0.5) rather than as an error.
 const routeWisdom = require('./lib/route-wisdom');
 routeWisdom.init(pool);
-routeWisdom.backfill(30).then((r) => {
-  if (r && r.ok) console.log('[WISDOM] seeded ' + r.rows + ' unbucketed prior rows from ' + r.days + 'd of provenance');
-}).catch(() => { /* inert by design */ });
-// ...and the one that actually discriminates: measured CORRECTNESS from the
-// benchmark ledger, already bucketed by suite category. Provenance seeds
-// transport (0.08% failure — a prior that reads ~1.0 for everyone); eval
-// seeds whether the answer was RIGHT, which is what p_wise exists to ask.
-routeWisdom.backfillFromEval().then((r) => {
-  if (r && r.ok && r.rows) console.log('[WISDOM] seeded ' + r.rows + ' bucketed row(s) from measured eval runs');
+// Seed once at boot so the FIRST routed request already has wisdom, then
+// start() re-seeds every 10 min (the decay tick would otherwise walk the
+// eval-derived rows back toward neutral between restarts) plus the 30s
+// decay. Both fire-and-forget: a ledger that is slow or absent must not
+// delay gateway startup, and route-wisdom reads 'no database' as humility.
+routeWisdom.seedAll().then((r) => {
+  const prov = (r && r.provenance && r.provenance.ok) ? r.provenance.rows : 0;
+  const ev = (r && r.eval && r.eval.ok) ? r.eval.rows : 0;
+  console.log('[WISDOM] seeded ' + prov + ' transport prior row(s), '
+            + ev + ' bucketed correctness row(s)');
 }).catch(() => { /* inert by design */ });
 routeWisdom.start();
 // K3/K4: prefs read/write the caller's VERIFIED scopes (same identity the
@@ -4584,6 +4618,12 @@ app.use('/api/github', require('./routes/github-routes'));
 const PartnerRoutes = require('./routes/partner-routes');
 PartnerRoutes.inject(pool, router, orch, capsLib);
 app.use('/api/partner', PartnerRoutes);
+
+// PRIVACY POSTURE — /api/privacy/{status,egress,audit} + /api/company/manifest.
+// A company verifies its own install from these; an agent reads them to tell a
+// customer what a private HIVV does. Read-only, no database required.
+app.use('/api/privacy', require('./routes/privacy-routes'));
+app.use('/api/company', require('./routes/privacy-routes'));
 
 // HIVE-TO-HIVE BRIDGE (open-hives/0.1) — how busy is this hive, and how much
 // of our traffic may a peer hive use right now. Two public GETs, memory-only,

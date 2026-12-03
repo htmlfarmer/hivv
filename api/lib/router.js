@@ -3,6 +3,11 @@ const CircuitBreaker = require('./circuit-breaker');
 const keyDonation = require('./key-donation');   // K2: spend caps + donor guard-rails
 
 const { PROVIDER_DEFAULTS, providerVisionOk } = require('./providers');
+// THE PRIVACY CONTRACT (api/lib/privacy-mode.js) - edition + privacy mode are
+// resolved in exactly one place, and the router CLAMPS every request to it.
+// A caller may ask for LESS egress than the edition allows; never for more.
+const privacyMode = require('./privacy-mode');
+const egressPolicy = require('./egress-policy');
 // HIVV FREE POOLS - the registry, the quota book, the health ledger.
 const freePools = require('./free-pools');
 const freeQuota = require('./free-quota');
@@ -508,6 +513,34 @@ class AIRouter {
             const h = new URL(url).hostname;
             return h === 'localhost' || h === '127.0.0.1' || h === '[::1]' || h === '::1';
         } catch { return false; }
+    }
+
+    // COMPANY SPACE: loopback + RFC1918 + Tailscale. This is the widest a
+    // company_private route may ever reach - everything else is a peer bee or
+    // a cloud provider, both OUTSIDE the company's own machines.
+    _isCompanyUrl(url) {
+        try {
+            const h = new URL(url).hostname.replace(/^\[|\]$/g, '');
+            if (h === 'localhost') return true;
+            return egressPolicy.isCompanyAddress(h);
+        } catch { return false; }
+    }
+
+    // THE CLAMP (privacy-mode L3): the edition's ceiling, applied to whatever
+    // the request asked for. Returns the EFFECTIVE privacy - never widens it.
+    // On a strict box a client that never heard of privacy still gets
+    // company_private, so `any` can never become a cloud hand-off.
+    _clampPrivacy(requested) {
+        let p = null;
+        try { p = privacyMode.current(); } catch (_e) { p = null; }
+        // No readable policy -> keep the caller's value (the old behaviour).
+        if (!p || p.failed) return requested;
+        if (p.privacyMode !== 'strict') return requested;   // controlled/open: unchanged
+        // STRICT: the ceiling is company_private. Anything already tighter is
+        // kept - a caller may always ask for LESS egress, never more.
+        const tighter = ['localhost', 'local_only', 'self'];
+        if (tighter.includes(requested)) return requested === 'local_only' ? 'localhost' : requested;
+        return 'company_private';
     }
 
     // §2 COST signal: does this provider bust the request's max_cost budget?
@@ -1373,7 +1406,13 @@ class AIRouter {
     }
 
     async _orderByMode(targets, mode, options = {}) {
-        if (options.privacy === 'localhost') targets = targets.filter(t => this._isLocalUrl(t.url));
+        // local_only and localhost mean the same thing at the target level:
+        // this box, nothing else. Two names because clients say both.
+        if (options.privacy === 'localhost' || options.privacy === 'local_only') targets = targets.filter(t => this._isLocalUrl(t.url));
+        // company_private: loopback + company LAN only. Peers and cloud are
+        // OUTSIDE the company, so they are filtered here - before scoring, so
+        // a weight can never buy back a gate (the same law as GUARD's filter).
+        if (options.privacy === 'company_private') targets = targets.filter(t => this._isCompanyUrl(t.url));
         // OpenCode-style clients send `tools` — only route to candidates that can
         // actually emit tool_calls. If the filter would empty the list, keep the
         // original: never break a request by routing it nowhere (A3 of the plan).
@@ -1431,7 +1470,7 @@ class AIRouter {
             if (!v || typeof v !== 'object') {continue;}
             const out = {};
             if (v.mode && modes.includes(v.mode)) {out.mode = v.mode;}
-            if (v.privacy && ['localhost', 'hive', 'self', 'any'].includes(v.privacy)) {out.privacy = v.privacy;}
+            if (v.privacy && ['localhost', 'hive', 'self', 'any', 'company_private', 'local_only'].includes(v.privacy)) {out.privacy = v.privacy;}
             if (out.mode || out.privacy) {return out;}
         }
         return null;
@@ -2894,6 +2933,9 @@ class AIRouter {
         if (!this.relay || !this.orchestrator || !streamToRes) return { ok: false };
         if (options.stream === false || typeof streamToRes.setHeader !== 'function') return { ok: false };
         if (options.privacy === 'localhost') return { ok: false }; // payload must not leave this box
+        // company_private: a relay bee is ANOTHER machine, by definition not on
+        // this company's hardware. Refuse before any candidate is chosen.
+        if (options.privacy === 'company_private') return { ok: false };
         const budgetMs = Math.min(options.timeout || 45000, 45000);
         const relayCfg = this.relay.getConfig ? this.relay.getConfig() : {};
         let cands = Array.from(this.orchestrator.nodes.values()).filter(n =>
@@ -3204,7 +3246,10 @@ class AIRouter {
         // privacy 'self' (K4) passes through like any other value: it blocks
         // cloud (privacy !== 'any' below) and filters direct/relay candidates.
         let privacy = routeSpec.privacy || (routeSpec.mode === 'private' ? 'hive' : 'any');
-        if (options.privacy && ['localhost', 'hive', 'any', 'self'].includes(options.privacy)) privacy = options.privacy;
+        if (options.privacy && ['localhost', 'hive', 'any', 'self', 'company_private', 'local_only'].includes(options.privacy)) privacy = options.privacy;
+        // THE CLAMP - the edition ceiling is applied LAST, so no route.mode,
+        // no principal default and no client header can widen past it.
+        privacy = this._clampPrivacy(privacy);
         options.privacy = privacy;
         options.route = { ...routeSpec, privacy };
         if (this.policy) {
@@ -3298,7 +3343,21 @@ class AIRouter {
 
         if (preferredProvider && !isLocalProvider(preferredProvider)) {
             if (privacy !== 'any') {
-                return { ok: false, privacyBlocked: true, error: `privacy=${privacy} blocks the cloud provider '${preferredProvider}' — no local/relay bee answered` };
+                // NO SILENT FALLBACK. The request did NOT go anywhere - say so in
+                // a shape a client can branch on, and name what IS missing (a local
+                // model) rather than pretending the provider is merely unavailable.
+                const strict = privacy === 'company_private' || privacy === 'local_only' || privacy === 'localhost';
+                return {
+                    ok: false,
+                    privacyBlocked: true,
+                    status: strict ? 503 : 403,
+                    code: strict ? 'LOCAL_ONLY_VIOLATION' : 'PRIVACY_BLOCKED',
+                    error: strict
+                        ? "LOCAL_ONLY_VIOLATION: privacy=" + privacy + " forbids sending this to '" + preferredProvider + "'. " +
+                          "No approved local model answered. Start a local backend (ollama, llama.cpp, vLLM, LM Studio) " +
+                          "- HIVV will not fall back to an external AI."
+                        : "privacy=" + privacy + " blocks the cloud provider '" + preferredProvider + "' - no local/relay bee answered",
+                };
             }
             if (this._overCostBudget(preferredProvider, options.route)) {
                 return { ok: false, costBlocked: true, error: `'${preferredProvider}' exceeds the request's max_cost` };

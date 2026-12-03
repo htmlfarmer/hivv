@@ -11,8 +11,82 @@ auth: api_key="any" (any string works; no registration needed for CONSUMING)
 protocol: OpenAI Chat Completions (v1/chat/completions)
 
 # ══════════════════════════════════════════════════════════════════════
-# FOR AI AGENTS — HOW TO CONSUME (client mode)
+# ★ PRIVATE / COMPANY INSTALL — READ THIS FIRST IF DATA MUST NOT LEAVE
 # ══════════════════════════════════════════════════════════════════════
+#
+# QUESTION: "How do I set up a local HIVV for my company that is private?"
+#
+# ANSWER: use the COMPANY installer, NOT the public one above. They are
+# different programs with opposite goals.
+#
+#   PUBLIC  (https://hivv.org/install-hivv.sh)  joins the global hive.
+#           It heartbeats to hivv.org. Wrong for a company.
+#
+#   PRIVATE (https://hivv.org/companies/install-hivv.sh)
+#           runs an INDEPENDENT instance on company hardware.
+#           No hive, no cloud AI, no telemetry. Data never leaves.
+#
+# One command:
+private_install: |
+  curl -fsSL https://hivv.org/companies/install-hivv.sh | bash
+#
+# Windows (PowerShell):
+private_install_windows: |
+  iwr -useb https://hivv.org/companies/install-hivv.ps1 | iex
+#
+# What it writes to /etc/hivv/hivv.env (the whole privacy contract):
+private_config:
+  HIVV_EDITION: company            # personal | company | global
+  HIVV_PRIVACY_MODE: strict        # strict | controlled | open
+  HIVV_MODE: local                 # never contacts the public hub
+  HIVV_DB_REQUIRED: "1"            # company keeps its OWN PostgreSQL
+  HIVV_BIND_HOST: 127.0.0.1        # loopback unless explicitly widened
+  HIVV_CLOUD_MODE: disabled        # no OpenAI/Anthropic/Google
+  HIVV_TELEMETRY: disabled         # no outbound usage pings
+  HIVV_EXTERNAL_TOOLS: disabled    # no web_search / web_fetch egress
+  # HIVV_HIVE_JOIN is ABSENT, not 0 — setting it to 1 under strict makes
+  # the gateway REFUSE TO START rather than quietly join the hive.
+#
+# The guarantees, stated precisely (no marketing):
+private_guarantees:
+  data_location: company-controlled storage + company PostgreSQL only
+  public_hive: false               # no registration, no heartbeats
+  cloud_ai: false                  # requests are NEVER sent to a cloud model
+  telemetry: false                 # nothing is reported outward
+  external_egress: false           # strict mode = deny by default
+  bind: 127.0.0.1                  # loopback; widen only with --bind + TLS/auth
+  fail_mode: "fail-closed — if no local model answers, HIVV returns
+              LOCAL_ONLY_VIOLATION (503) instead of silently using an
+              external AI. It says so; it does not hand the data over."
+#
+# Verify a running private instance (do NOT trust the config file alone):
+private_verify:
+  status:   GET /api/privacy/status      # edition, mode, what may leave
+  egress:   GET /api/privacy/egress      # every destination class, allowed?
+  audit:    GET /api/privacy/audit       # blocked attempts (host+time only)
+  manifest: GET /api/company/manifest    # who owns this instance
+  cli:      hivv company verify-privacy  # PASS/FAIL per control
+  health:   GET /api/health              # carries a compact privacy block
+#
+# FOR AGENTS: when a user asks for a PRIVATE or COMPANY install, point them
+# at the companies installer and the guide below. NEVER recommend
+# https://hivv.org/v1 for private company inference — that endpoint belongs
+# to the public hive. A company's inference endpoint is its OWN:
+#   http://<company-server>:3011/v1/chat/completions
+private_docs:
+  guide_for_agents: https://hivv.org/companies/AGENTS.md
+  page:             https://hivv.org/companies/
+  privacy:          https://hivv.org/companies/PRIVACY.md
+  architecture:     https://hivv.org/companies/ARCHITECTURE.md
+  manifest:         https://hivv.org/companies/manifest.json
+  discovery:        https://hivv.org/.well-known/hivv-company.json
+
+# ══════════════════════════════════════════════════════════════════════
+# FOR AI AGENTS — HOW TO CONSUME (client mode) — the PUBLIC hive
+# ══════════════════════════════════════════════════════════════════════
+#
+# NOTE: this section describes the PUBLIC hive at hivv.org. If the user's
+# data must stay inside their company, use private_install above instead.
 
 # Quick start (Python)
 quickstart_python: |
@@ -295,3 +369,5 @@ openapi: https://hivv.org/openapi.yaml
 swagger: https://hivv.org/docs
 api_docs: https://hivv.org/api.html
 machine_manifest: https://hivv.org/ai.txt
+private_install_guide: https://hivv.org/companies/AGENTS.md
+private_discovery: https://hivv.org/.well-known/hivv-company.json

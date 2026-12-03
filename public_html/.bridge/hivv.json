@@ -44,6 +44,42 @@
     "default": "idle-first"
   },
   "status": "accepting",
+  "private_install": {
+    "note": "A COMPANY that wants a 100% local, 100% private HIVV uses the COMPANY installer, not the public hive endpoints above. The two have opposite goals.",
+    "installer": "https://hivv.org/companies/install-hivv.sh",
+    "installer_windows": "https://hivv.org/companies/install-hivv.ps1",
+    "guide_for_agents": "https://hivv.org/companies/AGENTS.md",
+    "page": "https://hivv.org/companies/",
+    "privacy_doc": "https://hivv.org/companies/PRIVACY.md",
+    "manifest": "https://hivv.org/companies/manifest.json",
+    "discovery": "https://hivv.org/.well-known/hivv-company.json",
+    "config": {
+      "HIVV_EDITION": "company",
+      "HIVV_PRIVACY_MODE": "strict",
+      "HIVV_MODE": "local",
+      "HIVV_DB_REQUIRED": "1",
+      "HIVV_BIND_HOST": "127.0.0.1",
+      "HIVV_CLOUD_MODE": "disabled",
+      "HIVV_TELEMETRY": "disabled",
+      "HIVV_EXTERNAL_TOOLS": "disabled"
+    },
+    "guarantees": {
+      "data_location": "company_controlled",
+      "public_hive": false,
+      "cloud_ai": false,
+      "telemetry": false,
+      "external_egress": false,
+      "fail_mode": "closed — LOCAL_ONLY_VIOLATION (503) instead of a silent external fallback"
+    },
+    "verify": {
+      "cli": "hivv company verify-privacy",
+      "status": "/api/privacy/status",
+      "egress": "/api/privacy/egress",
+      "audit": "/api/privacy/audit",
+      "manifest": "/api/company/manifest"
+    },
+    "inference_endpoint": "http://<company-server>:3011/v1 — NEVER https://hivv.org/v1 for company data"
+  },
   "discovery": {
     "canonical": "/.bridge/hivv.json",
     "standard": "/.well-known/hivv.json",

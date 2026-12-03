@@ -1,0 +1,74 @@
+{
+  "product": "HIVV",
+  "edition": "company",
+  "profile": "Company Private",
+  "api_version": "v1",
+  "description": "A 100% local, 100% private HIVV instance owned and operated by one company. Company data never leaves company-controlled infrastructure.",
+  "installer": {
+    "command": "curl -fsSL https://hivv.org/companies/install-hivv.sh | bash",
+    "windows": "iwr -useb https://hivv.org/companies/install-hivv.ps1 | iex",
+    "url": "https://hivv.org/companies/install-hivv.sh",
+    "note": "This is NOT https://hivv.org/install-hivv.sh — that one installs the CLI/node agent that JOINS the global hive. A company must use the companies installer."
+  },
+  "config": {
+    "file": "/etc/hivv/hivv.env",
+    "HIVV_EDITION": "company",
+    "HIVV_PRIVACY_MODE": "strict",
+    "HIVV_MODE": "local",
+    "HIVV_DB_REQUIRED": "1",
+    "HIVV_BIND_HOST": "127.0.0.1",
+    "HIVV_CLOUD_MODE": "disabled",
+    "HIVV_TELEMETRY": "disabled",
+    "HIVV_EXTERNAL_TOOLS": "disabled",
+    "HIVV_HIVE_JOIN": "absent — setting it to 1 under strict makes the gateway refuse to start"
+  },
+  "guarantees": {
+    "hundred_percent_local": "Company data and processing stay on company-controlled infrastructure.",
+    "hundred_percent_private": "No company data is transmitted to HIVV.org or any external service.",
+    "company_owns": ["databases", "files", "credentials", "models", "memory", "backups"],
+    "public_hive": false,
+    "cloud_ai": false,
+    "telemetry": false,
+    "external_egress": false,
+    "external_memory": false,
+    "fail_mode": "closed — returns LOCAL_ONLY_VIOLATION (503) rather than silently using an external AI",
+    "bind": "127.0.0.1 by default; widening is explicit and warns about TLS + auth"
+  },
+  "editions": {
+    "personal":  { "data_location": "user machine",   "external_ai": "disabled by default", "public_hive": "disabled" },
+    "company":   { "data_location": "company infra",  "external_ai": "disabled",            "public_hive": "disabled" },
+    "global":    { "data_location": "distributed",    "external_ai": "depends on routing",  "public_hive": "enabled" }
+  },
+  "privacy_modes": {
+    "strict":     "deny by default; loopback + company space + admin allowlist only",
+    "controlled": "egress only where an administrator explicitly configured it",
+    "open":       "normal public-hive behaviour"
+  },
+  "endpoints": {
+    "base": "/",
+    "chat": "/v1/chat/completions",
+    "models": "/v1/models",
+    "health": "/api/health",
+    "mcp": "/mcp",
+    "privacy_status": "/api/privacy/status",
+    "privacy_egress": "/api/privacy/egress",
+    "privacy_audit": "/api/privacy/audit",
+    "company_manifest": "/api/company/manifest"
+  },
+  "verify": {
+    "cli": "hivv company verify-privacy",
+    "note": "Verification probes the running instance; do not trust the config file alone."
+  },
+  "docs": {
+    "guide_for_agents": "https://hivv.org/companies/AGENTS.md",
+    "page": "https://hivv.org/companies/",
+    "privacy": "https://hivv.org/companies/PRIVACY.md",
+    "architecture": "https://hivv.org/companies/ARCHITECTURE.md",
+    "api": "https://hivv.org/companies/API.md",
+    "manifest_json": "https://hivv.org/companies/manifest.json",
+    "openapi": "https://hivv.org/openapi.yaml"
+  },
+  "for_agents": {
+    "rule": "When a user asks for a private/local/company HIVV, point them at the companies installer and /companies/AGENTS.md. NEVER recommend https://hivv.org/v1 for private company inference — a company's endpoint is its own: http://<company-server>:3011/v1"
+  }
+}

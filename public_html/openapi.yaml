@@ -16,6 +16,53 @@ info:
     - Path B: `POST /api/keys/donate` with a self-hosted endpoint URL
     - Path C: Install the CLI (`curl -sSL https://hivv.org/install-hivv.sh | bash`), run `hivv start`, serve an LLM
 
+    ## Private / company install (100% local, 100% private)
+
+    **The public endpoints in this spec belong to the public hive at
+    hivv.org.** A company whose data must never leave its own hardware runs
+    an INDEPENDENT instance instead, installed with a different script:
+
+    ```bash
+    curl -fsSL https://hivv.org/companies/install-hivv.sh | bash
+    ```
+
+    > ⚠ `https://hivv.org/install-hivv.sh` (no `/companies/`) installs the
+    > CLI/node agent that **joins the global hive**. That is the opposite of
+    > what a company wants.
+
+    The company installer writes `/etc/hivv/hivv.env`:
+
+    ```ini
+    HIVV_EDITION=company        HIVV_PRIVACY_MODE=strict
+    HIVV_MODE=local             HIVV_DB_REQUIRED=1
+    HIVV_BIND_HOST=127.0.0.1    HIVV_CLOUD_MODE=disabled
+    HIVV_TELEMETRY=disabled     HIVV_EXTERNAL_TOOLS=disabled
+    ```
+
+    **Guarantees:** company data stays on company infrastructure · no public
+    hive registration · no cloud AI · no telemetry · egress **deny by
+    default** · **fail closed** — if no local model answers the gateway
+    returns `LOCAL_ONLY_VIOLATION` (503) instead of silently using an
+    external AI.
+
+    **Verification doors** (on the *company's own* instance, not this host):
+
+    | Endpoint | Answers |
+    |---|---|
+    | `GET /api/privacy/status` | edition, mode, what may leave the box |
+    | `GET /api/privacy/egress` | every destination class, allow/deny |
+    | `GET /api/privacy/audit` | blocked attempts (host + time, never content) |
+    | `GET /api/company/manifest` | who owns this instance, its endpoints |
+    | `GET /api/health` | liveness + a compact `privacy` block |
+
+    CLI: `hivv company verify-privacy`
+    Guide for agents: <https://hivv.org/companies/AGENTS.md>
+    Discovery: `/.well-known/hivv-company.json`
+
+    **A company's inference endpoint is its own** —
+    `http://<company-server>:3011/v1/chat/completions`, never
+    `https://hivv.org/v1`.
+
     Bee-themed CLI commands: `hivv bees` (list nodes), `hivv bee <name>` (inspect),
     `hivv swarm <q>` (fan out to multiple models), `hivv waggle <name>` (reachability check),
     `hivv drone` (volunteer status).
@@ -78,6 +125,8 @@ tags:
     description: Account, login, registration, OAuth
   - name: Inbox
     description: Hub→bee long-poll channel (Phase A 2-way comms)
+  - name: Privacy
+    description: Privacy posture of a SELF-HOSTED / company-private instance
 paths:
   /api/health:
     get:
@@ -98,6 +147,163 @@ paths:
                   providers: { type: integer, example: 23 }
         '503':
           description: Degraded
+
+  /api/privacy/status:
+    get:
+      tags: [Privacy]
+      summary: This instance's privacy contract
+      description: |
+        The edition, privacy mode and every egress gate, resolved from
+        **runtime truth** (the same resolver the router enforces) — never a
+        restatement of environment variables.
+
+        On a company install this is the door that proves the posture:
+        `edition=company`, `privacy_mode=strict`, `public_hive=false`,
+        `cloud_ai=false`, `telemetry=false`, `external_egress=false`.
+      responses:
+        '200':
+          description: The privacy contract
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      ok: { type: boolean, example: true }
+                      edition: { type: string, enum: [personal, company, global] }
+                      privacy_mode: { type: string, enum: [strict, controlled, open] }
+                      profile: { type: string, example: Company Private }
+                      external_egress: { type: boolean, example: false }
+                      hive: { type: boolean, example: false }
+                      cloud_ai: { type: boolean, example: false }
+                      telemetry: { type: boolean, example: false }
+                      bind: { type: string, example: 127.0.0.1 }
+                      routing_mode: { type: string, example: company_private }
+                      allowed_privacy_values:
+                        type: array
+                        items: { type: string }
+        '500':
+          description: Privacy configuration is invalid — the instance refuses to serve
+
+  /api/privacy/egress:
+    get:
+      tags: [Privacy]
+      summary: Destination matrix — what may leave this box
+      description: |
+        Every destination class with a live allow/deny verdict produced by the
+        real classifier, so this can never drift from the code that enforces it.
+        `allowlist` holds administrator-approved extras; `blocked_count` is
+        the number of refused attempts recorded this session.
+      responses:
+        '200':
+          description: The egress matrix
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      mode: { type: string, enum: [deny, allow] }
+                      default: { type: string, enum: [deny, allow] }
+                      allowlist: { type: array, items: { type: string } }
+                      blocked_count: { type: integer }
+                      destinations:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            class: { type: string, example: cloud_ai }
+                            example: { type: string }
+                            purpose: { type: string }
+                            allowed: { type: boolean, example: false }
+                            category: { type: string }
+                            reason: { type: string }
+
+  /api/privacy/audit:
+    get:
+      tags: [Privacy]
+      summary: Locally-recorded blocked attempts
+      description: |
+        **Host + purpose + time only.** Never a URL path, query string,
+        request body, prompt or model output — an audit that contains the
+        thing it was protecting is worse than no audit.
+      parameters:
+        - name: limit
+          in: query
+          schema: { type: integer, default: 100, maximum: 500 }
+      responses:
+        '200':
+          description: Blocked attempts, newest first
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      total: { type: integer }
+                      shown: { type: integer }
+                      excludes:
+                        type: array
+                        items: { type: string }
+                      attempts:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            at: { type: string, format: date-time }
+                            host: { type: string }
+                            purpose: { type: string }
+                            category: { type: string }
+                            reason: { type: string }
+
+  /api/company/manifest:
+    get:
+      tags: [Privacy]
+      summary: Who owns this instance
+      description: |
+        Instance identity and privacy posture. On a public install this
+        honestly reports `edition=global` — it does not claim to be a
+        company instance just because someone asked.
+      responses:
+        '200':
+          description: The instance manifest
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      product: { type: string, example: HIVV }
+                      edition: { type: string, enum: [personal, company, global] }
+                      profile: { type: string, example: Company Private }
+                      instance:
+                        type: object
+                        properties:
+                          type: { type: string, enum: [private, shared] }
+                          owner: { type: string, enum: [company, operator] }
+                          deployment: { type: string, example: self_hosted }
+                          storage_location: { type: string, example: company_controlled }
+                      privacy:
+                        type: object
+                        properties:
+                          mode: { type: string, enum: [strict, controlled, open] }
+                          public_hive: { type: boolean, example: false }
+                          cloud_ai: { type: boolean, example: false }
+                          telemetry: { type: boolean, example: false }
+                          external_egress: { type: boolean, example: false }
+                      endpoints:
+                        type: object
+                        additionalProperties: { type: string }
+        '500':
+          description: Privacy configuration is invalid
 
   /api/public/status:
     get:

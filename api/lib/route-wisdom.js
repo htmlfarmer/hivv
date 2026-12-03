@@ -40,6 +40,7 @@ const MIN_CONFIDENCE = 20;      // §2: below this, shrink toward humility
 const DECAY = 0.99;             // §2: per tick
 const TICK_MS = 30 * 1000;      // §2: flush tick
 const REFRESH_MS = 60 * 1000;   // cache staleness for reads
+const BACKFILL_MS = 10 * 60 * 1000; // re-seed from the ledger (see seedAll)
 const GLOBAL_BUCKET = '*';      // the unbucketed prior (plan B4)
 const SEP = '\u0000';
 
@@ -48,6 +49,7 @@ let rows = new Map();           // node SEP model SEP bucket -> {alpha,beta,samp
 let refreshedAt = 0;
 let inflight = null;
 let timer = null;
+let seedTimer = null;
 
 function key(nodeId, model, bucket) {
   return String(nodeId) + SEP + String(model) + SEP + String(bucket);
@@ -333,6 +335,31 @@ async function backfillFromEval() {
   }
 }
 
+
+/**
+ * Re-seed BOTH priors from their authoritative sources.
+ *
+ * This has to be periodic, not a boot-only job — and the live ledger proved
+ * why within an hour of shipping: the eval-derived rows arrive correct
+ * (math: alpha 0, beta 9 for a 0/9 run) and the DECAY TICK then multiplies
+ * beta down every 30s, because those rows are bucketed and only bucket='*'
+ * was exempt. Left alone, a measured 0/9 would drift back to neutral in
+ * about an hour and stop steering traffic, while samples stayed at 9
+ * pretending the evidence still stood.
+ *
+ * Re-reading is the fix because the LEDGER is the authority: benchmark
+ * wisdom should always say what the latest runs say, and a re-derivable
+ * fact is exactly what decay should not be trusted to preserve.
+ *
+ * Idempotent by construction — both backfills OVERWRITE rather than
+ * accumulate — so a tick that overlaps the previous one cannot double-count.
+ */
+async function seedAll() {
+  const provenance = await backfill(30);
+  const evalRuns = await backfillFromEval();
+  return { provenance, eval: evalRuns };
+}
+
 // ── decay (law 3 + law 4) ──────────────────────────────────────────────────
 
 /**
@@ -372,11 +399,16 @@ function start() {
   timer = setInterval(() => {
     decayTick().catch(() => { /* logged inside */ });
   }, TICK_MS);
+  seedTimer = setInterval(() => {
+    seedAll().catch(() => { /* logged inside */ });
+  }, BACKFILL_MS);
   if (typeof timer.unref === 'function') timer.unref();
+  if (typeof seedTimer.unref === 'function') seedTimer.unref();
 }
 
 function stop() {
   if (timer) { clearInterval(timer); timer = null; }
+  if (seedTimer) { clearInterval(seedTimer); seedTimer = null; }
 }
 
 /** Everything the dry-run block and the CLI view show. Never null. */
@@ -401,7 +433,8 @@ function dump() {
 }
 
 module.exports = {
-  init, _reset, refresh, p, pBucket, record, backfill, backfillFromEval, decayTick,
+  init, _reset, refresh, p, pBucket, record, backfill, backfillFromEval, seedAll,
+  decayTick,
   start, stop, dump, CATEGORY_TO_BUCKET,
-  MIN_CONFIDENCE, DECAY, TICK_MS, GLOBAL_BUCKET,
+  MIN_CONFIDENCE, DECAY, TICK_MS, BACKFILL_MS, GLOBAL_BUCKET,
 };

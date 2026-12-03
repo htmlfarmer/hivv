@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**755 files** · **716 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**771 files** · **732 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -52,6 +52,7 @@ _repository root — guides, plans, entry scripts_
 - `HIVV_BACKLOG.md` — HIVV.org — Backlog (what's left after the 6-week build)
 - `HIVV_CAPABILITY_POLICY_PLAN.md` — HIVV.org — Capability Layer + Routing Modes + Policy Engine
 - `HIVV_CODE_PLAN.md` — HIVV-CODE — The Collective Intelligence Engine for AI Software Development
+- `HIVV_COMPANY_PRIVATE_TODO.md` — HIVV — MASTER TODO: Private, Company & Mesh (the whole conversation, one list)
 - `HIVV_COMPLETE_AUDIT.md` — HIVV COMPLETE ARCHITECTURE & PRODUCT AUDIT
 - `HIVV_DASHBOARD_SPEC.md` — HIVV Dashboard — Complete Specification
 - `HIVV_DATA_CATALOG.md` — HIVV_DATA_CATALOG - what the hive recorded, and what it should record next
@@ -70,6 +71,7 @@ _repository root — guides, plans, entry scripts_
 - `HIVV_ORBIT_PLAN.md` — HIVV-ORBIT — THE ORCHESTRATION BRAIN: a declared DAG of tasks, scheduled across the hive
 - `HIVV_PERSONAL_MODELS_PLAN.md` — HIVV — Personal Models & Scoped Access: YOUR gemma, YOUR muse, free, and only when YOU talk
 - `HIVV_PLAN.md` — HIVV.org — Plan: Fun · Easy · Helpful
+- `HIVV_PRIVATE_MESH_PLAN.md` — HIVV DISTRIBUTED WORK FABRIC — private mesh, encrypted collaboration, private knowledge
 - `HIVV_PRIVATE_PLAN.md` — HIVV_PRIVATE_PLAN.md — private company mode: two-session coordination
 - `HIVV_PULSE_PLAN.md` — HIVV-PULSE — Predictive Intelligence
 - `HIVV_QUALITY_ROUTING_PLAN.md` — HIVV_QUALITY_ROUTING_PLAN — measured quality enters the router
@@ -166,6 +168,7 @@ _the engines — router, policy gate, toolkit, honey, telemetry, task queue, cli
 - `api/lib/dream.js` — api/lib/dream.js — the African login notice.
 - `api/lib/edge.js` — api/lib/edge.js — THE EDGE: one request, one id, one measurement.
 - `api/lib/egress-guard.js` — api/lib/egress-guard.js — THE privacy boundary for HIVV_PRIVATE=1.
+- `api/lib/egress-policy.js` — api/lib/egress-policy.js — THE OUTBOUND GATE. Every request that leaves this
 - `api/lib/embed.js` — api/lib/embed.js — THE OPTIONAL NEURAL LAYER (HIVV_MATCH_PLAN.md §4).
 - `api/lib/error-log.js` — api/lib/error-log.js — structured, queryable error log.
 - `api/lib/eval-grade.js` — api/lib/eval-grade.js — the deterministic graders, in JS.
@@ -224,6 +227,7 @@ _the engines — router, policy gate, toolkit, honey, telemetry, task queue, cli
 - `api/lib/place-tz.js` — ── place → IANA timezone ───────────────────────────────────────────────────
 - `api/lib/policy.js` — api/lib/policy.js — §3 of HIVV_CAPABILITY_POLICY_PLAN.md.
 - `api/lib/polite.js` — api/lib/polite.js — the responsible-fetch layer: robots.txt + per-host throttle.
+- `api/lib/privacy-mode.js` — api/lib/privacy-mode.js — THE privacy contract. One module decides what may
 - `api/lib/private-mode.js` — api/lib/private-mode.js — HIVV_PRIVATE=1, "company mode".
 - `api/lib/proposal-funnel.js` — api/lib/proposal-funnel.js — THE FUNNEL.
 - `api/lib/proposal-study.js` — api/lib/proposal-study.js — ONE proposal, and everything it touches.
@@ -239,7 +243,7 @@ _the engines — router, policy gate, toolkit, honey, telemetry, task queue, cli
 - `api/lib/route-bucket.js` — api/lib/route-bucket.js — WHAT KIND of request is this, for zero AI calls.
 - `api/lib/route-factors.js` — api/lib/route-factors.js — the routing factor vector.
 - `api/lib/route-wisdom.js` — api/lib/route-wisdom.js — p_wise's evidence store.
-- `api/lib/router.js` — HIVV FREE POOLS - the registry, the quota book, the health ledger.
+- `api/lib/router.js` — THE PRIVACY CONTRACT (api/lib/privacy-mode.js) - edition + privacy mode are
 - `api/lib/salah.js` — api/lib/salah.js — regional prayer times: pure solar math, no deps, no
 - `api/lib/sandbox.js` — api/lib/sandbox.js — isolated execution backend for the `coding.execute`
 - `api/lib/ssrf.js` — api/lib/ssrf.js — guard outbound requests against internal addresses.
@@ -360,6 +364,7 @@ _HTTP route modules — /api/{nodes,models,control,hive,capabilities,policy,rela
 - `api/routes/party-routes.js` — api/routes/party-routes.js — the offline party RSVP.
 - `api/routes/policy-routes.js` — api/routes/policy-routes.js — §3 of the capability/policy plan.
 - `api/routes/prefs-routes.js` — api/routes/prefs-routes.js — K3/K4: per-principal routing preferences.
+- `api/routes/privacy-routes.js` — api/routes/privacy-routes.js — the privacy doors, machine-readable.
 - `api/routes/proposal-routes.js` — api/routes/proposal-routes.js — THE HTTP SURFACE for the proposal pipeline.
 - `api/routes/provenance-routes.js` — api/routes/provenance-routes.js — operator-facing request provenance API.
 - `api/routes/pulse-routes.js` — api/routes/pulse-routes.js — HIVV-PULSE's read surface (plan §6).
@@ -433,6 +438,7 @@ _live-gateway test suite (node:test — needs a running gateway)_
 - `api/tests/oprf.test.js` — api/tests/oprf.test.js — the PSI blind-fingerprint math (lib/oprf.js).
 - `api/tests/place-tz.test.js` — ── place → timezone, and the clock that must never lie ─────────────────────
 - `api/tests/polite.test.js` — api/tests/polite.test.js — the responsible-fetch layer.
+- `api/tests/privacy-mode.test.js` — api/tests/privacy-mode.test.js — THE PRIVACY CONTRACT, pinned.
 - `api/tests/private-mode.test.js` — api/tests/private-mode.test.js — HIVV_PRIVATE (company mode) contracts.
 - `api/tests/proposal-auth.test.js` — api/tests/proposal-auth.test.js — who may act on a proposal.
 - `api/tests/proposal-funnel.test.js` — api/tests/proposal-funnel.test.js — pins THE FUNNEL and THE RELAY.
@@ -686,6 +692,7 @@ _standard discovery documents (hive, agent, A2A agent card)_
 - `public_html/.well-known/agent-card.json` — A2A agent card v1.0 — generated from the live route by scripts/gen-agent-card.js
 - `public_html/.well-known/agent.json` — legacy agent manifest
 - `public_html/.well-known/hive.json` — legacy hive discovery manifest (older peers still fetch it)
+- `public_html/.well-known/hivv-company.json` — A 100% local, 100% private HIVV instance owned and operated by one company. Company data never leaves company-controlled infrastructure.
 - `public_html/.well-known/hivv.json` — hive discovery manifest served from /.well-known/
 
 ## `public_html/.well-known/skills/hivv/`
@@ -705,6 +712,17 @@ _the advanced chat UI — shell, theme, app logic (3 files on purpose)_
 - `public_html/chat/app.js` — chat/app.js — HIVV advanced chat client
 - `public_html/chat/index.html` — HIVV — Chat
 - `public_html/chat/styles.css` — chat UI theme — code blocks, panels, upload drawer, voice
+
+## `public_html/companies/`
+
+- `public_html/companies/AGENTS.md` — HIVV Company Private — setup guide for AI agents
+- `public_html/companies/API.md` — HIVV Company Private — API reference
+- `public_html/companies/ARCHITECTURE.md` — HIVV Company Private — architecture
+- `public_html/companies/PRIVACY.md` — HIVV Company Private — the privacy architecture
+- `public_html/companies/index.html` — Private Company HIVV — 100% Local, 100% Private
+- `public_html/companies/install-hivv.ps1` — install-hivv.ps1 — install a PRIVATE, COMPANY-OWNED HIVV on Windows.
+- `public_html/companies/install-hivv.sh` — companies/install-hivv.sh — install a PRIVATE, COMPANY-OWNED HIVV.
+- `public_html/companies/manifest.json` — A 100% local, 100% private HIVV instance owned and operated by one company. Company data never leaves company-controlled infrastructure.
 
 ## `public_html/css/`
 
@@ -996,6 +1014,7 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_data_catalog.py` — Tests for scripts/gen_data_catalog.py + HIVV_DATA_CATALOG.md.
 - `tests/test_database_analysis.py` — Database analysis — the laws, pinned where the deploy gate can see them.
 - `tests/test_database_page.py` — Database page — the click law, and the zero law, pinned.
+- `tests/test_db_doors.py` — The database-backed doors must contain VALID SQL, not just plausible SQL.
 - `tests/test_dev_tools.py` — git + gh at install time — for people who want to work with the source.
 - `tests/test_dial_setup.py` — P2P default for OpenCode: the local dial shim, with the hub as the fallback.
 - `tests/test_dial_startup.py` — The dial shim must not depend on DNS to start.
