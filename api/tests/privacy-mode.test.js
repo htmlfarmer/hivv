@@ -13,6 +13,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 
 const privacyMode = require('../lib/privacy-mode');
@@ -363,6 +364,187 @@ test('both the sh and ps1 company installers ship', () => {
     assert.ok(!/Read-Host\s+.*[Pp]assword/.test(f === 'x' ? '' : text),
       f + ' must never prompt for a password');
   }
+});
+
+
+// ══ PRIVATE MESH (HIVV_MESH_MODE) ════════════════════════════════════════
+//
+// The mesh is the one topology where "private" could quietly become
+// "reachable by strangers". Every rule below exists to stop that: a mesh with
+// no allowlist must not start, a mesh must never join the public hive, and a
+// mesh route must not reach anything outside company space + the allowlist.
+
+test('the default topology is strict-local with no peers', () => {
+  const p = privacyMode.resolve({});
+  assert.equal(p.mesh.mode, 'strict-local');
+  assert.equal(p.mesh.enabled, false);
+  assert.equal(p.mesh.peer_count, 0);
+  assert.equal(p.mesh.mutual_auth, true, 'C0.5 — mutual auth is mandatory');
+});
+
+test('a valid private mesh parses, normalises and reports its peers', () => {
+  const p = privacyMode.resolve({
+    HIVV_EDITION: 'company',
+    HIVV_MESH_MODE: 'private-mesh',
+    HIVV_ALLOWED_PEERS: 'Node2.Corp.local, 10.0.0.5, node:ABCD1234,,',
+  });
+  assert.equal(p.mesh.mode, 'private-mesh');
+  assert.equal(p.mesh.enabled, true);
+  assert.equal(p.mesh.peer_count, 3, 'dupes/blanks collapse');
+  assert.deepEqual([...p.mesh.peers].sort(),
+    ['10.0.0.5', 'node2.corp.local', 'node:abcd1234']);
+});
+
+test('C0.3 — a mesh with an empty allowlist is REJECTED, not started', () => {
+  assert.throws(
+    () => privacyMode.resolve({ HIVV_EDITION: 'company', HIVV_MESH_MODE: 'private-mesh' }),
+    (e) => e.name === 'PrivacyConfigError' && /allowlist|at least one peer/.test(e.message),
+    'an empty mesh would look connected while reaching nobody');
+});
+
+test('C0.4 — a mesh never joins the public hive', () => {
+  assert.throws(
+    () => privacyMode.resolve({
+      HIVV_EDITION: 'company', HIVV_MESH_MODE: 'private-mesh',
+      HIVV_ALLOWED_PEERS: 'a.corp', HIVV_HIVE_JOIN: '1',
+    }),
+    (e) => e.name === 'PrivacyConfigError' && /private-mesh/.test(e.message));
+});
+
+test('public-hive topology contradicts strict privacy', () => {
+  assert.throws(
+    () => privacyMode.resolve({ HIVV_EDITION: 'company', HIVV_MESH_MODE: 'public-hive' }),
+    (e) => e.name === 'PrivacyConfigError');
+  // and an unknown topology is rejected outright
+  assert.throws(
+    () => privacyMode.resolve({ HIVV_MESH_MODE: 'banana' }),
+    (e) => e.name === 'PrivacyConfigError' && /not a known topology/.test(e.message));
+});
+
+test('the mesh blast radius is exactly company space + the allowlist', () => {
+  const p = privacyMode.resolve({
+    HIVV_EDITION: 'company', HIVV_MESH_MODE: 'private-mesh',
+    HIVV_ALLOWED_PEERS: 'a.corp',
+  });
+  const a = p.mesh.allows;
+  assert.equal(a.localhost, true);
+  assert.equal(a.company_space, true);
+  assert.equal(a.allowlisted_peers, true);
+  // everything that is NOT company machines is out of scope by construction
+  assert.equal(a.relay, false, 'relay reaches a stranger volunteer');
+  assert.equal(a.free_pools, false);
+  assert.equal(a.cloud, false);
+  assert.equal(a.external_apis, false);
+  assert.equal(a.public_hive, false);
+});
+
+test('the router clamps to private_mesh on a strict mesh box', () => {
+  const proto = require('../lib/router').prototype;
+  const fake = { _clampPrivacy: proto._clampPrivacy };
+  const prev = { ...process.env };
+  Object.assign(process.env, {
+    HIVV_EDITION: 'company', HIVV_PRIVACY_MODE: 'strict',
+    HIVV_MESH_MODE: 'private-mesh', HIVV_ALLOWED_PEERS: 'a.corp',
+  });
+  privacyMode.reset();
+  try {
+    // hive/any collapse to the mesh scope — never wider
+    assert.equal(fake._clampPrivacy.call(fake, 'any'), 'private_mesh');
+    assert.equal(fake._clampPrivacy.call(fake, 'hive'), 'private_mesh');
+    // tighter stays tighter
+    assert.equal(fake._clampPrivacy.call(fake, 'localhost'), 'localhost');
+    // and without a mesh it is still company_private
+    delete process.env.HIVV_MESH_MODE;
+    privacyMode.reset();
+    assert.equal(fake._clampPrivacy.call(fake, 'any'), 'company_private');
+  } finally {
+    Object.assign(process.env, prev);
+    privacyMode.reset();
+  }
+});
+
+test('a mesh route reaches its peers and NOTHING else', () => {
+  const proto = require('../lib/router').prototype;
+  const fake = {
+    _isMeshTarget: proto._isMeshTarget,
+    _isCompanyUrl: proto._isCompanyUrl,
+  };
+  const prev = { ...process.env };
+  Object.assign(process.env, {
+    HIVV_EDITION: 'company', HIVV_PRIVACY_MODE: 'strict',
+    HIVV_MESH_MODE: 'private-mesh',
+    HIVV_ALLOWED_PEERS: 'node2.corp.local,node:ABCD1234',
+  });
+  privacyMode.reset();
+  try {
+    const t = (url, nodeId) => ({ url, nodeId });
+    const yes = [
+      t('http://127.0.0.1:8080/v1'),
+      t('http://10.0.0.5:8080/v1'),
+      t('http://node2.corp.local:8080/v1'),
+      t('http://203.0.113.9:8080/v1', 'abcd1234'),   // matched by node id
+    ];
+    const no = [
+      t('http://203.0.113.7:8080/v1'),              // a public peer, not listed
+      t('http://1.1.1.1/v1'),                        // public internet
+      t('http://5.6.7.8/v1', 'not-a-listed-id'),
+    ];
+    for (const x of yes) assert.equal(fake._isMeshTarget.call(fake, x), true, 'should reach ' + x.url);
+    for (const x of no) assert.equal(fake._isMeshTarget.call(fake, x), false, 'must NOT reach ' + x.url);
+  } finally {
+    Object.assign(process.env, prev);
+    privacyMode.reset();
+  }
+});
+
+test('the installer refuses a mesh with no --peers, and --dry-run changes nothing', () => {
+  const { execFileSync } = require('child_process');
+  const inst = path.join(ROOT, 'public_html', 'companies', 'install-hivv.sh');
+
+  // C0.3 mirrored at the CLI: refuse before writing a config the gateway
+  // would then die on.
+  let refused = false;
+  try {
+    execFileSync('bash', [inst, '--private-mesh', '--dry-run'],
+      { encoding: 'utf8', stdio: 'pipe' });
+  } catch (e) {
+    refused = true;
+    assert.match(String(e.stderr), /needs --peers/,
+      'the refusal must NAME the missing flag');
+  }
+  assert.ok(refused, '--private-mesh without --peers must exit non-zero');
+
+  // --dry-run must change nothing and must not crash (it used to run mkdir
+  // unguarded, die on permission denied, and exit 1 after 16 lines).
+  const out = execFileSync('bash', [inst, '--dry-run'],
+    { encoding: 'utf8', stdio: 'pipe' });
+  assert.match(out, /DRY RUN — nothing was changed/);
+  assert.match(out, /dry-run: not written/, 'the env file must not be written');
+  assert.match(out, /not probed \(dry-run\)/,
+    'a run that probed nothing must not claim 0/13');
+});
+
+test('the installer emits real newlines, not a printf placeholder', () => {
+  // The § -> $ substitution used to build this file turned every
+  // printf '%s\n' into printf '%s$n': 54 calls printed a literal '%s' with
+  // no newline. Content tests could not see it — only running it could.
+  const { execFileSync } = require('child_process');
+  const inst = path.join(ROOT, 'public_html', 'companies', 'install-hivv.sh');
+  const src = fs.readFileSync(inst, 'utf8');
+  assert.ok(!/%s\$n/.test(src), 'no printf may use %s$n — that is a literal, not a newline');
+  // Run it from OUTSIDE the repo on purpose: the development-layout
+  // fallback used to key off $PWD, so 'cd /somewhere && bash …/install-hivv.sh'
+  // fell through to the network and failed offline. BASH_SOURCE is the only
+  // thing that knows where the script lives.
+  const out = execFileSync('bash', [inst, '--dry-run'],
+    { encoding: 'utf8', stdio: 'pipe', cwd: os.tmpdir() });
+  assert.match(out, /development layout/,
+    'the checkout must be found from the script location, not from $PWD');
+  assert.ok(!out.includes('%s'), 'the run must not surface a bare %s');
+  // the banner must END its line — nothing glued after it (that is exactly
+  // what a missing newline looks like)
+  assert.match(out, /HIVV COMPANY PRIVATE$/m);
+  assert.ok(!/COMPANY PRIVATE\S/.test(out), 'no character may follow the banner');
 });
 
 test('the two installers are never confused in the docs', () => {
