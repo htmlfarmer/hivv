@@ -81,7 +81,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/lib/policy.js` | `api/tests/github-relay.test.js`, `api/tests/proposal-funnel.test.js`, `tests/test_chat_attachments.py` |
 | `api/lib/polite.js` | `api/tests/polite.test.js` |
 | `api/lib/privacy-mode.js` | `api/tests/privacy-mode.test.js` |
-| `api/lib/private-mode.js` | `api/tests/private-mode.test.js`, `tests/test_private_routes.py` |
+| `api/lib/private-mode.js` | `api/tests/privacy-mode.test.js`, `api/tests/private-mode.test.js`, `tests/test_private_routes.py` |
 | `api/lib/proposal-funnel.js` | `api/tests/proposal-funnel.test.js` |
 | `api/lib/proposal.js` | `api/tests/proposal-funnel.test.js`, `api/tests/proposal.test.js` |
 | `api/lib/providers.js` | `api/tests/free-pools.test.js`, `tests/test_chat_attachments.py` |
@@ -258,7 +258,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/tests/oprf.test.js` | `api/lib/oprf.js` |
 | `api/tests/place-tz.test.js` | `api/lib/place-tz.js`, `api/lib/toolkit.js` |
 | `api/tests/polite.test.js` | `api/lib/polite.js`, `api/lib/toolkit.js` |
-| `api/tests/privacy-mode.test.js` | `api/lib/egress-policy.js`, `api/lib/privacy-mode.js`, `api/lib/router.js` |
+| `api/tests/privacy-mode.test.js` | `api/lib/egress-policy.js`, `api/lib/privacy-mode.js`, `api/lib/private-mode.js`, `api/lib/router.js` |
 | `api/tests/private-mode.test.js` | `api/lib/local-mode.js`, `api/lib/private-mode.js` |
 | `api/tests/proposal-auth.test.js` | `api/lib/attest.js`, `api/lib/identity.js`, `api/routes/proposal-routes.js` |
 | `api/tests/proposal-funnel.test.js` | `api/lib/attest.js`, `api/lib/github-relay.js`, `api/lib/identity.js`, `api/lib/policy.js`, `api/lib/proposal-funnel.js`, `api/lib/proposal.js` |
