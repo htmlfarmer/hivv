@@ -128,7 +128,19 @@ if one is ever claimed, claim 053 HERE first (037/039/050 lessons).
   validated the token; verified 0 lines after 2 requests). [GEO] hub
   location lookup failed: ip-api.com blocked fires ONCE at startup from
   **router.js:1147** — the egress guard catches it (no leak, lands in
-  egress-blocked.log) but P5 should guard the call site: **owner B**.
+  egress-blocked.log) but P5 should guard the call site — **DISCHARGED**
+  2026-12-03 by A: detectHubLocation() now skips when the privacy posture
+  has no public hive OR has failed (plan C9/T3).
+- **C11 — DEPLOYS MUST BE SERIALIZED (found live 2026-12-03).** Two
+  sessions ran scripts/deploy.sh on the same box concurrently: the second
+  session's `git reset` made `.github/workflows/no-egress.yml` vanish
+  MID-TEST, so the first deploy's gate failed with a FileNotFoundError it
+  did not cause, rolled back, and its rollback health-poll raced the
+  other session's restart ("ROLLBACK DID NOT RESTORE HEALTH"). The
+  reflog told the whole story (merge → reset → reset → merge). The gate
+  itself was otherwise green. **Before starting a deploy: `ps aux | grep
+  deploy.sh` must show only yours.** scripts/deploy.sh has no lock —
+  flagging here rather than editing a PROTECTED path.
 - **C10 — sendFile 404s from any dot-directory path (found via T2,
   pre-existing).** `send`'s containsDotFile() checks EVERY segment of the
   ABSOLUTE path — a gateway run from `~/.local/...` (or any path with a

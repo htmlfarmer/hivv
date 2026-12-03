@@ -233,7 +233,7 @@ def scan_text(text: str, source: str):
             # rolling back a deploy. A credential cannot contain an ellipsis
             # in any encoding, so both forms are equally safe to skip.
             matched = m.group(0)
-            if ("..." in matched or "\u2026" in matched
+            if ("..." in matched or "…" in matched
                     or re.search(r"xxx+", matched, re.IGNORECASE)):
                 continue
             lineno = text.count("\n", 0, m.start()) + 1
