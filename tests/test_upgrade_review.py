@@ -2061,6 +2061,29 @@ class TestLauncherAndCatalog:
         body = src.split("def _llm_start_component(")[1].split("\ndef ")[0]
         assert "_started.append(_unit)" in body
 
+    # ── the OPERATOR should never have to remember a manual step ───────
+    def test_the_wrapper_prefers_the_self_healing_client(self):
+        """On a root-owned install the agent self-heals into
+        ~/.local/lib/hivv, while the operator's `hivv` may still run the
+        root copy — so the person and the agent run DIFFERENT versions of
+        the same tool, and the one you type is the stale one. The wrapper
+        must therefore prefer the user-local copy when the install dir is
+        not ours to write."""
+        src = (REPO / "public_html" / "hivv").read_text(encoding="utf-8")
+        assert "_user_cli=" in src
+        assert "! -w \"$PARENT_LIB\"" in src
+        assert 'CLIENT_FILE="$_user_cli"' in src
+
+    def test_doctor_explains_the_two_one_time_steps(self):
+        """The doctor is where an operator looks BEFORE things break, so the
+        answer must be there: is my copy stale, and is the GPU actually
+        being used?"""
+        src = CLI_PATH.read_text()
+        body = src.split("def cmd_doctor(")[1].split("\ndef ")[0]
+        assert "_hub_client_version()" in body
+        assert "llm gpu" in body
+        assert "_llama_gpu_backend_present()" in body
+
     def test_stop_falls_back_to_known_ports_without_state(self):
         src = CLI_PATH.read_text()
         assert 'for p in (8080, 8090, 8081, 8082):' in src
@@ -3292,6 +3315,113 @@ class TestSecurityAdviceIsActionable:
             assert "allow 22" in window, f"{start!r} must lead with allow 22"
             assert window.find("allow 22") < window.find("default deny"), (
                 f"{start!r} must allow 22 BEFORE default deny")
+# ── the pidfile is a CACHE of the agent, and bench must show EVERY card ─────
+#
+# khoji 2026-12-03, two reports from one new node:
+#   · hub roster ONLINE with an 84-second-old heartbeat while `hivv test`
+#     came back red on `llm/agent: agent not running`, and
+#   · `hivv llm bench` printed ONE GPU on a box with two.
+# Both are the same mistake: answering from a proxy instead of the truth —
+# the pidfile rather than the process table, the biggest card rather than
+# the inventory. These pin the truth on both.
+class TestLivenessAndGpuInventory:
+    def test_live_pid_prefers_a_good_pidfile_then_the_process_table(self, monkeypatch):
+        monkeypatch.setattr(hivv, "read_pid", lambda: 4242)
+        monkeypatch.setattr(hivv, "_agent_pids", lambda: [777])
+        assert hivv._agent_live_pid() == 4242, "a healthy pidfile wins"
+        monkeypatch.setattr(hivv, "read_pid", lambda: None)
+        assert hivv._agent_live_pid() == 777, "the process table answers next"
+        monkeypatch.setattr(hivv, "_agent_pids", lambda: [])
+        assert hivv._agent_live_pid() is None, "no answer is None, never a raise"
+
+    def test_selftest_green_when_the_pidfile_is_gone_but_the_agent_lives(
+            self, monkeypatch, tmp_path):
+        # THE KHOJI FALSE RED: an agent that is heartbeating must not read
+        # as "not running" just because its pidfile went missing.
+        monkeypatch.setattr(hivv, "STATE_FILE", tmp_path / "state.json")
+        hivv.write_state({"last_heartbeat": int(time.time()), "node_id": "khoji"})
+        monkeypatch.setattr(hivv, "_local_llm_ports", lambda: [])
+        monkeypatch.setattr(hivv, "_llm_config", lambda: {})
+        monkeypatch.setattr(hivv, "read_pid", lambda: None)       # pidfile gone
+        monkeypatch.setattr(hivv, "_agent_pids", lambda: [4242])  # agent alive
+        agent = next(c for c in hivv._selftest_run()["checks"]
+                     if c["id"] == "agent")
+        assert agent["ok"] is True, agent
+        assert "pid 4242" in agent["detail"]
+        assert "pidfile missing" in agent["detail"], "say WHY it looked odd"
+
+    def test_selftest_still_red_with_no_agent_and_it_says_what_to_do(
+            self, monkeypatch, tmp_path):
+        # The check must not be weakened into always-green: a fresh
+        # heartbeat with NO process (the agent died minutes ago) is a fail,
+        # and the line has to carry the fix, not just the verdict.
+        monkeypatch.setattr(hivv, "STATE_FILE", tmp_path / "state.json")
+        hivv.write_state({"last_heartbeat": int(time.time())})
+        monkeypatch.setattr(hivv, "_local_llm_ports", lambda: [])
+        monkeypatch.setattr(hivv, "_llm_config", lambda: {})
+        monkeypatch.setattr(hivv, "read_pid", lambda: None)
+        monkeypatch.setattr(hivv, "_agent_pids", lambda: [])
+        agent = next(c for c in hivv._selftest_run()["checks"]
+                     if c["id"] == "agent")
+        assert agent["ok"] is False, agent
+        assert "start it with: hivv start" in agent["detail"]
+
+    def test_status_and_selftest_ask_the_same_helper(self):
+        # WIRING, not behaviour: two surfaces answering differently about
+        # one agent is the bug this class exists to prevent.
+        src = CLI_PATH.read_text(encoding="utf-8")
+        assert "_agent_live_pid()" in src.split("def cmd_status(")[1].split("\ndef ")[0]
+        assert "_agent_live_pid()" in src.split("def _selftest_run(")[1].split("\ndef ")[0]
+
+    def test_self_repair_readopts_and_returns_without_a_duplicate(
+            self, monkeypatch, tmp_path):
+        # The re-adopt branch used to append its fix and fall through to the
+        # spawn below it, so ONE pass re-adopted the pidfile AND started a
+        # second agent — the pile-up the branch exists to prevent, and the
+        # mechanism that keeps a pidfile missing (the duplicate unlinks it
+        # on exit while the survivor goes on heartbeating).
+        monkeypatch.setattr(hivv, "STATE_FILE", tmp_path / "state.json")
+        monkeypatch.setattr(hivv, "PID_FILE", tmp_path / "agent.pid")
+        hivv.write_state({})
+        monkeypatch.setattr(hivv, "read_pid", lambda: None)
+        monkeypatch.setattr(hivv, "_pid_alive_fallback", lambda p: p == os.getpid())
+        spawned = []
+        monkeypatch.setattr(
+            hivv.subprocess, "Popen",
+            lambda *a, **k: spawned.append(a) or type("P", (), {"pid": 999})())
+        fixes = hivv._self_repair(io.StringIO())
+        assert spawned == [], "re-adopting a pidfile must never spawn a second agent"
+        assert any("re-adopted" in m for _f, m in fixes), fixes
+        assert (tmp_path / "agent.pid").read_text().strip() == str(os.getpid())
+
+    def test_bench_prints_every_card_not_just_the_biggest(self, monkeypatch, capsys):
+        # khoji has a 4 GB Lexa beside a 2 GB Oland; bench showed one line
+        # because `gpu` is (deliberately) the biggest card only.
+        monkeypatch.setattr(hivv, "_llm_sys_specs", lambda: {
+            "system": "Linux", "machine": "x86_64", "release": "7.3.0",
+            "python": "3.14.8", "cpu_count": 8, "ram_gb": 18.9,
+            "apple_silicon": False,
+            "gpus": [
+                {"index": 0, "vendor": "amd", "name": "AMD GPU 0000:01:00.0",
+                 "vram_mib": 4096, "backend": "vulkan"},
+                {"index": 1, "vendor": "amd", "name": "AMD GPU 0000:05:00.0",
+                 "vram_mib": 2048, "backend": "vulkan"},
+            ],
+            "gpu": {"vendor": "amd", "name": "AMD GPU 0000:01:00.0",
+                    "vram_gb": 4.0},
+            "gpu_backend": "vulkan",
+        })
+        hivv.cmd_llm_bench(None)
+        out = capsys.readouterr().out
+        assert "GPU 0" in out and "GPU 1" in out, out
+        assert "4.0 GB VRAM" in out and "2.0 GB VRAM" in out, out
+        assert "6.0 GB across 2 GPUs" in out, out
+        # the labels share ONE colon column with the RAM line — a ragged
+        # list reads as two different measurements
+        cols = {ln.index(":") for ln in out.splitlines()
+                if ln.startswith(("  GPU", "  RAM", "  VRAM"))}
+        assert len(cols) == 1, (cols, out)
+
 # ── the manifest publishes the REAL per-slot context ────────────────────────
 #
 # DELIBERATELY AT THE END OF THIS FILE. scripts/scan_secrets.py ignores known

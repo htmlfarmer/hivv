@@ -76,6 +76,25 @@ HUB_NAME  = "HIVV.org"
 # --version, not by anything automated... until tests/test_release_version.py).
 CLI_VERSION = "0.3.0"
 # Version is content-derived — changes on every update
+def _hub_client_version(timeout: float = 8.0) -> str:
+    """The version the hub is SERVING right now, or "" (offline / no answer).
+
+    Used by the doctor to answer the question an operator actually has:
+    "is the copy I am running the copy the hive is on?" — because on a
+    root-owned install the agent self-heals into ~/.local/lib/hivv while
+    the operator's `hivv` may still be the root copy, so the two can drift
+    apart silently.
+    """
+    try:
+        req = urllib.request.Request(
+            f"{HUB.rstrip('/')}/{APP}-cli.py",
+            headers={"User-Agent": f"{APP}/{VERSION}"})
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return _get_version(r.read())
+    except Exception:
+        return ""
+
+
 def _get_version(data: bytes | None = None):
     try:
         # Derive a short, content-based version so updates always change the
@@ -1949,6 +1968,31 @@ def _agent_pids() -> list:
             pids.append(int(tok))
     return sorted(set(pids))
 
+def _agent_live_pid() -> int | None:
+    """The pid of a RUNNING agent for this install — pidfile first, the
+    process table second.
+
+    The pidfile is a CACHE of the truth, not the truth. It goes missing or
+    stale while the agent keeps running (a restart that adopted a dying
+    launcher's pid, a duplicate that unlinked it on the way out), and every
+    consumer that trusted it alone answered "agent not running" about a bee
+    that was heartbeating — khoji 2026-12-03: hub roster ONLINE with an
+    84-second-old heartbeat, `hivv test` red on `llm/agent`. Self-repair
+    re-adopts the file on its ~10th cycle; until then the process table
+    still knows.
+
+    Scoped exactly like `_agent_pids` (THIS install's CLI path) so a second
+    install on the same box is never claimed as ours. Never raises: a box
+    with no pgrep is a box with no answer, not a crash."""
+    pid = read_pid()
+    if pid:
+        return pid
+    try:
+        live = _agent_pids()
+    except Exception:
+        return None
+    return live[0] if live else None
+
 def _systemd_agent_main_pid() -> int | None:
     """Main PID of hivv-agent.service per systemd, or None (no systemd unit /
     bus unreachable). The reaper prefers this as keeper — killing systemd's
@@ -2295,6 +2339,41 @@ def _apply_update_frozen(data: bytes, expected_sha256=None, source: str = "") ->
         return (True, f"applied (frozen, source={source}, version={VERSION})", target)
     except Exception as e:
         return _fail_update(f"unexpected: {e}", target, exc=e, data=data)
+
+
+def _refresh_wrapper() -> tuple[bool, str]:
+    """Refresh the LAUNCHER when we are allowed to write it.
+
+    The launcher (the `hivv` bash wrapper) decides WHICH client runs. If it
+    is old, it points the operator at an old client — and the operator is
+    the one who reads the output and runs the next command. The agent
+    self-heals its own client, so a stale wrapper means the person at the
+    keyboard and the agent behind it run DIFFERENT versions of the same
+    tool.
+
+    Only the WRAPPER we can write is touched: a user-local install refreshes
+    its own; a root-owned one is left alone and the doctor says so.
+    """
+    try:
+        w = shutil.which(APP)
+        if not w:
+            return False, ""
+        wp = Path(w)
+        if not os.access(wp, os.W_OK):
+            return False, "the launcher is root-owned — refresh it with: sudo install -m 0755 <new> " + str(wp)
+        src = INSTALL_DIR.parent / "public_html" / APP
+        if not src.exists():
+            return False, ""
+        new = src.read_bytes()
+        if new == wp.read_bytes():
+            return False, ""
+        tmp = wp.with_suffix(wp.suffix + ".new")
+        tmp.write_bytes(new)
+        os.chmod(tmp, 0o755)
+        os.replace(tmp, wp)
+        return True, f"launcher refreshed: {wp}"
+    except Exception as e:
+        return False, str(e)[:80]
 
 
 def _apply_update(data: bytes, expected_sha256=None, source: str = "") -> tuple:
@@ -4825,6 +4904,13 @@ def _self_repair(log_path) -> list:
             except OSError:
                 pass
             fixes.append((True, f"pidfile was missing/stale — live agent {os.getpid()} re-adopted it (no duplicate spawned)"))
+            # RETURN. Without it this block fell through to the spawn below,
+            # so one pass re-adopted the file AND started a SECOND agent —
+            # the exact pile-up this branch exists to prevent (masjid/ashy
+            # 2026-11-14), and the mechanism behind a pidfile that keeps
+            # going missing: the duplicate unlinks it on exit while the
+            # survivor keeps heartbeating (khoji 2026-12-03).
+            return fixes
         elif len(crash_log) >= CRASH_MAX:
             msg = (f"CRASH LOOP DETECTED — {len(crash_log)} restarts in {CRASH_WINDOW_S}s. "
                    f"Stopped auto-restart. Run `hivv status` to investigate. "
@@ -7868,7 +7954,10 @@ def cmd_boot(args) -> None:
 
 
 def cmd_status(args) -> None:
-    pid = read_pid()
+    pidfile_pid = read_pid()
+    # Same truth as `hivv test`'s agent check: a running agent whose pidfile
+    # went missing is ONLINE, not stopped (khoji 2026-12-03).
+    pid = _agent_live_pid()
     st  = read_state()
     print(f"  hub:           {HUB}")
     # WHICH copy is running — the answer to 'did my clone edits take effect?'
@@ -7883,7 +7972,9 @@ def cmd_status(args) -> None:
               f" run `{APP} link` to restore it\033[0m")
     print(f"  state:         {'online' if pid else 'stopped'}")
     if pid:
-        print(f"  pid:           {pid}")
+        print(f"  pid:           {pid}"
+              + ("" if pidfile_pid
+                 else "  \033[33m(pidfile missing — self-repair re-adopts it)\033[0m"))
         uptime_s = int(time.time()) - st.get("started_at", int(time.time()))
         print(f"  uptime:        {uptime_s}s")
         rss = _process_rss_kb(pid)
@@ -18231,6 +18322,12 @@ def _selftest_run() -> dict:
         add("disk", True, "unknown")
 
     pid = read_pid()
+    # THE PIDFILE IS NOT THE AGENT. A live agent outlives the file that
+    # points at it (a restart that adopted a dying pid, a duplicate that
+    # unlinked it on exit), and answering from the file alone reported
+    # "agent not running" about a bee that was heartbeating — khoji
+    # 2026-12-03, hub roster ONLINE, `hivv test` red on `llm/agent`.
+    live = _agent_live_pid()
     hb = st.get("last_heartbeat") or 0
     # unit trap: the local agent writes SECONDS (st["last_heartbeat"] =
     # int(time.time())) while the hub's registry uses MILLISECONDS under the
@@ -18239,9 +18336,19 @@ def _selftest_run() -> dict:
         hb = hb / 1000
     age = int(time.time()) - int(hb) if hb else -1
     fresh = 0 <= age <= 240
-    add("agent", bool(pid) and fresh,
-        (f"pid {pid}, last heartbeat {age}s ago" if pid else "agent not running")
-        + ("" if fresh else f" (hb age {age}s)"))
+    if live and fresh:
+        detail = f"pid {live}, last heartbeat {age}s ago"
+        if not pid:
+            detail += " (pidfile missing — self-repair re-adopts it)"
+    elif live:
+        detail = f"pid {live}, last heartbeat {age}s ago (hb age {age}s)"
+    else:
+        # Say what to DO, not just what is wrong: this line is the only
+        # red a healthy box ever sees in `hivv test`.
+        detail = f"agent not running — start it with: {APP} start"
+        if not fresh:
+            detail += f" (hb age {age}s)"
+    add("agent", bool(live) and fresh, detail)
 
     rep = {"ts": int(time.time()), "ok": all(c["ok"] for c in checks),
            "checks": checks}
@@ -19543,6 +19650,49 @@ def cmd_doctor(args) -> None:
         print(f"    {_own_hint}")
     cfg = Path.home() / ".config" / APP
     st  = Path.home() / ".local" / "share" / APP
+    # --- THE TWO THINGS AN OPERATOR HAS TO KNOW ONCE ----------------------
+    # 1. Is the copy the OPERATOR runs the copy the AGENT runs? On a
+    #    root-owned install the agent self-heals into ~/.local/lib/hivv,
+    #    while the operator's `hivv` may still run the root copy — so the
+    #    person and the agent run DIFFERENT versions of the same tool, and
+    #    the one you type is the stale one. Say it, with the exact fix.
+    try:
+        _cli_path = Path(__file__).resolve()
+        _hub_cli = _hub_client_version()
+        if _hub_cli and _hub_cli != VERSION:
+            _fresh = ""
+            for _c in (USER_INSTALL_DIR / f"{APP}-cli.py",):
+                try:
+                    if _c.exists() and _get_version(_c.read_bytes()) == _hub_cli:
+                        _fresh = str(_c)
+                except Exception:
+                    pass
+            if _fresh:
+                print(f"  \033[33m!\033[0m this copy is OLD ({VERSION}); the hub "
+                      f"is at {_hub_cli}")
+                print(f"    the fresh copy is already here: {_fresh}")
+                print(f"    point the launcher at it: "
+                      f"sudo install -m 0755 {_fresh} {BIN_DIR / APP}")
+            else:
+                print(f"  \033[33m!\033[0m this copy is OLD ({VERSION}); the hub "
+                      f"is at {_hub_cli} — run: {APP} update")
+    except Exception:
+        pass
+    # 2. Is the GPU actually being used? A CPU-only llama.cpp looks
+    #    EXACTLY like a GPU one — it answers, on the CPU, silently.
+    try:
+        _gpus = _llm_gpus()
+        if _gpus:
+            _be = _llama_gpu_backend_present()
+            if _be:
+                print(f"  \033[32m✓\033[0m GPU backend: {_be} "
+                      f"({len(_gpus)} card(s)) — models run on the GPU")
+            else:
+                print("  \033[33m!\033[0m the GPU is there but llama.cpp has NO "
+                      "GPU backend — models run on the CPU")
+                print(f"    fix it (one command, per box): {APP} llm gpu")
+    except Exception:
+        pass
     print(f"  config:   {cfg}   " + (_ok("exists") if cfg.exists() else _warn("missing (will be created on first run)")))
     print(f"  state:    {st}   " + (_ok("exists") if st.exists() else _warn("missing")))
 
@@ -24395,7 +24545,22 @@ def cmd_llm_bench(args):
             except Exception:
                 pass
 
-    if specs.get("gpu"):
+    # EVERY card, not only the biggest. `gpu` is deliberately the largest
+    # card (the tier logic reasons about it) and `gpus` the full inventory —
+    # but bench printed only `gpu`, so a two-GPU box read as a one-GPU box:
+    # khoji 2026-12-03 has a 4 GB Lexa beside a 2 GB Oland and showed one line.
+    _gpus = specs.get("gpus") or []
+    if _gpus:
+        for _i, _g in enumerate(_gpus):
+            _gv = "CUDA" if _g.get("vendor") == "nvidia" else (
+                "Metal" if _g.get("vendor") == "darwin" else "GPU")
+            _label = f"GPU {_g.get('index', _i)}" if len(_gpus) > 1 else "GPU"
+            print(f"  {_label:<12}: {_g.get('name') or '?'}  "
+                  f"({round((_g.get('vram_mib') or 0) / 1024, 1)} GB VRAM, {_gv})")
+        if len(_gpus) > 1:
+            _tot = round(sum(_g.get("vram_mib") or 0 for _g in _gpus) / 1024, 1)
+            print(f"  {'VRAM total':<12}: {_tot} GB across {len(_gpus)} GPUs")
+    elif specs.get("gpu"):
         _gv = "CUDA" if specs["gpu"].get("vendor") == "nvidia" else (
             "Metal" if specs["gpu"].get("vendor") == "darwin" else "GPU")
         print(f"  GPU         : {specs['gpu']['name']}  ({specs['gpu']['vram_gb']} GB VRAM, {_gv})")
@@ -26767,8 +26932,6 @@ def cmd_llm_setup_multi(args, report: bool = True) -> None:
 
     # ── 3. one server per card ─────────────────────────────────────────
     print("  \033[1m[3/3]\033[0m servers")
-    for _n in ctx_notes:
-        print(f"    \033[2m{_n}\033[0m")
     started = []
     ctx_notes: list = []
     for p in plan:
@@ -26860,6 +27023,8 @@ def cmd_llm_setup_multi(args, report: bool = True) -> None:
                 except Exception:
                     pass
 
+    for _n in ctx_notes:
+        print(f"    \033[2m{_n}\033[0m")
     # The GPU units own the ports now — the single CPU unit must not also
     # be enabled, or both fight for :8080 at every boot.
     for _n in _llm_unit_mode("gpu"):
