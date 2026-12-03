@@ -6,6 +6,10 @@
 #   curl -sSL https://hivv.org/install-hivv.sh | bash -s -- --prefix=$HOME/.local
 #   curl -sSL https://hivv.org/install-hivv.sh | bash -s -- --uninstall
 #
+# Package managers (same release binaries, auto-updates):
+#   winget install HIVV.hivv                          (Windows)
+#   brew tap htmlfarmer/tap && brew install hivv      (macOS)
+#
 # Works on: Linux, macOS, WSL, Git-Bash/MSYS (on Windows, use the PowerShell
 # installer instead:  iwr -useb https://hivv.org/install-hivv.ps1 | iex)
 #
@@ -355,6 +359,9 @@ while [[ $# -gt 0 ]]; do
               "  --experiment   dry-run pre-flight check — changes nothing" \
               "  --uninstall    remove what we installed" \
               "  --quiet        less output" \
+              "" \
+              "package managers:  winget install HIVV.hivv  (Windows)" \
+              "                   brew tap htmlfarmer/tap && brew install hivv  (macOS)" \
               "" \
               "Windows (PowerShell):  iwr -useb https://hivv.org/install-hivv.ps1 | iex"
             exit 0

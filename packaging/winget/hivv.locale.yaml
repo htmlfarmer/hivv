@@ -5,7 +5,7 @@ Publisher: HIVV.org
 PublisherUrl: https://hivv.org
 PackageName: hivv
 License: ISC
-ShortDescription: Join the people's distributed AI network from your Windows PC.
+ShortDescription: Join the people's distributed AI network from your Windows PC
 Description: >
   hivv turns spare computers into a shared AI supercomputer. Install, run
   "hivv start", and your machine joins the hive: chat with open models,
