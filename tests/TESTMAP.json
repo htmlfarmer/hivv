@@ -485,8 +485,17 @@
   "ml/data_refresh.py": [
    "tests/test_llm_factory.py"
   ],
+  "packaging": [
+   "tests/test_packaging_manifests.py"
+  ],
   "packaging/check_deps.py": [
    "tests/test_binary_contract.py"
+  ],
+  "packaging/homebrew/hivv.rb": [
+   "tests/test_packaging_manifests.py"
+  ],
+  "packaging/winget": [
+   "tests/test_packaging_manifests.py"
   ],
   "public_html": [
    "tests/test_bridge.py",
@@ -1398,6 +1407,12 @@
    "public_html/js/observatory.js",
    "public_html/observatory.html",
    "public_html/observatory/index.html"
+  ],
+  "tests/test_packaging_manifests.py": [
+   "github/workflows/build-cli-binaries.yml",
+   "packaging",
+   "packaging/homebrew/hivv.rb",
+   "packaging/winget"
   ],
   "tests/test_panel_update.py": [
    "public_html/panel.html"
