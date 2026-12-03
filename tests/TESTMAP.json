@@ -371,7 +371,8 @@
    "api/tests/warm-cache.test.js"
   ],
   "api/migrations": [
-   "tests/test_eval_bench.py"
+   "tests/test_eval_bench.py",
+   "tests/test_migration_gate.py"
   ],
   "api/migrations/001_initial_schema.sql": [
    "tests/test_system_activity.py"
@@ -811,6 +812,9 @@
   ],
   "scripts/bridge-canary.py": [
    "tests/test_location_independence.py"
+  ],
+  "scripts/check-migrations.sh": [
+   "tests/test_migration_gate.py"
   ],
   "scripts/deploy.sh": [
    "tests/test_repo_scripts.py",
@@ -1490,6 +1494,11 @@
    "api",
    "api/migrations/042_hivv_memory.sql",
    "public_html/hivv-cli.py"
+  ],
+  "tests/test_migration_gate.py": [
+   "api/migrations",
+   "github/workflows/migrations.yml",
+   "scripts/check-migrations.sh"
   ],
   "tests/test_mind.py": [
    "AGENTS.md",

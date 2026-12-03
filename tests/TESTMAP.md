@@ -103,7 +103,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/lib/trust.js` | `api/tests/trust.test.js` |
 | `api/lib/version-date.js` | `api/tests/version-date.test.js` |
 | `api/lib/warmer.js` | `api/tests/warm-cache.test.js` |
-| `api/migrations` | `tests/test_eval_bench.py` |
+| `api/migrations` | `tests/test_eval_bench.py`, `tests/test_migration_gate.py` |
 | `api/migrations/001_initial_schema.sql` | `tests/test_system_activity.py` |
 | `api/migrations/005_hivv_feedback.sql` | `tests/test_submission.py` |
 | `api/migrations/020_feedback_grants.sql` | `tests/test_upgrade_review.py` |
@@ -201,6 +201,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `scripts/audit.py` | `tests/test_location_independence.py` |
 | `scripts/bridge-bench.sh` | `tests/test_location_independence.py` |
 | `scripts/bridge-canary.py` | `tests/test_location_independence.py` |
+| `scripts/check-migrations.sh` | `tests/test_migration_gate.py` |
 | `scripts/deploy.sh` | `tests/test_repo_scripts.py`, `tests/test_ship_event.py`, `tests/test_work_cmd.py` |
 | `scripts/emergency-update.py` | `tests/test_upgrade_review.py` |
 | `scripts/fleet-probe.py` | `tests/test_fleet.py` |
@@ -376,6 +377,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `tests/test_location_independence.py` | `api/ecosystem.config.js`, `api/server.js`, `public_html/hivv-cli.py`, `scripts/audit.py`, `scripts/bridge-bench.sh`, `scripts/bridge-canary.py`, `scripts/health-watchdog.sh`, `scripts/scan_secrets.py`, `scripts/secretz-hivv.sh` |
 | `tests/test_measure.py` | `api/routes/observatory-routes.js`, `api/server.js`, `public_html/js/observatory.js`, `public_html/observatory/index.html` |
 | `tests/test_memory.py` | `api`, `api/migrations/042_hivv_memory.sql`, `public_html/hivv-cli.py` |
+| `tests/test_migration_gate.py` | `api/migrations`, `github/workflows/migrations.yml`, `scripts/check-migrations.sh` |
 | `tests/test_mind.py` | `AGENTS.md`, `api`, `api/lib/oprf.js`, `public_html/hivv-cli.py` |
 | `tests/test_models_page.py` | `public_html`, `public_html/js/hivv-nav.js`, `public_html/js/models.js`, `public_html/models/index.html` |
 | `tests/test_muhasabah.py` | `api/lib/ssrf.js`, `public_html/hivv-tools.py` |

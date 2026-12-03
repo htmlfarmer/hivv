@@ -367,6 +367,27 @@ place-tz `--check`). *No further work.*
 class of bug; (b) a `schema_migrations` ledger so renumbering becomes safe;
 (c) then renumber `015` under that ledger.
 
+**✅ (a) DONE 2026-12-03** — `scripts/check-migrations.sh` (fresh DB → the
+`hivv` role ensured → EVERY file in numeric order with `ON_ERROR_STOP=1` →
+verify ≥50 tables + seeded `hivv_capabilities` → drop) + `.github/workflows/
+migrations.yml` (postgres:16 service, paths-filtered — NOT a required check,
+so it can never be the "required but skipped" trap) + `tests/test_
+migration_gate.py` (13 tests: fake-psql behavioural — all 53 files in order,
+the 015 duplicate both apply, a failing file aborts before later files,
+verification can go red, role ensure; plus pins on the two bugs the gate
+FOUND ON ITS FIRST REAL RUN). **The gate immediately caught `001_initial_schema.sql` being unable to apply to ANY fresh database**: `RETURNS
+ai_keys%ROWTYPE` is declaration-only plpgsql syntax the SQL parser rejects
+(002 documents the same fix for the same function — but 001 still shipped
+it), plus 11 unguarded `CREATE INDEX`s. Fixed both — and because deploy
+re-runs CHANGED migrations, 001 was audited for full idempotency (seeds
+already conflict-safe, all indexes now `IF NOT EXISTS`) with the behaviour
+pinned so it cannot regress. **Validated against the real local PostgreSQL:
+53 applied, 89 tables, 24 capabilities, exit 0.**
+**Latent, noted not touched:** `003`, `012`, `014` still carry unguarded
+`CREATE INDEX` — safe today (deploy only re-runs changed files) but editing
+them without guarding first would abort a deploy. (b)/(c) — the ledger and
+the 015 renumber — still open.
+
 ### K5 · Leverage the test harness in CI
 
 1. **Contract test: DONE** (`tests/test_api_contract.py`, PR #43) — openapi

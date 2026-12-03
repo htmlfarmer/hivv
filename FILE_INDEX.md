@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**784 files** · **745 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**787 files** · **748 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -117,6 +117,7 @@ _issue templates_
 - `.github/workflows/build-cli-binaries.yml` — HIVV_PLAN #3 — one-command installs on every OS, no Python required.
 - `.github/workflows/installers.yml` — Runs the ONE-LINE installers for real, on every OS we ship them for.
 - `.github/workflows/local-install.yml` — Proves the "git clone https://github.com/htmlfarmer/hivv && run" path works on
+- `.github/workflows/migrations.yml` — migrations.yml — K4.2: every migration, applied to a FRESH database, in CI.
 - `.github/workflows/no-egress.yml` — T3 (HIVV_PRIVATE_PLAN.md): the kernel-level privacy proof.
 
 ## `.opencode/skills/hivv/`
@@ -915,6 +916,7 @@ _ops — deploy, sync-mirrors, secret scan, setup, generators, canaries_
 - `scripts/bridge-bench.sh` — bridge-bench.sh — latency benchmark across the bridge (KwaaiNet -> HIVV direction
 - `scripts/bridge-canary.py` — bridge-canary.py — the standing health check for the kwaai <-> hivv.org bridge.
 - `scripts/bridge-peer-test.sh` — bridge-peer-test.sh — HIVV <-> KwaaiNet bridge smoke test.
+- `scripts/check-migrations.sh` — scripts/check-migrations.sh — apply EVERY migration to a FRESH database.
 - `scripts/deploy.sh` — deploy.sh — bring the LIVE gateway tree (/var/www/vhosts/hivv.org) up to
 - `scripts/emergency-update.py` — Network-wide emergency CLI update for the hivv hive.
 - `scripts/fleet-probe.py` — fleet-probe.py — print this box's fleet status as JSON.
@@ -1061,6 +1063,7 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_location_independence.py` — Location independence — the repo must work from ANY clone path.
 - `tests/test_measure.py` — tests/test_measure.py — the Observatory's MEASURE door and the telemetry
 - `tests/test_memory.py` — tests/test_memory.py — HIVV-MEMORY (HIVV_MEMORY_PLAN.md): universal
+- `tests/test_migration_gate.py` — K4.2 — the from-scratch migration gate (HIVV_BACKLOG §K4).
 - `tests/test_mind.py` — tests/test_mind.py — HIVV-MIND (HIVV_MIND_PLAN.md): knowledge discovery
 - `tests/test_models_page.py` — tests/test_models_page.py — the MODELS hub (/models/).
 - `tests/test_muhasabah.py` — MUHASABAH — our guards, accounting for themselves.
