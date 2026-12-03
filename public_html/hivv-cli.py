@@ -26761,8 +26761,6 @@ def cmd_llm_setup_multi(args, report: bool = True) -> None:
 
     # ── 3. one server per card ─────────────────────────────────────────
     print("  \033[1m[3/3]\033[0m servers")
-    for _n in ctx_notes:
-        print(f"    \033[2m{_n}\033[0m")
     started = []
     ctx_notes: list = []
     for p in plan:
