@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**754 files** · **715 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**755 files** · **716 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -1090,3 +1090,7 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 _clone-and-run harness proving local-first mode (no DB, no net)_
 
 - `tests/local_install/test_local_install.py` — Cross-platform clone-and-run test for HIVV.
+
+## `tests/private_install/`
+
+- `tests/private_install/test_private_install.py` — Private-install harness (HIVV_PRIVATE_PLAN.md T2).

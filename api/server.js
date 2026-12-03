@@ -1018,37 +1018,37 @@ app.get('/api/config', async (req, res) => {
 
 // Versioned frontend routes
 app.get('/bee/v1', (req, res) => {
-    res.sendFile(path.join(__dirname, '..', 'public_html', 'bee.html'));
+    res.sendFile(path.join(__dirname, '..', 'public_html', 'bee.html'), { dotfiles: 'allow' });
 });
 
 app.get('/bee/v2', (req, res) => {
-    res.sendFile(path.join(__dirname, '..', 'public_html', 'bee.html'));
+    res.sendFile(path.join(__dirname, '..', 'public_html', 'bee.html'), { dotfiles: 'allow' });
 });
 
 // Current /bee - redirects to active version
 app.get('/bee', (req, res) => {
-    res.sendFile(path.join(__dirname, '..', 'public_html', 'bee.html'));
+    res.sendFile(path.join(__dirname, '..', 'public_html', 'bee.html'), { dotfiles: 'allow' });
 });
 
 // Clean friendly aliases for core navigation
 app.get('/dashboard', (req, res) => {
-    res.sendFile(path.join(__dirname, '..', 'public_html', 'hivv-dashboard.html'));
+    res.sendFile(path.join(__dirname, '..', 'public_html', 'hivv-dashboard.html'), { dotfiles: 'allow' });
 });
 
 app.get('/status', (req, res) => {
-    res.sendFile(path.join(__dirname, '..', 'public_html', 'status.html'));
+    res.sendFile(path.join(__dirname, '..', 'public_html', 'status.html'), { dotfiles: 'allow' });
 });
 
 app.get('/docs', (req, res) => {
-    res.sendFile(path.join(__dirname, '..', 'public_html', 'api.html'));
+    res.sendFile(path.join(__dirname, '..', 'public_html', 'api.html'), { dotfiles: 'allow' });
 });
 
 app.get('/account', (req, res) => {
-    res.sendFile(path.join(__dirname, '..', 'public_html', 'bee.html'));
+    res.sendFile(path.join(__dirname, '..', 'public_html', 'bee.html'), { dotfiles: 'allow' });
 });
 
 app.get('/connect', (req, res) => {
-    res.sendFile(path.join(__dirname, '..', 'public_html', 'connect.html'));
+    res.sendFile(path.join(__dirname, '..', 'public_html', 'connect.html'), { dotfiles: 'allow' });
 });
 
 // Versioned user profile routes
@@ -1082,7 +1082,7 @@ async function handleUserProfile(req, res) {
         `, [username]);
 
         if (userResult.rows.length === 0) {
-            return res.status(404).sendFile(path.join(__dirname, '..', 'public_html', '404.html'));
+            return res.status(404).sendFile(path.join(__dirname, '..', 'public_html', '404.html'), { dotfiles: 'allow' });
         }
 
         const user = userResult.rows[0];
@@ -5782,7 +5782,7 @@ app.use((req, res) => {
             hint: 'this API answers JSON — a page asking for this path should check res.ok before parsing',
         });
     }
-    return res.status(404).sendFile(path.join(__dirname, '..', 'public_html', '404.html'));
+    return res.status(404).sendFile(path.join(__dirname, '..', 'public_html', '404.html'), { dotfiles: 'allow' });
 });
 
 // ---- Export for other modules ----

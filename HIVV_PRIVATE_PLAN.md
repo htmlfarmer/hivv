@@ -129,6 +129,22 @@ if one is ever claimed, claim 053 HERE first (037/039/050 lessons).
   location lookup failed: ip-api.com blocked fires ONCE at startup from
   **router.js:1147** — the egress guard catches it (no leak, lands in
   egress-blocked.log) but P5 should guard the call site: **owner B**.
+- **C10 — sendFile 404s from any dot-directory path (found via T2,
+  pre-existing).** `send`'s containsDotFile() checks EVERY segment of the
+  ABSOLUTE path — a gateway run from `~/.local/...` (or any path with a
+  dot-dir) 404s ALL sendFile pages (/docs, /dashboard, /status,
+  /account, /connect, and even 404.html) because `.local` reads as a
+  dotfile and dotfiles:'ignore' is the default. express.static escapes it
+  (it feeds RELATIVE url parts), which is why static pages worked while
+  the pretty-URL routes died — and why pristine-from-/tmp passed while
+  this worktree failed (misattributed to P3+P4 until the stack pointed at
+  send/index.js:468). **Fixed in server.js: all 10 sendFile calls pass
+  `{ dotfiles: 'allow' }`** — safe because every path is a fixed internal
+  constant (no user input; send's `..` traversal check still applies).
+  **Follow-up for whoever owns route files:** api/routes/*.js may sendFile
+  from $HIVV_DATA_DIR (default `~/.local/share/hivv` — a dot path!), e.g.
+  chat attachments in files-routes.js — same fix needed there (not in A's
+  lane, not covered by T2).
 
 ---
 
