@@ -16205,8 +16205,12 @@ def _display_name() -> str:
 
 
 def _set_pref_values() -> dict:
-    """Your routing defaults from the hub. {} means unreachable — the table
-    then prints a dash with a reason instead of inventing a value."""
+    """Your routing defaults from the hub.
+
+    Returns {"_unreadable": True} when they could not be READ — a different
+    truth from "unset", and the listing says which (the null-is-not-zero law:
+    a dash must not be readable either way).
+    """
     try:
         code, p = http("GET", "/api/prefs", timeout=4)
         if code == 200 and isinstance(p, dict):
@@ -16215,7 +16219,7 @@ def _set_pref_values() -> dict:
                     "self": ", ".join(p.get("self_nodes") or []) or None}
     except Exception:
         pass
-    return {}
+    return {"_unreadable": True}
 
 
 def _set_get(key: str, prefs: dict | None = None):
@@ -16454,6 +16458,10 @@ def cmd_set(args) -> None:
         print(f"  {'─'*10} {'─'*34} {'─'*12}")
         for s in _SET_KEYS:
             print(_set_row(s, prefs))
+        if prefs.get("_unreadable"):
+            print(f"  \033[2m· mode / privacy / self are read from the hub and could "
+                  f"not be read right now — unreadable is not the same as unset "
+                  f"(try: {APP} prefs show)\033[0m")
         print(f"\n  set one:    {APP} set name wild   ·   {APP} set mode fast")
         print(f"  see one:    {APP} set ctx          ·   {APP} set help")
         print(f"  reset one:  {APP} clear ctx        ·   everything: {APP} set all\n")
@@ -16470,6 +16478,9 @@ def cmd_set(args) -> None:
             if s["choices"]:
                 print(f"             one of: {' | '.join(s['choices'])}")
             print(f"             {APP} set {s['key']} <value>   ·   {APP} clear {s['key']}")
+        if prefs.get("_unreadable"):
+            print(f"  \033[2m· mode / privacy / self show — because the hub could not "
+                  f"be reached, not because they are unset\033[0m")
         print(f"\n  also: {APP} name <new-name>  (short for {APP} set name ...)")
         print(f"        {APP} set auto         (fill in what this box can work out)")
         print(f"        {APP} set all          (the same, with storage + help)\n")

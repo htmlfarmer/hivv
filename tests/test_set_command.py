@@ -395,6 +395,34 @@ class TestTheCommandSurface:
         assert "nothing is cleared until you name it" in out, out
         assert hivv.read_state().get("name") == "wild", "clear wiped it"
 
+    def test_unreadable_prefs_are_not_reported_as_unset(self):
+        """mode/privacy/self live ON THE HUB. If they cannot be read, the
+        listing must say so: a dash that means both "unset" and "cannot tell"
+        is the null-is-not-zero bug wearing a friendly face."""
+        old = hivv.http
+
+        def _down(*a, **k):
+            raise OSError("hub down")
+        hivv.http = _down
+        try:
+            out, _ = run(hivv.cmd_set, hivv._ArgNamespace(key=None, values=[]))
+        finally:
+            hivv.http = old
+        assert "unreadable is not the same as unset" in out, out
+
+    def test_readable_prefs_do_not_cry_unreadable(self):
+        old = hivv.http
+        hivv.http = stub_prefs()
+        try:
+            out, _ = run(hivv.cmd_set, hivv._ArgNamespace(key=None, values=[]))
+        finally:
+            hivv.http = old
+        assert "unreadable is not the same as unset" not in out, out
+
+    def test_the_unreadable_marker_never_becomes_a_value(self):
+        assert hivv._set_get("mode", {"_unreadable": True}) is None
+        assert hivv._set_get("privacy", {"_unreadable": True}) is None
+
     def test_a_choice_is_validated_before_anything_is_written(self):
         out, _ = run(hivv.cmd_set, hivv._ArgNamespace(key="mode",
                                                       values=["turbo"]))
