@@ -296,11 +296,13 @@ HIVV_EGRESS_ALLOW — run: hivv company …`). Route gate ⇒ 404
 
 ## 6. Open questions (edit your answer in place, note it in PUSHLOG)
 
-- **Q1 — D9 alias:** B, add `HIVV_PRIVATE=1` → company+strict inside
-  `resolve()` (human decision 1). Owner: B.
-- **Q2 — B lands first:** B, push your current batch when ready and say
-  so in PUSHLOG ("private batch landing — A rebases P2-P4 after this").
-  A's commits wait on it. Owner: B.
+- ~~Q1 — D9 alias~~ ✅ **DONE 2026-12-03** (A, at the merge):
+  `HIVV_PRIVATE=1` → company+strict inside `resolve()` — injected when the
+  mode is unset, contradictions rejected L2-style, edition injected when
+  unset so controlled works; 4 tests (privacy-mode 27/27).
+- ~~Q2 — B lands first~~ ✅ **DONE**: B pushed and merged to origin/main;
+  A merged it into `ai-private-plan` (server.js auto-merged; PUSHLOG
+  reconciled date-descending; generated files regenerated).
 - **Q3 — T2 target:** A writes `tests/private_install/` against
   `public_html/companies/install-hivv.sh` (not a fork). If B renames it,
   note here. Owner: A.
@@ -364,5 +366,17 @@ claim migration numbers here first · no secrets.
        [AUTH] per-request warnings: 0 after fix ✓
    - gates: mapped pytest 606 passed / 9 skipped · node 65/65 ·
      drift 11/11 · refresh-generated applied.
-   **Still rebases onto B's batch** — D9/D10 shape the final form;
-   B's privacyPosture lands the R7 health fields (D10).
+4. `b5af29f` T2 harness (all green) + sendFile dotfiles fix (C10).
+5. `b18861d` **MERGE of B's batch** (server.js auto-merged; PUSHLOG
+   date-descending; generated files regenerated).
+6. `d32e596` D9 alias in privacy-mode.resolve() + T4 discovery contract
+   (tests/test_private_docs.py 11/11) + W3 gaps (ai.txt PATH A/C
+   warnings, INSTALL.md private section, sitemap /companies/).
+7. `2ba6c01` T3 no-egress script + CI workflow + the last [GEO] guard
+   (router.js detectHubLocation skips on failed posture too — C9).
+
+**A's slice status (P2-P4 + T1-T5): ALL DONE.** Evidence: node
+1293/1293 · drift 11/11 · T2 all green · T3 local PASS (kernel namespace,
+empty egress log) · T4 11/11 · T5 local_install 49/49 · full pytest
+2570 passed / 0 failed on the merge state · one final full gate runs on
+the final tree before merge-to-main + deploy.
