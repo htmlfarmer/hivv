@@ -36710,6 +36710,13 @@ hub = {HUB}   version = {VERSION}
   salah              prayer times for your region + attendance + moon (alias: sala)
   --help, help       list every subcommand
 
+\033[1mSettings — every knob this tool can turn:\033[0m
+  set                list every setting, its current value and its scope
+  set help           what each one means · set all = + where it is stored
+  set KEY VALUE      set one (validated first)   ·  clear KEY  = reset it
+  set auto           detect THIS box and fill in only what nobody has set
+  name <NEW-NAME>    what this bee is called (a label; the node id never moves)
+
 \033[1mNetwork / cluster:\033[0m
   nodes / bees       table view of all registered bees in the hive
   details <name>     everything about ONE bee (alias: node · bee)
