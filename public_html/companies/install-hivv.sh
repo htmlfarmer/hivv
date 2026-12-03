@@ -62,6 +62,11 @@ DATA_DIR="/var/lib/hivv"
 ETC_DIR="/etc/hivv"
 BIND="127.0.0.1"
 COMPANY_NAME=""
+# TOPOLOGY (C0.8): strict-local is the default — a single box, nobody else.
+# --private-mesh + --peers opens it to exactly the machines you name, and
+# privacy-mode REFUSES to start a mesh with an empty allowlist (C0.3).
+MESH_MODE="strict-local"
+PEERS=""
 WITH_LLM=0
 INSTALL_SERVICE=1
 REQUIRE_DB=1
@@ -75,10 +80,10 @@ if [ -t 1 ]; then
 else
   GRN=""; RED=""; YEL=""; BLU=""; BLD=""; DIM=""; RST=""
 fi
-step() { printf '%s$n' "${BLD}==>${RST} $*"; }
-ok()   { printf '%s$n' "  ${GRN}✓${RST} $*"; }
-warn() { printf '%s$n' "  ${YEL}!${RST} $*"; }
-err()  { printf '%s$n' "  ${RED}✗${RST} $*" >&2; }
+step() { printf '%s\n' "${BLD}==>${RST} $*"; }
+ok()   { printf '%s\n' "  ${GRN}✓${RST} $*"; }
+warn() { printf '%s\n' "  ${YEL}!${RST} $*"; }
+err()  { printf '%s\n' "  ${RED}✗${RST} $*" >&2; }
 die()  { err "$*"; exit 1; }
 
 usage() { sed -n '2,58p' "$0" | sed 's/^# ${0,1}//'; exit 0; }
@@ -92,6 +97,12 @@ while [ $# -gt 0 ]; do
     --bind)          BIND="${2:?--bind needs a value}"; shift ;;
     --company)       COMPANY_NAME="${2:?--company needs a value}"; shift ;;
     --bundle)        BUNDLE="${2:?--bundle needs a value}"; shift ;;
+    --private-mesh)  MESH_MODE="private-mesh" ;;
+    --peers)         PEERS="${2:?--peers needs a value}"; shift ;;
+
+    # NOTE: a mesh with no --peers is rejected below, not here — the same
+    # fail-closed rule privacy-mode enforces at boot, so the installer cannot
+    # write a config the gateway would then refuse to start.
     --with-llm)      WITH_LLM=1 ;;
     --no-service)    INSTALL_SERVICE=0 ;;
     --no-db)         REQUIRE_DB=0 ;;
@@ -104,12 +115,24 @@ while [ $# -gt 0 ]; do
 done
 ASSUME_YES="${ASSUME_YES:-0}"
 
-printf '%s$n' ""
-printf '%s$n' "${BLD}========================================${RST}"
-printf '%s$n' "${BLD}       HIVV COMPANY PRIVATE${RST}"
-printf '%s$n' "${BLD}========================================${RST}"
-printf '%s$n' "${DIM}edition=company  privacy=strict  hive=off  cloud=off${RST}"
-printf '%s$n' ""
+# C0.3/C0.4 fail-closed, MIRRORED from privacy-mode so the reason comes from
+# the script that asked for the flag rather than from a stack trace at boot.
+# The gateway enforces the same rules independently — this is UX, not the gate.
+if [ "$MESH_MODE" = "private-mesh" ] && [ -z "$PEERS" ]; then
+  die "--private-mesh needs --peers (comma-separated hostnames, IPs, or node:<id>) — a mesh with no allowlist would look connected while reaching nobody"
+fi
+if [ "$MESH_MODE" = "private-mesh" ]; then
+  # A mesh is company machines only: joining the public hive would put them on
+  # a network whose members were never allowlisted.
+  case " $PEERS " in *" hivv.org "*) die "--peers must not name the public hub — a private mesh never reaches hivv.org" ;; esac
+fi
+
+printf '%s\n' ""
+printf '%s\n' "${BLD}========================================${RST}"
+printf '%s\n' "${BLD}       HIVV COMPANY PRIVATE${RST}"
+printf '%s\n' "${BLD}========================================${RST}"
+printf '%s\n' "${DIM}edition=company  privacy=strict  hive=off  cloud=off${RST}"
+printf '%s\n' ""
 
 if [ "$UNINSTALL" -eq 1 ]; then
   step "Uninstalling HIVV company service (data in $DATA_DIR is KEPT)"
@@ -120,7 +143,7 @@ if [ "$UNINSTALL" -eq 1 ]; then
   fi
   rm -rf "$PREFIX/app"
   ok "removed app + service. Data preserved at $DATA_DIR"
-  printf '%s$n' "${DIM}delete it yourself when ready: sudo rm -rf '$DATA_DIR'${RST}"
+  printf '%s\n' "${DIM}delete it yourself when ready: sudo rm -rf '$DATA_DIR'${RST}"
   exit 0
 fi
 
@@ -175,10 +198,10 @@ else
     ok "node $(node -v)"
   else
     err "could not auto-install Node.js. Run one of these, then re-run this script:"
-    [ "$OS" = "darwin" ] && printf '%s$n' "    brew install node"
-    printf '%s$n' "    # Debian/Ubuntu:  curl -fsSL https://deb.nodesource.com/setup_20.x | sudo -E bash - && sudo -n apt-get install -y nodejs"
-    printf '%s$n' "    # RHEL/Fedora:    sudo -n dnf install -y nodejs"
-    printf '%s$n' "    # Any OS:         https://nodejs.org/en/download"
+    [ "$OS" = "darwin" ] && printf '%s\n' "    brew install node"
+    printf '%s\n' "    # Debian/Ubuntu:  curl -fsSL https://deb.nodesource.com/setup_20.x | sudo -E bash - && sudo -n apt-get install -y nodejs"
+    printf '%s\n' "    # RHEL/Fedora:    sudo -n dnf install -y nodejs"
+    printf '%s\n' "    # Any OS:         https://nodejs.org/en/download"
     exit 1
   fi
 fi
@@ -206,10 +229,10 @@ if [ "$PG_OK" -eq 1 ]; then
 else
   if [ "$REQUIRE_DB" -eq 1 ]; then
     err "PostgreSQL could not be auto-installed. Run one of these, then re-run:"
-    printf '%s$n' "    # Debian/Ubuntu:  sudo -n apt-get install -y postgresql"
-    printf '%s$n' "    # RHEL/Fedora:    sudo -n dnf install -y postgresql-server && sudo -n postgresql-setup --initdb"
-    printf '%s$n' "    # macOS:          brew install postgresql@16 && brew services start postgresql@16"
-    printf '%s$n' "    # or re-run with: --no-db   (NOT recommended for a company)"
+    printf '%s\n' "    # Debian/Ubuntu:  sudo -n apt-get install -y postgresql"
+    printf '%s\n' "    # RHEL/Fedora:    sudo -n dnf install -y postgresql-server && sudo -n postgresql-setup --initdb"
+    printf '%s\n' "    # macOS:          brew install postgresql@16 && brew services start postgresql@16"
+    printf '%s\n' "    # or re-run with: --no-db   (NOT recommended for a company)"
     exit 1
   else
     warn "continuing WITHOUT a database (--no-db)"
@@ -220,13 +243,34 @@ fi
 # ── 3 · DIRECTORIES (0700 — company data, company eyes only) ───────────────
 step "Creating the company layout"
 APP_DIR="$PREFIX/app"
-mkdir -p "$APP_DIR" "$DATA_DIR" "$ETC_DIR"
-mkdir -p "$DATA_DIR/keys" "$DATA_DIR/logs" "$DATA_DIR/backups"
-mkdir -p "$DATA_DIR/memory" "$DATA_DIR/uploads" "$DATA_DIR/postgres" "$DATA_DIR/redis"
-chmod 700 "$DATA_DIR"
-ok "$PREFIX/app"
-ok "$DATA_DIR  (0700)"
-ok "$ETC_DIR"
+
+# V3 (never dead-end) + V2 (--dry-run changes nothing), together.
+# A bare `mkdir -p /opt/hivv` failed two ways at once: it ran even under
+# --dry-run, and under `set -e` its permission error killed the script with
+# mkdir's own wording and no way forward. So: skip the mutation when dry, and
+# when it genuinely fails, NAME THE TWO WAYS OUT.
+mkdir_or_die() {
+  if [ "$DRY_RUN" -eq 1 ]; then return 0; fi
+  if ! mkdir -p "$@" 2>/dev/null; then
+    die "cannot create: $*
+  Pick one, then re-run:
+    system-wide:  sudo bash $0 [your flags]
+    no sudo:      $0 --data-dir \"\$HOME/.local/share/hivv-company\" \\
+                       --prefix \"\$HOME/.local/share/hivv-company/app\" [your flags]"
+  fi
+}
+mkdir_or_die "$APP_DIR" "$DATA_DIR" "$ETC_DIR"
+mkdir_or_die "$DATA_DIR/keys" "$DATA_DIR/logs" "$DATA_DIR/backups"
+mkdir_or_die "$DATA_DIR/memory" "$DATA_DIR/uploads" "$DATA_DIR/postgres" "$DATA_DIR/redis"
+
+if [ "$DRY_RUN" -eq 1 ]; then
+  ok "$PREFIX/app · $DATA_DIR · $ETC_DIR  (dry-run: nothing created)"
+else
+  chmod 700 "$DATA_DIR"
+  ok "$PREFIX/app"
+  ok "$DATA_DIR  (0700)"
+  ok "$ETC_DIR"
+fi
 
 # ── 4 · SECRETS — generated ONCE (V2) ──────────────────────────────────────
 # Secrets are minted inside the ENV_FILE write below (step 7) so they are
@@ -246,6 +290,10 @@ step "Fetching HIVV"
 fetch_app() {
   if [ -n "$BUNDLE" ]; then
     [ -f "$BUNDLE" ] || { err "bundle not found: $BUNDLE"; exit 1; }
+    if [ "$DRY_RUN" -eq 1 ]; then
+      ok "bundle $BUNDLE  (dry-run: not unpacked)"
+      return
+    fi
     tar -xzf "$BUNDLE" -C "$APP_DIR" --strip-components=1
     return
   fi
@@ -265,14 +313,26 @@ fetch_app() {
     return
   fi
   err "could not fetch from $MIRROR"
-  printf '%s$n' "    Air-gapped? fetch on a connected machine, copy it over, then:"
-  printf '%s$n' "      curl -fsSL $MIRROR/companies/hivv-company-$VERSION.tar.gz -o hivv-company.tar.gz"
-  printf '%s$n' "      bash install-hivv.sh --bundle hivv-company.tar.gz"
+  printf '%s\n' "    Air-gapped? fetch on a connected machine, copy it over, then:"
+  printf '%s\n' "      curl -fsSL $MIRROR/companies/hivv-company-$VERSION.tar.gz -o hivv-company.tar.gz"
+  printf '%s\n' "      bash install-hivv.sh --bundle hivv-company.tar.gz"
   exit 1
 }
-if [ -f "$PWD/api/package.json" ] && [ ! -f "$APP_DIR/api/package.json" ]; then
-  warn "no tarball fetched — using the checkout at $PWD (development layout)"
-  APP_DIR="$PWD"
+# Resolve the checkout from THIS SCRIPT, never from $PWD. A test runner, a
+# CI job, or anyone who does 'cd /somewhere && bash /path/install-hivv.sh'
+# has a $PWD that is not the repo — keying off it made --dry-run fall through
+# to the network and fail offline. BASH_SOURCE is empty under 'curl | bash',
+# which is correct: a streamed script has no local checkout to fall back to.
+_checkout=""
+if [ -n "${BASH_SOURCE[0]:-}" ] && [ -f "${BASH_SOURCE[0]}" ]; then
+  _dir="$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)"
+  if [ -n "$_dir" ] && [ -f "$_dir/../../api/package.json" ]; then
+    _checkout="$(CDPATH= cd -- "$_dir/../.." 2>/dev/null && pwd)"
+  fi
+fi
+if [ -n "$_checkout" ] && [ ! -f "$APP_DIR/api/package.json" ]; then
+  warn "no tarball fetched — using the checkout at $_checkout (development layout)"
+  APP_DIR="$_checkout"
 else
   fetch_app
 fi
@@ -280,12 +340,16 @@ if [ -f "$APP_DIR/api/package.json" ]; then ok "application source present"
 else err "no api/package.json found"; exit 1; fi
 
 step "Installing Node dependencies"
-if [ -f "$APP_DIR/api/package-lock.json" ]; then
+# --dry-run must not install 180 packages into the checkout.
+if [ "$DRY_RUN" -eq 1 ]; then
+  ok "node_modules  (dry-run: not installed)"
+elif [ -f "$APP_DIR/api/package-lock.json" ]; then
   (cd "$APP_DIR/api" && npm ci --omit=dev --no-audit --no-fund) || warn "npm ci failed — continuing"
+  ok "dependencies"
 else
   (cd "$APP_DIR/api" && npm install --omit=dev --no-audit --no-fund) || warn "npm install failed — continuing"
+  ok "dependencies"
 fi
-ok "dependencies"
 
 # ── 6 · DATABASE (idempotent — never DROP) ─────────────────────────────────
 DB_NAME="hivv"
@@ -321,6 +385,9 @@ else
   }
   # HIVV_HIVE_JOIN is deliberately ABSENT, not 0 — privacy-mode treats an
   # explicit 1 as a contradiction and refuses to start. Absent = off.
+  if [ "$DRY_RUN" -eq 1 ]; then
+    ok "$ENV_FILE  (dry-run: not written)"
+  else
   cat > "$ENV_FILE" <<ENVEOF
 # HIVV COMPANY PRIVATE — generated by companies/install-hivv.sh
 # This file IS the privacy contract. The gateway refuses to start on a
@@ -335,6 +402,8 @@ HIVV_BIND_HOST=$BIND
 HIVV_CLOUD_MODE=disabled
 HIVV_TELEMETRY=disabled
 HIVV_EXTERNAL_TOOLS=disabled
+HIVV_MESH_MODE=$MESH_MODE
+HIVV_ALLOWED_PEERS=$PEERS
 HIVV_SESSION_SECRET=$(gen_secret)
 HIVV_ENCRYPTION_KEY=$(gen_secret)
 HIVV_CONTROL_TOKEN=$(gen_secret)
@@ -343,6 +412,7 @@ HIVV_COMPANY_NAME=$COMPANY_NAME
 ENVEOF
   chmod 600 "$ENV_FILE"
   ok "$ENV_FILE  (0600)"
+  fi
 fi
 
 # ── 8 · SERVICE ────────────────────────────────────────────────────────────
@@ -373,7 +443,9 @@ ReadWritePaths=$DATA_DIR
 WantedBy=multi-user.target
 SVCEOF
   }
-  if [ "$(id -u)" -eq 0 ]; then
+  if [ "$DRY_RUN" -eq 1 ]; then
+    ok "systemd unit hivv-company.service  (dry-run: not written)"
+  elif [ "$(id -u)" -eq 0 ]; then
     write_service && SERVICE_INSTALLED=1
   else
     if sudo -n true 2>/dev/null; then
@@ -391,7 +463,9 @@ fi
 # ── 9 · START ──────────────────────────────────────────────────────────────
 step "Starting the gateway on 127.0.0.1:$PORT"
 STARTED=0
-if [ "$SERVICE_INSTALLED" -eq 1 ]; then
+if [ "$DRY_RUN" -eq 1 ]; then
+  ok "gateway start  (dry-run: not started)"
+elif [ "$SERVICE_INSTALLED" -eq 1 ]; then
   sudo -n systemctl enable --now hivv-company.service >/dev/null 2>&1 && STARTED=1 || warn "service did not start"
 else
   ( cd "$APP_DIR/api" && set -a && . "$ENV_FILE" && set +a &&     nohup node server.js >> "$DATA_DIR/logs/gateway.log" 2>&1 & ) && STARTED=1
@@ -408,7 +482,7 @@ fi
 # ── 10 · VERIFY (V1: only probe-backed lines say VERIFIED) ─────────────────
 step "Verifying privacy posture"
 VERIFIED=0; CHECKS=0; FAILED=0
-line() { printf '  %s%-48s%s %s$n' "$1" "$2" "$RST" "$3"; }
+line() { printf '  %s%-48s%s %s\n' "$1" "$2" "$RST" "$3"; }
 check() {
   local label="$1"; shift
   CHECKS=$((CHECKS+1))
@@ -439,6 +513,9 @@ BASE="http://127.0.0.1:$PORT"
 _fetch()       { curl -fsS --max-time 3 "$BASE$1" 2>/dev/null; }
 _json()       { _fetch "$1" | tr -d '"\n'; }
 _status_has()  { _json /api/privacy/status | grep -qF "$1"; }
+# mesh_peers must be >= 1 for a private mesh — a zero-peer mesh cannot start
+# (privacy-mode C0.3), so this only ever confirms, never discovers.
+_mesh_has_peers() { _json /api/privacy/status | grep -qE 'mesh_peers:[1-9][0-9]*'; }
 _dest_allows() { _json /api/privacy/egress | grep -qE "class:$1[^}]*allowed:true"; }
 _mode_of()     { stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1" 2>/dev/null; }
 _is_mode()     { [ "$(_mode_of "$1")" = "$2" ]; }
@@ -462,6 +539,13 @@ check_not "cloud AI destination BLOCKED" _dest_allows "cloud_ai"
 check_not "public hub destination BLOCKED" _dest_allows "public_hub"
 check_not "external telemetry BLOCKED" _dest_allows "external_telemetry"
 check "local model destination ALLOWED" _dest_allows "local_ai"
+# The topology itself. A private mesh must be ALLOWED to reach its peers and
+# must have peers to reach — privacy-mode refuses to start one that does not,
+# so this confirms the running gateway agrees with the file we wrote.
+check "mesh topology is $MESH_MODE" _status_has "mesh:$MESH_MODE"
+if [ "$MESH_MODE" = "private-mesh" ]; then
+  check "private mesh has allowlisted peers" _mesh_has_peers
+fi
 check "gateway binds loopback only" _binds_loopback
 check_not "gateway NOT listening on 0.0.0.0" _binds_public
 check "data directory is 0700" _is_mode "$DATA_DIR" 700
@@ -474,44 +558,52 @@ if [ "$DRY_RUN" -eq 0 ] && [ "$HEALTHY" -eq 1 ]; then
 fi
 
 # ── SUMMARY CARD ───────────────────────────────────────────────────────────
-printf '%s$n' ""
-printf '%s$n' "${BLD}========================================${RST}"
-printf '%s$n' "${BLD}       HIVV COMPANY PRIVATE${RST}"
-printf '%s$n' "${BLD}========================================${RST}"
-if [ "$FAILED" -eq 0 ] && [ "$HEALTHY" -eq 1 ]; then
-  printf '%s$n' "Installation: ${GRN}${BLD}SUCCESS${RST}"
+printf '%s\n' ""
+printf '%s\n' "${BLD}========================================${RST}"
+printf '%s\n' "${BLD}       HIVV COMPANY PRIVATE${RST}"
+printf '%s\n' "${BLD}========================================${RST}"
+if [ "$DRY_RUN" -eq 1 ]; then
+  # Nothing was installed and nothing was probed, so neither SUCCESS nor
+  # WARNINGS would be true. Say what actually happened.
+  printf '%s\n' "Installation: ${BLU}${BLD}DRY RUN${RST} — nothing was changed"
+elif [ "$FAILED" -eq 0 ] && [ "$HEALTHY" -eq 1 ]; then
+  printf '%s\n' "Installation: ${GRN}${BLD}SUCCESS${RST}"
 else
-  printf '%s$n' "Installation: ${YEL}${BLD}COMPLETED WITH WARNINGS${RST}"
+  printf '%s\n' "Installation: ${YEL}${BLD}COMPLETED WITH WARNINGS${RST}"
 fi
-printf '%s$n' ""
-printf '%s$n' "Edition:           COMPANY"
-printf '%s$n' "Privacy:           STRICT"
-printf '%s$n' "Global hive:       DISABLED"
-printf '%s$n' "Cloud AI:          DISABLED"
-printf '%s$n' "Telemetry:         DISABLED"
-printf '%s$n' "Database:          $([ "$PG_OK" -eq 1 ] && [ "$REQUIRE_DB" -eq 1 ] && echo LOCAL || echo 'NOT CONFIGURED')"
-printf '%s$n' "Storage:           LOCAL ($DATA_DIR)"
-printf '%s$n' "AI routing:        LOCAL ONLY"
-printf '%s$n' "Bind:              $BIND:$PORT"
-printf '%s$n' ""
-printf '%s$n' "${BLD}Dashboard:${RST}  http://127.0.0.1:$PORT"
-printf '%s$n' "${BLD}API:${RST}        http://127.0.0.1:$PORT/v1"
-printf '%s$n' "${BLD}MCP:${RST}        http://127.0.0.1:$PORT/mcp"
-printf '%s$n' ""
-printf '%s$n' "${BLD}Privacy verification:${RST} $VERIFIED/$CHECKS passed$([ "$FAILED" -gt 0 ] && printf ' ${RED}(%s FAILED)${RST}' "$FAILED")"
-printf '%s$n' "${DIM}  VERIFIED = probed just now.  CONFIGURED = written, not yet proven.${RST}"
-printf '%s$n' ""
+printf '%s\n' ""
+printf '%s\n' "Edition:           COMPANY"
+printf '%s\n' "Privacy:           STRICT"
+printf '%s\n' "Global hive:       DISABLED"
+printf '%s\n' "Cloud AI:          DISABLED"
+printf '%s\n' "Telemetry:         DISABLED"
+printf '%s\n' "Database:          $([ "$PG_OK" -eq 1 ] && [ "$REQUIRE_DB" -eq 1 ] && echo LOCAL || echo 'NOT CONFIGURED')"
+printf '%s\n' "Storage:           LOCAL ($DATA_DIR)"
+printf '%s\n' "AI routing:        LOCAL ONLY"
+printf '%s\n' "Bind:              $BIND:$PORT"
+printf '%s\n' ""
+printf '%s\n' "${BLD}Dashboard:${RST}  http://127.0.0.1:$PORT"
+printf '%s\n' "${BLD}API:${RST}        http://127.0.0.1:$PORT/v1"
+printf '%s\n' "${BLD}MCP:${RST}        http://127.0.0.1:$PORT/mcp"
+printf '%s\n' ""
+if [ "$DRY_RUN" -eq 1 ]; then
+  printf '%s\n' "${BLD}Privacy verification:${RST} ${DIM}not probed (dry-run) — re-run without --dry-run${RST}"
+else
+  printf '%s\n' "${BLD}Privacy verification:${RST} $VERIFIED/$CHECKS passed$([ "$FAILED" -gt 0 ] && printf ' ${RED}(%s FAILED)${RST}' "$FAILED")"
+  printf '%s\n' "${DIM}  VERIFIED = probed just now.  CONFIGURED = written, not yet proven.${RST}"
+fi
+printf '%s\n' ""
 if [ "$REQUIRE_DB" -eq 0 ]; then
-  printf '%s$n' "${YEL}  ! no database: accounts, usage, audit history and node registrations${RST}"
-  printf '%s$n' "${YEL}    will NOT persist. Re-run without --no-db for a real company install.${RST}"
+  printf '%s\n' "${YEL}  ! no database: accounts, usage, audit history and node registrations${RST}"
+  printf '%s\n' "${YEL}    will NOT persist. Re-run without --no-db for a real company install.${RST}"
 fi
 if [ "$BIND" != "127.0.0.1" ] && [ "$BIND" != "localhost" ] && [ "$BIND" != "::1" ]; then
-  printf '%s$n' "${YEL}  ! bound to $BIND (not loopback). Put TLS + auth in front of it:${RST}"
-  printf '%s$n' "${YEL}    a non-loopback bind is reachable by everything on that network.${RST}"
+  printf '%s\n' "${YEL}  ! bound to $BIND (not loopback). Put TLS + auth in front of it:${RST}"
+  printf '%s\n' "${YEL}    a non-loopback bind is reachable by everything on that network.${RST}"
 fi
-printf '%s$n' ""
-printf '%s$n' "${BLD}Your company controls its own HIVV.${RST}"
-printf '%s$n' "${DIM}Verify any time:  hivv company verify-privacy${RST}"
-printf '%s$n' "${BLD}========================================${RST}"
+printf '%s\n' ""
+printf '%s\n' "${BLD}Your company controls its own HIVV.${RST}"
+printf '%s\n' "${DIM}Verify any time:  hivv company verify-privacy${RST}"
+printf '%s\n' "${BLD}========================================${RST}"
 
 [ "$FAILED" -eq 0 ] || exit 1

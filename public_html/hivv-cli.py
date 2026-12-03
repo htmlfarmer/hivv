@@ -19591,6 +19591,12 @@ def cmd_company(args) -> None:
             ("database", d.get("database")),
             ("bind", d.get("bind")),
             ("routing mode", d.get("routing_mode")),
+            # topology (C0.7): what this box IS. A mesh with zero peers cannot
+            # exist — privacy-mode refuses to start one — so this number is a
+            # confirmation, never an aspiration.
+            ("mesh", d.get("mesh")),
+            ("mesh peers", d.get("mesh_peers")),
+            ("mesh mutual auth", d.get("mesh_mutual_auth")),
         ]
         for k, v in rows:
             print(f"  {k:.<34} {v}")

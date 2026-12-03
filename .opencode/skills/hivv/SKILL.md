@@ -53,6 +53,29 @@ HIVV_EXTERNAL_TOOLS=disabled
 - **Loopback by default** — binds `127.0.0.1`. Widening to a LAN address is an
   explicit, deliberate act (`--bind`) and the installer warns about TLS + auth.
 
+### Private mesh — only if the company has 2+ machines
+
+**Skip this for a single box** — `strict-local` (the default) is what you want.
+
+```ini
+HIVV_MESH_MODE=private-mesh
+HIVV_ALLOWED_PEERS=node2.corp.local,10.0.0.5,node:abcd1234
+```
+```bash
+bash install-hivv.sh --private-mesh --peers 'node2.corp.local,10.0.0.5'
+```
+
+Enforced at startup, not merely documented:
+
+- **empty allowlist → refuses to start** (it would look connected while reaching nobody)
+- **never joins the public hive** — `HIVV_HIVE_JOIN=1` under `private-mesh` is a rejection
+- routes reach **loopback + company space + the allowlist only**; relay, free
+  pools, cloud AI and external APIs are all out of scope
+- **mutual auth between peers is mandatory**
+
+Verify: `hivv company status` (mesh + peer count) or
+`GET /api/privacy/status` → `"mesh": "private-mesh", "mesh_peers": 3`.
+
 ### Verify — do not trust the config file alone
 
 ```bash
