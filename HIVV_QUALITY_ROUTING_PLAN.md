@@ -397,3 +397,36 @@ nothing to say.
 * **The 👎 UI** — signal 5, weight 0 until it exists (as §2 already says).
 * **Changing any hard gate** — never. Privacy, capability and `policy.gate()` are untouched by
   every line in this plan.
+
+---
+
+## ✅ STATUS — all three phases shipped (2026-12-02)
+
+| Phase | What | State |
+|---|---|---|
+| **A** (#2) | `qualityFactor = tier × measured` from the eval ledger, Wilson-bounded, 6-case floor | ✅ live — gate 2530 |
+| **B** (#3a) | `hivv_route_wisdom` (052) · `route-bucket.js` classifier · Laplace + humility · backfill · decay | ✅ live — gate 2545 |
+| **C** (#3b) | `p_wise` = `tier × measured × wisdom` on both scoring sites, kill switches, `pBucket` | ✅ live — gate 2550 |
+
+**Measured live, not asserted:** `masjid/Qwen2.5-0.5B` reads **0.316** for `math`
+(it scored 0/9 in the benchmark) and **0.433** for `chat` — while every unmeasured
+pair reads `null` and routes exactly as it did before any of this existed.
+
+**Two findings that changed the design after it shipped:**
+
+1. *Provenance cannot supply wisdom.* Transport fails **0.08%** (5 of 6411), so the
+   `bucket='*'` prior reads ~1.0 for everyone — honest data about the wrong question.
+   `backfillFromEval()` was added so wisdom learns from **measured correctness**
+   (already bucketed by suite category), which is what §2's product actually needs.
+2. *Decay erased measured 0/9s within the hour.* Bucketed rows decay every 30s but
+   were seeded once at boot, so a known 0/9 drifted toward neutral while `samples`
+   still claimed 9. `seedAll()` now re-seeds every 10 min — the ledger is the
+   authority, and a re-derivable fact is what decay should not be trusted to keep.
+   Pinned by a test that runs real decay ticks and asserts the value is restored.
+
+**Also deferred with reasoning (§B3):** outcome signals 1 and 2. Signal 2 is
+transport (redundant with `reliability`); signal 1 is the only bucket-level
+correctness source needing no judge, and it needs response-teardown surgery.
+Consequence stated in §C2: until one of them ships, the *correctness* in this
+product comes from Phase A's eval term — not from `bayes`, which would otherwise
+be a dressed-up reliability factor calling itself wisdom.
