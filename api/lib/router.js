@@ -526,6 +526,29 @@ class AIRouter {
         } catch { return false; }
     }
 
+    // MESH TARGET (C0.6): a private_mesh route may touch this box, company
+    // space, and the HIVV_ALLOWED_PEERS allowlist — and nothing else. Relay,
+    // free pools, cloud and external APIs are all outside the company, so they
+    // are out of scope by construction (mesh.allows has them false).
+    _isMeshTarget(t) {
+        if (this._isCompanyUrl(t.url)) return true;
+        let p = null;
+        try { p = privacyMode.current(); } catch (_e) { p = null; }
+        if (!p || p.failed || !p.mesh) return false;
+        try {
+            const h = new URL(t.url).hostname.replace(/^\[|\]$/g, '').toLowerCase();
+            if (p.mesh.peers.has(h)) return true;
+        } catch (_e) { /* unparseable URL is simply not a peer */ }
+        // the node:<id> form matches a registered bee by its id, not its address
+        const id = String((t && t.nodeId) || '').toLowerCase();
+        if (id) {
+            for (const peer of p.mesh.peers) {
+                if (peer === 'node:' + id) return true;
+            }
+        }
+        return false;
+    }
+
     // THE CLAMP (privacy-mode L3): the edition's ceiling, applied to whatever
     // the request asked for. Returns the EFFECTIVE privacy - never widens it.
     // On a strict box a client that never heard of privacy still gets
@@ -540,6 +563,9 @@ class AIRouter {
         // kept - a caller may always ask for LESS egress, never more.
         const tighter = ['localhost', 'local_only', 'self'];
         if (tighter.includes(requested)) return requested === 'local_only' ? 'localhost' : requested;
+        // A strict box running a private mesh reaches its OWN machines too —
+        // that is the entire point of the topology — and nothing else.
+        if (p.mesh && p.mesh.enabled) return 'private_mesh';
         return 'company_private';
     }
 
@@ -1425,6 +1451,9 @@ class AIRouter {
         // OUTSIDE the company, so they are filtered here - before scoring, so
         // a weight can never buy back a gate (the same law as GUARD's filter).
         if (options.privacy === 'company_private') targets = targets.filter(t => this._isCompanyUrl(t.url));
+        // private_mesh: company space + the peer allowlist. A peer reached by
+        // hostname is checked by NAME; its nodeId form matches a bee id.
+        if (options.privacy === 'private_mesh') targets = targets.filter(t => this._isMeshTarget(t));
         // OpenCode-style clients send `tools` — only route to candidates that can
         // actually emit tool_calls. If the filter would empty the list, keep the
         // original: never break a request by routing it nowhere (A3 of the plan).
@@ -1482,7 +1511,7 @@ class AIRouter {
             if (!v || typeof v !== 'object') {continue;}
             const out = {};
             if (v.mode && modes.includes(v.mode)) {out.mode = v.mode;}
-            if (v.privacy && ['localhost', 'hive', 'self', 'any', 'company_private', 'local_only'].includes(v.privacy)) {out.privacy = v.privacy;}
+            if (v.privacy && ['localhost', 'hive', 'self', 'any', 'company_private', 'local_only', 'private_mesh'].includes(v.privacy)) {out.privacy = v.privacy;}
             if (out.mode || out.privacy) {return out;}
         }
         return null;
@@ -2948,6 +2977,9 @@ class AIRouter {
         // company_private: a relay bee is ANOTHER machine, by definition not on
         // this company's hardware. Refuse before any candidate is chosen.
         if (options.privacy === 'company_private') return { ok: false };
+        // private_mesh: a relay bee is some OTHER volunteer on the public hive
+        // by definition — never a company machine. Refuse before candidates.
+        if (options.privacy === 'private_mesh') return { ok: false };
         const budgetMs = Math.min(options.timeout || 45000, 45000);
         const relayCfg = this.relay.getConfig ? this.relay.getConfig() : {};
         let cands = Array.from(this.orchestrator.nodes.values()).filter(n =>
@@ -3258,7 +3290,7 @@ class AIRouter {
         // privacy 'self' (K4) passes through like any other value: it blocks
         // cloud (privacy !== 'any' below) and filters direct/relay candidates.
         let privacy = routeSpec.privacy || (routeSpec.mode === 'private' ? 'hive' : 'any');
-        if (options.privacy && ['localhost', 'hive', 'any', 'self', 'company_private', 'local_only'].includes(options.privacy)) privacy = options.privacy;
+        if (options.privacy && ['localhost', 'hive', 'any', 'self', 'company_private', 'local_only', 'private_mesh'].includes(options.privacy)) privacy = options.privacy;
         // THE CLAMP - the edition ceiling is applied LAST, so no route.mode,
         // no principal default and no client header can widen past it.
         privacy = this._clampPrivacy(privacy);
