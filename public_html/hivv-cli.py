@@ -4330,6 +4330,14 @@ def _real_model(target: str, timeout: float = 2.0) -> str:
     return "local"
 
 
+def _pci_short(slot: str) -> str:
+    """0000:01:00.0 -> 01:00.0 — the form lspci prints (no domain)."""
+    parts = (slot or "").split(":")
+    if len(parts) >= 3:
+        return ":".join(parts[-2:])
+    return slot or ""
+
+
 def _drm_gpu_info(timeout: float = 3.0) -> list[dict]:
     """The same shape as _gpu_info(), read from the DRM sysfs — for the cards
     nvidia-smi cannot see: AMD and Intel.
@@ -4342,19 +4350,32 @@ def _drm_gpu_info(timeout: float = 3.0) -> list[dict]:
     out = []
     names = {}
     # ONE lspci call for the names — the sysfs has the PCI id, not the model.
+    # TWO formats exist: the compact one most lspci builds print
+    #   01:00.0 "VGA controller" "Advanced Micro Devices" "Lexa PRO [Radeon 550]"
+    # and the older key:value one
+    #   Slot: 01:00.0
+    #   Device: Lexa PRO [Radeon 550]
     try:
         r = subprocess.run(["lspci", "-mm"], capture_output=True, text=True,
                            timeout=timeout)
-        for line in (r.stdout or "").splitlines():
-            if not line.startswith("Slot:"):
-                continue
-            slot = line.split(":", 1)[1].strip()
+        lines = (r.stdout or "").splitlines()
+        for line in lines:
+            m = re.match(r'^([0-9a-f]{2}:[0-9a-f]{2}\.[0-9a-f])\s+"[^"]*"\s+'
+                         r'"[^"]*"\s+"([^"]*)"', line)
+            if m:
+                names[m.group(1)] = m.group(2)
+        if not names:                      # the older key:value format
+            slot = ""
             dev = ""
-            for ln in (r.stdout or "").splitlines():
-                if ln.startswith("Device:"):
-                    dev = ln.split(":", 1)[1].strip()
-                    break
-            if dev:
+            for line in lines:
+                if line.startswith("Slot:"):
+                    if slot and dev:
+                        names[slot] = dev
+                    slot = line.split(":", 1)[1].strip()
+                    dev = ""
+                elif line.startswith("Device:") and slot and not dev:
+                    dev = line.split(":", 1)[1].strip()
+            if slot and dev:
                 names[slot] = dev
     except Exception:
         names = {}
@@ -4400,7 +4421,8 @@ def _drm_gpu_info(timeout: float = 3.0) -> list[dict]:
                 continue
         out.append({
             "index": len(out),
-            "name": names.get(slot, f"{driver.upper()} GPU {slot}".strip()),
+            "name": names.get(_pci_short(slot),
+                              f"{driver} GPU {_pci_short(slot)}".strip()),
             "mem_total_mb": total,
             "mem_used_mb": used,
             "util_pct": 0,
