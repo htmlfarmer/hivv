@@ -663,6 +663,7 @@
    "tests/test_dev_tools.py",
    "tests/test_fallback.py",
    "tests/test_installer_ci.py",
+   "tests/test_installer_path.py",
    "tests/test_llm_build_tools.py",
    "tests/test_rescue.py",
    "tests/test_tailscale_install.py",
@@ -1341,6 +1342,9 @@
    "github/workflows/installers.yml",
    "public_html/hivv-cli.py",
    "public_html/install-hivv.ps1",
+   "public_html/install-hivv.sh"
+  ],
+  "tests/test_installer_path.py": [
    "public_html/install-hivv.sh"
   ],
   "tests/test_isolation_fixes.py": [],
