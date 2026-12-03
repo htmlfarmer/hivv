@@ -464,6 +464,48 @@ class TestColumnAlignment:
         assert ideal[i] == 20, "OS carries full distro strings (up to 26 visible chars)"
 
 
+
+    def test_totals_cells_sit_under_their_headers(self):
+        """Length equality is NOT alignment.
+
+        The independent tot_row fix that shipped on main carried the right
+        cell COUNT but left 'cores' under the CPU header — a total that
+        lines up with the wrong column name is the same lie as one cell
+        short. Pin the position of every NAMED cell instead."""
+        found = self._lists()
+        headers = self._values(found["HEADERS"])
+        cells = found["tot_row"].elts
+
+        def idx(pred):
+            for i, c in enumerate(cells):
+                if pred(c):
+                    return i
+            raise AssertionError("cell not found in tot_row")
+
+        def named(c, ident):
+            return isinstance(c, ast.Name) and c.id == ident
+
+        assert headers[idx(lambda c: named(c, "avg_ping"))] == "PING"
+        assert headers[idx(lambda c: named(c, "cores"))] == "CORES/USE"
+        assert headers[idx(lambda c: named(c, "ram_tot"))] == "RAM"
+        assert headers[idx(lambda c: named(c, "gpu_tot"))] == "GPU"
+        assert headers[idx(lambda c: isinstance(c, ast.Call)
+                           and isinstance(c.func, ast.Name)
+                           and c.func.id == "str")] == "MODELS"
+
+        def is_tps(c):
+            if not isinstance(c, ast.JoinedStr):
+                return False
+            for sub in ast.walk(c):
+                if (isinstance(sub, ast.Subscript)
+                        and isinstance(sub.value, ast.Name)
+                        and sub.value.id == "t"
+                        and isinstance(sub.slice, ast.Constant)
+                        and sub.slice.value == "tps"):
+                    return True
+            return False
+        assert headers[idx(is_tps)] == "TPS"
+
 class TestOsRender:
     """End-to-end: the table shows each bee's OS, and the hive's OS mix
     survives a terminal too narrow for the OS COLUMN."""
