@@ -1185,7 +1185,10 @@ function privacyPosture() {
         public_hive: p.hive.enabled,
         cloud_ai: p.cloud.enabled,
         telemetry: p.telemetry.enabled,
-        bind: p.bind.host,
+        // The EFFECTIVE bind (what listen() actually used), not the policy
+        // default — on hosted these differ (0.0.0.0 vs policy's loopback)
+        // and a posture that lies about the socket is worse than no posture.
+        bind: privateMode.effectiveBind(),
         more: '/api/privacy/status',
     };
 }
@@ -5917,5 +5920,8 @@ const PORT = parseInt(process.env.PORT || process.env.HIVV_PORT || 3011, 10);
         process.exit(1);
     }
 }
-const BIND = process.env.HIVV_BIND || (privateMode.isPrivate() ? '127.0.0.1' : '0.0.0.0');
+// effectiveBind() reads BOTH names (HIVV_BIND + B's installer's
+// HIVV_BIND_HOST) so --bind reaches the socket — one expression for the
+// socket, the startup gate, and the health posture (R7 truth).
+const BIND = privateMode.effectiveBind();
 app.listen(PORT, BIND, () => console.log(`HIVV.org AI Gateway v2.0 — Distributed Orchestrator running on ${BIND}:${PORT}`));

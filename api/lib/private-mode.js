@@ -74,12 +74,27 @@ function egressAllowlist() {
 }
 
 /**
- * The bind address the gateway will listen on. Empty string → the caller's
- * default; private mode's default is 127.0.0.1 (R2) — the CALLER applies
- * that, this just reports what was asked for.
+ * The bind address the gateway will listen on. Empty string → nothing was
+ * asked for. Reads BOTH names for one concept (plan D8's HIVV_BIND and
+ * session B's installer/HIVV_BIND_HOST) — HIVV_BIND wins if both are set.
+ * Without this, a company install's `--bind` flag (which writes
+ * HIVV_BIND_HOST) was silently ignored by the socket: the posture said
+ * one address, listen() bound another.
  */
 function bindAddress() {
-    return String(process.env.HIVV_BIND || '').trim();
+    return String(process.env.HIVV_BIND || process.env.HIVV_BIND_HOST || '').trim();
+}
+
+/**
+ * The address listen() will actually use: an explicit bind wins, else the
+ * mode's default (loopback for private, the historical 0.0.0.0 for
+ * hosted). ONE expression for the socket, the startup gate, and the
+ * /api/health posture — they can never disagree again (R7 truth).
+ */
+function effectiveBind() {
+    const asked = bindAddress();
+    if (asked) return asked;
+    return isPrivate() ? '127.0.0.1' : '0.0.0.0';
 }
 
 /** True when the configured (or default) bind is loopback-only. */
@@ -119,7 +134,7 @@ function assertSafeStartup() {
  * @param {{bind?: string}} [opts] override the bind (tests, pre-listen)
  */
 function describe(opts = {}) {
-    const bind = opts.bind !== undefined ? opts.bind : (bindAddress() || (isPrivate() ? '127.0.0.1' : '0.0.0.0'));
+    const bind = opts.bind !== undefined ? opts.bind : effectiveBind();
     return {
         private: isPrivate(),
         egress: isPrivate() ? 'allowlist' : 'open',
@@ -312,6 +327,7 @@ module.exports = {
     dataDir,
     egressAllowlist,
     bindAddress,
+    effectiveBind,
     bindsLoopbackOnly,
     assertSafeStartup,
     describe,

@@ -80,6 +80,40 @@ test('D9: HIVV_EDITION=company triggers enforcement too (B\'s contract)', () => 
     both.restore();
 });
 
+test('bind: BOTH names reach the socket (HIVV_BIND + installer HIVV_BIND_HOST)', () => {
+    // Session B's installer writes HIVV_BIND_HOST (--bind flag); plan D8
+    // named HIVV_BIND. One concept, two names — the socket, the startup
+    // gate and the posture must all read both (they used to disagree:
+    // --bind was silently ignored by listen()).
+    const a = fresh({ HIVV_PRIVATE: '1', HIVV_BIND_HOST: '0.0.0.0',
+                      HIVV_ADMIN_TOKEN: 'a'.repeat(64) });
+    assert.equal(a.mod.bindAddress(), '0.0.0.0');
+    assert.equal(a.mod.effectiveBind(), '0.0.0.0');
+    assert.equal(a.mod.assertSafeStartup().ok, true, 'LAN bind + strong token is allowed');
+    a.restore();
+
+    // The installer's --bind LAN WITHOUT a token must now be caught by the
+    // startup gate (before the fix it was ignored entirely).
+    const b = fresh({ HIVV_PRIVATE: '1', HIVV_BIND_HOST: '192.168.1.9' });
+    assert.equal(b.mod.effectiveBind(), '192.168.1.9');
+    assert.equal(b.mod.assertSafeStartup().ok, false,
+        'installer --bind to LAN must demand HIVV_ADMIN_TOKEN');
+    b.restore();
+
+    // HIVV_BIND (plan name) wins when both are set.
+    const c = fresh({ HIVV_BIND: '127.0.0.1', HIVV_BIND_HOST: '0.0.0.0' });
+    assert.equal(c.mod.bindAddress(), '127.0.0.1');
+    c.restore();
+
+    // Mode defaults: private → loopback, hosted → the historical 0.0.0.0.
+    const d = fresh({ HIVV_PRIVATE: '1' });
+    assert.equal(d.mod.effectiveBind(), '127.0.0.1');
+    d.restore();
+    const e = fresh({});
+    assert.equal(e.mod.effectiveBind(), '0.0.0.0');
+    e.restore();
+});
+
 test('egressAllowlist parses HIVV_EGRESS_ALLOW into lowercase hosts', () => {
     const t = fresh({ HIVV_EGRESS_ALLOW: ' VLLM.corp.local, api.openai.com:443 , ,llm.internal/' });
     const list = t.mod.egressAllowlist();

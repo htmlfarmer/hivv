@@ -141,10 +141,10 @@ if one is ever claimed, claim 053 HERE first (037/039/050 lessons).
   send/index.js:468). **Fixed in server.js: all 10 sendFile calls pass
   `{ dotfiles: 'allow' }`** — safe because every path is a fixed internal
   constant (no user input; send's `..` traversal check still applies).
-  **Follow-up for whoever owns route files:** api/routes/*.js may sendFile
-  from $HIVV_DATA_DIR (default `~/.local/share/hivv` — a dot path!), e.g.
-  chat attachments in files-routes.js — same fix needed there (not in A's
-  lane, not covered by T2).
+  **Follow-up DISCHARGED 2026-12-03:** grepped the whole api/ tree —
+  there is NO sendFile outside server.js (files-routes serves buffers/
+  text via res.send, no path walk). The bug was confined to the 10
+  server.js calls, all fixed. No other module needs the option.
 
 ---
 
