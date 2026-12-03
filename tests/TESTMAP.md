@@ -496,6 +496,7 @@ Editing one of these has no dedicated test — the full suite is your gate.
 - `ml/refresh.py`
 - `ml/train.py`
 - `public_html/app.js`
+- `public_html/companies/install-hivv.ps1`
 - `public_html/companies/install-hivv.sh`
 - `public_html/hivv_worker.py`
 - `public_html/js/aihub.js`
