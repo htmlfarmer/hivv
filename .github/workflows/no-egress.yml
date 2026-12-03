@@ -1,0 +1,48 @@
+name: no-egress
+
+# T3 (HIVV_PRIVATE_PLAN.md): the kernel-level privacy proof.
+#
+# A private (company) gateway runs inside a network namespace with NO
+# network at all: it must start, serve synthetic traffic (health, static,
+# bearer matrix, dropped doors 404), and NEVER attempt egress — an empty
+# egress-blocked.log is the assertion. The monkey-patch guard (P2) is the
+# app-level boundary; this job proves the KERNEL backs it up (P8's
+# philosophy), and that the gateway is genuinely offline-capable.
+#
+# The script re-execs under `unshare -rn` (unprivileged) with a
+# `sudo -n unshare -n` fallback — GitHub runners have passwordless sudo,
+# and Ubuntu 24.04's apparmor userns restrictions make the fallback the
+# likely path there.
+#
+# Local run:  bash scripts/no-egress-check.sh [idle_seconds]
+
+on:
+  push:
+    branches: [main, master]
+    paths:
+      - 'api/**'
+      - 'scripts/no-egress-check.sh'
+      - '.github/workflows/no-egress.yml'
+  pull_request:
+    paths:
+      - 'api/**'
+      - 'scripts/no-egress-check.sh'
+      - '.github/workflows/no-egress.yml'
+
+jobs:
+  no-egress:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install gateway dependencies
+        working-directory: api
+        run: npm ci --no-audit --no-fund
+
+      - name: Private gateway under a network namespace (no egress allowed)
+        run: bash scripts/no-egress-check.sh 90

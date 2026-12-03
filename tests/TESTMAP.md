@@ -529,6 +529,7 @@ Editing one of these has no dedicated test — the full suite is your gate.
 - `scripts/kokoro-tts-server.py`
 - `scripts/loadtest.py`
 - `scripts/nn-bench/probe_ollama.py`
+- `scripts/no-egress-check.sh`
 - `scripts/refresh-generated.sh`
 - `scripts/test-attribution.py`
 - `scripts/update-ip.py`

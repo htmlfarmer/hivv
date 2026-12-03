@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**772 files** · **733 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**774 files** · **735 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -117,6 +117,7 @@ _issue templates_
 - `.github/workflows/build-cli-binaries.yml` — HIVV_PLAN #3 — one-command installs on every OS, no Python required.
 - `.github/workflows/installers.yml` — Runs the ONE-LINE installers for real, on every OS we ship them for.
 - `.github/workflows/local-install.yml` — Proves the "git clone https://github.com/htmlfarmer/hivv && run" path works on
+- `.github/workflows/no-egress.yml` — T3 (HIVV_PRIVATE_PLAN.md): the kernel-level privacy proof.
 
 ## `.opencode/skills/hivv/`
 
@@ -923,6 +924,7 @@ _ops — deploy, sync-mirrors, secret scan, setup, generators, canaries_
 - `scripts/health-watchdog.sh` — hivv gateway health watchdog — restart a DEAD or WEDGED gateway automatically.
 - `scripts/kokoro-tts-server.py` — Kokoro TTS microservice — runs on port 3012
 - `scripts/loadtest.py` — Load test for the HIVV gateway.
+- `scripts/no-egress-check.sh` — scripts/no-egress-check.sh — T3 (HIVV_PRIVATE_PLAN.md): the no-network proof.
 - `scripts/refresh-generated.sh` — scripts/refresh-generated.sh — regenerate EVERY frozen artifact in one shot.
 - `scripts/scan_secrets.py` — Pre-push secret scanner for the HIVV repository.
 - `scripts/secretz-hivv.sh` — secretz-hivv — scan the ENTIRE hivv.org deployment for leaked secrets.
