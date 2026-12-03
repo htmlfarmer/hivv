@@ -10,7 +10,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 
 | source | covers |
 |---|---|
-| `AGENTS.md` | `tests/test_board.py`, `tests/test_bridge.py`, `tests/test_file_index.py`, `tests/test_free_pools.py`, `tests/test_mind.py`, `tests/test_pushlog.py`, `tests/test_repo_scripts.py` |
+| `AGENTS.md` | `tests/test_board.py`, `tests/test_bridge.py`, `tests/test_file_index.py`, `tests/test_free_pools.py`, `tests/test_mind.py`, `tests/test_private_docs.py`, `tests/test_pushlog.py`, `tests/test_repo_scripts.py` |
 | `FILE_INDEX.md` | `tests/test_file_index.py` |
 | `OWNERS.md` | `tests/test_board.py` |
 | `PUSHLOG.md` | `tests/test_pushlog.py` |
@@ -131,13 +131,14 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/routes/tile-routes.js` | `api/tests/tile.test.js` |
 | `api/server.js` | `api/tests/observatory.test.js`, `tests/test_api_contract.py`, `tests/test_board.py`, `tests/test_chat_attachments.py`, `tests/test_contribution.py`, `tests/test_eval_bench.py`, `tests/test_file_index.py`, `tests/test_graph.py`, `tests/test_hw_fingerprint.py`, `tests/test_location_independence.py`, `tests/test_measure.py`, `tests/test_nodes_offline.py`, `tests/test_private_routes.py`, `tests/test_repo_scripts.py`, `tests/test_scan_secrets.py`, `tests/test_ship_event.py`, `tests/test_system_activity.py`, `tests/test_trust_proxy.py` |
 | `docs/HELP.md` | `tests/test_fallback.py` |
+| `docs/INSTALL.md` | `tests/test_private_docs.py` |
 | `docs/INTEGRATION-CONTRACT.md` | `tests/test_cross_network.py` |
 | `docs/PARTNER-API.md` | `tests/test_ship_event.py` |
 | `eval-suites` | `tests/test_eval_bench.py`, `tests/test_eval_routes.py`, `tests/test_llm_factory.py` |
 | `hivv_init_node.sh` | `tests/test_setup_scripts.py` |
 | `ml/data_refresh.py` | `tests/test_llm_factory.py` |
 | `packaging/check_deps.py` | `tests/test_binary_contract.py` |
-| `public_html` | `tests/test_bridge.py`, `tests/test_cli_install.py`, `tests/test_cli_link.py`, `tests/test_console_noise.py`, `tests/test_inline_handlers.py`, `tests/test_models_page.py`, `tests/test_tailscale_install.py`, `tests/test_telemetry_tasks_a2a.py`, `tests/test_windows_install.py` |
+| `public_html` | `tests/test_bridge.py`, `tests/test_cli_install.py`, `tests/test_cli_link.py`, `tests/test_console_noise.py`, `tests/test_inline_handlers.py`, `tests/test_models_page.py`, `tests/test_private_docs.py`, `tests/test_tailscale_install.py`, `tests/test_telemetry_tasks_a2a.py`, `tests/test_windows_install.py` |
 | `public_html/.well-known/skills/hivv/SKILL.md` | `tests/test_submission.py` |
 | `public_html/api.html` | `tests/test_api_contract.py`, `tests/test_api_url_guard.py` |
 | `public_html/chat.html` | `tests/test_chat_attachments.py` |
@@ -145,6 +146,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `public_html/chat/index.html` | `tests/test_chat_attachments.py`, `tests/test_personas.py` |
 | `public_html/chat/styles.css` | `tests/test_chat_attachments.py` |
 | `public_html/command-center.html` | `tests/test_chat_attachments.py`, `tests/test_console_noise.py` |
+| `public_html/companies/AGENTS.md` | `tests/test_private_docs.py` |
 | `public_html/control.html` | `tests/test_chat_attachments.py` |
 | `public_html/css/command.css` | `tests/test_console_noise.py` |
 | `public_html/database.html` | `tests/test_database_analysis.py`, `tests/test_database_page.py` |
@@ -168,7 +170,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `public_html/models/index.html` | `tests/test_models_page.py` |
 | `public_html/observatory.html` | `tests/test_observatory.py` |
 | `public_html/observatory/index.html` | `tests/test_measure.py`, `tests/test_observatory.py` |
-| `public_html/openapi.yaml` | `tests/test_api_contract.py` |
+| `public_html/openapi.yaml` | `tests/test_api_contract.py`, `tests/test_private_docs.py` |
 | `public_html/panel.html` | `tests/test_panel_update.py` |
 | `public_html/rescue` | `tests/test_fallback.py`, `tests/test_rescue.py` |
 | `public_html/system.html` | `tests/test_system_activity.py` |
@@ -360,6 +362,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `tests/test_personas.py` | `public_html/chat/app.js`, `public_html/chat/index.html` |
 | `tests/test_portability.py` | `scripts/portability/centre-parity.sh`, `scripts/portability/node-state.sh` |
 | `tests/test_prefs_cli.py` | `public_html/hivv-cli.py` |
+| `tests/test_private_docs.py` | `AGENTS.md`, `docs/INSTALL.md`, `public_html`, `public_html/companies/AGENTS.md`, `public_html/companies/manifest.js`, `public_html/openapi.yaml` |
 | `tests/test_private_routes.py` | `api/lib/private-mode.js`, `api/server.js` |
 | `tests/test_propose_cli.py` | `public_html/hivv-cli.py` |
 | `tests/test_propose_funnel_cli.py` | `public_html/hivv-cli.py` |
