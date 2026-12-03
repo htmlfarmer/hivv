@@ -1217,18 +1217,42 @@ PLIST
 fi
 
 # ── PATH handling ─────────────────────────────────────────────────────
-NEEDS_PATH=0
-if [[ ":$PATH:" != *":$BIN_DIR:"* ]]; then NEEDS_PATH=1; fi
-
-# Detect rc file
+# Detect rc file FIRST — NEEDS_PATH has to ask the rc file, not just $PATH.
 RC_FILE=""
-if [[ "$NEEDS_PATH" -eq 1 ]] && [[ "$NO_PATH" -eq 0 ]]; then
+if [[ "$NO_PATH" -eq 0 ]]; then
     case "${SHELL:-/bin/bash}" in
         */zsh)  RC_FILE="$HOME/.zshrc" ;;
         */fish) RC_FILE="$HOME/.config/fish/config.fish" ;;
-        *)      RC_FILE="$HOME/.bashrc" ;;
+        *)
+            # bash reads a DIFFERENT file depending on how the shell starts.
+            # A LOGIN shell — which is what macOS Terminal, ssh and `bash -l`
+            # all open — reads .bash_profile, then .bash_login, then .profile,
+            # and NEVER .bashrc. Writing only to .bashrc is why a fresh macOS
+            # window said "hivv: command not found" right after a successful
+            # install: the line existed, in a file that shell does not read.
+            #
+            # So: write to the login rc that already exists (never shadow a
+            # user's .profile with a new .bash_profile), and only create
+            # .bash_profile when the machine has none of the three.
+            RC_FILE="$HOME/.bashrc"
+            for _login_rc in "$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.profile"; do
+                if [[ -f "$_login_rc" ]]; then RC_FILE="$_login_rc"; break; fi
+            done
+            if [[ ! -f "$HOME/.bash_profile" && ! -f "$HOME/.bash_login" && ! -f "$HOME/.profile" ]]; then
+                RC_FILE="$HOME/.bash_profile"
+            fi
+            ;;
     esac
 fi
+
+# NEEDS_PATH must ask BOTH this shell and the file the NEXT shell reads.
+# A piped install runs with BIN_DIR already exported (we export it below, or
+# an earlier install did), so checking only $PATH reported "nothing to do"
+# while no rc carried the line — the install looked green and every new
+# terminal stayed broken. The rc file is the one that decides that.
+NEEDS_PATH=0
+if [[ ":$PATH:" != *":$BIN_DIR:"* ]]; then NEEDS_PATH=1; fi
+if [[ -n "$RC_FILE" ]] && ! grep -qF "$BIN_DIR" "$RC_FILE" 2>/dev/null; then NEEDS_PATH=1; fi
 
 # ── proof: the node actually JOINED the network (registered at the hub) ──
 # `--healthcheck` only carries node_id AFTER a successful register, so a match
@@ -1238,7 +1262,15 @@ if [[ "$SERVICE_INSTALLED" -eq 1 ]] && [[ -x "$WRAPPER" ]]; then
     printf '  %s→ joining the hive' "$BLU"
     for _i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
         HC_OUT=$("$WRAPPER" --healthcheck 2>/dev/null || true)
-        HIVV_JOINED=$(printf '%s' "$HC_OUT" | grep -o '"node_id":"[^"]*"' | head -1 | cut -d'"' -f4)
+        # `|| true` is load-bearing: under `set -euo pipefail` a grep that
+        # finds NO node_id (the normal case — the agent needs ~30s to
+        # register) exits 1, pipefail propagates it, and the assignment
+        # kills the WHOLE installer right here. PATH persistence, the
+        # success card and verification all sit below this line, so the
+        # install died at "→ joining the hive" and left every new terminal
+        # saying "hivv: command not found". An empty node_id is simply
+        # "not yet" — it must never be fatal.
+        HIVV_JOINED=$(printf '%s' "$HC_OUT" | grep -o '"node_id":"[^"]*"' | head -1 | cut -d'"' -f4 || true)
         [[ -n "$HIVV_JOINED" ]] && break
         printf '.'
         sleep 1
@@ -1639,11 +1671,19 @@ if should_install_git; then
 ' "$DIM" "$RST" "$APP" "$RST"
 fi
 
-# ── PATH advice ──────────────────────────────────────────────────────
+# ── PATH persistence ──────────────────────────────────────────────────
+# Write the line whenever we know WHERE, not only under --yes. Gating the
+# write on ASSUME_YES meant the documented command
+#   curl -sSL https://hivv.org/install-hivv.sh | bash
+# printed a note and changed nothing — every fresh terminal still said
+# "command not found" unless the user had passed a flag nobody is told to
+# pass. It is idempotent (grep-guarded) and confined to the user's own rc.
 if [[ "$NEEDS_PATH" -eq 1 ]]; then
     if [[ "$NO_PATH" -eq 1 ]]; then
         :  # user said don't mention it
-    elif [[ "$ASSUME_YES" -eq 1 ]] && [[ -n "$RC_FILE" ]] && [[ -w "$(dirname "$RC_FILE")" ]]; then
+    elif [[ -n "$RC_FILE" ]] && mkdir -p "$(dirname "$RC_FILE")" 2>/dev/null \
+         && [[ -w "$(dirname "$RC_FILE")" ]] \
+         && ! grep -qF "$BIN_DIR" "$RC_FILE" 2>/dev/null; then
         printf 'export PATH="%s:$PATH"\n' "$BIN_DIR" >> "$RC_FILE"
         _say "added ${CYN}$BIN_DIR${RST} to ${CYN}$RC_FILE${RST}"
         printf '       %s(restart your shell or: source %s)%s\n' "$DIM" "$RC_FILE" "$RST"
