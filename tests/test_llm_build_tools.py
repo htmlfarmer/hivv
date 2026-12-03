@@ -1995,6 +1995,34 @@ class TestV1ModelsShapes:
         assert mod._v1_models_names(None) == []
 
 
+class TestLaunchdPlistRewrite:
+    """launchd runs the PLIST's argv, never the current config.
+
+    `hivv llm config --set np=1` + `hivv restart llm` came back as -np 4
+    on eden (E2E, 2026-12-03): stop/start went through the launchd job but
+    nobody rewrote the plist. The start path must regenerate it from the
+    current config — the SAME writer boot-on uses."""
+
+    def test_start_regenerates_the_plist_from_config(self):
+        src = CLI.read_text(encoding="utf-8", errors="replace")
+        body = src.split("def _llm_start_component(", 1)[1].split("\ndef ", 1)[0]
+        darwin = body.split('sys.platform == "darwin" and _llm_launchd_plist().exists()', 1)[1]
+        assert "_llm_launchd_write(_sparts)" in darwin.split("uid =")[0], (
+            "the launchd start path must rewrite the plist from the "
+            "current config before bootstrapping")
+
+    def test_one_writer_for_both_paths(self):
+        src = CLI.read_text(encoding="utf-8", errors="replace")
+        # exactly one definition; enable AND start both call it
+        assert src.count("def _llm_launchd_write(") == 1
+        enable = src.split("def _llm_launchd_enable(", 1)[1].split("\ndef ", 1)[0]
+        assert "_llm_launchd_write(parts)" in enable
+        # and the writer itself is a pure file op (no launchctl inside)
+        writer = src.split("def _llm_launchd_write(", 1)[1].split("\ndef ", 1)[0]
+        assert "launchctl" not in writer, "the writer must not load anything"
+        assert "plist_path.write_text(content)" in writer
+
+
 class TestSetupAdoption:
     """Reusing a serving LLM must record WHO is serving it.
 

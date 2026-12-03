@@ -7733,6 +7733,21 @@ def _llm_start_component() -> tuple[bool, str]:
     # macOS: a LaunchAgent is the managed unit — start THROUGH launchd
     # (one owner, both directions — the same rule as the systemd loop).
     if sys.platform == "darwin" and _llm_launchd_plist().exists():
+        # REGENERATE the plist from the CURRENT config first: launchd runs
+        # the plist's argv, so `llm config --set np=1` followed by a
+        # restart kept launching the OLD -np 4 (eden E2E, 2026-12-03).
+        # Only when the model file is known — otherwise the existing plist
+        # already carries a working argv and an empty path would break it.
+        _sinfo = _GGUF_MODELS.get(model)
+        _spath = (os.path.join(_LLAMA_CPP_MODELS, _sinfo["file"])
+                  if _sinfo else "")
+        if model and os.path.exists(_spath) and _llama_server_ready():
+            _sparts = ([_llama_server_bin(), "-m", _spath, "-c", str(ctx),
+                        "--host", host, "--port", str(port)]
+                       + _llm_extra_args(cfg))
+            _swok, _swmsg = _llm_launchd_write(_sparts)
+            if not _swok:
+                return False, _swmsg
         uid = f"gui/{os.getuid()}"
         if not _launchd_loaded():
             subprocess.run(["launchctl", "bootout", f"{uid}/org.hivv.llm"],
@@ -28390,16 +28405,13 @@ def _plist_esc(s) -> str:
             .replace(">", "&gt;"))
 
 
-def _llm_launchd_enable(parts: list, port: int) -> tuple[bool, str]:
-    """Install + load the LaunchAgent for llama-server — macOS's `boot on`.
+def _llm_launchd_write(parts: list) -> tuple[bool, str]:
+    """Write the org.hivv.llm.plist carrying exactly this argv.
 
-    launchd has NO "enable without starting": the job runs RunAtLoad the
-    instant it is bootstrapped. So this takes the port over deliberately —
-    ONE owner, the same rule the systemd path keeps: OUR standalone server
-    is stopped and handed to launchd, a stranger on the port is a refusal
-    (never kill what isn't ours), and a server already launchd's stays put.
-    The plist is the boot truth; a re-run rewrites it and lets the NEXT
-    login pick up the new argv instead of bouncing a serving model."""
+    Shared by boot-on AND start: launchd runs the PLIST's arguments, never
+    the current config, so a start that does not rewrite the plist keeps
+    launching whatever argv was written last (`llm config --set np=1` then
+    `hivv restart llm` came back as -np 4 — eden E2E, 2026-12-03)."""
     plist_path = _llm_launchd_plist()
     _prog = "".join(f"      <string>{_plist_esc(p)}</string>\n" for p in parts)
     log_path = STATE_DIR / "llama-launchd.log"
@@ -28428,6 +28440,24 @@ def _llm_launchd_enable(parts: list, port: int) -> tuple[bool, str]:
         plist_path.write_text(content)
     except OSError as e:
         return False, f"could not write {plist_path}: {e}"
+    return True, ""
+
+
+def _llm_launchd_enable(parts: list, port: int) -> tuple[bool, str]:
+    """Install + load the LaunchAgent for llama-server — macOS's `boot on`.
+
+    launchd has NO "enable without starting": the job runs RunAtLoad the
+    instant it is bootstrapped. So this takes the port over deliberately —
+    ONE owner, the same rule the systemd path keeps: OUR standalone server
+    is stopped and handed to launchd, a stranger on the port is a refusal
+    (never kill what isn't ours), and a server already launchd's stays put.
+    The plist itself is written by _llm_launchd_write — shared with start,
+    so config changes always reach the argv launchd will run."""
+    plist_path = _llm_launchd_plist()
+    log_path = STATE_DIR / "llama-launchd.log"
+    wok, wmsg = _llm_launchd_write(parts)
+    if not wok:
+        return False, wmsg
 
     uid = f"gui/{os.getuid()}"
     if _llm_alive_port(port):
