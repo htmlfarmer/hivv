@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**796 files** · **757 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**804 files** · **765 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -177,6 +177,8 @@ _the engines — router, policy gate, toolkit, honey, telemetry, task queue, cli
 - `api/lib/eval-runs.js` — api/lib/eval-runs.js — THE QUALITY LEDGER: measured benchmark results.
 - `api/lib/eval-snapshot.js` — api/lib/eval-snapshot.js — the eval ledger as the ROUTER sees it.
 - `api/lib/fast-scan.js` — api/lib/fast-scan.js — deterministic, AI-free source screening.
+- `api/lib/feedback-triage.js` — api/lib/feedback-triage.js — THE QUEUE AND THE WATCHER.
+- `api/lib/feedback.js` — api/lib/feedback.js — THE LEDGER.
 - `api/lib/file-extract.js` — api/lib/file-extract.js — one place that knows how to turn bytes into text.
 - `api/lib/file-store.js` — api/lib/file-store.js — the hub's document store (the upload shelf).
 - `api/lib/free-health.js` — api/lib/free-health.js — THE HEALTH LEDGER.
@@ -331,6 +333,7 @@ _SQL schema — numbered and idempotent; 007 honey/perf/relay, 008 capabilities/
 - `api/migrations/051_hivv_contribution_kinds.sql` — 051_hivv_contribution_kinds.sql — the HIVV AI CONTRIBUTION SCORE, typed.
 - `api/migrations/052_hivv_route_wisdom.sql` — 052_hivv_route_wisdom.sql — p_wise's evidence: what the hive has observed
 - `api/migrations/053_ai_key_spend_controls.sql` — 053_ai_key_spend_controls.sql — S7: the missing half of key donation.
+- `api/migrations/054_hivv_feedback_ledger.sql` — THE FEEDBACK LEDGER'S TRAIL.
 
 ## `api/routes/`
 
@@ -409,6 +412,8 @@ _live-gateway test suite (node:test — needs a running gateway)_
 - `api/tests/embed-model.test.js` — An EMBEDDING model is not a chat candidate — hub side.
 - `api/tests/eval-snapshot.test.js` — api/tests/eval-snapshot.test.js — the eval ledger as the ROUTER sees it.
 - `api/tests/fast-scan.test.js` — api/tests/fast-scan.test.js — deterministic AI-free scanner.
+- `api/tests/feedback-ledger.test.js` — api/tests/feedback-ledger.test.js — pins THE LEDGER and the chat door.
+- `api/tests/feedback-triage.test.js` — api/tests/feedback-triage.test.js — pins THE WATCHER.
 - `api/tests/file-permissions.test.js` — api/tests/file-permissions.test.js — a page the web server cannot read is
 - `api/tests/free-pools.test.js` — api/tests/free-pools.test.js — the HIVV FREE POOLS laws.
 - `api/tests/github-relay.test.js` — api/tests/github-relay.test.js — the relay's OWN surface.
@@ -743,6 +748,10 @@ _stylesheets for the dashboard and older pages_
 
 - `public_html/dreams/index.html` — The Dream Wall — even if it's impossible, we can do it
 
+## `public_html/feedback/`
+
+- `public_html/feedback/index.html` — hivv.org — Feedback queue
+
 ## `public_html/free-pools/`
 
 - `public_html/free-pools/index.html` — Free AI pools — HIVV
@@ -752,6 +761,7 @@ _stylesheets for the dashboard and older pages_
 _shared page components — the ONE nav, the ONE live-stats binding, suggestion chips_
 
 - `public_html/js/aihub.js` — HIVV AI Hub — the provider & bee management console composer.
+- `public_html/js/feedback-queue.js` — public_html/js/feedback-queue.js — THE QUEUE, for the operator.
 - `public_html/js/hivv-bench-panel.js` — js/hivv-bench-panel.js — the Command Center's 🧪 BENCHMARKS view.
 - `public_html/js/hivv-cadence.js` — HIVV Cadence — the tiered refresh framework.
 - `public_html/js/hivv-dashboard.js` — HIVV Dashboard - Core JavaScript Library
@@ -1042,6 +1052,7 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_failure_diagnostics.py` — Failure forensics on upgrade reports: the specific problem, not prose.
 - `tests/test_fallback.py` — The escape hatch: hivv.org is a single point of failure, and GitHub must
 - `tests/test_fast_scan_parity.py` — Cross-implementation parity for the deterministic fast scanner.
+- `tests/test_feedback_triage.py` — tests/test_feedback_triage.py — THE FEEDBACK WATCHER.
 - `tests/test_file_index.py` — Tests for FILE_INDEX.md — the map of every file, and the hivv.zip manifest.
 - `tests/test_fleet.py` — The `hivv fleet` dashboard, and the guidance it gives.
 - `tests/test_fleet_preview.py` — The preview must not touch production.
