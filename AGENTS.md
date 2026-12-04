@@ -1904,7 +1904,7 @@ pm2 logs hivv-ai-gateway --lines 20 | grep -i "discover\|register"
 ### Network & Cluster
 - `hivv nodes` — table view of all registered nodes (VERSION column flags bees behind the hub CLI; ends with a models-by-bee section)
 - `hivv models [--bees]` — model catalog (FC/CTX/speed) + which bee runs which local model; `--bees` = only the by-bee view
-- `hivv node <name>` — details about a specific node; aliases `details`, `bee`, and the bare `hivv <name>` (exact roster match, cache-first — no network, never chats)
+- `hivv node <name>` — details about a specific node; aliases `details`, `bee`, and the bare `hivv <name>` (exact roster match, cache-first — no network, never chats). The card carries hardware · models · identity · trust · **honey** · **measured speed** · **last5 requests**, is best-effort per section (an older hub omits a line, never a traceback), prints from the offline roster snapshot with a banner when the hub is unreachable, and reads the hub's own `heartbeat_age_s` — a measured 0 renders `0s ago`, only an ABSENT heartbeat renders `never`
 - `hivv details` — with no bee: the MENU of every "show me" view (logs · tasks · history · speeds · speed · benchmark · reach · stats · debug)
 - `hivv tasks [--worker W --state S --kind K --limit N]` — the live task queue (`GET /api/telemetry/tasks`, public; in-memory window, cleared on restart)
 - `hivv ask <name> <msg>` — chat with ONE bee (direct → hub relay fallback); aliases `talk`, `node-chat`

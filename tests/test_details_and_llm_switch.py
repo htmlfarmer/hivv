@@ -186,11 +186,15 @@ class TestBareBeeRouting:
         _write_cache(tmp_path, [{"id": "khoji", "name": "khoji", "status": "online"}])
         r = _run(["khoji"], tmp_path)
         out = r.stdout + r.stderr
-        # Routed to cmd_node — which then needs the (deliberately dead) hub,
-        # so the honest failure below IS the proof the routing happened.
-        assert "failed to fetch nodes" in out, out
+        # Routed to cmd_node AND the card PRINTED — from the on-disk roster,
+        # because the hub is deliberately dead here: cmd_node uses the same
+        # offline ladder `hivv nodes` uses (hub → gateway → snapshot), so a
+        # hub blink degrades the card's sections instead of refusing it.
+        assert "khoji" in out and "status" in out, out
         assert "isn't an hivv command" not in out
         assert "asking the hive" not in out, "a bee name must never become a prompt"
+        assert "failed to fetch nodes" not in out, "the snapshot must carry the card"
+        assert "hub unreachable" in out, "and it must SAY it is a snapshot"
 
     def test_an_unknown_word_still_fails_loud(self, tmp_path):
         r = _run(["frobnicate"], tmp_path)
@@ -602,3 +606,344 @@ def fake_tasks_hub():
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     yield f"http://127.0.0.1:{srv.server_address[1]}"
     srv.shutdown()
+
+
+# ── 9. the node CARD must keep the promise its own menu makes ────────────────
+# The chooser says "hardware, models, identity, trust, honey" — and until
+# 2026-12-03 it printed no honey at all, nor the measured speed, nor the
+# last few requests (the ask: "its nice to have more details"). Every door
+# here is BEST-EFFORT, so an older hub or a dead door must never break the
+# card — and a number that was never measured is OMITTED, never printed 0.
+
+_BEE = {
+    "id": "yalla", "name": "yalla", "status": "online", "ip": "10.0.0.7",
+    "version": "0.2.0", "last_heartbeat": 1764700000000,
+    "local_models": [{"model": "google_gemma-3-4b-it-Q4_K_M.gguf",
+                      "provider": "llama.cpp", "port": 8080}],
+    "system": {"cpus": 8},
+    "metrics": {"mem_used_mb": 2048, "mem_total_mb": 16384, "mem_percent": 12},
+    "location": {"city": "Karachi", "region": "Sindh", "country": "PK"},
+}
+
+_HONEY = {"node_id": "yalla", "honey": 12345, "rank": "forager",
+          "streak_days": 6, "position": 3, "week_honey": 900}
+
+_PERF_MINE = {"node_id": "yalla", "model": "google_gemma-3-4b-it-Q4_K_M.gguf",
+              "ewma_tps": 11.1, "ewma_ttfb_ms": 260, "samples": 42}
+_PERF_OTHER = {"node_id": "ishq", "model": "qwen3:8b.gguf",
+               "ewma_tps": 99.9, "ewma_ttfb_ms": 100, "samples": 7}
+
+_ROWS = [
+    {"created_at": "2026-12-03T08:12:03+00:00",
+     "model": "google_gemma-3-4b-it-Q4_K_M.gguf",
+     "duration_ms": 7200, "tokens_per_sec": 11.1, "status": "success"},
+    {"created_at": "2026-12-03T08:11:41+00:00", "model": "qwen3:8b",
+     "duration_ms": None, "tokens_per_sec": None, "status": "error"},
+]
+
+
+def _fake_http(routes, raise_on=()):
+    def http(method, path, **kw):
+        if any(str(path).startswith(p) for p in raise_on):
+            raise OSError("network down")
+        for pref, resp in routes.items():
+            if str(path).startswith(pref):
+                return resp
+        return 404, {"error": "no such door"}
+    return http
+
+
+def _routes(**over):
+    r = {
+        "/api/control/nodes": (200, {"nodes": [dict(_BEE)]}),
+        "/api/identity/trust": (200, {"known": True, "score": 5,
+                                      "overall": "good", "dimensions": {}}),
+        "/api/identity/": (200, {"principal": "hivv_deadbeef",
+                                 "status": "bound", "bound_via": "heartbeat"}),
+        "/api/hive/honey/": (200, dict(_HONEY)),
+        "/api/hive/perf": (200, {"samples": [dict(_PERF_MINE),
+                                             dict(_PERF_OTHER)]}),
+        "/api/provenance/requests": (200, {"data": {"rows": [dict(x)
+                                                             for x in _ROWS]}}),
+    }
+    r.update(over)
+    return r
+
+
+def _card(monkeypatch, capsys, tmp_path, routes=None, *, json_mode=False,
+          raise_on=()):
+    cli = _load(monkeypatch, tmp_path)
+    monkeypatch.setattr(cli, "http",
+                        _fake_http(routes or _routes(), raise_on=raise_on))
+    argv = ["node", "yalla"] + (["--json"] if json_mode else [])
+    cli.cmd_node(cli.build_parser().parse_args(argv))
+    return cli, capsys.readouterr().out
+
+
+class TestNodeCardDetails:
+    def test_the_menu_promise_is_kept_honey_prints(self, monkeypatch, capsys,
+                                                   tmp_path):
+        """The chooser literally promises 'hardware, models, identity, trust,
+        honey' — so the card must print the honey."""
+        cli, out = _card(monkeypatch, capsys, tmp_path)
+        assert "12,345" in out, out
+        assert "forager" in out and "streak 6d" in out
+        assert "#3 of the hive" in out
+        import contextlib, io
+        with contextlib.redirect_stdout(io.StringIO()) as buf:
+            cli._print_details_chooser()
+        assert "trust, honey" in buf.getvalue(), "menu must still promise honey"
+
+    def test_measured_speed_prints_and_belongs_to_this_bee_only(
+            self, monkeypatch, capsys, tmp_path):
+        cli, out = _card(monkeypatch, capsys, tmp_path)
+        assert "11.1 tok/s" in out, out
+        assert "0.26s first token" in out
+        assert "n=42" in out
+        assert "99.9" not in out, "another bee's row must never land here"
+
+    def test_no_stats_yields_no_honey_line_never_a_fake_zero(
+            self, monkeypatch, capsys, tmp_path):
+        """A 404 means 'never earned' — print nothing. Printing 0 would be
+        the null != 0 lie this repo keeps catching."""
+        cli, out = _card(monkeypatch, capsys, tmp_path,
+                         routes=_routes(**{"/api/hive/honey/":
+                                           (404, {"error": "no stats yet"})}))
+        assert "honey       " not in out, out
+        assert "0 ·" not in out
+
+    def test_unmeasured_speed_is_omitted_not_zero(self, monkeypatch, capsys,
+                                                  tmp_path):
+        row = dict(_PERF_MINE)
+        row["ewma_tps"] = None
+        cli, out = _card(monkeypatch, capsys, tmp_path,
+                         routes=_routes(**{"/api/hive/perf":
+                                           (200, {"samples": [row]})}))
+        # assert the LABEL is gone, not the substring: the recent-requests
+        # table legitimately says "tok/s" too (and it measured real numbers).
+        assert "speed       " not in out, out
+
+    def test_last_requests_print_with_a_failed_row_marked(
+            self, monkeypatch, capsys, tmp_path):
+        cli, out = _card(monkeypatch, capsys, tmp_path)
+        # the header is ANSI-wrapped (\x1b[1mrecent requests\x1b[0m (2)), so
+        # assert the words and the count separately — never the raw join.
+        assert "recent requests" in out and "(2)" in out, out
+        assert "08:12:03" in out
+        assert "7.2s" in out and "11.1" in out
+        assert "\u2717" in out or "\u2717" in out, "error row must be marked"
+        assert "\u2014" in out, "missing numbers read as em-dash, not 0"
+
+    def test_operator_view_is_the_fix_not_a_crash(self, monkeypatch, capsys,
+                                                  tmp_path):
+        """403 on the operator door hands over the command to unlock it and
+        still prints a complete card — never a traceback."""
+        cli, out = _card(monkeypatch, capsys, tmp_path,
+                         routes=_routes(**{"/api/provenance/requests":
+                                           (403, {"error": "operator view"})}))
+        assert "HIVV_CONTROL_TOKEN" in out, out
+        assert "recent requests (" not in out, "no fake table on a 403"
+        assert "online" in out and "google_gemma-3-4b" in out, "core intact"
+        assert "Traceback" not in out
+
+    def test_a_dead_door_never_breaks_the_card(self, monkeypatch, capsys,
+                                               tmp_path):
+        cli, out = _card(monkeypatch, capsys, tmp_path,
+                         raise_on=("/api/hive/honey", "/api/hive/perf",
+                                   "/api/provenance"))
+        assert "Traceback" not in out
+        assert "yalla" in out and "online" in out
+        assert "honey       " not in out and "recent requests" not in out
+
+    def test_json_carries_every_block(self, monkeypatch, capsys, tmp_path):
+        cli, out = _card(monkeypatch, capsys, tmp_path, json_mode=True)
+        card = json.loads(out)
+        assert card["honey"]["honey"] == 12345
+        assert any(s.get("node_id") == "yalla" for s in card["speed"])
+        assert not any(s.get("node_id") == "ishq" for s in card["speed"])
+        assert len(card["recent_requests"]) == 2
+        assert "identity" in card and "trust" in card
+
+    def test_json_separates_measured_empty_from_cannot_ask(
+            self, monkeypatch, capsys, tmp_path):
+        """"[]" = the door answered with no rows. An absent key = we could
+        not ask (403/offline). Different truths — null != 0 in JSON."""
+        cli, out = _card(monkeypatch, capsys, tmp_path, json_mode=True,
+                         routes=_routes(**{"/api/provenance/requests":
+                                           (200, {"data": {"rows": []}})}))
+        card = json.loads(out)
+        assert card["recent_requests"] == []
+        assert "recent_requests_note" not in card
+
+        cli, out = _card(monkeypatch, capsys, tmp_path, json_mode=True,
+                         routes=_routes(**{"/api/provenance/requests":
+                                           (403, {"error": "nope"})}))
+        card = json.loads(out)
+        assert "recent_requests" not in card, "cannot-ask must be absent"
+        assert "HIVV_CONTROL_TOKEN" in card["recent_requests_note"]
+
+
+# ── 10. a MEASURED zero is data: the heartbeat must never say "never" ────────
+# The hub sends heartbeat_age_s = 0 for a bee that heartbeated THIS SECOND.
+# The renderers used `n.get("heartbeat_age_s") or (local)` — and 0 is falsy
+# in Python — so they discarded the measurement, re-derived an age from
+# int() truncation (which goes NEGATIVE for a fresh heartbeat) and printed
+# "never" for the most alive bee on the roster. The two machines also do not
+# share a clock, so the local derivation can be negative for a third reason.
+# Only an ABSENT heartbeat earns "never" (the "56 years ago" guard stays).
+
+class TestHeartbeatIsNeverANever:
+    def test_measured_zero_from_the_hub_is_data_not_absence(
+            self, monkeypatch, capsys, tmp_path):
+        bee = dict(_BEE)
+        bee["heartbeat_age_s"] = 0          # the hub's own measurement
+        routes = _routes(**{"/api/control/nodes": (200, {"nodes": [bee]})})
+        cli, out = _card(monkeypatch, capsys, tmp_path, routes=routes)
+        assert "0s ago" in out, out
+        assert "never" not in out, "a measured 0 must never render as never"
+
+    def test_a_heartbeat_in_this_second_renders_as_now(
+            self, monkeypatch, capsys, tmp_path):
+        """No age field (old hub / snapshot) + a 400ms-old heartbeat: the
+        OLD formula did int(now) - hb/1000 = -0.4 -> "never"."""
+        cli = _load(monkeypatch, tmp_path)
+        now = 1764700000.0
+        monkeypatch.setattr(cli.time, "time", lambda: now)
+        bee = dict(_BEE)
+        bee.pop("heartbeat_age_s", None)
+        bee["last_heartbeat"] = int((now - 0.4) * 1000)      # 400ms ago
+        routes = _routes(**{"/api/control/nodes": (200, {"nodes": [bee]})})
+        monkeypatch.setattr(cli, "http", _fake_http(routes))
+        cli.cmd_node(cli.build_parser().parse_args(["node", "yalla"]))
+        out = capsys.readouterr().out
+        assert "0s ago" in out, out
+        assert "never" not in out, "a 400ms-old heartbeat is the most alive there is"
+
+    def test_an_absent_heartbeat_still_says_never(self, monkeypatch, capsys,
+                                                  tmp_path):
+        """The OTHER direction must stay honest: no heartbeat is not 'now'."""
+        bee = dict(_BEE)
+        bee.pop("heartbeat_age_s", None)
+        bee["last_heartbeat"] = 0
+        routes = _routes(**{"/api/control/nodes": (200, {"nodes": [bee]})})
+        cli, out = _card(monkeypatch, capsys, tmp_path, routes=routes)
+        assert "never" in out, out
+        assert "56" not in out, "and never as a '56 years ago' age"
+
+    def test_every_renderer_prefers_the_hubs_measured_age(self):
+        """Source pin: all THREE renderers (nodes table, node card, top) must
+        read the hub's number when present — a truthiness check on a 0 is the
+        bug this class exists to keep out."""
+        src = CLI.read_text(encoding="utf-8", errors="replace")
+        for fn in ("cmd_nodes", "cmd_node", "cmd_top"):
+            body = src.split(f"def {fn}(")[1].split("\ndef ")[0]
+            assert 'get("heartbeat_age_s")' in body, f"{fn} ignores the hub age"
+            assert 'heartbeat_age_s") or (' not in body, (
+                f"{fn} still reads a measured 0 as absence (null != 0)")
+
+
+# ── 11. numbers must be numbers, and a zero must be a MEASURED zero ──────────
+# Live on 2026-12-03, two data laws broken at once:
+#   (a) provenance sends duration_ms/tokens_per_sec as STRINGS (pg numeric
+#       to JSON), so every isinstance(v, (int, float)) answered "not a
+#       number" and hivv history printed an em-dash for BOTH columns on
+#       every row while the numbers sat in the payload;
+#   (b) a perf row with ok_count 0 / err_count 25 is every attempt FAILING
+#       — printing its 0.0 tok/s would be a measurement that never happened
+#       (khoji had exactly that row: 25 errors, 0 successes).
+
+class TestNumbersAreNumbers:
+    def test_the_coercer_is_conservative(self, monkeypatch, tmp_path):
+        cli = _load(monkeypatch, tmp_path)
+        rows = [{"duration_ms": "15217", "tokens_per_sec": "not-a-number",
+                 "ttfb_ms": 200, "model": "m"}]
+        cli._prov_numbers(rows)
+        assert rows[0]["duration_ms"] == 15217.0, "a numeric string is a number"
+        assert rows[0]["tokens_per_sec"] is None, "unparseable -> no data, not 0"
+        assert rows[0]["ttfb_ms"] == 200, "numbers are left exactly as arrived"
+        assert rows[0]["model"] == "m", "other keys are never touched"
+
+    def test_every_provenance_reader_shares_the_one_coercer(self):
+        """history, speeds and the card all normalise ONCE at the door —
+        three copies is how the rollup got missed the first time."""
+        src = CLI.read_text(encoding="utf-8", errors="replace")
+        assert src.count("_prov_numbers(") >= 4, "helper + at least 3 callers"
+
+    @staticmethod
+    def _history(monkeypatch, capsys, tmp_path, rows, json_mode=False):
+        cli = _load(monkeypatch, tmp_path)
+
+        def fake_http(method, path, **kw):
+            if str(path).startswith("/api/provenance/requests"):
+                return 200, {"data": {"rows": [dict(r) for r in rows]}}
+            return 404, {}
+
+        monkeypatch.setattr(cli, "http", fake_http)
+        argv = ["history", "--limit", "5"] + (["--json"] if json_mode else [])
+        cli.cmd_history(cli.build_parser().parse_args(argv))
+        return cli, capsys.readouterr().out
+
+    def test_history_renders_string_numbers_not_dashes(self, monkeypatch,
+                                                       capsys, tmp_path):
+        _, out = self._history(monkeypatch, capsys, tmp_path,
+                               [{"created_at": "2026-12-03T08:12:03+00:00",
+                                 "model": "m.gguf", "answered_by_node": "masjid",
+                                 "principal": "u1", "duration_ms": "15217",
+                                 "tokens_per_sec": "45.66"}])
+        # assert on the DATA ROW, not the whole screen — the title itself
+        # carries an em-dash ("hivv history — recent hive activity").
+        rows_out = [l for l in out.splitlines() if "08:12:03" in l]
+        assert len(rows_out) == 1, out
+        assert "15217ms" in rows_out[0], out
+        assert "46" in rows_out[0], out        # 45.66 rounds to 46
+        assert "\u2014" not in rows_out[0], "a number must never render as a dash"
+
+    def test_history_json_emits_numbers(self, monkeypatch, capsys, tmp_path):
+        _, out = self._history(monkeypatch, capsys, tmp_path,
+                               [{"created_at": "2026-12-03T08:12:03+00:00",
+                                 "model": "m.gguf", "duration_ms": "15217",
+                                 "tokens_per_sec": "45.66"}],
+                               json_mode=True)
+        row = json.loads(out)[0]
+        assert isinstance(row["duration_ms"], (int, float)), row
+        assert isinstance(row["tokens_per_sec"], (int, float)), row
+        assert row["duration_ms"] == 15217.0
+
+    def test_card_renders_string_numbers_too(self, monkeypatch, capsys, tmp_path):
+        routes = _routes(**{"/api/provenance/requests": (
+            200, {"data": {"rows": [
+                {"created_at": "2026-12-03T08:12:03+00:00",
+                 "model": "google_gemma-3-4b-it-Q4_K_M.gguf",
+                 "duration_ms": "15217", "tokens_per_sec": "45.66",
+                 "status": "success"}]}})})
+        _, out = _card(monkeypatch, capsys, tmp_path, routes=routes)
+        assert "15.2s" in out, out          # 15217ms -> 15.2s
+        assert "45.7" in out, out           # 45.66 -> 45.7
+
+    def test_a_row_that_never_succeeded_is_not_a_speed(self, monkeypatch,
+                                                       capsys, tmp_path):
+        """ok_count 0 = every attempt failed. Its 0 tok/s is not a
+        measurement — the row must not appear at all."""
+        failed = {"node_id": "yalla", "model": "bad-model.gguf",
+                  "ewma_tps": 0, "ok_count": 0, "err_count": 25,
+                  "samples": 25}
+        routes = _routes(**{"/api/hive/perf":
+                            (200, {"samples": [failed, dict(_PERF_MINE)]})})
+        _, out = _card(monkeypatch, capsys, tmp_path, routes=routes)
+        assert "bad-model" not in out, out
+        assert "0.0 tok/s" not in out, out
+        assert "11.1 tok/s" in out, "the real measurement still shows"
+
+    def test_a_memory_shaped_perf_row_renders(self, monkeypatch, capsys,
+                                              tmp_path):
+        """A local-first gateway serves IN-PROCESS rows (node, tps, ok),
+        not the DB ledger's node_id/ewma_tps. Reading the DB field name on
+        a memory row would render a measured 42 tok/s as 0.0."""
+        mem_row = {"node": "yalla", "model": "local.gguf", "via": "direct",
+                   "tps": 42, "latency_ms": 900, "ttfb_ms": 300,
+                   "samples": 9, "ok": 9, "err": 0}
+        routes = _routes(**{"/api/hive/perf": (200, {"samples": [mem_row]})})
+        _, out = _card(monkeypatch, capsys, tmp_path, routes=routes)
+        assert "42.0 tok/s" in out, out
+        assert "0.30s first token" in out, out
+        assert "n=9" in out, out
