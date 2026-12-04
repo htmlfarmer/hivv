@@ -535,9 +535,6 @@ Editing one of these has no dedicated test — the full suite is your gate.
 - `insert-access-door2.py`
 - `insert-access-door3.py`
 - `insert-access-door4.py`
-- `insert-access-door5.py`
-- `insert-access-door6.py`
-- `mig-fix.py`
 - `ml/ablate.py`
 - `ml/build_series.py`
 - `ml/build_snapshot.py`
@@ -585,7 +582,6 @@ Editing one of these has no dedicated test — the full suite is your gate.
 - `public_html/lib/swaggerui/swagger-ui-bundle.js`
 - `public_html/tests/test_llm_tiers.py`
 - `public_html/tests/test_update_rollback.py`
-- `push.sh`
 - `restart.sh`
 - `scripts/bridge-peer-test.sh`
 - `scripts/gen-agent-card.js`
