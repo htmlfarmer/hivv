@@ -142,6 +142,25 @@ the provider that served it. `auto` is not a mode: it means *balanced*.
    OpenCode sending the old one and failing quietly. DELETE /api/auth/api-key
    revokes.
 
+### And the three bugs that would have kept the 2% at zero
+
+**(a) The stream reported no usage at all.** The hub talks to a cloud
+provider through a CAPTURE, not the socket, so the provider took the
+*streaming* branch — and that branch reported only a rough delta count. The
+owner's tokens were counted as ZERO, so the share's base was always zero.
+
+**(b) The stream was never ASKED for the usage.** Without
+`stream_options: {include_usage: true}` every frame carries `"usage": null`
+and the number never appears. The request asks for it now, and a provider
+that 400s because it does not know the field is asked again, once, without
+it — the usage is a nicety, the reply is the job.
+
+**(c) One usage shape, read one way.** A provider's raw usage is SNAKE
+(`prompt_tokens`); the hub's own accounting objects are CAMEL
+(`inputTokens`). Reading one with the other's field names made a reply's
+size `undefined + undefined` = NaN — and the spend window correctly
+refuses to count a NaN. One normaliser now (`api/lib/usage-shape.js`).
+
 ### And the bug that would have kept the 2% at zero
 
 The hub talks to a cloud provider through a CAPTURE, not the socket — so the

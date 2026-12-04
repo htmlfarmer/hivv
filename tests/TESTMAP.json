@@ -401,6 +401,9 @@
   "api/lib/trust.js": [
    "api/tests/trust.test.js"
   ],
+  "api/lib/usage-shape.js": [
+   "api/tests/usage-shape.test.js"
+  ],
   "api/lib/version-date.js": [
    "api/tests/version-date.test.js"
   ],
@@ -1266,6 +1269,9 @@
    "api/lib/guard.js",
    "api/lib/identity.js",
    "api/lib/trust.js"
+  ],
+  "api/tests/usage-shape.test.js": [
+   "api/lib/usage-shape.js"
   ],
   "api/tests/version-date.test.js": [
    "api/lib/version-date.js"
