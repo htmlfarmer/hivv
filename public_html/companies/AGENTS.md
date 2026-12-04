@@ -288,9 +288,14 @@ Never requires GitHub.
 | This guide | https://hivv.org/companies/AGENTS.md |
 | Human page | https://hivv.org/companies/ |
 | Privacy architecture | https://hivv.org/companies/PRIVACY.md |
+| **Install reference** | https://hivv.org/companies/INSTALL.md |
+| **Security & threat model** | https://hivv.org/companies/SECURITY.md |
+| **MCP against your instance** | https://hivv.org/companies/MCP.md |
 | Architecture | https://hivv.org/companies/ARCHITECTURE.md |
 | API reference | https://hivv.org/companies/API.md |
+| Short version | https://hivv.org/companies/README.md |
 | Machine manifest | https://hivv.org/companies/manifest.json |
+| Copy-paste steps | https://hivv.org/companies/quickstart.json |
 | Discovery file | https://hivv.org/.well-known/hivv-company.json |
 | OpenAPI spec | https://hivv.org/openapi.yaml |
 | AI manifest (public hive) | https://hivv.org/ai.txt |

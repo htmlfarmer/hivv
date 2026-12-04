@@ -311,25 +311,16 @@ test('the discovery files point agents at the COMPANY installer', () => {
 // instructions would have hit a 404 and, worse, reported the command as the
 // answer. Every installer we advertise must be a file we actually ship.
 test('every installer the docs advertise actually exists', () => {
-  const surfaces = [
-    'public_html/ai.txt',
-    'public_html/.well-known/hivv.json',
-    'public_html/.bridge/hivv.json',
-    'public_html/.well-known/hivv-company.json',
-    'public_html/.well-known/skills/hivv/SKILL.md',
-    'public_html/.opencode/skills/hivv/SKILL.md',
-    'public_html/companies/AGENTS.md',
-    'public_html/companies/index.html',
-    'public_html/companies/manifest.json',
-    'public_html/companies/PRIVACY.md',
-    'public_html/companies/API.md',
-    'public_html/companies/ARCHITECTURE.md',
-    'public_html/openapi.yaml',
-    'public_html/api.html',
-    'public_html/cli.html',
-    'public_html/connect.html',
-    'public_html/index.html',
-  ];
+  // EVERY file the site ships, not a hand-maintained list: the two dead links
+  // this test has caught both lived in surfaces nobody remembered to add
+  // (a Windows installer named from eight files, a tarball named from one).
+  // A curated list rots exactly as fast as the docs grow.
+  const surfaces = fs.readdirSync(path.join(ROOT, 'public_html'), { recursive: true })
+    .map((f) => path.join('public_html', String(f)))
+    .filter((rel) => {
+      if (!/\.(md|json|ya?ml|html|txt)$/.test(rel)) return false;
+      return !rel.includes('node_modules');
+    });
   const missing = [];
   const seen = new Set();
   for (const rel of surfaces) {
