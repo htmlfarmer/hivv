@@ -73,6 +73,10 @@ TOOL_CAPS = {
     "knowledge": "memory.discover",  # HIVV-MEMORY tool (hub-only; static default posture)
     "mind": "knowledge.discover",  # HIVV-MIND discovery tool (read-only by design)
     "hivv_mind": "knowledge.discover",
+    "feedback": "feedback.report",  # the reporting door (hub-only): file a report, read back the reply
+    "report": "feedback.report",
+    "bug_report": "feedback.report",
+    "file_bug": "feedback.report",
     "text_parser": "local.computation",
     "timezone_convert": "local.computation",
     "translate": "translation",
