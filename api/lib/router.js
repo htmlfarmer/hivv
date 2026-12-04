@@ -2160,6 +2160,26 @@ class AIRouter {
     }
 
     /**
+     * Does this caller own a key for ANY cloud provider?
+     *
+     * The gate for 'the owner's own key comes first': if it is false, the
+     * cloud tier is not worth trying early for this caller.
+     *
+     * @returns {boolean}
+     */
+    _callerOwnsACloudKey(options = {}) {
+        try {
+            for (const [, pairs] of this.keysByProvider) {
+                for (const k of pairs) {
+                    if (!keyShare.isOwned(k.key)) {continue;}
+                    if (keyShare.isOwnerCaller(k.key, options.userId, options.keyScopes)) {return true;}
+                }
+            }
+        } catch (_e) { /* a routing decision never breaks a request */ }
+        return false;
+    }
+
+    /**
      * Every cloud provider this caller may use, ranked by the factor vector.
      * @returns {{candidates: Array}} the ranked candidates
      */
@@ -3485,6 +3505,26 @@ class AIRouter {
             && !preferredProvider && this._localSaturated()) {
             const burstRes = await this._tryCloudTier(messages, streamToRes, options, preferredModel, userId);
             if (burstRes.ok) { return burstRes; }
+        }
+
+        // ── THE OWNER'S OWN KEY COMES FIRST ─────────────────────────────────
+        // The caller brought this key. It is their money, their latency and
+        // their data — and it is the reason 'bring your own key' is a thing
+        // at all. The local bees are the hive's FREE capacity: they should
+        // serve everyone else, not the person who is paying for a provider.
+        //
+        // Without this, a caller's own key was almost never chosen: the local
+        // tier answers first, so the cloud tier was only reached when the
+        // bees were down. The personal-key BONUS in the cloud ranking was
+        // real, but it never got a chance to be counted.
+        //
+        // It is a PREFERENCE, not a gate: if the owner's cloud fails, the
+        // local tier still answers (the code below runs unchanged), and the
+        // privacy gate still forbids the cloud entirely when privacy !== 'any'.
+        if (!preferredProvider && privacy === 'any'
+            && this._callerOwnsACloudKey(options)) {
+            const ownRes = await this._tryCloudTier(messages, streamToRes, options, preferredModel, userId);
+            if (ownRes.ok) { return ownRes; }
         }
 
         if (!preferredProvider || isLocalProvider(preferredProvider)) {
