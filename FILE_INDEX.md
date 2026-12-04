@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**827 files** · **788 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**828 files** · **789 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -93,6 +93,7 @@ _repository root — guides, plans, entry scripts_
 - `coder-test` — nested git repo used by coder-job tests (excluded from the zip) *(not in hivv.zip: not a regular file (nested repo / symlink))*
 - `hivv_init_node.sh` — bootstrap script for a fresh node (installs + starts the agent)
 - `hivv_node.js` — standalone node-agent prototype (the modern agent lives in public_html/hivv-cli.py)
+- `msg.txt` — fix(keys): the donor's handle is at the TOP of the donation response
 - `nohup.out` — stray process log accidentally committed (excluded from the zip) *(not in hivv.zip: old process log)*
 - `opencode.jsonc` — OpenCode config: connects this repo to the hivv MCP server (oauth: false)
 - `requirements-nn.txt` — HIVV-NET — the ONLY requirements file in this repo (HIVV_NET_PLAN.md §3/§7).

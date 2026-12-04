@@ -4695,14 +4695,16 @@ app.post('/api/keys/donate', async (req, res) => {
             // those said "this key is not yours" on the owner's own key.
             id: inserted.rows[0].id,
             key_id: inserted.rows[0].id,
+            // S7 — THE DONOR'S HANDLE, right at the top: it is the one field
+            // the donor is told to keep, and it is the only handle on their
+            // own spend window.
+            usage_token: usageToken,
+            usage_url: `/api/keys/usage?token=${usageToken}`,
             personal: isPersonal,
             provider: plan.provider,
             name: keyName,
             endpoint: plan.endpoint || prov.default_endpoint,
             bound_to: boundPrincipal,
-            // S7 — the handle + the caps, all visible at donate time
-            usage_token: usageToken,
-            usage_url: `/api/keys/usage?token=${usageToken}`,
             // THE SHARE — the hive's slice of this key, stated plainly.
             share_pct: plan.share_pct,
             share_max_tokens_per_day: plan.share_max_tokens_per_day,

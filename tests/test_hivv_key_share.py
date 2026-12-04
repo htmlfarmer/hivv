@@ -555,6 +555,17 @@ class TestTheStateDoor(unittest.TestCase):
         self.assertIn("_ownsKeyRow(row, scopes)", body,
                       "only the OWNER may retire a key")
 
+    def test_the_donation_hands_back_the_handle_first(self):
+        # the token is the one field the donor is told to keep — it must not
+        # be pushed out of the response by the fields that follow it
+        src = (API / "server.js").read_text()
+        i = src.index("app.post('/api/keys/donate'")
+        body = src[i:i + 12000]
+        j = body.index("res.json(")
+        window = body[j:j + 600]
+        self.assertIn("usage_token", window,
+                      "the donor's handle must ride the success response")
+
     def test_the_by_name_door_retires_every_row_of_that_name(self):
         # The local file knows ONE id; the hive may hold another it never
         # learned about. Retiring only the known one leaves TWO live keys —
