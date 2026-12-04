@@ -29,6 +29,7 @@
    "tests/test_eval_bench.py",
    "tests/test_eval_parity.py",
    "tests/test_eval_routes.py",
+   "tests/test_feedback_triage.py",
    "tests/test_free_pools.py",
    "tests/test_graph.py",
    "tests/test_knowledge_observatory.py",
@@ -71,6 +72,7 @@
   ],
   "api/lib/capabilities.js": [
    "api/tests/embed-model.test.js",
+   "api/tests/feedback-ledger.test.js",
    "api/tests/match.test.js",
    "tests/test_chat_attachments.py",
    "tests/test_hivv_net.py"
@@ -118,6 +120,13 @@
   "api/lib/fast-scan.js": [
    "api/tests/fast-scan.test.js",
    "tests/test_fast_scan_parity.py"
+  ],
+  "api/lib/feedback-triage.js": [
+   "api/tests/feedback-triage.test.js",
+   "tests/test_feedback_triage.py"
+  ],
+  "api/lib/feedback.js": [
+   "api/tests/feedback-ledger.test.js"
   ],
   "api/lib/free-health.js": [
    "api/tests/free-pools.test.js"
@@ -362,6 +371,7 @@
    "tests/test_obs_events.py"
   ],
   "api/lib/toolkit.js": [
+   "api/tests/feedback-ledger.test.js",
    "api/tests/place-tz.test.js",
    "api/tests/polite.test.js",
    "api/tests/tool-profiles.test.js",
@@ -409,6 +419,9 @@
   ],
   "api/migrations/053_ai_key_spend_controls.sql": [
    "tests/test_key_spend_controls.py"
+  ],
+  "api/migrations/054_hivv_feedback_ledger.sql": [
+   "tests/test_feedback_triage.py"
   ],
   "api/routes/a2a-routes.js": [
    "api/tests/interop.test.js",
@@ -540,6 +553,7 @@
    "tests/test_chat_attachments.py",
    "tests/test_contribution.py",
    "tests/test_eval_bench.py",
+   "tests/test_feedback_triage.py",
    "tests/test_file_index.py",
    "tests/test_graph.py",
    "tests/test_hw_fingerprint.py",
@@ -644,6 +658,9 @@
   "public_html/dreams/index.html": [
    "tests/test_dreams.py"
   ],
+  "public_html/feedback/index.html": [
+   "tests/test_feedback_triage.py"
+  ],
   "public_html/hivv": [
    "tests/test_cli_install.py",
    "tests/test_fallback.py",
@@ -680,6 +697,7 @@
    "tests/test_failure_diagnostics.py",
    "tests/test_fallback.py",
    "tests/test_fast_scan_parity.py",
+   "tests/test_feedback_triage.py",
    "tests/test_file_index.py",
    "tests/test_fleet.py",
    "tests/test_fleet_preview.py",
@@ -964,6 +982,14 @@
   ],
   "api/tests/fast-scan.test.js": [
    "api/lib/fast-scan.js"
+  ],
+  "api/tests/feedback-ledger.test.js": [
+   "api/lib/capabilities.js",
+   "api/lib/feedback.js",
+   "api/lib/toolkit.js"
+  ],
+  "api/tests/feedback-triage.test.js": [
+   "api/lib/feedback-triage.js"
   ],
   "api/tests/file-permissions.test.js": [],
   "api/tests/free-pools.test.js": [
@@ -1386,6 +1412,14 @@
   ],
   "tests/test_fast_scan_parity.py": [
    "api/lib/fast-scan.js",
+   "public_html/hivv-cli.py"
+  ],
+  "tests/test_feedback_triage.py": [
+   "api",
+   "api/lib/feedback-triage.js",
+   "api/migrations/054_hivv_feedback_ledger.sql",
+   "api/server.js",
+   "public_html/feedback/index.html",
    "public_html/hivv-cli.py"
   ],
   "tests/test_file_index.py": [
