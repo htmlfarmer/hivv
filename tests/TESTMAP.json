@@ -351,6 +351,7 @@
    "api/tests/hivv-net-factor.test.js",
    "api/tests/key-isolation.test.js",
    "api/tests/key-share.test.js",
+   "api/tests/key-spend-counters.test.js",
    "api/tests/key-spend.test.js",
    "api/tests/local-budget.test.js",
    "api/tests/owner-first.test.js",
@@ -1090,6 +1091,9 @@
    "api/lib/key-donation.js",
    "api/lib/key-share.js",
    "api/lib/providers.js",
+   "api/lib/router.js"
+  ],
+  "api/tests/key-spend-counters.test.js": [
    "api/lib/router.js"
   ],
   "api/tests/key-spend.test.js": [
