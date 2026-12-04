@@ -1,0 +1,8 @@
+fix(keys): the rotation says the OpenCode service must be RESTARTED
+
+"hivv keys rotate-hivv" mints the key and rewrites the file OpenCode reads —
+but the OpenCode SERVICE read that file once, at load, and kept the old
+key. So the rotation looked like it had not happened: the very next
+OpenCode request answered "Invalid API key".
+
+The CLI now says so, with the exact command.

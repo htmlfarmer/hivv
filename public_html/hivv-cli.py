@@ -17205,7 +17205,9 @@ def cmd_keys_rotate_hivv(args) -> None:
         return
     print("  \033[32m✓\033[0m a NEW hivv api key is live; the old one stopped working")
     print(f"  \033[2mwritten to {path} (0600) — OpenCode and the CLI read it from there\033[0m")
-    print("  \033[2mif OpenCode is running, it picks the new key up on its next request\033[0m")
+    print("  \033[2mif OpenCode is running, RESTART ITS SERVICE — it read the old key"
+
+          " once, at load: opencode service restart\033[0m")
 
 
 def cmd_keys_list(args) -> None:
