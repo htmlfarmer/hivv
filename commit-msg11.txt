@@ -1,0 +1,11 @@
+fix(providers): the SSE frames are BUFFERED — a split frame is still read
+
+A TCP read can end in the MIDDLE of an SSE frame, and the usage block is
+the frame we most want. Parsing each chunk on its own therefore found
+nothing half the time, and the reply's size fell back to the delta count —
+so the owner's daily token total stayed at "one token per reply", and the
+share's base with it.
+
+The buffer keeps the incomplete tail and only the COMPLETE frames are
+parsed. Pinned by a test that splits the usage frame in half across two
+reads — and still reads 229 tokens.
