@@ -204,9 +204,15 @@ jobs:
         # and health-gated, so a boot that never comes up FAILS the job
         # instead of quietly restoring the old blind spot.
         run: |
+          # gateway.log/.pid live OUTSIDE the repo: gen_file_index.py
+          # indexes untracked files too (ls-files --others), so a log in
+          # the checkout made FILE_INDEX stale for every later test —
+          # found as a cascade through test_verify_drift.
+          GW_LOG="${RUNNER_TEMP}/gateway.log"
+          GW_PID="${RUNNER_TEMP}/gateway.pid"
           DB_HOST=127.0.0.1 DB_PORT=5432 DB_NAME=hivv_ci DB_USER=postgres \
-            HIVV_DB_PASSWORD=postgres node api/server.js > gateway.log 2>&1 &
-          echo $! > gateway.pid
+            HIVV_DB_PASSWORD=postgres node api/server.js > "$GW_LOG" 2>&1 &
+          echo $! > "$GW_PID"
           for i in $(seq 1 90); do
             if curl -fsS http://127.0.0.1:3011/api/health >/dev/null 2>&1; then
               echo "gateway healthy after ${i}s"
@@ -217,7 +223,7 @@ jobs:
             sleep 1
           done
           echo "::error::gateway never became healthy in 90s"
-          tail -60 gateway.log
+          tail -60 "$GW_LOG"
           exit 1
       - name: Node tests
         working-directory: api
@@ -237,6 +243,6 @@ jobs:
         # gateway log is the first thing to read when a LIVE test fails.
         if: always()
         run: |
-          kill "$(cat gateway.pid 2>/dev/null)" 2>/dev/null || true
+          kill "$(cat "${RUNNER_TEMP}/gateway.pid" 2>/dev/null)" 2>/dev/null || true
           echo "===== gateway.log (last 80 lines) ====="
-          tail -80 gateway.log || true
+          tail -80 "${RUNNER_TEMP}/gateway.log" || true
