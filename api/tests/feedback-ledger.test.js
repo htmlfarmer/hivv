@@ -162,6 +162,25 @@ test('the MCP server registers every tool name EXACTLY once', () => {
     assert.ok(registered.has('feedback'), 'the MCP does not advertise the feedback tool');
 });
 
+test('ONE bad tool name cannot take the whole MCP door down', () => {
+    // The SDK throws on a duplicate name, and it throws while the server is
+    // BUILT — so one collision answered every /mcp request with a 500. The
+    // registration is now guarded: a tool that cannot be registered is
+    // SKIPPED, and the rest of the door still opens.
+    const routes = require('../routes/mcp-routes');
+    const registered = [];
+    const server = {
+        registerTool(name) {
+            if (name === 'feedback') throw new Error('Tool feedback is already registered');
+            registered.push(name);
+        },
+    };
+    assert.doesNotThrow(() => routes._registerTools(server, { principal: 'test' }),
+        'one colliding tool name killed the whole MCP door');
+    assert.ok(registered.length > 3, 'the door registered nothing at all');
+    assert.ok(!registered.includes('feedback'), 'the colliding tool was registered anyway');
+});
+
 test('the toolkit has a feedback tool, gated on the reporting capability', () => {
     const tool = toolkit.resolveTool('feedback');
     assert.ok(tool, 'the toolkit has no feedback tool — a chat model cannot file');
