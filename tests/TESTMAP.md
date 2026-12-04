@@ -134,7 +134,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/routes/identity-routes.js` | `tests/test_policy_bypass.py` |
 | `api/routes/lyrz-routes.js` | `tests/test_policy_bypass.py` |
 | `api/routes/match-routes.js` | `tests/test_policy_bypass.py` |
-| `api/routes/mcp-routes.js` | `tests/test_policy_bypass.py`, `tests/test_submission.py` |
+| `api/routes/mcp-routes.js` | `api/tests/feedback-ledger.test.js`, `tests/test_policy_bypass.py`, `tests/test_submission.py` |
 | `api/routes/memory-routes.js` | `api/tests/memory.test.js` |
 | `api/routes/mind-routes.js` | `tests/test_contribution.py` |
 | `api/routes/music-routes.js` | `tests/test_policy_bypass.py` |
@@ -258,7 +258,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/tests/embed-model.test.js` | `api/lib/capabilities.js`, `api/lib/model-kind.js`, `api/lib/router.js` |
 | `api/tests/eval-snapshot.test.js` | `api/lib/eval-runs.js`, `api/lib/eval-snapshot.js`, `api/lib/model-board.js`, `api/lib/router.js` |
 | `api/tests/fast-scan.test.js` | `api/lib/fast-scan.js` |
-| `api/tests/feedback-ledger.test.js` | `api/lib/capabilities.js`, `api/lib/feedback.js`, `api/lib/toolkit.js` |
+| `api/tests/feedback-ledger.test.js` | `api/lib/capabilities.js`, `api/lib/feedback.js`, `api/lib/toolkit.js`, `api/routes/mcp-routes.js` |
 | `api/tests/feedback-triage.test.js` | `api/lib/feedback-triage.js` |
 | `api/tests/file-permissions.test.js` | *(no static source reference — part of the full suite)* |
 | `api/tests/free-pools.test.js` | `api/lib/free-health.js`, `api/lib/free-pools-adapters.js`, `api/lib/free-pools.js`, `api/lib/free-probe.js`, `api/lib/free-quota.js`, `api/lib/key-donation.js`, `api/lib/providers.js`, `api/lib/route-factors.js` |
