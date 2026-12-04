@@ -232,11 +232,24 @@ Wave 1 starts immediately after this commit.
       registers, heartbeats or bridges
 - [x] **A5.17** ✅ **`index.html`** — 🔒 *Private Company HIVV* card in the explore grid
       (the homepage currently offers only hive-joining paths)
-- [ ] **A5.18** ⬜ **`.well-known/agent-card.json`** + **`agent.json`** + **`hive.json`**
+- [x] **A5.18** ✅ **`.well-known/agent-card.json`** + **`agent.json`** (another session) +
+      **`hive.json`** (mine — `private_install` block: installer · config ·
+      guarantees · verify · *"NEVER hivv.org/v1 for company data"*). All three
+      now advertise the private path.
       — advertise the private path (they currently only describe the public hive)
-- [ ] **A5.19** ⬜ **`companies/quickstart.json`** — machine-readable copy-paste steps
-- [ ] **A5.20** ⬜ **`companies/INSTALL.md`** · **`MCP.md`** · **`SECURITY.md`**
+- [x] **A5.19** ✅ **`companies/quickstart.json`** — landed by another session; now linked
+      from `/companies/` and `AGENTS.md`
+- [x] **A5.20** ✅ **`companies/INSTALL.md`** · **`MCP.md`** · **`SECURITY.md`** — all three
+      shipped, linked from the page and the agent guide, and covered by a
+      dead-link guard that now scans **all** of `public_html` (the two dead
+      links found earlier both lived in files nobody had listed)
 - [ ] **A5.21** ⬜ **`/openapi.yaml` auto-generated** from the routes (stops drift)
+      — **no generator exists**; `scripts/audit.py` only DETECTS drift and says
+      "regenerate from the route table". Hand-rolling one is a real project:
+      the spec is curated and `tests/test_api_contract.py` pins that every
+      documented endpoint is genuinely registered, so a naive generator would
+      either emit phantom routes or drop curated descriptions. Do it properly,
+      not as a drive-by.
 - [x] **A5.22** ✅ Homepage explore-grid door for `/companies/` (added)
 
 ## A6 · Security verification & testing 🚧
