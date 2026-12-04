@@ -29,6 +29,8 @@
 'use strict';
 
 const { EMBED_MODEL_RE } = require('./model-kind');
+// P5: ask the policy before dialing an embedding endpoint (cycle-safe).
+const egressPolicy = require('./egress-policy');
 
 const EMBED_TIMEOUT_MS = 1500;
 const PROBE_RETRY_MS = 10 * 60 * 1000;
@@ -65,6 +67,13 @@ function _noteEmbedFailure() {
 }
 
 async function fetchJson(url, opts = {}, timeoutMs = EMBED_TIMEOUT_MS) {
+  // P5: destination-aware — a LOCAL embedding endpoint still works from a
+  // private install; a denied one throws the same shape every caller's
+  // catch already handles (the failure cooldown absorbs it).
+  const pre = await egressPolicy.canAttempt(url, { purpose: 'embed' });
+  if (!pre.attempt) {
+    throw new Error('EGRESS_BLOCKED: private install — embedding endpoint unreachable from this instance');
+  }
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), timeoutMs);
   try {

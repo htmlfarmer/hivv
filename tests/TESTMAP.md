@@ -84,7 +84,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/lib/place-tz.js` | `api/tests/place-tz.test.js` |
 | `api/lib/policy.js` | `api/tests/github-relay.test.js`, `api/tests/proposal-funnel.test.js`, `tests/test_chat_attachments.py` |
 | `api/lib/polite.js` | `api/tests/polite.test.js` |
-| `api/lib/privacy-mode.js` | `api/tests/privacy-mode.test.js`, `tests/test_company_privacy.py` |
+| `api/lib/privacy-mode.js` | `api/tests/local-mode.test.js`, `api/tests/privacy-mode.test.js`, `tests/test_company_privacy.py` |
 | `api/lib/private-mode.js` | `api/tests/privacy-mode.test.js`, `api/tests/private-mode.test.js`, `tests/test_private_routes.py` |
 | `api/lib/proposal-funnel.js` | `api/tests/proposal-funnel.test.js` |
 | `api/lib/proposal.js` | `api/tests/proposal-funnel.test.js`, `api/tests/proposal.test.js` |
@@ -280,7 +280,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/tests/live-numbers.test.js` | *(no static source reference — part of the full suite)* |
 | `api/tests/live-stream.test.js` | `api/lib/live-bus.js`, `public_html/js/hivv-cadence.js` |
 | `api/tests/local-budget.test.js` | `api/lib/perf.js`, `api/lib/router.js` |
-| `api/tests/local-mode.test.js` | `api/lib/local-mode.js` |
+| `api/tests/local-mode.test.js` | `api/lib/local-mode.js`, `api/lib/privacy-mode.js` |
 | `api/tests/locked-llm.test.js` | `api/lib/locked-llm.js` |
 | `api/tests/match.test.js` | `api/lib/capabilities.js`, `api/lib/embed.js`, `api/lib/match-ontology.js`, `api/lib/match.js`, `api/lib/mind.js` |
 | `api/tests/memory.test.js` | `api/lib/hivv-mem.js`, `api/routes/memory-routes.js` |
@@ -294,6 +294,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/tests/obs-correlate.test.js` | `api/lib/obs-correlate.js`, `api/lib/obs-deps.js`, `api/lib/obs-health.js` |
 | `api/tests/observatory.test.js` | `api/lib/guard.js`, `api/lib/hivv-net.js`, `api/lib/relay.js`, `api/routes/observatory-routes.js`, `api/server.js` |
 | `api/tests/oprf.test.js` | `api/lib/oprf.js` |
+| `api/tests/outbound-guards.test.js` | *(no static source reference — part of the full suite)* |
 | `api/tests/owner-first.test.js` | `api/lib/router.js` |
 | `api/tests/place-tz.test.js` | `api/lib/place-tz.js`, `api/lib/toolkit.js` |
 | `api/tests/polite.test.js` | `api/lib/polite.js`, `api/lib/toolkit.js` |

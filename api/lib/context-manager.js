@@ -1,6 +1,9 @@
 // api/lib/context-manager.js — Context window manager for max-safe LLM operation
 // Manages per-model context limits, smart token budgeting, overflow protection
 
+// P5: the 10s health poller asks before it probes (cycle-safe).
+const egressPolicy = require('./egress-policy');
+
 class ContextManager {
     constructor(pool) {
         this.pool = pool;
@@ -136,6 +139,15 @@ class ContextManager {
                 }
             }
             for (const url of healthUrls) {
+                // P5: a destination the private policy denies is never
+                // probed — mark it exhausted (the honest state, same as
+                // the catch below) instead of dialing: no socket, no
+                // EgressBlockedError noise every 10 seconds.
+                if (!(await egressPolicy.canAttempt(url, { purpose: 'health' })).attempt) {
+                    const deniedId = url.includes(':8080') ? 'local' : url.split(':')[2].replace('/', '');
+                    this.recordNodeVram(deniedId, 100);
+                    continue;
+                }
                 try {
                     const t0 = Date.now();
                     await fetch(url, { signal: AbortSignal.timeout(2000) });
