@@ -23,7 +23,11 @@
 --
 -- NULL / unknown scope = owner. A bad value must not widen anything.
 
-ALTER TABLE ai_keys ADD COLUMN IF NOT EXISTS access_scope TEXT DEFAULT 'owner';
+-- NO DEFAULT. A default would pre-fill every existing row with 'owner' and
+-- the UPDATEs below (which key on NULL) would never fire — and a re-run of
+-- this migration would then flip an operator's deliberate 'owner' back to
+-- 'hive'. NULL means the owner's scope, and only the first run touches it.
+ALTER TABLE ai_keys ADD COLUMN IF NOT EXISTS access_scope TEXT;
 
 ALTER TABLE ai_keys ADD COLUMN IF NOT EXISTS share_to TEXT;
 
