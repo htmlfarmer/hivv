@@ -525,6 +525,7 @@
    "tests/test_policy_bypass.py"
   ],
   "api/routes/mcp-routes.js": [
+   "api/tests/feedback-ledger.test.js",
    "tests/test_policy_bypass.py",
    "tests/test_submission.py"
   ],
@@ -1050,7 +1051,8 @@
   "api/tests/feedback-ledger.test.js": [
    "api/lib/capabilities.js",
    "api/lib/feedback.js",
-   "api/lib/toolkit.js"
+   "api/lib/toolkit.js",
+   "api/routes/mcp-routes.js"
   ],
   "api/tests/feedback-triage.test.js": [
    "api/lib/feedback-triage.js"

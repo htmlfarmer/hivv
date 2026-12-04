@@ -725,3 +725,41 @@ class TestTheDonationReturnsItsId(unittest.TestCase):
     def test_the_cli_reads_the_id(self):
         src = (REPO / "public_html" / "hivv-cli.py").read_text()
         self.assertIn('resp.get("id") or resp.get("key_id")', src)
+
+
+class TestTheSetupKnowsYourKeys(unittest.TestCase):
+    """hivv setup must mention the keys, and doctor must check them."""
+
+    def setUp(self):
+        self.src = (REPO / "public_html" / "hivv-cli.py").read_text()
+
+    def test_the_pieces_are_there(self):
+        self.assertIn("def _key_opencode_providers", self.src)
+        self.assertIn("def _key_wire_opencode", self.src)
+        self.assertIn("def _doctor_keys_section", self.src)
+        self.assertIn("def _key_offer_wiring", self.src)
+        self.assertIn("def cmd_keys_wire", self.src)
+
+    def test_the_wiring_never_puts_a_key_in_the_config(self):
+        i = self.src.index("def _key_opencode_providers")
+        j = self.src.index("def _key_wire_opencode", i)
+        body = self.src[i:j]
+        self.assertIn("{file:", body, "the config points at the key FILE")
+        self.assertNotIn("'api_key': ", body, "never the key itself")
+        self.assertNotIn('"api_key": "', body, "never the key itself")
+
+    def test_the_doctor_checks_the_whole_chain(self):
+        i = self.src.index("def _doctor_keys_section")
+        body = self.src[i:i + 6000]
+        self.assertIn("hub accepts the api key", body,
+                      "a rotated key the file still holds is the quietest failure")
+        self.assertIn("opencode config", body,
+                      "a provider whose key file is missing is a 401 waiting to happen")
+        self.assertIn("0700", body)
+        self.assertIn("0600", body)
+
+    def test_a_bare_url_is_an_add(self):
+        # "hivv setup keys https://..." is the same flow one word shorter
+        i = self.src.index("def cmd_keys(args)")
+        body = self.src[i:i + 2000]
+        self.assertIn('action.startswith(("http://", "https://"))', body)

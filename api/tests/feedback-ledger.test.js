@@ -142,6 +142,26 @@ test('the read half returns only the caller own reports', async () => {
 
 // ── the chat door ───────────────────────────────────────────────────────────
 
+test('the MCP server registers every tool name EXACTLY once', () => {
+    // The toolkit grew a `feedback` tool while the MCP already had one.
+    // Registering the same name twice makes the MCP SDK THROW while the
+    // server is built — and it threw on EVERY /mcp request ("Tool feedback
+    // is already registered"), so the AI door was dead until this was
+    // caught. The fake server throws exactly like the SDK does.
+    const routes = require('../routes/mcp-routes');
+    assert.equal(typeof routes._registerTools, 'function',
+        'the MCP route does not expose its registration for testing');
+    const registered = new Set();
+    const server = {
+        registerTool(name) {
+            if (registered.has(name)) throw new Error(`Tool ${name} is already registered`);
+            registered.add(name);
+        },
+    };
+    routes._registerTools(server, { principal: 'test', ip: '127.0.0.1' });
+    assert.ok(registered.has('feedback'), 'the MCP does not advertise the feedback tool');
+});
+
 test('the toolkit has a feedback tool, gated on the reporting capability', () => {
     const tool = toolkit.resolveTool('feedback');
     assert.ok(tool, 'the toolkit has no feedback tool — a chat model cannot file');
