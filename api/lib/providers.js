@@ -60,12 +60,13 @@ const PROVIDER_DEFAULTS = {
     'minimax': {
         url: 'https://api.minimax.io/v1/chat/completions',
         format: 'openai',
-        model: 'MiniMax-M3',
+        model: 'MiniMax-M3.1-Flash',
         vision: false
     },
     'mimo': {
         url: 'https://token-plan-sgp.xiaomimimo.com/v1/chat/completions',
         format: 'openai',
+        model: 'mimo-v2.6-pro',
         vision: false
     },
     'mistral': {
@@ -187,11 +188,6 @@ const PROVIDER_DEFAULTS = {
         format: 'openai',
         model: 'accounts/fireworks/models/llama-v3p3-70b-instruct',
     },
-    'together': {
-        url: 'https://api.together.xyz/v1/chat/completions',
-        format: 'openai',
-        model: 'meta-llama/Llama-3.3-70B-Instruct-Turbo',
-    },
     'ai21': {
         url: 'https://api.ai21.com/studio/v1/chat/completions',
         format: 'openai',
@@ -211,11 +207,6 @@ const PROVIDER_DEFAULTS = {
         url: 'https://api.moonshot.cn/v1/chat/completions',
         format: 'openai',
         model: 'kimi-k2-0905-preview',
-    },
-    'minimax': {
-        url: 'https://api.minimax.io/v1/chat/completions',
-        format: 'openai',
-        model: 'MiniMax-M3',
     },
     'vercel': {
         url: 'https://ai-gateway.vercel.sh/v1/chat/completions',
@@ -242,10 +233,6 @@ const PROVIDER_DEFAULTS = {
         url: 'https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions',
         format: 'openai',
         vision: false
-    },
-    'minimax': {
-        url: 'https://api.minimax.io/v1/chat/completions',
-        format: 'openai'
     },
     'lmstudio': {
         url: 'http://localhost:1234/v1/chat/completions',
@@ -372,6 +359,24 @@ class AIKey {
         this.usageToken = config.usage_token || null;
         this.isActive = config.is_active !== false;
         this.isShared = config.is_shared === true;
+        // K2 — the OWNER BINDING. `principal` is the verified scope this key
+        // answers to ('user:<id>' | 'visitor:<id>' | 'node:<id>'); NULL means
+        // HIVE-WIDE (a donation).
+        //
+        // It was NEVER LOADED here. router.keyCandidates() has read
+        // `k.key.principal` since K2 shipped — and always found undefined — so
+        // every bound key without a user_id (a visitor-bound or node-bound one,
+        // i.e. exactly what `hivv add --personal` creates from a bee) was
+        // classified 'donated / system key' and spent HIVE-WIDE. The binding
+        // was stored, indexed, documented and enforced... on a field that was
+        // never populated. One line, one leak.
+        this.principal = config.principal || null;
+        // THE SHARE (054). How much of the OWNER's daily token spend the hive
+        // may use on this key. 0 = the hive never touches it.
+        this.sharePct = Number.isFinite(parseInt(config.share_pct, 10))
+            ? Math.max(0, Math.min(100, parseInt(config.share_pct, 10))) : 0;
+        this.shareMaxTokensPerDay = Number.isFinite(parseInt(config.share_max_tokens_per_day, 10))
+            ? Math.max(0, parseInt(config.share_max_tokens_per_day, 10)) : null;
         this.costPer1kInput = parseFloat(config.cost_per_1k_input_tokens) || 0;
         this.costPer1kOutput = parseFloat(config.cost_per_1k_output_tokens) || 0;
         this.lastUsedAt = config.last_used_at;
