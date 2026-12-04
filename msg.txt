@@ -1,8 +1,0 @@
-fix(keys): the donor's handle is at the TOP of the donation response
-
-The key's id and the share fields pushed usage_token out of the first 600
-characters of the response — and another session's test reads that window
-to prove the token rides the SUCCESS response and not the log line. It was
-right: the token is the one field the donor is told to keep.
-
-So the handle moves up, where it belongs, and the id and the share follow.
