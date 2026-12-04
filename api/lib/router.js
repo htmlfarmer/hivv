@@ -1,7 +1,8 @@
 const { AIProvider, AIKey, ProviderClient, StreamCapture } = require('./providers');
 const CircuitBreaker = require('./circuit-breaker');
 const keyDonation = require('./key-donation');   // K2: spend caps + donor guard-rails
-const keyShare = require('./key-share');       // THE SHARE: how much of the owner's key the hive may spend
+const keyShare = require('./key-share');
+const usageShape = require('./usage-shape');   // ONE shape for a provider usage (snake OR camel)       // THE SHARE: how much of the owner's key the hive may spend
 const affinity = require('./conversation-affinity');  // ONE AI per conversation (the context stays hot)
 
 const { PROVIDER_DEFAULTS, providerVisionOk } = require('./providers');
@@ -2301,8 +2302,13 @@ class AIRouter {
     _noteProviderSpend(key, res, options = {}, userId = null) {
         try {
             if (!res || !res.ok) {return;}
-            const u = (res.data && res.data.usage) || res.usage || null;
-            const total = u ? (u.total_tokens || ((u.prompt_tokens || 0) + (u.completion_tokens || 0))) : 0;
+            // ONE shape: a provider's raw usage is SNAKE, the hub's own
+            // accounting objects are CAMEL, and reading one with the other's
+            // field names is how a reply's SIZE became zero (undefined +
+            // undefined is NaN, and the spend window refuses to count a NaN).
+            const raw = (res.data && res.data.usage) || res.usage || null;
+            const counted = usageShape.normalizeUsage(raw);
+            const total = counted.totalTokens;
             const isOwner = keyShare.isOwnerCaller(key, userId, options.keyScopes);
             keyShare.noteSpend(key.id, total, { isOwner });
             // THE DURABLE COUNTERS. The in-memory window is the LIVE truth and

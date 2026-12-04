@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**816 files** · **777 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**818 files** · **779 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -264,6 +264,7 @@ _the engines — router, policy gate, toolkit, honey, telemetry, task queue, cli
 - `api/lib/tool-stream.js` — api/lib/tool-stream.js — run a tool loop inside a STREAMING chat response.
 - `api/lib/toolkit.js` — api/lib/toolkit.js — THE CATALOG. Twelve tools, one source of truth.
 - `api/lib/trust.js` — api/lib/trust.js — MEASURED trust for a bee (Phase 5 of the identity layer).
+- `api/lib/usage-shape.js` — api/lib/usage-shape.js — ONE shape for a provider's usage.
 - `api/lib/usage-tracker.js` — token usage logging + per-model char→token estimates
 - `api/lib/version-date.js` — api/lib/version-date.js — WHEN was each CLI version built?
 - `api/lib/warmer.js` — api/lib/warmer.js — keep the prefix cache warm, so a slow bee is not slow.
@@ -488,6 +489,7 @@ _live-gateway test suite (node:test — needs a running gateway)_
 - `api/tests/track.test.js` — api/tests/track.test.js — /track/ : the per-bee tracker, and the honesty
 - `api/tests/traffic-count.test.js` — api/tests/traffic-count.test.js — pins the SERVED-TRAFFIC accounting.
 - `api/tests/trust.test.js` — api/tests/trust.test.js — pins Phase 5: MEASURED trust for the router.
+- `api/tests/usage-shape.test.js` — api/tests/usage-shape.test.js — ONE shape for a provider's usage.
 - `api/tests/version-date.test.js` — WHEN was each CLI version built? — sha8 → 'YYYY-MM-DD HH:MM' from git.
 - `api/tests/viz-page.test.js` — api/tests/viz-page.test.js — the gallery's laws, pinned.
 - `api/tests/warm-cache.test.js` — api/tests/warm-cache.test.js — warm vs cold, and the warmer that keeps it warm.

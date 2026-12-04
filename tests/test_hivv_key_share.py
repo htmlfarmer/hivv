@@ -662,3 +662,43 @@ class TestTheStreamReportsItsUsage(unittest.TestCase):
         self.assertTrue(out["found"], "the stream branch must document itself")
         self.assertTrue(out["keepsUsage"], "the usage block must be kept as it arrives")
         self.assertTrue(out["resolvesUsage"], "the usage must ride out with the reply")
+
+class TestTheUsageShape(unittest.TestCase):
+    """ONE shape for a provider's usage — the share's base depends on it."""
+
+    def test_both_shapes_are_understood(self):
+        out = _node("""
+          const {normalizeUsage} = require('./lib/usage-shape');
+          console.log(JSON.stringify({
+            snake: normalizeUsage({total_tokens: 229, prompt_tokens: 212, completion_tokens: 17}),
+            camel: normalizeUsage({totalTokens: 229, inputTokens: 212, outputTokens: 17}),
+            none: normalizeUsage(null),
+          }));
+        """)
+        self.assertEqual(out["snake"]["totalTokens"], 229)
+        self.assertEqual(out["camel"]["totalTokens"], 229)
+        self.assertEqual(out["none"]["totalTokens"], 0)
+
+    def test_the_spend_path_uses_the_normaliser(self):
+        src = (API / "lib" / "router.js").read_text()
+        self.assertIn("usageShape.normalizeUsage(raw)", src,
+                      "the spend path must normalise the usage before counting it")
+        self.assertIn("require('./usage-shape')", src)
+
+    def test_the_donation_returns_the_keys_own_id(self):
+        # without it the CLI cannot change the share, retire the key, or
+        # rotate it — every one of those said "not your key" on the owner's
+        # own key
+        src = (API / "server.js").read_text()
+        i = src.index("app.post('/api/keys/donate'")
+        body = src[i:i + 9000]
+        self.assertIn("id: inserted.rows[0].id", body,
+                      "the donation must hand back the key's own id")
+
+
+class TestTheDonationReturnsItsId(unittest.TestCase):
+    """The CLI's rotate / share / retire all need the key's id."""
+
+    def test_the_cli_reads_the_id(self):
+        src = (REPO / "public_html" / "hivv-cli.py").read_text()
+        self.assertIn('resp.get("id") or resp.get("key_id")', src)
