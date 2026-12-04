@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**831 files** · **792 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**834 files** · **795 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -287,6 +287,11 @@ _route factories mounted by server.js_
 - `api/lib/routes/hivv-routes.js` — Defer the require until call time to break the circular dependency with server.js.
 - `api/lib/routes/index.js` — barrel that re-exports the route factories
 
+## `api/lib/work/`
+
+- `api/lib/work/job-manager.js` — api/lib/work/job-manager.js — jobs, tasks, and the privacy of each one.
+- `api/lib/work/task-dispatcher.js` — api/lib/work/task-dispatcher.js — the only place a task leaves the company.
+
 ## `api/migrations/`
 
 _SQL schema — numbered and idempotent; 007 honey/perf/relay, 008 capabilities/policy, 034 proposals_
@@ -504,6 +509,7 @@ _live-gateway test suite (node:test — needs a running gateway)_
 - `api/tests/version-date.test.js` — WHEN was each CLI version built? — sha8 → 'YYYY-MM-DD HH:MM' from git.
 - `api/tests/viz-page.test.js` — api/tests/viz-page.test.js — the gallery's laws, pinned.
 - `api/tests/warm-cache.test.js` — api/tests/warm-cache.test.js — warm vs cold, and the warmer that keeps it warm.
+- `api/tests/work-dispatch.test.js` — api/tests/work-dispatch.test.js — C3, the job engine.
 
 ## `backups/`
 
