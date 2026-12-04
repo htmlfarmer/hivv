@@ -40447,6 +40447,15 @@ def _help_search(query: str) -> bool:
     # ...plus the commands dispatch rewrites before argparse sees them
     entries.extend((name, htext, [], "", []) for name, htext in DISPATCH_ONLY_HELP)
     rows = []
+    # A FLAG query ("--model") promises the commands that CARRY that flag.
+    # Without this tier the match is found in the generic haystack, so a
+    # help text merely SAYING "model" ranks equally — and alphabetical order
+    # inside the tier then decides: adding one command whose help mentions
+    # "models" pushed llm install/pull out of the top-8 window and failed
+    # the test that documents the promise (2026-12-04, CI on PR #132).
+    # Flag carriers get the name-substring tier; prose stays at 3; queries
+    # that are not flags take exactly the old path.
+    is_flag_query = q.strip().startswith("--")
     for name, htext, flags, extra, subs in entries:
         hay = " ".join([name, htext,
                         " ".join(f["flag"] + " " + (f.get("help") or "") for f in flags),
@@ -40459,7 +40468,9 @@ def _help_search(query: str) -> bool:
         elif ql in name.lower():
             score = 2
         elif ql in hay:
-            score = 3
+            carries = is_flag_query and any(
+                ql in (f.get("flag") or "").lower() for f in flags)
+            score = 2 if carries else 3
         else:
             close = difflib.SequenceMatcher(None, ql, name.lower()).ratio()
             if close < 0.55:
