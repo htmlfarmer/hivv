@@ -1,8 +1,8 @@
-fix(keys): the rotation says the OpenCode service must be RESTARTED
+fix(keys): the donor's handle is at the TOP of the donation response
 
-"hivv keys rotate-hivv" mints the key and rewrites the file OpenCode reads —
-but the OpenCode SERVICE read that file once, at load, and kept the old
-key. So the rotation looked like it had not happened: the very next
-OpenCode request answered "Invalid API key".
+The key's id and the share fields pushed usage_token out of the first 600
+characters of the response — and another session's test reads that window
+to prove the token rides the SUCCESS response and not the log line. It was
+right: the token is the one field the donor is told to keep.
 
-The CLI now says so, with the exact command.
+So the handle moves up, where it belongs, and the id and the share follow.
