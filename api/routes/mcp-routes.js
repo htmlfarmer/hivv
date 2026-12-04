@@ -644,9 +644,26 @@ function _dispatch(name, args, ctx) {
   }
 }
 
+// ONE bad tool name must never take the whole door down.
+//
+// The MCP SDK throws when a name is registered twice, and it throws while the
+// server is being BUILT — so a single collision answers every /mcp request
+// with a 500. It happened: the toolkit grew a `feedback` tool, the MCP already
+// had one, and the AI door was dead until it was noticed on the live logs.
+// The skip below stops the known collision; this catches the next one.
+function _safeRegister(server, name, definition, handler) {
+  try {
+    server.registerTool(name, definition, handler);
+    return true;
+  } catch (e) {
+    console.warn(`[MCP] could not register '${name}': ${e.message}`);
+    return false;
+  }
+}
+
 function _registerTools(server, ctx) {
   for (const [name, def] of Object.entries(TOOL_DEFS)) {
-    server.registerTool(name, {
+    _safeRegister(server, name, {
       title: def.title,
       description: def.description,
       inputSchema: def.shape
@@ -672,7 +689,7 @@ function _registerTools(server, ctx) {
       console.warn(`[MCP] toolkit tool '${name}' shares a name with an MCP tool — the MCP definition wins`);
       continue;
     }
-    server.registerTool(name, {
+    _safeRegister(server, name, {
       title: def.title,
       description: def.description,
       inputSchema: def.shape
