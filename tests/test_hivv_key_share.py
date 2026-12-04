@@ -634,3 +634,31 @@ class TestTheCliSurface(unittest.TestCase):
 
     def test_the_list_shows_the_model(self):
         self.assertIn("_key_effective_model(r)", self.src)
+
+class TestTheStreamReportsItsUsage(unittest.TestCase):
+    """A stream that ends without its usage costs nothing to know about.
+
+    The hub talks to a cloud provider through a CAPTURE (not the socket), so
+    the provider took the STREAMING branch - and that branch reported only a
+    rough delta count and NO usage. The owner's tokens were therefore counted
+    as ZERO, the share's base ("2% of YOUR daily tokens") was therefore always
+    zero, and the hive's share could never open - no matter how much the
+    owner spent.
+    """
+
+    def test_the_stream_branch_keeps_the_usage(self):
+        out = _node("""
+          const fs = require('fs');
+          const src = fs.readFileSync('./lib/providers.js', 'utf8');
+          const i = src.indexOf('THE USAGE, FROM THE STREAM');
+          const j = src.indexOf('response.on(', i);
+          console.log(JSON.stringify({
+            found: i > -1,
+            keepsUsage: src.includes('streamUsage = frame.usage'),
+            resolvesUsage: src.includes('totalTokens: usage.totalTokens'),
+            window: j > -1,
+          }));
+        """)
+        self.assertTrue(out["found"], "the stream branch must document itself")
+        self.assertTrue(out["keepsUsage"], "the usage block must be kept as it arrives")
+        self.assertTrue(out["resolvesUsage"], "the usage must ride out with the reply")

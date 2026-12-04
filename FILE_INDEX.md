@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**815 files** · **776 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**816 files** · **777 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -477,6 +477,7 @@ _live-gateway test suite (node:test — needs a running gateway)_
 - `api/tests/route-verdict.test.js` — S12 — route verdict features (HIVV_BACKLOG.md §S): the factor vector was
 - `api/tests/route-wisdom.test.js` — api/tests/route-wisdom.test.js — p_wise's evidence store.
 - `api/tests/salah.test.js` — api/tests/salah.test.js — the salah SURFACE: attendance math + the route.
+- `api/tests/stream-usage.test.js` — api/tests/stream-usage.test.js — a STREAM that reports its usage.
 - `api/tests/suggestions.test.js` — api/tests/suggestions.test.js — pins the ONE suggestions engine.
 - `api/tests/system-metrics.test.js` — api/tests/system-metrics.test.js — the hub box's own metric history.
 - `api/tests/tailscale-transport.test.js` — api/tests/tailscale-transport.test.js — the hive must be able to SEE and

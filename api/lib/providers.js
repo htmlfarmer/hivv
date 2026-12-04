@@ -911,16 +911,57 @@ class ProviderClient {
                         return;
                     }
 
-                    // cheap stream accounting: each non-empty SSE content delta ≈ 1 token
+                    // THE USAGE, FROM THE STREAM.
+                    //
+                    // A stream that ends without its usage is a stream that
+                    // costs nothing to know about — and that is exactly what
+                    // happened: the hub talks to a cloud provider through a
+                    // CAPTURE (not the socket), so the cloud took the
+                    // STREAMING branch, which reported only a rough delta
+                    // count and NO usage at all. The owner's tokens were
+                    // therefore counted as ZERO, the share's base ("2% of YOUR
+                    // daily tokens") was therefore always zero, and the hive's
+                    // share could never open — no matter how much the owner
+                    // spent.
+                    //
+                    // Most OpenAI-compatible providers put the usage block in
+                    // the LAST frame (and null in the ones before it). So the
+                    // usage is KEPT as it arrives, and the last real one wins.
                     let streamTokens = 0;
+                    let streamUsage = null;
                     response.on('data', chunk => {
                         streamToRes.write(chunk);
-                        const m = chunk.toString().match(/"content":\s*"[^"]+"/g);
+                        const text = chunk.toString();
+                        const m = text.match(/"content":\s*"[^"]+"/g);
                         if (m) {streamTokens += m.length;}
+                        if (text.includes('"usage"')) {
+                            try {
+                                for (const part of text.split('data: ')) {
+                                    const payload = part.trim();
+                                    if (!payload || payload === '[DONE]') {continue;}
+                                    if (payload.startsWith('event:')) {continue;}
+                                    if (payload.startsWith(':')) {continue;}
+                                    try {
+                                        const frame = JSON.parse(payload);
+                                        if (frame && frame.usage && frame.usage.total_tokens) {
+                                            streamUsage = frame.usage;
+                                        }
+                                    } catch (_e) { /* a half-frame is not a failure */ }
+                                }
+                            } catch (_e) { /* a half-frame is not a failure */ }
+                        }
                     });
                     response.on('end', () => {
                         streamToRes.end();
-                        resolve({ ok: true, latency, totalTokens: streamTokens });
+                        const usage = streamUsage
+                            ? {
+                                inputTokens: streamUsage.prompt_tokens || 0,
+                                outputTokens: streamUsage.completion_tokens || 0,
+                                totalTokens: streamUsage.total_tokens
+                                    || ((streamUsage.prompt_tokens || 0) + (streamUsage.completion_tokens || 0)),
+                            }
+                            : { inputTokens: 0, outputTokens: 0, totalTokens: streamTokens };
+                        resolve({ ok: true, latency, totalTokens: usage.totalTokens, usage });
                     });
                     response.on('error', e => resolve({ ok: false, error: e.message, latency }));
                 } else {
