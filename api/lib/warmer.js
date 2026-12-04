@@ -36,6 +36,9 @@
 const perf = require('./perf');
 const hubPrompt = require('./hub-prompt');
 const AIRouter = require('./router');
+// P5: ask before the boot-time warm cycle dials anything (cycle-safe —
+// egress-policy requires neither warmer nor router).
+const egressPolicy = require('./egress-policy');
 
 const CHECK_MS = 60 * 1000;
 const WARM_INTERVAL_MS = 10 * 60 * 1000;   // do not re-warm what was warmed recently
@@ -62,6 +65,14 @@ function _quiet(router, ep) {
 async function warmOne(ep) {
     const url = ep.url;
     if (inFlight.has(url)) return false;
+    // P5: a private install never even TRIES a destination the policy
+    // denies — quiet skip (no socket, no EgressBlockedError in the logs),
+    // and lastAttempt still backs the interval off so we do not spin.
+    const pre = await egressPolicy.canAttempt(url, { purpose: 'warm' });
+    if (!pre.attempt) {
+        lastAttempt.set(url, Date.now());
+        return false;
+    }
     inFlight.add(url);
     const t0 = Date.now();
     try {

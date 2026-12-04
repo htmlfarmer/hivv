@@ -48,6 +48,8 @@
 const freePools = require('./free-pools');
 const adapters = require('./free-pools-adapters');
 const freeHealth = require('./free-health');
+// P5: ask the policy before probing a free pool (cycle-safe).
+const egressPolicy = require('./egress-policy');
 
 const PROBE_TIMEOUT_MS = 20000;
 const PROBE_TEXT = 'Reply with the single word: ok';
@@ -134,6 +136,11 @@ async function ask(pool, model, key, body, vars) {
         keyValue: key.keyValue,
     });
     if (!spec.url) return { ok: false, error: 'could not build the endpoint URL' };
+    // P5: a private install never even TRIES a pool the policy denies.
+    const pre = await egressPolicy.canAttempt(spec.url, { purpose: 'free-probe' });
+    if (!pre.attempt) {
+        return { ok: false, error: 'EGRESS_BLOCKED: private install — free pools unreachable from this instance' };
+    }
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), PROBE_TIMEOUT_MS);
     try {
@@ -169,6 +176,11 @@ async function fetchModels(pool, key, vars) {
     // like a bad key.
     const auth = adapters.authHeaders(pool, key.keyValue);
     const headers = auth.headers || {};
+    // P5: same pre-flight on the model-list probe (site 2 of 2).
+    const pre2 = await egressPolicy.canAttempt(adapters.withQuery(url, auth.query), { purpose: 'free-probe' });
+    if (!pre2.attempt) {
+        return { ok: false, error: 'EGRESS_BLOCKED: private install — free pools unreachable from this instance' };
+    }
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), PROBE_TIMEOUT_MS);
     try {

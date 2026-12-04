@@ -112,6 +112,75 @@ test('a board that slips once is asked again', async () => {
     assert.equal(calls, 2, 'the retry never happened');
 });
 
+test('the prompt does not put the vocabulary INLINE (the echo trap)', () => {
+    // The hive's board is mostly 0.5B models. With the choices on the SAME
+    // line as the field ("CLASS: one of duplicate | known | ...") they
+    // answered "ONE OF NOISE | ONE OF HIGH" — they echoed the CHOICES. The
+    // list gets its own lines now. This test fails if the old shape returns.
+    const src = require('fs').readFileSync(require.resolve('../lib/feedback-triage.js'), 'utf8');
+    const prompt = src.slice(src.indexOf('const TRIAGE_PROMPT'), src.indexOf('].join(', src.indexOf('const TRIAGE_PROMPT')));
+    assert.ok(prompt, 'the triage prompt is missing');
+    assert.doesNotMatch(prompt, /one of duplicate \|/,
+        'the vocabulary is inline again — the 0.5B models will echo it');
+    assert.match(prompt, /Choose exactly one label/);
+});
+
+test('the board asks the ROUTER when no routable model list is available (the floor)', async () => {
+    // A board with zero votes would report "no usable verdict" on a hive
+    // that answers chat all day. The floor: ask ONCE unpinned and let the
+    // router pick its best route.
+    let calls = 0;
+    const router = {
+        async chatCompletion(_messages, opts) {
+            calls += 1;
+            if (opts && opts.model) return { ok: false, error: 'no route' };
+            return { ok: true, servedModel: 'router-choice', data: { choices: [{ message: { content: GOOD_ANSWER } }] } };
+        },
+    };
+    triage.inject({ pool: fakePool({
+        "metadata->'triage'->>'at' IS NULL\n            AND created_at": () => ({ rows: [OPEN_ROW] }),
+        "status IN ('open','reviewed','in_progress')": () => ({ rows: [OPEN_ROW] }),
+        'FROM hivv_proposals': () => ({ rows: [] }),
+        "SET status = 'reviewed'": () => ({ rows: [{ id: 7 }] }),
+    }), router });
+    const out = await triage.sweep({ reason: 'test' });
+    assert.equal(out.swept, 1, 'the report was lost to an empty model list');
+    assert.ok(calls >= 1);
+});
+
+test('the board asks the ROUTER targets, one per model family', async () => {
+    // The board must ask models the ROUTER can dial (the router's own
+    // endpoints), and it must not ask the same family twice (a board of one
+    // brain asked three times is not a board).
+    const asked = [];
+    const router = {
+        getAllEndpoints() {
+            return [
+                { model: 'qwen/qwen2.5-0.5b-instruct-gguf', provider: 'llama.cpp' },
+                { model: 'qwen/qwen3-1.7b-q4_k_m.gguf', provider: 'llama.cpp' },
+                { model: 'gemma-4-e2b-it-q4_k_m.gguf', provider: 'llama.cpp' },
+                { model: 'nomic-embed-text:latest', provider: 'ollama' },
+            ];
+        },
+        async chatCompletion(_messages, opts) {
+            asked.push(opts && opts.model);
+            return { ok: true, servedModel: (opts && opts.model) || 'x',
+                data: { choices: [{ message: { content: GOOD_ANSWER } }] } };
+        },
+    };
+    triage.inject({ pool: fakePool({
+        "metadata->'triage'->>'at' IS NULL\n            AND created_at": () => ({ rows: [OPEN_ROW] }),
+        "status IN ('open','reviewed','in_progress')": () => ({ rows: [OPEN_ROW] }),
+        'FROM hivv_proposals': () => ({ rows: [] }),
+        "SET status = 'reviewed'": () => ({ rows: [{ id: 7 }] }),
+    }), router });
+    const out = await triage.sweep({ reason: 'test' });
+    assert.equal(out.swept, 1);
+    const families = new Set(asked.map((m) => String(m).toLowerCase().split('/')[0].split('-')[0]));
+    assert.ok(families.size >= 2, `the board asked one family only: ${asked.join(', ')}`);
+    assert.ok(!asked.some((m) => /embed/i.test(String(m))), 'an embedder was asked to classify');
+});
+
 test('a good answer parses into the closed vocabulary', () => {
     const p = triage.parseTriage(GOOD_ANSWER);
     assert.equal(p.cls, 'code-fix');

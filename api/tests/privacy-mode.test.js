@@ -311,25 +311,16 @@ test('the discovery files point agents at the COMPANY installer', () => {
 // instructions would have hit a 404 and, worse, reported the command as the
 // answer. Every installer we advertise must be a file we actually ship.
 test('every installer the docs advertise actually exists', () => {
-  const surfaces = [
-    'public_html/ai.txt',
-    'public_html/.well-known/hivv.json',
-    'public_html/.bridge/hivv.json',
-    'public_html/.well-known/hivv-company.json',
-    'public_html/.well-known/skills/hivv/SKILL.md',
-    'public_html/.opencode/skills/hivv/SKILL.md',
-    'public_html/companies/AGENTS.md',
-    'public_html/companies/index.html',
-    'public_html/companies/manifest.json',
-    'public_html/companies/PRIVACY.md',
-    'public_html/companies/API.md',
-    'public_html/companies/ARCHITECTURE.md',
-    'public_html/openapi.yaml',
-    'public_html/api.html',
-    'public_html/cli.html',
-    'public_html/connect.html',
-    'public_html/index.html',
-  ];
+  // EVERY file the site ships, not a hand-maintained list: the two dead links
+  // this test has caught both lived in surfaces nobody remembered to add
+  // (a Windows installer named from eight files, a tarball named from one).
+  // A curated list rots exactly as fast as the docs grow.
+  const surfaces = fs.readdirSync(path.join(ROOT, 'public_html'), { recursive: true })
+    .map((f) => path.join('public_html', String(f)))
+    .filter((rel) => {
+      if (!/\.(md|json|ya?ml|html|txt)$/.test(rel)) return false;
+      return !rel.includes('node_modules');
+    });
   const missing = [];
   const seen = new Set();
   for (const rel of surfaces) {
@@ -740,4 +731,59 @@ test('D9: HIVV_PRIVATE=1 + a contradictory explicit edition fails closed', () =>
     () => privacyMode.resolve({ HIVV_PRIVATE: '1', HIVV_EDITION: 'global' }),
     privacyMode.PrivacyConfigError,
   );
+});
+
+
+// ── P5 · canAttempt: the pre-flight that makes nothing even TRY ───────────
+// "Enforcement exists (P2); this makes nothing even TRY." The matrix pins
+// both laws: INERT unless private (hosted byte-identical), and in private
+// mode a verdict without opening a socket (loopback/allowlist need no DNS;
+// a public literal is denied outright; a name must resolve to company space).
+
+test('P5 canAttempt is INERT outside private mode — hosted stays byte-identical', async () => {
+  const saved = { ...process.env };
+  for (const k of Object.keys(process.env)) if (k.startsWith('HIVV_')) delete process.env[k];
+  try {
+    const r = await egress.canAttempt('https://api.openai.com/v1/chat/completions',
+      { policy: privacyMode.resolve({}) });
+    assert.equal(r.attempt, true, 'a public install attempts exactly what it always did');
+  } finally {
+    for (const k of Object.keys(process.env)) if (k.startsWith('HIVV_')) delete process.env[k];
+    Object.assign(process.env, saved);
+  }
+});
+
+test('P5 canAttempt in private mode: loopback and allowlist attempt, public does not', async () => {
+  const saved = { ...process.env };
+  for (const k of Object.keys(process.env)) if (k.startsWith('HIVV_')) delete process.env[k];
+  process.env.HIVV_PRIVATE = '1';
+  try {
+    const p = privacyMode.resolve({ HIVV_PRIVATE: '1', HIVV_EGRESS_ALLOW: 'vllm.corp.local' });
+    privacyMode.reset();
+
+    // loopback — decided without DNS, always attemptable
+    const lb = await egress.canAttempt('http://127.0.0.1:8080/v1/models', { policy: p });
+    assert.equal(lb.attempt, true, 'loopback is company space');
+
+    // allowlisted NAME — decided without DNS (that is what approved means)
+    const al = await egress.canAttempt('https://vllm.corp.local/v1', { policy: p });
+    assert.equal(al.attempt, true, 'the administrator allowlist is honoured');
+
+    // public IP literal — denied outright, no DNS, no socket
+    const ip = await egress.canAttempt('http://203.0.113.7/health', { policy: p });
+    assert.equal(ip.attempt, false, 'a public address is never tried');
+    assert.equal(ip.decision.allowed, false);
+
+    // public NAME that cannot resolve to company space (.invalid = instant NXDOMAIN)
+    const name = await egress.canAttempt('https://definitely-not-ours.invalid/v1', { policy: p });
+    assert.equal(name.attempt, false, 'a name outside company space is never tried');
+
+    // cloud AI under company strict — denied
+    const cloud = await egress.canAttempt('https://api.openai.com/v1', { policy: p });
+    assert.equal(cloud.attempt, false, 'cloud AI is off on a company install');
+  } finally {
+    for (const k of Object.keys(process.env)) if (k.startsWith('HIVV_')) delete process.env[k];
+    Object.assign(process.env, saved);
+    privacyMode.reset();
+  }
 });

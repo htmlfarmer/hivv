@@ -126,3 +126,47 @@ test('instance id is stable across calls', () => {
     fs.rmSync(dir, { recursive: true, force: true });
     restore();
 });
+
+
+// ── P5 · hiveStatus never even TRIES the public hive from a private install ─
+
+test('P5: private hiveStatus reports disabled WITHOUT dialing', async () => {
+    const t = freshLocalMode({
+        HIVV_PRIVATE: '1',
+        HIVV_HIVE_URL: 'http://203.0.113.9',   // public literal → denied without DNS
+    });
+    // privacy-mode caches its resolved policy across tests — re-resolve for THIS env.
+    require('../lib/privacy-mode').reset();
+    const origFetch = globalThis.fetch;
+    let calls = 0;
+    globalThis.fetch = async () => { calls++; throw new Error('must not dial'); };
+    try {
+        const s = await t.mod.hiveStatus(50);
+        assert.equal(calls, 0, 'a private install must not open a socket to the hive');
+        assert.equal(s.reachable, false);
+        assert.equal(s.status, 'disabled', 'not a fake "unreachable" — the real reason');
+        assert.match(s.reason || '', /private install/);
+        assert.equal(s.url, 'http://203.0.113.9');
+    } finally {
+        globalThis.fetch = origFetch;
+        t.restore();
+        require('../lib/privacy-mode').reset();
+    }
+});
+
+test('P5: non-private hiveStatus keeps dialing (byte-identical)', async () => {
+    const t = freshLocalMode({ HIVV_HIVE_URL: 'http://203.0.113.9' });
+    require('../lib/privacy-mode').reset();
+    const origFetch = globalThis.fetch;
+    let calls = 0;
+    globalThis.fetch = async () => { calls++; return { ok: false, json: async () => ({}) }; };
+    try {
+        const s = await t.mod.hiveStatus(50);
+        assert.equal(calls, 1, 'a public install probes exactly as it always did');
+        assert.notEqual(s.status, 'disabled');
+    } finally {
+        globalThis.fetch = origFetch;
+        t.restore();
+        require('../lib/privacy-mode').reset();
+    }
+});
