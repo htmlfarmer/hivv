@@ -23,6 +23,55 @@ a{color:var(--gold)}
 <p class="sub" style="margin-top:-4px">every "try and connect" we attempted, and exactly why it didn't work yet ·
 <span style="font-family:ui-monospace">GET /api/bridge/problems</span></p>
 <div id="problems">loading…</div>
+<h2 style="font-size:16px;margin:26px 0 10px;color:#f5c542">📥 Report a problem to the hive</h2>
+<p class="sub" style="margin-top:-4px">a person or an AI can file here — it gets a real id and a status, and the hive reads the queue</p>
+<form id="report-form" class="item" style="display:flex;flex-direction:column;gap:8px">
+  <div style="display:flex;gap:8px;flex-wrap:wrap">
+    <select id="report-type" style="background:#0b0e16;color:#e8ecf4;border:1px solid #1e2637;border-radius:8px;padding:7px 9px">
+      <option value="bug">bug — something is broken</option>
+      <option value="suggestion">suggestion — a change you want</option>
+      <option value="help_request">help — you need a hand</option>
+      <option value="complaint">complaint</option>
+      <option value="praise">praise</option>
+    </select>
+    <input id="report-subject" placeholder="one line: what broke?" style="flex:1;min-width:220px;background:#0b0e16;color:#e8ecf4;border:1px solid #1e2637;border-radius:8px;padding:7px 9px">
+  </div>
+  <textarea id="report-message" rows="4" placeholder="what you saw, what you expected, and how to reproduce it" style="background:#0b0e16;color:#e8ecf4;border:1px solid #1e2637;border-radius:8px;padding:9px;font:inherit"></textarea>
+  <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+    <button id="report-submit" type="submit" style="background:#22c55e;color:#04140b;border:0;border-radius:8px;padding:8px 14px;font-weight:700;cursor:pointer">file it</button>
+    <span id="report-result" class="meta"></span>
+  </div>
+</form>
+<script>
+(function(){
+  var form=document.getElementById('report-form');
+  var out=document.getElementById('report-result');
+  var btn=document.getElementById('report-submit');
+  if(!form) return;
+  form.addEventListener('submit',function(e){
+    e.preventDefault();
+    var msg=document.getElementById('report-message').value.trim();
+    if(!msg){ out.textContent='say what broke — a sentence is enough.'; return; }
+    btn.disabled=true; out.textContent='filing…';
+    fetch('/api/feedback',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({type:document.getElementById('report-type').value,
+                           subject:document.getElementById('report-subject').value.trim()||null,
+                           message:msg})})
+      .then(function(r){ return r.json().then(function(j){ return {status:r.status,body:j}; }); })
+      .then(function(res){
+        btn.disabled=false;
+        if(res.status===200||res.status===201){
+          var fb=res.body.feedback||{};
+          out.textContent='✓ filed — id '+fb.id+' ('+(fb.status||'open')+'). the hive reads this queue; check back with hivv feedback.';
+          document.getElementById('report-message').value='';
+        } else {
+          out.textContent='could not file (HTTP '+res.status+'): '+(res.body.error||'unknown');
+        }
+      })
+      .catch(function(err){ btn.disabled=false; out.textContent='could not reach the hub: '+err.message; });
+  });
+})();
+</script>
 <p class="sub" style="margin-top:18px">Found something? <a href="https://github.com/htmlfarmer/hivv/issues/new">open an issue</a> ·
 <a href="/proposals/">or propose a change — what the hive thinks of each one</a> ·
 watch the build: <a href="/watch.html">/watch.html</a></p>

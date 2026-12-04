@@ -17,6 +17,65 @@ this conversation onward. Nothing here is lost; nothing is tracked twice.
 
 ---
 
+# ⚡ FINISH PLAN (2026-12-03) — every open item, in waves, nothing dropped
+
+> The waves below are the execution order for "finish this file". Each open
+> checkbox appears in EXACTLY one wave (this file's own law: nothing tracked
+> twice). Descriptions stay with their items below; this is the order + owner.
+> Owner **A** = ai-private-plan session · **M** = mesh session (holds Part C).
+
+## Wave 1 — finish NOW (small, unblocked, high-value) · owner A
+
+| Item | What | Why first |
+|---|---|---|
+| **A6.4** | `api/tests/company-privacy.test.js` — network-isolation suite (reuse `scripts/no-egress-check.sh` + the T2 harness: fake hub, no hivv.org/GitHub/cloud, works with NO internet) | PART D's #1 queue item; the proof battery the CLI verify implies |
+| **A4.9** | `/api/public/*` topology leak — verify CLOSED by the private route gate (DROP'd) + pin with a test | A leak marked open that may already be shut — pin it either way |
+| **A4.6** | `/api/partner/manifest` describes the installed edition (not just `local_first`) | A company must not advertise itself as a global-hive participant |
+| **A5.18** | `agent-card.json` + `agent.json` advertise the private path | Discovery chain completeness — ai.txt/hive.json/SKILL done, these two still hive-only |
+| **A5.19** | `companies/quickstart.json` — machine-readable copy-paste steps | Agents shouldn't parse prose |
+| **A1.12** | `companies/README.md` + `checksums.txt` | The directory has no index or integrity file |
+| **A2.5** | Credential-exposure audit test — response shapes never carry key material | Cheap test, closes a security checkbox |
+| **A0.11** | Admin egress allowlist from a config FILE (not only the HIVV_EGRESS_ALLOW env) | Editing env files to allow one host is clumsy ops |
+| **P5** (= B5 audit outstanding) | Default-off guards inside every outbound module | Enforcement exists (P2); this makes nothing even TRY |
+| **C2** | CLI hub-refusal when HIVV_PRIVATE=1 — `hivv start` still heartbeats to hivv.org | 🔴 half the privacy promise |
+| **I4** | setup-local.sh private-aware (join prompt default is y) | The clone on-ramp must not talk a private box into joining |
+| **D2** | README: two labeled paths (public hive vs private company) | First thing a GitHub visitor reads |
+| **D3** | AGENTS.md law: new outbound calls go through egress-guard + isPrivate() | Keeps P2 from eroding one PR at a time |
+
+## Wave 2 — finish NEXT (medium, each its own PR) · owner A
+
+| Item | What |
+|---|---|
+| **P6** | `hivv company provider add` — 🔴 his second command |
+| **I3 / A1.14** | Air-gapped bundle built + published (the guide promises it) |
+| **A0.10 + A0.12 + P8** | OS egress profile: nftables/pf/Windows/systemd recipes + verify-privacy points at the unit |
+| **A5.20** | companies/INSTALL.md · MCP.md · SECURITY.md |
+| **A5.21** | OpenAPI generated from the routes (stops drift) |
+| **A6.7** | Privacy-acceptance suite wired to CI |
+| **A6.6** | Deployment matrix (Ubuntu · Debian · Windows · macOS · Docker · air-gapped) |
+| **A9.5** | Privacy Observatory panel (posture + blocked attempts, legible to a human) |
+| **A4.7 / A4.8** | MCP + A2A verified local-only — blocked on the Q4 gate decision (/mcp is DROP'd today) |
+| **A1.15** | --with-llm wired (flag parses, body doesn't) |
+| **A7.1–A7.4** | Company edition in Actions · installer matrix · strict-with-internet-off · malicious-outbound |
+| **A2.7 / A2.8** | Automatic backups + encryption-at-rest (= backlog P7) |
+| **A1.13** | Signed release artifacts (⚠ needs signing accounts — may cap at sha256-pinned) |
+
+## Wave 3 — EPICS (decompose into their own plans; multi-session, not one sitting)
+
+**A2.9–A2.13** identity (users · RBAC · teams · hashing · sessions · audit · recovery · SSO) ·
+**A3.5–A3.15** orchestration (LAN model allowlist · no auto-downloads · model metadata · local
+failover · **company memory separation** · permissions · retention · local vector DB · provenance ·
+the problem-solving system · privacy inheritance) · **A4.5** admin endpoints · **A6.5 / A6.8**
+DB-isolation tests + security documentation · **A7.5–A7.10** migration/compat/generated-docs/signed-
+release CI · **A8.5–A8.17** acceptance remainder (each maps to a wave-1/2/3 item) · **A9.1–A9.4,
+A9.6–A9.7** full dashboard · **A1.16** encrypted backups · **Part C C1–C11** mesh — **owner M**
+(mesh session; C0 shipped 2026-12-03, `b527ca5`).
+
+**Claims:** A grabs Wave 1 + Wave 2 (PUSHLOG note on each push); M keeps Part C.
+Wave 1 starts immediately after this commit.
+
+---
+
 # PART A — Company Private Edition
 
 ## A0 · Foundations ✅ shipped
