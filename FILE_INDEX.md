@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**813 files** · **774 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**814 files** · **775 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -464,6 +464,7 @@ _live-gateway test suite (node:test — needs a running gateway)_
 - `api/tests/proposal-sign.test.js` — api/tests/proposal-sign.test.js — the BROWSER must sign like the CLI.
 - `api/tests/proposal.test.js` — api/tests/proposal.test.js — THE PROPOSAL STATE MACHINE.
 - `api/tests/provenance-schema.test.js` — api/tests/provenance-schema.test.js — SQL/schema contract checks.
+- `api/tests/provider-endpoint.test.js` — api/tests/provider-endpoint.test.js — a BASE url is not a CHAT url.
 - `api/tests/provider-mgmt.test.js` — api/tests/provider-mgmt.test.js — Epic 4: the provider & bee management
 - `api/tests/pulse.test.js` — api/tests/pulse.test.js — HIVV-PULSE loader + routes (plan §6, §11).
 - `api/tests/quarantine-recovery.test.js` — THE FAILURE THIS GUARDS AGAINST
