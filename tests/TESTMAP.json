@@ -928,6 +928,7 @@
    "api/routes/code-routes.js"
   ],
   "api/tests/command-theme.test.js": [],
+  "api/tests/company-privacy.test.js": [],
   "api/tests/context-budget.test.js": [],
   "api/tests/control-metrics.test.js": [
    "api/lib/orchestrator.js",
