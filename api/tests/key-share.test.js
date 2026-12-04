@@ -34,11 +34,11 @@ beforeEach(() => keyDonation._resetKeyWindows());
 
 function keyPair({ id = 1, userId = null, isShared = false, model = '*', principal = null,
                    sharePct = 0, shareMaxTokensPerDay = null, available = true,
-                   keyName = null } = {}) {
+                   keyName = null, accessScope = 'owner', shareTo = [] } = {}) {
     return {
         key: {
             id, userId, isShared, model, principal, keyName,
-            sharePct, shareMaxTokensPerDay,
+            sharePct, shareMaxTokensPerDay, accessScope, shareTo,
             priority: 1, weight: 1, lastUsedAt: null,
             maxRequestsPerHour: null, maxTokensPerDay: null,
             isAvailable: () => available,
@@ -138,14 +138,14 @@ test('S5 — a share does NOT let a stranger reach a DIFFERENT key of the owner'
 // ── the share, through the REAL selection path ───────────────────────────
 
 test('the router selects a shared key for the hive while the share has room', () => {
-    const k = keyPair({ id: 11, principal: 'user:5', sharePct: 2 });
+    const k = keyPair({ id: 11, principal: 'user:5', sharePct: 2, accessScope: 'hive' });
     keyDonation.noteKeyTokens(11, 10_000);           // the owner spent
     assert.strictEqual(picker([k])(null, 9, ['user:9']), k,
         'the hive may spend the owner\'s share');
 });
 
 test('the router refuses the shared key once the share is spent', () => {
-    const k = keyPair({ id: 12, principal: 'user:5', sharePct: 2 });
+    const k = keyPair({ id: 12, principal: 'user:5', sharePct: 2, accessScope: 'hive' });
     keyDonation.noteKeyTokens(12, 10_000);           // owner
     keyDonation.noteKeyTokens(12, 200, { shared: true });  // hive spends the whole 2%
     assert.strictEqual(picker([k])(null, 9, ['user:9']), null,

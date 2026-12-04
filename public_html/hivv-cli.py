@@ -16541,7 +16541,7 @@ _KEY_PROVIDER_DEFAULTS = {
     "runcrate":   ("https://api.runcrate.ai/v1", "openai", "Qwen/Qwen3.5-27B"),
 }
 
-_KEY_VERBS = ("list", "status", "add", "remove", "share", "privacy",
+_KEY_VERBS = ("list", "status", "add", "remove", "share", "privacy", "access", "grant", "revoke", "who",
                 "probe", "export", "rotate-hivv")
 
 
@@ -17048,6 +17048,14 @@ def cmd_keys(args) -> None:
         return cmd_keys_add(args)
     if action in ("wire", "opencode", "link"):
         return cmd_keys_wire(args)
+    if action == "access":
+        return cmd_keys_access(args)
+    if action == "grant":
+        return cmd_keys_grant(args)
+    if action == "revoke":
+        return cmd_keys_revoke(args)
+    if action == "who":
+        return cmd_keys_who(args)
     if action in ("remove", "rm", "delete", "forget"):
         return cmd_keys_remove(args)
     if action == "share":
@@ -17084,27 +17092,8 @@ def _key_effective_model(rec: dict) -> str:
     return "provider default"
 
 
-def cmd_keys_status(args) -> None:
-    """hivv keys status <name> — THE LIVE NUMBERS for one key.
-
-    The share is a CEILING; a ceiling nobody can see is a guess. This reads
-    the hub's live window (the same one the share is measured against) and
-    prints, in plain words:
-
-      · YOUR tokens today          (the base the share is a percentage OF)
-      · the hive's tokens today     (what the hive actually spent)
-      · the ceiling                 (share_pct% of yours, or the cap)
-      · what is left                (the room the hive still has)
-
-    Every number is labelled with where it came from, and a dead door says
-    so rather than showing a zero.
-    """
-    name = str(getattr(args, "name", None) or "").strip()
-    if not name:
-        die(f"which key? — {APP} keys list to see them")
-    rec = _key_load(name)
-    as_json = bool(getattr(args, "json_output", False))
-
+def _key_status_once(name: str, rec: dict) -> str:
+    """The live numbers for one key, as text. One door, one answer."""
     provider = str(rec.get("provider") or "?")
     model = _key_effective_model(rec)
     privacy = str(rec.get("privacy") or "private")
@@ -17114,7 +17103,6 @@ def cmd_keys_status(args) -> None:
 
     window = None
     door_error = None
-    totals = {}
     if usage_token:
         _tk = _key_hub_token()
         code, resp = http("GET", f"/api/keys/usage?token={usage_token}",
@@ -17122,69 +17110,135 @@ def cmd_keys_status(args) -> None:
         if code == 200 and isinstance(resp, dict):
             keyinfo = resp.get("key") or {}
             window = keyinfo.get("window") or {}
-            totals = keyinfo.get("totals") or {}
         else:
-            door_error = (code, resp.get('error') if isinstance(resp, dict) else resp)
+            door_error = (code, resp.get("error") if isinstance(resp, dict) else resp)
 
     owner_tokens = (window or {}).get("ownerTokens")
     shared_tokens = (window or {}).get("sharedTokens")
-    tokens_today = (window or {}).get("tokensToday")
 
-    # THE CEILING — the same arithmetic the hub enforces (lib/key-share.js):
-    # min(share_pct% of the owner's measured tokens, the absolute cap).
     ceiling = None
     left = None
     if isinstance(owner_tokens, int) and isinstance(share_pct, int) and share_pct > 0:
-        ratio_cap = -(-owner_tokens * share_pct // 100)   # ceil
+        ratio_cap = -(-owner_tokens * share_pct // 100)
         ceiling = ratio_cap if share_max is None else min(ratio_cap, int(share_max))
         used = shared_tokens if isinstance(shared_tokens, int) else 0
         left = max(0, ceiling - used)
 
-    if as_json:
-        print(json.dumps({
-            "name": name,
-            "provider": provider,
-            "model": model,
-            "privacy": privacy,
-            "share_pct": share_pct,
-            "share_max_tokens_per_day": share_max,
-            # THE HUB'S OWN NAMES — the CLI's json mirrors the door's json,
-            # so a reader can compare them without translating.
-            "ownerTokens": owner_tokens,
-            "sharedTokens": shared_tokens,
-            "todayTokens": tokens_today,
-            "ceiling": ceiling,
-            "left": left,
-            "hub_key_id": rec.get("hub_key_id"),
-            "source": "/api/keys/usage (the hub live window)",
-            "unavailable": door_error,
-        }, indent=2))
-        return
-
-    print(f"\033[1m{APP} keys status {name}\033[0m — {provider} · {model} · {privacy}")
-    print(f"  \033[2mshare: {share_pct if share_pct is not None else 0}% of your daily tokens"
-          + (f", never more than {share_max}/day" if share_max is not None else "")
-          + "\033[0m")
-    if door_error:
-        print(f"  \033[33m!\033[0m the hub window door did not answer "
-              f"(HTTP {door_error[0]}: {door_error[1]}) — no numbers, no guesses")
-        return
-    if window is None:
-        print("  \033[2mthe hub has no window for this key yet — it has not been "
-              "used since the last restart\033[0m")
-        return
-
     def _n(v):
-        return "—" if v is None else f"{v:,}"
+        return "-" if v is None else f"{v:,}"
 
-    print(f"  your tokens today     {_n(owner_tokens):>12}")
-    print(f"  the hive's today       {_n(shared_tokens):>12}")
-    print(f"  the ceiling            {_n(ceiling):>12}")
-    print(f"  what is left           {_n(left):>12}")
+    out = []
+    out.append(f"[1m{APP} keys status {name}[0m - {provider} - {model} - {privacy}")
+    out.append(f"  access: {str(rec.get('access_scope') or 'owner')}"
+               + (f"  (who: {', '.join(rec.get('share_to') or [])})"
+                  if rec.get("share_to") else ""))
+    out.append(f"  [2mshare: {share_pct if share_pct is not None else 0}% of your daily tokens"
+               + (f", never more than {share_max}/day" if share_max is not None else "")
+               + "[0m")
+    if door_error:
+        out.append(f"  [33m![0m the hub window door did not answer "
+                   f"(HTTP {door_error[0]}: {door_error[1]}) - no numbers, no guesses")
+        return chr(10).join(out)
+    if window is None:
+        out.append("  [2mthe hub has no window for this key yet - it has not been "
+                   "used since the last restart[0m")
+        return chr(10).join(out)
+    out.append(f"  your tokens today     {_n(owner_tokens):>12}")
+    out.append(f"  the hive's today       {_n(shared_tokens):>12}")
+    out.append(f"  the ceiling            {_n(ceiling):>12}")
+    out.append(f"  what is left           {_n(left):>12}")
     if ceiling is None:
-        print("  \033[2mthe share is a percentage of a MEASUREMENT — with no spend "
-              "yours today there is nothing to share (2% of nothing is nothing)\033[0m")
-    print("  \033[2msource: /api/keys/usage — the hub live window, reset on restart\033[0m")
+        out.append("  [2mthe share is a percentage of a MEASUREMENT - with no spend "
+                   "yours today there is nothing to share[0m")
+    out.append("  [2msource: /api/keys/usage - the hub live window, reset on restart[0m")
+    return chr(10).join(out)
+
+
+def _key_status_json(name: str, rec: dict) -> dict:
+    """The same numbers, for a machine."""
+    usage_token = rec.get("usage_token") or ""
+    window = None
+    door_error = None
+    if usage_token:
+        _tk = _key_hub_token()
+        code, resp = http("GET", f"/api/keys/usage?token={usage_token}",
+                          timeout=20, token=_tk)
+        if code == 200 and isinstance(resp, dict):
+            window = (resp.get("key") or {}).get("window") or {}
+        else:
+            door_error = {"code": code, "error": resp.get("error") if isinstance(resp, dict) else str(resp)}
+    owner_tokens = (window or {}).get("ownerTokens")
+    shared_tokens = (window or {}).get("sharedTokens")
+    share_pct = rec.get("share_pct")
+    share_max = rec.get("share_max_tokens_per_day")
+    ceiling = None
+    left = None
+    if isinstance(owner_tokens, int) and isinstance(share_pct, int) and share_pct > 0:
+        ratio_cap = -(-owner_tokens * share_pct // 100)
+        ceiling = ratio_cap if share_max is None else min(ratio_cap, int(share_max))
+        used = shared_tokens if isinstance(shared_tokens, int) else 0
+        left = max(0, ceiling - used)
+    return {
+        "name": name,
+        "provider": str(rec.get("provider") or "?"),
+        "model": _key_effective_model(rec),
+        "privacy": str(rec.get("privacy") or "private"),
+        "access_scope": str(rec.get("access_scope") or "owner"),
+        "share_to": rec.get("share_to") or [],
+        "share_pct": share_pct,
+        "share_max_tokens_per_day": share_max,
+        "ownerTokens": owner_tokens,
+        "sharedTokens": shared_tokens,
+        "ceiling": ceiling,
+        "left": left,
+        "hub_key_id": rec.get("hub_key_id"),
+        "source": "/api/keys/usage (the hub live window)",
+        "unavailable": door_error,
+    }
+
+
+def cmd_keys_status(args) -> None:
+    """hivv keys status <name> -- THE LIVE NUMBERS for one key.
+
+    The share is a CEILING; a ceiling nobody can see is a guess. This reads
+    the hub's live window (the same one the share is measured against) and
+    says, in plain words: YOUR tokens today, the hive's today, the ceiling,
+    what is left.
+
+    --watch keeps re-reading it, so you can watch the hive spend your share
+    while you work.
+    """
+    name = str(getattr(args, "name", None) or "").strip()
+    if not name:
+        die(f"which key? -- {APP} keys list to see them")
+    rec = _key_load(name)
+    as_json = bool(getattr(args, "json_output", False))
+    watch = bool(getattr(args, "watch", False))
+
+    if not watch:
+        if as_json:
+            print(json.dumps(_key_status_json(name, rec), indent=2))
+            return
+        print(_key_status_once(name, rec))
+        return
+
+    # THE WATCH LOOP. A screen that does not move is a screen that died,
+    # so the numbers are re-read on a fixed beat and the frame is cleared
+    # between them -- and Ctrl-C leaves cleanly (the CLI's own contract).
+    try:
+        while True:
+            if as_json:
+                print(json.dumps(_key_status_json(name, rec), indent=2))
+            else:
+                sys.stdout.write("[2J[H")
+                print(_key_status_once(name, rec))
+                print(f"  [2mwatching -- ctrl-c to stop[0m")
+            sys.stdout.flush()
+            time.sleep(5)
+    except KeyboardInterrupt:
+        print()
+    except Exception as e:
+        print(f"  [33m![0m the watch stopped: {e}")
 
 
 def cmd_keys_rotate_hivv(args) -> None:
@@ -17440,6 +17494,13 @@ def cmd_keys_add(args) -> None:
             ans = _key_ask("name it", provider)
             if ans:
                 name = ans
+    access_scope = str(getattr(args, "access", None) or "owner").strip().lower()
+    if access_scope not in ("owner", "hive", "list"):
+        die(f"the scope must be owner, hive or list - got {access_scope!r}")
+    share_to = [x.strip() for x in str(getattr(args, "share_to", None) or "").split(",") if x.strip()]
+    if access_scope == "list" and not share_to:
+        die(f"the list scope needs at least one principal - --share-to node:ashy,user:9")
+
     rec = {
         "name": _key_slug(name),
         "provider": provider,
@@ -17450,6 +17511,12 @@ def cmd_keys_add(args) -> None:
         "privacy": privacy,
         "share_pct": share_pct,
         "share_max_tokens_per_day": share_max,
+        # THE ACCESS SCOPE (056) - who may spend this key at all. The share
+        # only bounds the hive's slice; this decides whether the hive may
+        # touch it. A key that carries a share but stays owner-scoped is
+        # private with a number on it.
+        "access_scope": access_scope,
+        "share_to": share_to,
         "models": models[:60],
         "added_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "hub_key_id": None,
@@ -17497,9 +17564,12 @@ def cmd_keys_add(args) -> None:
         "model": rec["model"] or "*",
         "personal": privacy == "private",
         "share_pct": share_pct,
+        "access_scope": access_scope,
     }
     if share_max is not None:
         hub_body["share_max_tokens_per_day"] = share_max
+    if share_to:
+        hub_body["share_to"] = ",".join(share_to)
     # Present the user's OWN api key as the bearer (the node secret rides
     # along in the headers), so the hub binds the key to BOTH identities.
     _tk = _key_hub_token()
@@ -17659,6 +17729,120 @@ def cmd_keys_wire(args) -> None:
         print(f"    \033[2mbackup: {info['backup']}\033[0m")
     print("  \033[2mno key is IN the config — each provider points at its 0600 key file\033[0m")
     print(f"  \033[2mif OpenCode is running: opencode service restart\033[0m")
+
+
+def cmd_keys_access(args) -> None:
+    """hivv keys access <name> <owner|hive|list> - who may spend this key.
+
+    THREE SCOPES, because "mine" and "the hive" are not the only answers:
+      owner  only you
+      hive   you, plus the whole hive - bounded by your share
+      list   you, plus EXACTLY the principals you named (grant/revoke)
+
+    The scope is a HARD filter on the hub: the model pin may be relaxed,
+    the access may never be.
+    """
+    name = str(getattr(args, "name", None) or "").strip()
+    scope = str(getattr(args, "value", None) or "").strip().lower()
+    if scope not in ("owner", "hive", "list"):
+        die(f"the scope must be owner, hive or list - got {scope!r}")
+    rec = _key_load(name)
+    hub_id = _key_hub_id(args, rec)
+    if not hub_id:
+        die(f"{name} is not registered on the hub - add it there first")
+    granted = rec.get("share_to") or []
+    if scope == "list" and not granted:
+        die(f"the list scope needs at least one principal - {APP} keys grant {name} <principal>")
+    _tk = _key_hub_token()
+    code, resp = http("PATCH", f"/api/keys/{hub_id}/access",
+                      body={"access_scope": scope, "share_to": ",".join(granted)},
+                      timeout=30, token=_tk)
+    if code != 200 or not isinstance(resp, dict) or not resp.get("success"):
+        err = resp.get("error") if isinstance(resp, dict) else resp
+        die(f"the hub refused the change (HTTP {code}: {err})")
+    rec["access_scope"] = scope
+    rec["share_to"] = resp.get("share_to") or granted
+    _key_write(rec)
+    print(f"  \033[32mOK\033[0m {name}: {scope}")
+    if scope == "owner":
+        print("    \033[2monly you can spend it\033[0m")
+    elif scope == "hive":
+        print(f"    \033[2mthe hive may spend it, up to {rec.get('share_pct') or 0}% of your daily tokens\033[0m")
+    else:
+        print(f"    \033[2monly you and: {', '.join(rec.get('share_to') or [])}\033[0m")
+
+
+def cmd_keys_grant(args) -> None:
+    """hivv keys grant <name> <principal> - let ONE named principal spend it.
+
+    The principal is a VERIFIED scope: 'node:ashy', 'user:9', 'hive:kwaai'.
+    Granting switches the key to the list scope - the owner keeps it always.
+    """
+    name = str(getattr(args, "name", None) or "").strip()
+    who = str(getattr(args, "value", None) or "").strip()
+    if not who:
+        die(f"which principal? e.g. {APP} keys grant {name} node:ashy")
+    rec = _key_load(name)
+    granted = list(rec.get("share_to") or [])
+    if who not in granted:
+        granted.append(who)
+    hub_id = _key_hub_id(args, rec)
+    if hub_id:
+        _tk = _key_hub_token()
+        code, resp = http("PATCH", f"/api/keys/{hub_id}/access",
+                          body={"access_scope": "list", "share_to": ",".join(granted)},
+                          timeout=30, token=_tk)
+        if code != 200 or not isinstance(resp, dict) or not resp.get("success"):
+            err = resp.get("error") if isinstance(resp, dict) else resp
+            die(f"the hub refused (HTTP {code}: {err})")
+    rec["access_scope"] = "list"
+    rec["share_to"] = granted
+    _key_write(rec)
+    print(f"  \033[32mOK\033[0m {who} may now spend {name}")
+    print(f"    \033[2mwho may: {', '.join(granted)}\033[0m")
+
+
+def cmd_keys_revoke(args) -> None:
+    """hivv keys revoke <name> <principal> - take it back."""
+    name = str(getattr(args, "name", None) or "").strip()
+    who = str(getattr(args, "value", None) or "").strip()
+    if not who:
+        die(f"which principal? e.g. {APP} keys revoke {name} node:ashy")
+    rec = _key_load(name)
+    granted = [x for x in (rec.get("share_to") or []) if x != who]
+    hub_id = _key_hub_id(args, rec)
+    if hub_id:
+        scope = "owner" if not granted else "list"
+        _tk = _key_hub_token()
+        code, resp = http("PATCH", f"/api/keys/{hub_id}/access",
+                          body={"access_scope": scope, "share_to": ",".join(granted)},
+                          timeout=30, token=_tk)
+        if code != 200 or not isinstance(resp, dict) or not resp.get("success"):
+            err = resp.get("error") if isinstance(resp, dict) else resp
+            die(f"the hub refused (HTTP {code}: {err})")
+    rec["access_scope"] = "list" if granted else "owner"
+    rec["share_to"] = granted
+    _key_write(rec)
+    print(f"  \033[32mOK\033[0m {who} may no longer spend {name}")
+    if granted:
+        print(f"    \033[2mwho may: {', '.join(granted)}\033[0m")
+    else:
+        print("    \033[2monly you may\033[0m")
+
+
+def cmd_keys_who(args) -> None:
+    """hivv keys who <name> - who may spend this key."""
+    name = str(getattr(args, "name", None) or "").strip()
+    rec = _key_load(name)
+    scope = str(rec.get("access_scope") or "owner").strip().lower()
+    print(f"\033[1m{APP} keys who {name}\033[0m")
+    print(f"  scope:  {scope}")
+    if scope == "owner":
+        print("  may spend it: you, and only you")
+    elif scope == "hive":
+        print(f"  may spend it: you, and the whole hive (up to {rec.get('share_pct') or 0}% of your daily tokens)")
+    else:
+        print(f"  may spend it: you, and {', '.join(rec.get('share_to') or []) or '(nobody else yet)'}")
 
 
 def cmd_keys_remove(args) -> None:
@@ -34694,6 +34878,12 @@ def build_parser() -> argparse.ArgumentParser:
     sp_k.add_argument("--hub-id", dest="hub_id", default=None, metavar="ID",
                       help="the hub's key id for this key — for when the hub "
                            "did not hand one back with it")
+    sp_k.add_argument("--access", default=None, choices=["owner", "hive", "list"],
+                      help="with add: who may spend it - owner (default), hive, or list")
+    sp_k.add_argument("--share-to", dest="share_to", default=None, metavar="LIST",
+                      help="with add --access list: the principals that may spend it (comma separated)")
+    sp_k.add_argument("--watch", dest="watch", action="store_true",
+                      help="with status: keep showing the live numbers")
     sp_k.add_argument("--dry-run", dest="dry_run", action="store_true",
                       help="with wire: show what would be written, write nothing")
     sp_k.add_argument("--yes", "-y", action="store_true",

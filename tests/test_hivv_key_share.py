@@ -496,11 +496,11 @@ class TestServerSurface(unittest.TestCase):
     def test_the_donation_door_carries_the_share(self):
         body = self._section("app.post('/api/keys/donate'", "app.get('/api/keys/usage'")
         flat = body.replace(" ", "").replace("\n", "")
-        self.assertIn("share_pct,share_max_tokens_per_day}=req.body||{}", flat)
-        self.assertIn("share_pct,share_max_tokens_per_day,max_requests_per_hour", flat,
+        self.assertIn("share_pct,share_max_tokens_per_day,access_scope,share_to}=req.body||{}", flat)
+        self.assertIn("share_pct,share_max_tokens_per_day,access_scope,share_to,max_requests_per_hour", flat,
                       "validateDonation must receive the share or it is a dead param")
-        self.assertIn("share_pct,share_max_tokens_per_day,max_tokens_per_month,model_deny,usage_token)",
-                      flat, "the INSERT must persist the share columns")
+        self.assertIn("access_scope,share_to,max_tokens_per_month,model_deny,usage_token)",
+                      flat, "the INSERT must persist the share and the access scope")
         self.assertIn("share_pct:plan.share_pct", flat,
                       "the donor must be told what the hive may spend")
 
