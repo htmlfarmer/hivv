@@ -2011,6 +2011,23 @@ class TestLaunchdPlistRewrite:
             "the launchd start path must rewrite the plist from the "
             "current config before bootstrapping")
 
+    def test_no_launchd_domain_falls_back_to_standalone(self):
+        """eden reboots into the GUEST session: asher's gui domain does
+        not exist, launchctl bootstrap fails, and the old code waited 60s
+        for a job that could never start — then reported 'still loading'
+        while nothing served. The start path must fall through to the
+        standalone spawn instead."""
+        src = CLI.read_text(encoding="utf-8", errors="replace")
+        body = src.split("def _llm_start_component(", 1)[1].split("\ndef ", 1)[0]
+        darwin = body.split('sys.platform == "darwin" and _llm_launchd_plist().exists()', 1)[1]
+        branch, _sep, rest = darwin.partition("if not model:")
+        assert "_launchd_ok" in branch, "the branch must track launchd's answer"
+        assert "starting standalone" in branch, (
+            "a failed bootstrap must SAY so and fall through, not wait")
+        # the fall-through reaches the standalone spawn (the code after the
+        # branch validates the model and spawns llama-server itself)
+        assert "no LLM configured" in rest or "_llm_spawn_server" in rest
+
     def test_one_writer_for_both_paths(self):
         src = CLI.read_text(encoding="utf-8", errors="replace")
         # exactly one definition; enable AND start both call it

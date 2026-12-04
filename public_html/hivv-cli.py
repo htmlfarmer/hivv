@@ -7749,6 +7749,7 @@ def _llm_start_component() -> tuple[bool, str]:
             if not _swok:
                 return False, _swmsg
         uid = f"gui/{os.getuid()}"
+        _launchd_ok = True
         if not _launchd_loaded():
             subprocess.run(["launchctl", "bootout", f"{uid}/org.hivv.llm"],
                            capture_output=True, timeout=20)
@@ -7756,21 +7757,33 @@ def _llm_start_component() -> tuple[bool, str]:
                                 str(_llm_launchd_plist())],
                                capture_output=True, text=True, timeout=20)
             if r.returncode != 0:
-                subprocess.run(["launchctl", "load", "-w",
-                                str(_llm_launchd_plist())],
+                r = subprocess.run(["launchctl", "load", "-w",
+                                    str(_llm_launchd_plist())],
+                                   capture_output=True, text=True, timeout=20)
+                _launchd_ok = r.returncode == 0
+        if not _launchd_ok:
+            # NO launchd domain for this user — a Mac sitting at the login
+            # screen (eden reboots into the GUEST session, so asher's gui
+            # domain does not exist). launchctl cannot run anything here;
+            # waiting 60s for a job that will never start is exactly the
+            # silence this repo refuses — fall through to the standalone
+            # spawn below instead (the plist was already rewritten, so the
+            # next real login still gets the current argv).
+            print("  \033[33m·\033[0m no launchd session for this user "
+                  "(nobody logged in) — starting standalone")
+        else:
+            if not _llm_alive_port(port):
+                subprocess.run(["launchctl", "start", "org.hivv.llm"],
                                capture_output=True, timeout=20)
-        if not _llm_alive_port(port):
-            subprocess.run(["launchctl", "start", "org.hivv.llm"],
-                           capture_output=True, timeout=20)
-        for _ in range(120):      # big GGUFs load slowly
-            if _llm_alive_port(port):
-                _llm_state_set(model=model or None, port=port,
-                               host=host, ctx=ctx)
-                return True, (f"org.hivv.llm started (launchd) — serving on "
-                              f":{port}")
-            time.sleep(0.5)
-        return True, ("org.hivv.llm loaded (launchd) — still loading; "
-                      f"verify: {APP} llm status")
+            for _ in range(120):  # big GGUFs load slowly
+                if _llm_alive_port(port):
+                    _llm_state_set(model=model or None, port=port,
+                                   host=host, ctx=ctx)
+                    return True, (f"org.hivv.llm started (launchd) — serving "
+                                  f"on :{port}")
+                time.sleep(0.5)
+            return True, ("org.hivv.llm loaded (launchd) — still loading; "
+                          f"verify: {APP} llm status")
     if not model:
         # no unit either — nothing manages an LLM here
         return False, f"no LLM configured — set one up: {APP} llm setup"

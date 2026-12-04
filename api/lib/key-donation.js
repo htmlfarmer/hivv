@@ -47,6 +47,10 @@ const KNOWN_PROVIDERS = new Set([
 // donated key is a gift to the network, not a blank cheque.
 const DEFAULT_MAX_REQUESTS_PER_HOUR = 120;
 const DEFAULT_MAX_TOKENS_PER_DAY = 200_000;
+// S7: a deny list is small by construction — it names forbidden models,
+// not a catalog. Anything longer is a typo'd JSON blob, not an intent.
+const MAX_DENY_ENTRIES = 20;
+const USAGE_TOKEN_RE = /^[0-9a-f]{48}$/;
 
 // A donor may not register more than this many keys per rolling window.
 const MAX_KEYS_PER_DONOR = 5;
@@ -102,7 +106,8 @@ function noteDonorKey(fingerprint) {
  * @returns {{ok: true, plan: object} | {ok: false, status: number, error: string, detail?: any}}
  */
 async function validateDonation(req, { provider, api_key, endpoint, name, model,
-                                        max_requests_per_hour, max_tokens_per_day },
+                                        max_requests_per_hour, max_tokens_per_day,
+                                        max_tokens_per_month, model_deny },
                                 opts = {}) {
     const personal = !!opts.personal;
     // ── provider ─────────────────────────────────────────────────────
@@ -177,6 +182,27 @@ async function validateDonation(req, { provider, api_key, endpoint, name, model,
     if (Number.isFinite(tpd) && tpd <= 0) {
         return { ok: false, status: 400, error: 'max_tokens_per_day must be positive' };
     }
+    // S7 — the monthly cap and the deny list, validated at the door so a
+    // garbage list never reaches the router's selection path.
+    const mtm = parseInt(max_tokens_per_month, 10);
+    if (Number.isFinite(mtm) && mtm <= 0) {
+        return { ok: false, status: 400, error: 'max_tokens_per_month must be positive' };
+    }
+    let deny = [];
+    if (model_deny != null && model_deny !== '') {
+        const raw = Array.isArray(model_deny) ? model_deny : String(model_deny).split(',');
+        deny = raw.map((s) => String(s).trim().toLowerCase()).filter(Boolean);
+        if (deny.length > MAX_DENY_ENTRIES) {
+            return {
+                ok: false, status: 400,
+                error: `too many denied models — the limit is ${MAX_DENY_ENTRIES}`,
+                detail: { code: 'DENY_LIST_TOO_LONG' },
+            };
+        }
+        if (deny.some((m) => m.length > 120)) {
+            return { ok: false, status: 400, error: 'a denied model name is too long' };
+        }
+    }
 
     // A PERSONAL key is not a gift to the network: only the owner's requests
     // can reach it (see selectKey), so the donation caps would throttle the
@@ -198,10 +224,38 @@ async function validateDonation(req, { provider, api_key, endpoint, name, model,
             model: model || '*',
             max_requests_per_hour: wantDefaultCap(DEFAULT_MAX_REQUESTS_PER_HOUR, rpm),
             max_tokens_per_day: wantDefaultCap(DEFAULT_MAX_TOKENS_PER_DAY, tpd),
+            // S7: the month cap is OPT-IN for both kinds — there is no
+            // honest default month number, and the day cap already bounds
+            // a well-behaved donor. null = no monthly ceiling.
+            max_tokens_per_month: Number.isFinite(mtm) ? mtm : null,
+            // stored lowercased; the router compares lowercased too
+            model_deny: deny,
             donor_fingerprint: fingerprint,
             personal,
         },
     };
+}
+
+/** S7 — a fresh donor handle: 48 hex chars, unguessable, returned ONCE. */
+function newUsageToken() {
+    return crypto.randomBytes(24).toString('hex');
+}
+
+/** Shape check for a usage token (the read door's only credential). */
+function isUsageToken(v) {
+    return typeof v === 'string' && USAGE_TOKEN_RE.test(v);
+}
+
+/**
+ * S7 — does the donor's deny list forbid THIS model? A deny is a GATE,
+ * like ownership: it is checked before selection and is NEVER relaxed by
+ * the model-pin fallback (a key that may never serve X must not start
+ * serving X the moment the pin falls away).
+ */
+function keyDeniedModel(key, model) {
+    if (!key || !Array.isArray(key.modelDeny) || key.modelDeny.length === 0) {return false;}
+    if (!model) {return false;}
+    return key.modelDeny.includes(String(model).toLowerCase());
 }
 
 // ── per-key spend windows (K2 — the caps this file promises) ──────────────
@@ -210,17 +264,21 @@ async function validateDonation(req, { provider, api_key, endpoint, name, model,
 // The router consults keyOverBudget() at key SELECTION, so an over-budget
 // key is never even tried — it does not fail a request, it steps aside for
 // the next candidate.
-const keyWindows = new Map();   // keyId -> { hour: number[], day: 'YYYY-MM-DD', dayTokens: number }
+const keyWindows = new Map();   // keyId -> { hour: number[], day: 'YYYY-MM-DD', dayTokens, month: 'YYYY-MM', monthTokens }
 
 function _dayKey(now) {
     return new Date(now).toISOString().slice(0, 10);
+}
+
+function _monthKey(now) {
+    return new Date(now).toISOString().slice(0, 7);
 }
 
 function _keyWindow(keyId) {
     const now = Date.now();
     let w = keyWindows.get(keyId);
     if (!w) {
-        w = { hour: [], day: _dayKey(now), dayTokens: 0 };
+        w = { hour: [], day: _dayKey(now), dayTokens: 0, month: _monthKey(now), monthTokens: 0 };
         keyWindows.set(keyId, w);
     }
     // Rolling hour: drop timestamps older than 60 minutes.
@@ -230,6 +288,12 @@ function _keyWindow(keyId) {
     if (w.day !== dk) {
         w.day = dk;
         w.dayTokens = 0;
+    }
+    // S7 — the monthly budget rolls with the UTC month, same shape as the day.
+    const mk = _monthKey(now);
+    if (w.month !== mk) {
+        w.month = mk;
+        w.monthTokens = 0;
     }
     return w;
 }
@@ -242,10 +306,12 @@ function keyOverBudget(key) {
     if (!key || key.id == null) {return false;}
     const rpm = key.maxRequestsPerHour;
     const tpd = key.maxTokensPerDay;
-    if (!Number.isFinite(rpm) && !Number.isFinite(tpd)) {return false;}
+    const mtm = key.maxTokensPerMonth;   // S7
+    if (!Number.isFinite(rpm) && !Number.isFinite(tpd) && !Number.isFinite(mtm)) {return false;}
     const w = _keyWindow(key.id);
     if (Number.isFinite(rpm) && w.hour.length >= rpm) {return true;}
     if (Number.isFinite(tpd) && w.dayTokens >= tpd) {return true;}
+    if (Number.isFinite(mtm) && w.monthTokens >= mtm) {return true;}
     return false;
 }
 
@@ -268,13 +334,21 @@ function noteKeyTokens(keyId, tokens) {
     if (keyId == null) {return;}
     const t = Number(tokens);
     if (!Number.isFinite(t) || t <= 0) {return;}
-    _keyWindow(keyId).dayTokens += t;
+    const w = _keyWindow(keyId);
+    w.dayTokens += t;
+    w.monthTokens += t;   // S7 — the monthly budget counts the same spend
 }
 
 /** Test/ops helper: read the live window for a key (null when unseen). */
 function keyWindowSnapshot(keyId) {
     const w = keyWindows.get(keyId);
-    return w ? { requestsLastHour: w.hour.length, tokensToday: w.dayTokens, day: w.day } : null;
+    return w ? {
+        requestsLastHour: w.hour.length,
+        tokensToday: w.dayTokens,
+        day: w.day,
+        tokensThisMonth: w.monthTokens,   // S7
+        month: w.month,
+    } : null;
 }
 
 /** Test helper: forget every window (never used by the router). */
@@ -287,6 +361,7 @@ module.exports = {
     DEFAULT_MAX_REQUESTS_PER_HOUR,
     DEFAULT_MAX_TOKENS_PER_DAY,
     MAX_KEYS_PER_DONOR,
+    MAX_DENY_ENTRIES,
     DONOR_WINDOW_MS,
     donorFingerprint,
     donorKeyCount,
@@ -296,5 +371,8 @@ module.exports = {
     noteKeyRequest,
     noteKeyTokens,
     keyWindowSnapshot,
+    newUsageToken,
+    isUsageToken,
+    keyDeniedModel,
     _resetKeyWindows,
 };

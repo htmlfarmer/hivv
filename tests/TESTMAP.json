@@ -182,7 +182,9 @@
   "api/lib/key-donation.js": [
    "api/tests/free-pools.test.js",
    "api/tests/key-donation.test.js",
-   "api/tests/key-isolation.test.js"
+   "api/tests/key-isolation.test.js",
+   "api/tests/key-spend.test.js",
+   "tests/test_key_spend_controls.py"
   ],
   "api/lib/leaderboard.js": [
    "tests/test_leaderboard.py"
@@ -289,7 +291,8 @@
   ],
   "api/lib/providers.js": [
    "api/tests/free-pools.test.js",
-   "tests/test_chat_attachments.py"
+   "tests/test_chat_attachments.py",
+   "tests/test_key_spend_controls.py"
   ],
   "api/lib/rate-limiter.js": [
    "api/tests/provider-mgmt.test.js"
@@ -320,6 +323,7 @@
    "api/tests/eval-snapshot.test.js",
    "api/tests/hivv-net-factor.test.js",
    "api/tests/key-isolation.test.js",
+   "api/tests/key-spend.test.js",
    "api/tests/local-budget.test.js",
    "api/tests/privacy-mode.test.js",
    "api/tests/route-factors.test.js",
@@ -328,6 +332,7 @@
    "api/tests/traffic-count.test.js",
    "api/tests/warm-cache.test.js",
    "tests/test_chat_attachments.py",
+   "tests/test_key_spend_controls.py",
    "tests/test_ship_event.py"
   ],
   "api/lib/routes/hivv-routes.js": [
@@ -401,6 +406,9 @@
   ],
   "api/migrations/050_hivv_graph_edges.sql": [
    "tests/test_graph.py"
+  ],
+  "api/migrations/053_ai_key_spend_controls.sql": [
+   "tests/test_key_spend_controls.py"
   ],
   "api/routes/a2a-routes.js": [
    "api/tests/interop.test.js",
@@ -535,6 +543,7 @@
    "tests/test_file_index.py",
    "tests/test_graph.py",
    "tests/test_hw_fingerprint.py",
+   "tests/test_key_spend_controls.py",
    "tests/test_location_independence.py",
    "tests/test_measure.py",
    "tests/test_nodes_offline.py",
@@ -862,6 +871,9 @@
   "scripts/portability/node-state.sh": [
    "tests/test_portability.py"
   ],
+  "scripts/pulse/duration.py": [
+   "tests/test_pulse_duration.py"
+  ],
   "scripts/pulse/pulse.py": [
    "tests/test_pulse.py"
   ],
@@ -1001,6 +1013,10 @@
    "api/lib/ssrf.js"
   ],
   "api/tests/key-isolation.test.js": [
+   "api/lib/key-donation.js",
+   "api/lib/router.js"
+  ],
+  "api/tests/key-spend.test.js": [
    "api/lib/key-donation.js",
    "api/lib/router.js"
   ],
@@ -1454,6 +1470,13 @@
    "public_html/install-hivv.sh"
   ],
   "tests/test_isolation_fixes.py": [],
+  "tests/test_key_spend_controls.py": [
+   "api/lib/key-donation.js",
+   "api/lib/providers.js",
+   "api/lib/router.js",
+   "api/migrations/053_ai_key_spend_controls.sql",
+   "api/server.js"
+  ],
   "tests/test_knowledge_observatory.py": [
    "api"
   ],
@@ -1622,6 +1645,9 @@
   ],
   "tests/test_pulse.py": [
    "scripts/pulse/pulse.py"
+  ],
+  "tests/test_pulse_duration.py": [
+   "scripts/pulse/duration.py"
   ],
   "tests/test_pushlog.py": [
    "AGENTS.md",
