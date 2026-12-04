@@ -88,12 +88,12 @@ EXTRA: dict[str, str] = {
     "api/lib/routes/auth-routes.js": "login / register / session routes (bcrypt, CSRF, visitor ids)",
     "api/lib/routes/index.js": "barrel that re-exports the route factories",
     "api/lib/attestation-contract.json": "canonical attestation contract constants (blnq.attestation.v2) — duplicated on the BLNQ side on purpose",
+    "api/tests/owner-first.test.js": "node:test suite for owner-first key routing — the caller's own key answers before shared ones",
     "api/tests/cache.test.js": "node:test suite for the cache layer",
     "api/tests/circuit-breaker.test.js": "node:test suite for the circuit breaker",
     "api/tests/crypto-utils.test.js": "node:test suite for key encryption",
     "api/tests/dashboard.test.js": "node:test suite for the dashboard API",
     "api/tests/locked-llm.test.js": "node:test suite for the locked-LLM path",
-    "api/tests/owner-first.test.js": "node:test suite — a caller's OWN key answers before donated or shared ones",
     # public_html
     "public_html/HIVE-TO-HIVE": "the open-hives/0.1 bridge protocol spec (served at /HIVE-TO-HIVE)",
     "public_html/brands.json": "brand shorthand registry — `hivv connect <brand>` resolves a domain here, then fetches /.well-known/hivv.json",
