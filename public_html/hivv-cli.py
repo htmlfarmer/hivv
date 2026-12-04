@@ -21518,9 +21518,15 @@ def cmd_verify(args) -> None:
     if has_pytest:
         print("  running: python3 -m pytest tests/ -q")
         print()
+        # 3600, not 900: the suite crossed ~1800s on 2026-12-03 (2700+ checks
+        # after the Company Private and mesh work), so a 15-minute cap made
+        # "hivv verify" TIME OUT on a perfectly green tree — and every ship and
+        # deploy that drives it failed while the suite itself still passed. A
+        # verification command that cannot finish is worse than none: it reads
+        # as "your changes broke it".
         r = subprocess.run([sys.executable, "-m", "pytest", "tests/", "-q"],
                            cwd=str(repo), capture_output=True, text=True,
-                           timeout=900, env=child_env)
+                           timeout=3600, env=child_env)
         print(r.stdout or "")
         if r.stderr.strip():
             print(r.stderr)
@@ -21532,7 +21538,7 @@ def cmd_verify(args) -> None:
         r = subprocess.run([sys.executable, "-m", "unittest", "discover",
                             "-s", "tests", "-p", "test_*.py", "-q"],
                            cwd=str(repo), capture_output=True, text=True,
-                           timeout=900, env=child_env)
+                           timeout=3600, env=child_env)
         print(r.stdout or "")
         if r.stderr.strip():
             print(r.stderr)
@@ -32895,13 +32901,19 @@ def _ship_run_tests(staged: list, tier: int, root: str) -> int:
 
     if not run_py and not run_js:
         print("  no mapped tests — full suite (safe default) …")
-        return subprocess.run(full, cwd=root, timeout=1800).returncode
+        # was 1800; the full suite itself now runs ~1800s, leaving zero
+        # headroom, so the safe default was the thing most likely to time out.
+        return subprocess.run(full, cwd=root, timeout=3600).returncode
 
     rc = 0
     if run_py:
         print(f"  pytest: {len(run_py)} file(s)")
+        # 3600, not 900: the mapped set for a code change is 80+ files and
+        # runs to ~1800s now, so a 15-minute cap made ship ABORT with a
+        # green tree ("nothing was committed or pushed") — a gate that fails
+        # on success is worse than no gate.
         r = subprocess.run([sys.executable, "-m", "pytest", *run_py,
-                            "-q", "--tb=line"], cwd=root, timeout=900)
+                            "-q", "--tb=line"], cwd=root, timeout=3600)
         rc = r.returncode or rc
     if run_js:
         print(f"  node: {len(run_js)} file(s)")
