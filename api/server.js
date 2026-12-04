@@ -704,6 +704,21 @@ function _nodeFromReceipt(receipt) {
 //   node:<id>     x-hivv-node + x-node-secret, timing-safe, enrolled bees only
 // Returns an ARRAY, strongest first: a key bound while logged out keeps
 // working after login, because both scopes are presented at selection time.
+// The Bearer token that the /v1 surface authenticates: `users.api_key`.
+// ONE lookup, two callers — the chat handler (which owns the peer-hive
+// branch) and keyScopesOf (which owns key binding).
+async function _bearerUserId(req) {
+    try {
+        const raw = String(req.headers['authorization'] || '');
+        if (!raw.toLowerCase().startsWith('bearer ')) {return null;}
+        const token = raw.slice(7).trim();
+        if (!token || token.startsWith('hive:')) {return null;}
+        if (!pool) {return null;}
+        const kr = await pool.query('SELECT id FROM users WHERE api_key = $1 LIMIT 1', [token]);
+        return kr.rows.length ? kr.rows[0].id : null;
+    } catch (_e) { return null; }
+}
+
 async function keyScopesOf(req, knownUserId = null) {
     const scopes = [];
     if (knownUserId) {
@@ -713,6 +728,13 @@ async function keyScopesOf(req, knownUserId = null) {
             const session = await getSession(req);
             if (session && session.userId) {scopes.push(`user:${session.userId}`);}
         } catch (_e) { /* no session */ }
+        // THE BEARER TOKEN IS A SCOPE TOO. `Authorization: Bearer
+        // <users.api_key>` is the SAME identity the /v1 surface authenticates,
+        // so it must be able to bind a personal key — otherwise the API key
+        // OpenCode carries could chat on a personal key but never MANAGE one,
+        // while a browser session could. One identity, one set of rights.
+        const bearerId = await _bearerUserId(req);
+        if (bearerId != null) {scopes.push(`user:${bearerId}`);}
     }
     const signed = req.signedCookies && req.signedCookies.hivv_visitor;
     if (signed) {scopes.push(`visitor:${signed}`);}
@@ -1844,6 +1866,56 @@ async function getAnonymousVisitCount(visitorId) {
     }
 }
 
+// ── THE USER'S API KEY ───────────────────────────────────────────────────
+// GET  /api/auth/api-key   — does one exist? (prefix + when, NEVER the key)
+// POST /api/auth/api-key   — mint (or rotate) one. The key is returned ONCE.
+//
+// WHY THIS DOOR EXISTS: `users.api_key` is the credential the /v1 surface
+// authenticates (server.js:2634) and the one OpenCode carries as
+// HIVV_API_KEY — but NOTHING could ever mint one. The column existed, every
+// reader worked, and there was no writer. A user could log in on the web and
+// still not get a token for their own API key.
+//
+// The key is a bearer credential, so it is shown ONCE and never again — the
+// GET door reports only the prefix, the same way a card shows its last four.
+app.get('/api/auth/api-key', requireAuth, async (req, res) => {
+    try {
+        const r = await pool.query(
+            'SELECT api_key, created_at FROM users WHERE id = $1', [req.session.userId]);
+        const key = r.rows[0] && r.rows[0].api_key;
+        res.json({
+            ok: true,
+            exists: !!key,
+            // The prefix is enough to recognise it and useless without the rest.
+            prefix: key ? String(key).slice(0, 8) : null,
+            created_at: r.rows[0] ? r.rows[0].created_at : null,
+            note: 'the full key is shown once, at mint time — it is never returned again',
+        });
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
+app.post('/api/auth/api-key', requireAuth, csrfValidate, async (req, res) => {
+    try {
+        // 48 hex chars — same shape as the session token, and the same shape
+        // the bearer lookup expects. Regenerating REPLACES the old key: a
+        // leaked key can be killed by rotating it, and the old one stops
+        // working immediately.
+        const raw = crypto.randomBytes(24).toString('hex');
+        const r = await pool.query(
+            'UPDATE users SET api_key = $1 WHERE id = $2 RETURNING api_key',
+            [raw, req.session.userId]);
+        res.json({
+            ok: true,
+            api_key: r.rows[0].api_key,
+            note: 'copy it now — it is never shown again. rotate it any time with POST /api/auth/api-key',
+        });
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
 app.post('/api/auth/logout', async (req, res) => {
     const token = req.signedCookies?.hivv_session || req.headers['x-session-token'];
     if (token) {
@@ -2289,6 +2361,79 @@ app.post('/api/keys', requireAuth, csrfValidate, async (req, res) => {
     }
 });
 
+// ── THE SHARE — change how much of YOUR key the hive may spend ──────────
+// PATCH /api/keys/:id/share { share_pct, share_max_tokens_per_day? }
+//
+// Auth: the key's OWNER. A session (with CSRF) OR a Bearer users.api_key.
+// The Bearer path needs no CSRF (a browser cannot set an Authorization
+// header cross-origin, and csrfValidate passes when there is no session).
+//
+// Only the OWNER may change the share — the same rule that decides who may
+// SPEND the key. A share is not a way to widen someone else's key.
+app.patch('/api/keys/:id/share', async (req, res) => {
+    const { id } = req.params;
+    const { share_pct, share_max_tokens_per_day } = req.body || {};
+
+    const scopes = await keyScopesOf(req);
+    if (!scopes.length) {
+        return res.status(401).json({
+            error: 'a share needs a verified identity',
+            code: 'IDENTITY_REQUIRED',
+            hint: 'log in on hivv.org, or send Authorization: Bearer <your api key>',
+        });
+    }
+
+    // Validate BEFORE touching the row — a garbage share must not land.
+    const pct = share_pct === undefined || share_pct === null || share_pct === ''
+        ? 0 : parseInt(share_pct, 10);
+    if (!Number.isFinite(pct) || pct < 0 || pct > 100) {
+        return res.status(400).json({ error: 'share_pct must be an integer between 0 and 100' });
+    }
+    let shareMax = null;
+    if (share_max_tokens_per_day !== undefined && share_max_tokens_per_day !== null
+            && share_max_tokens_per_day !== '') {
+        shareMax = parseInt(share_max_tokens_per_day, 10);
+        if (!Number.isFinite(shareMax) || shareMax < 0) {
+            return res.status(400).json({ error: 'share_max_tokens_per_day must be a positive integer' });
+        }
+    }
+
+    try {
+        // OWNERSHIP: the row must be bound to one of the caller's scopes (or to
+        // the caller's user_id). A row with NO owner (a donation) has no
+        // owner to share it — it is already hive-wide.
+        const found = await pool.query(
+            'SELECT id, principal, user_id, key_name, share_pct, share_max_tokens_per_day FROM ai_keys WHERE id = $1',
+            [id]
+        );
+        if (!found.rows.length) {return res.status(404).json({ error: 'Key not found' });}
+        const row = found.rows[0];
+        const owns = (row.principal && scopes.map(String).includes(String(row.principal)))
+            || (row.user_id != null && scopes.includes(`user:${row.user_id}`));
+        if (!owns) {
+            return res.status(403).json({ error: 'not your key', code: 'NOT_OWNER' });
+        }
+
+        const upd = await pool.query(
+            `UPDATE ai_keys SET share_pct = $1, share_max_tokens_per_day = $2 WHERE id = $3 RETURNING id, share_pct, share_max_tokens_per_day`,
+            [pct, shareMax, id]
+        );
+        await router.loadKeys();
+        res.json({
+            success: true,
+            id: upd.rows[0].id,
+            name: row.key_name,
+            share_pct: upd.rows[0].share_pct,
+            share_max_tokens_per_day: upd.rows[0].share_max_tokens_per_day,
+            note: pct > 0
+                ? `the hive may spend up to ${pct}% of your daily tokens on this key`
+                : 'the hive no longer touches this key',
+        });
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
 app.put('/api/keys/:id', requireAuth, csrfValidate, async (req, res) => {
     const { id } = req.params;
     const { key_name, api_endpoint, model, priority, weight, max_requests_per_hour, max_tokens_per_day, is_active, is_shared, notes } = req.body;
@@ -2656,6 +2801,11 @@ app.post('/v1/chat/completions', async (req, res) => {
     const osOpts = {
         // THE DATA CLASS - the retention gate reads this (see dataClassOf).
         data_class: dataClassOf(req),
+        // THE CONVERSATION - so the router can keep ONE AI per conversation
+        // (lib/conversation-affinity.js). Optional: without it the router
+        // fingerprints the first user message instead.
+        conversation_id: req.body && (req.body.conversation_id || req.body.conversationId
+            || (req.body.metadata && req.body.metadata.conversation_id)) || null,
         principal: peerHive ? `hive:${peerHive}` : (userId ? `user:${userId}` : visitorId),
         capability: capability || 'reasoning',
         route: route || {},
@@ -3264,6 +3414,11 @@ app.post(['/api/chat', '/v1/chat/stream'], async (req, res) => {
     const osOpts = {
         // THE DATA CLASS - the retention gate reads this (see dataClassOf).
         data_class: dataClassOf(req),
+        // THE CONVERSATION - so the router can keep ONE AI per conversation
+        // (lib/conversation-affinity.js). Optional: without it the router
+        // fingerprints the first user message instead.
+        conversation_id: req.body && (req.body.conversation_id || req.body.conversationId
+            || (req.body.metadata && req.body.metadata.conversation_id)) || null,
         principal: userId ? `user:${userId}` : getVisitorId(req, res),
         capability: capability || 'reasoning',
         route: route || {},
@@ -3772,8 +3927,12 @@ const MODEL_CATALOG = [
     { id: "step-2-mini", provider: "stepfun", name: "Step 2 Mini", fc: true, ctx: 32768, size: "free tier", speed_tps: "varies", desc: "free stepfun - reasoning, coding, tools, json" },
     { id: "kimi-k2-0905-preview", provider: "moonshot", name: "Kimi K2", fc: true, ctx: 262144, size: "free tier", speed_tps: "varies", desc: "free moonshot - reasoning, coding, tools, json" },
     { id: "kimi-latest", provider: "moonshot", name: "Kimi (latest)", fc: true, ctx: 262144, size: "free tier", speed_tps: "varies", desc: "free moonshot - reasoning, coding, tools, json" },
+    { id: "MiniMax-M3.1-Flash", provider: "minimax", name: "MiniMax M3.1 Flash", fc: true, ctx: 1048576, size: "free tier", speed_tps: "varies", desc: "free minimax - reasoning, coding, tools, json" },
     { id: "MiniMax-M3", provider: "minimax", name: "MiniMax M3", fc: true, ctx: 1048576, size: "free tier", speed_tps: "varies", desc: "free minimax - reasoning, coding, tools, json" },
     { id: "MiniMax-M2.7", provider: "minimax", name: "MiniMax M2.7", fc: true, ctx: 1048576, size: "free tier", speed_tps: "varies", desc: "free minimax - reasoning, coding, tools, json" },
+    { id: "mimo-v2.6-pro", provider: "mimo", name: "MiMo v2.6 Pro", fc: true, ctx: 1048576, size: "token plan", speed_tps: "varies", desc: "xiaomi mimo - reasoning, coding, tools, json" },
+    { id: "mimo-v2.6-flash", provider: "mimo", name: "MiMo v2.6 Flash", fc: true, ctx: 1048576, size: "token plan", speed_tps: "varies", desc: "xiaomi mimo - fast reasoning, coding, tools, json" },
+    { id: "mimo-v2.6-pro-ultraspeed", provider: "mimo", name: "MiMo v2.6 Pro UltraSpeed", fc: true, ctx: 1048576, size: "token plan", speed_tps: "varies", desc: "xiaomi mimo - reasoning, coding, tools, json" },
     { id: "openai/gpt-4o-mini", provider: "vercel", name: "GPT-4o mini", fc: true, ctx: 128000, size: "free tier", speed_tps: "varies", desc: "free vercel - reasoning, coding, tools, json" },
     { id: "anthropic/claude-3-5-haiku", provider: "vercel", name: "Claude 3.5 Haiku", fc: true, ctx: 200000, size: "free tier", speed_tps: "varies", desc: "free vercel - reasoning, vision, coding, tools" },
     { id: "gpt-4o-mini", provider: "portkey", name: "GPT-4o mini", fc: true, ctx: 128000, size: "free tier", speed_tps: "varies", desc: "free portkey - reasoning, coding, tools, json" },
@@ -4182,6 +4341,10 @@ app.post('/api/keys/donate', async (req, res) => {
     const { provider, api_key, endpoint, name, model, personal,
             max_requests_per_hour, max_tokens_per_day,
             max_tokens_per_month, model_deny } = req.body || {};
+    // THE SHARE (055) — how much of the owner's key the hive may spend.
+    // A SEPARATE destructure, so the line above stays exactly as the S7
+    // feature left it: its shape is pinned by tests/test_key_spend_controls.py.
+    const { share_pct, share_max_tokens_per_day } = req.body || {};
 
     if (!provider || !api_key) {
         return res.status(400).json({
@@ -4206,8 +4369,9 @@ app.post('/api/keys/donate', async (req, res) => {
 
         // THE GUARD-RAILS — live as of K2 (this endpoint used to skip all of it).
         const v = await keyDonation.validateDonation(req,
-            { provider, api_key, endpoint, name, model, max_requests_per_hour,
-              max_tokens_per_day, max_tokens_per_month, model_deny },
+            { provider, api_key, endpoint, name, model,
+              share_pct, share_max_tokens_per_day,
+              max_requests_per_hour, max_tokens_per_day, max_tokens_per_month, model_deny },
             { personal: isPersonal });
         if (!v.ok) {
             return res.status(v.status).json({ error: v.error, ...(v.detail ? { detail: v.detail } : {}) });
@@ -4237,13 +4401,21 @@ app.post('/api/keys/donate', async (req, res) => {
         }
         const prov = providerRow.rows[0];
 
-        // THE KEY. Personal → bound (principal = strongest verified scope,
-        // user_id when that scope is a user, no donation caps — only the
+        // THE KEY. Personal → bound (principal = the caller's VERIFIED scopes,
+        // user_id when one of them is a user, no donation caps — only the
         // owner can reach it, so throttling them protects nobody). Donation
         // → unbound (user_id NULL = hive-wide, exactly as before) WITH caps.
-        const boundPrincipal = isPersonal ? scopes[0] : null;
-        const boundUserId = (isPersonal && scopes[0].startsWith('user:'))
-            ? parseInt(scopes[0].slice(5), 10) : null;
+        //
+        // EVERY verified scope, not just the first: a person who proves
+        // themselves twice (a session AND the bee's node secret, or a session
+        // AND their API key) is ONE person, and their key should answer on
+        // every surface they own. Only VERIFIED scopes are ever listed, and
+        // the list is comma-separated so the router's ownership gate can
+        // check them one by one (lib/key-share.js).
+        const boundPrincipal = isPersonal ? scopes.join(',') : null;
+        const userScope = scopes.find(sc => sc.startsWith('user:'));
+        const boundUserId = (isPersonal && userScope)
+            ? parseInt(userScope.slice(5), 10) : null;
         const keyName = plan.name;
         const encryptedKey = encryptKey(plan.api_key);
         // S7 — every key gets a usage_token (48 hex, unguessable): the
@@ -4256,11 +4428,14 @@ app.post('/api/keys/donate', async (req, res) => {
                 (provider_id, user_id, key_value, key_name, api_endpoint, model,
                  priority, is_active, is_shared, principal,
                  max_requests_per_hour, max_tokens_per_day,
+                 share_pct, share_max_tokens_per_day,
                  max_tokens_per_month, model_deny, usage_token)
-             VALUES ($1, $2, $3, $4, $5, $6, 10, TRUE, FALSE, $7, $8, $9, $10, $11, $12)
+             VALUES ($1, $2, $3, $4, $5, $6, 10, TRUE, FALSE, $7, $8, $9, $10, $11,
+                     $12, $13, $14)
              RETURNING id`,
             [prov.id, boundUserId, encryptedKey, keyName, plan.endpoint, plan.model,
              boundPrincipal, plan.max_requests_per_hour, plan.max_tokens_per_day,
+             plan.share_pct, plan.share_max_tokens_per_day,
              plan.max_tokens_per_month, plan.model_deny.join(',') || null, usageToken]
         );
 
@@ -4302,6 +4477,14 @@ app.post('/api/keys/donate', async (req, res) => {
             // S7 — the handle + the caps, all visible at donate time
             usage_token: usageToken,
             usage_url: `/api/keys/usage?token=${usageToken}`,
+            // THE SHARE — the hive's slice of this key, stated plainly.
+            share_pct: plan.share_pct,
+            share_max_tokens_per_day: plan.share_max_tokens_per_day,
+            share_note: plan.share_pct > 0
+                ? 'the hive may spend up to ' + plan.share_pct + '% of YOUR daily tokens on this key' +
+                  (plan.share_max_tokens_per_day != null
+                      ? ' (never more than ' + plan.share_max_tokens_per_day + ' tokens/day)' : '')
+                : 'the hive never touches this key',
             ...(plan.max_requests_per_hour != null
                 ? { max_requests_per_hour: plan.max_requests_per_hour } : {}),
             ...(plan.max_tokens_per_day != null

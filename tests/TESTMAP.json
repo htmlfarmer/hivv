@@ -32,6 +32,7 @@
    "tests/test_feedback_triage.py",
    "tests/test_free_pools.py",
    "tests/test_graph.py",
+   "tests/test_hivv_key_share.py",
    "tests/test_knowledge_observatory.py",
    "tests/test_leaderboard.py",
    "tests/test_memory.py",
@@ -86,6 +87,9 @@
   "api/lib/contributors.js": [
    "tests/test_contributors.py"
   ],
+  "api/lib/conversation-affinity.js": [
+   "api/tests/cloud-tier.test.js"
+  ],
   "api/lib/crypto-utils.js": [
    "api/tests/crypto-utils.test.js"
   ],
@@ -136,7 +140,8 @@
    "api/tests/free-pools.test.js"
   ],
   "api/lib/free-pools.js": [
-   "api/tests/free-pools.test.js"
+   "api/tests/free-pools.test.js",
+   "tests/test_hivv_keys.py"
   ],
   "api/lib/free-probe.js": [
    "api/tests/free-pools.test.js"
@@ -193,8 +198,13 @@
    "api/tests/free-pools.test.js",
    "api/tests/key-donation.test.js",
    "api/tests/key-isolation.test.js",
+   "api/tests/key-share.test.js",
    "api/tests/key-spend.test.js",
+   "tests/test_hivv_keys.py",
    "tests/test_key_spend_controls.py"
+  ],
+  "api/lib/key-share.js": [
+   "api/tests/key-share.test.js"
   ],
   "api/lib/leaderboard.js": [
    "tests/test_leaderboard.py"
@@ -301,7 +311,9 @@
    "api/tests/proposal.test.js"
   ],
   "api/lib/providers.js": [
+   "api/tests/cloud-tier.test.js",
    "api/tests/free-pools.test.js",
+   "api/tests/key-share.test.js",
    "tests/test_chat_attachments.py",
    "tests/test_key_spend_controls.py"
   ],
@@ -330,10 +342,12 @@
    "api/tests/route-wisdom.test.js"
   ],
   "api/lib/router.js": [
+   "api/tests/cloud-tier.test.js",
    "api/tests/embed-model.test.js",
    "api/tests/eval-snapshot.test.js",
    "api/tests/hivv-net-factor.test.js",
    "api/tests/key-isolation.test.js",
+   "api/tests/key-share.test.js",
    "api/tests/key-spend.test.js",
    "api/tests/local-budget.test.js",
    "api/tests/privacy-mode.test.js",
@@ -391,6 +405,7 @@
   ],
   "api/migrations": [
    "tests/test_eval_bench.py",
+   "tests/test_hivv_key_share.py",
    "tests/test_migration_gate.py"
   ],
   "api/migrations/001_initial_schema.sql": [
@@ -713,6 +728,7 @@
    "tests/test_gui_e2e.py",
    "tests/test_gui_setup.py",
    "tests/test_hive_insight.py",
+   "tests/test_hivv_keys.py",
    "tests/test_hivv_pulse.py",
    "tests/test_hw_fingerprint.py",
    "tests/test_identity_cli.py",
@@ -949,6 +965,11 @@
   "api/tests/circuit-breaker.test.js": [
    "api/lib/circuit-breaker.js"
   ],
+  "api/tests/cloud-tier.test.js": [
+   "api/lib/conversation-affinity.js",
+   "api/lib/providers.js",
+   "api/lib/router.js"
+  ],
   "api/tests/code-store.test.js": [
    "api/lib/code-store.js",
    "api/routes/code-routes.js"
@@ -1051,6 +1072,12 @@
   ],
   "api/tests/key-isolation.test.js": [
    "api/lib/key-donation.js",
+   "api/lib/router.js"
+  ],
+  "api/tests/key-share.test.js": [
+   "api/lib/key-donation.js",
+   "api/lib/key-share.js",
+   "api/lib/providers.js",
    "api/lib/router.js"
   ],
   "api/tests/key-spend.test.js": [
@@ -1479,6 +1506,15 @@
    "public_html/hivv-gui-setup.py"
   ],
   "tests/test_hive_insight.py": [
+   "public_html/hivv-cli.py"
+  ],
+  "tests/test_hivv_key_share.py": [
+   "api",
+   "api/migrations"
+  ],
+  "tests/test_hivv_keys.py": [
+   "api/lib/free-pools.js",
+   "api/lib/key-donation.js",
    "public_html/hivv-cli.py"
   ],
   "tests/test_hivv_net.py": [

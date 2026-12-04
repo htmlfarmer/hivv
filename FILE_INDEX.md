@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**805 files** · **766 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**813 files** · **774 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -59,6 +59,7 @@ _repository root — guides, plans, entry scripts_
 - `HIVV_DIRECTION.md` — HIVV.org — Direction Notes
 - `HIVV_FREE_POOLS_PLAN.md` — HIVV FREE POOLS — the plan
 - `HIVV_GUARD_PLAN.md` — HIVV-GUARD — Trust & Anomaly Intelligence
+- `HIVV_KEYS_PLAN.md` — HIVV-KEYS — your keys, your box, one AI per conversation
 - `HIVV_KNOWLEDGE_OBSERVATORY_PLAN.md` — HIVV-KNOWLEDGE OBSERVATORY — making the hive wiser over time
 - `HIVV_LLM_FACTORY_PLAN.md` — HIVV LLM FACTORY PLAN — the machinery to build our own LLMs
 - `HIVV_MATCH_PLAN.md` — HIVV-MATCH — Capability Discovery (Semantic Intelligence)
@@ -164,6 +165,7 @@ _the engines — router, policy gate, toolkit, honey, telemetry, task queue, cli
 - `api/lib/code-store.js` — api/lib/code-store.js — the hub's shared engineering state (CODEMEM v0).
 - `api/lib/context-manager.js` — api/lib/context-manager.js — Context window manager for max-safe LLM operation
 - `api/lib/contributors.js` — api/lib/contributors.js — who is helping, published.
+- `api/lib/conversation-affinity.js` — api/lib/conversation-affinity.js — ONE AI per conversation.
 - `api/lib/crypto-utils.js` — AES-256-GCM helpers — how stored API keys are encrypted at rest
 - `api/lib/db-analysis.js` — api/lib/db-analysis.js — the engine behind /api/database/analysis.
 - `api/lib/degenerate.js` — api/lib/degenerate.js — deterministic garbage detector for model output.
@@ -198,6 +200,7 @@ _the engines — router, policy gate, toolkit, honey, telemetry, task queue, cli
 - `api/lib/hub-prompt.js` — api/lib/hub-prompt.js — the hub's OWN contribution to every prompt, in one
 - `api/lib/identity.js` — api/lib/identity.js — persistent Ed25519 identities for bees.
 - `api/lib/key-donation.js` — api/lib/key-donation.js — guard rails for donated cloud keys and endpoints.
+- `api/lib/key-share.js` — api/lib/key-share.js — "2% of my daily tokens to the hive".
 - `api/lib/kokoro-tts.js` — api/lib/kokoro-tts.js — Kokoro TTS wrapper with caching + voice management
 - `api/lib/leaderboard.js` — api/lib/leaderboard.js — THE AI LEADERBOARD: nine honest rankings.
 - `api/lib/licenses.js` — api/lib/licenses.js — what we know about model licenses, and our preference.
@@ -334,6 +337,7 @@ _SQL schema — numbered and idempotent; 007 honey/perf/relay, 008 capabilities/
 - `api/migrations/052_hivv_route_wisdom.sql` — 052_hivv_route_wisdom.sql — p_wise's evidence: what the hive has observed
 - `api/migrations/053_ai_key_spend_controls.sql` — 053_ai_key_spend_controls.sql — S7: the missing half of key donation.
 - `api/migrations/054_hivv_feedback_ledger.sql` — THE FEEDBACK LEDGER'S TRAIL.
+- `api/migrations/055_ai_key_share.sql` — 055_ai_key_share.sql — THE SHARE: how much of the owner's key the hive may spend.
 
 ## `api/routes/`
 
@@ -398,6 +402,7 @@ _live-gateway test suite (node:test — needs a running gateway)_
 - `api/tests/brainboard.test.js` — Brain board: power = IQ × speed-factor, fair sorting, needs-hand flag.
 - `api/tests/cache.test.js` — node:test suite for the cache layer
 - `api/tests/circuit-breaker.test.js` — node:test suite for the circuit breaker
+- `api/tests/cloud-tier.test.js` — api/tests/cloud-tier.test.js — the cloud tier's two newest laws:
 - `api/tests/code-store.test.js` — api/tests/code-store.test.js — the shared-memory door (CODEMEM Stage 1).
 - `api/tests/command-theme.test.js` — api/tests/command-theme.test.js — the shared design system, and the
 - `api/tests/company-privacy.test.js` — api/tests/company-privacy.test.js — A6.4: THE NETWORK-ISOLATION SUITE.
@@ -428,6 +433,7 @@ _live-gateway test suite (node:test — needs a running gateway)_
 - `api/tests/interop.test.js` — api/tests/interop.test.js — MCP + A2A + hive-to-hive interoperability.
 - `api/tests/key-donation.test.js` — K2 — the donor guard-rails (HIVV_PERSONAL_MODELS_PLAN.md §5 P2/P3/P4).
 - `api/tests/key-isolation.test.js` — K1 — key isolation in selectKey (HIVV_PERSONAL_MODELS_PLAN.md §5 P1).
+- `api/tests/key-share.test.js` — api/tests/key-share.test.js — THE SHARE: how much of the owner's key the
 - `api/tests/key-spend.test.js` — S7 — donor spend controls (HIVV_BACKLOG §S7): the monthly cap, the deny
 - `api/tests/licenses.test.js` — api/tests/licenses.test.js — the open-model preference.
 - `api/tests/live-numbers.test.js` — api/tests/live-numbers.test.js — the site must never lie about the hive.
@@ -1063,6 +1069,8 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_gui_e2e.py` — End-to-end test: a GUI tool pointed at HIVV actually gets answers.
 - `tests/test_gui_setup.py` — Tests for the HIVV GUI-tool setup matrix.
 - `tests/test_hive_insight.py` — The seven synthesis commands: now . brain . wow . cost . story . mood . trivia.
+- `tests/test_hivv_key_share.py` — tests/test_hivv_key_share.py — HIVV-KEYS (HIVV_KEYS_PLAN.md): your keys,
+- `tests/test_hivv_keys.py` — tests/test_hivv_keys.py — `hivv keys`: the operator's OWN API keys.
 - `tests/test_hivv_net.py` — tests/test_hivv_net.py — HIVV-NET's python gate.
 - `tests/test_hivv_pulse.py` — tests/test_hivv_pulse.py — HIVV-PULSE data laws (plan: HIVV_PULSE_PLAN.md §2, §11).
 - `tests/test_hw_fingerprint.py` — Regression tests: hardware fingerprinting — MAC digest + platform specs.
