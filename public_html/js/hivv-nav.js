@@ -151,6 +151,7 @@
         { href: '/security/',           icon: '🛡️',      label: 'Security',      desc: 'living trust, logical AND spiritual' },
         { href: '/veil/',               icon: '🕶️', label: 'The Veil',      desc: 'the open hand and the closed door' },
         { href: '/proposals/',          icon: '📝',      label: 'Proposals',     desc: 'what the hive is asked to change, and the verdict on each' },
+        { href: '/feedback/',           icon: '📥',      label: 'Feedback queue', desc: 'every report filed by a person or an AI — and whether the hive has read it' },
       ],
     },
     {

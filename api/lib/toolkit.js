@@ -1004,6 +1004,75 @@ async function _sysinfo() {
 // The gate runs BEFORE this handler on capability: knowledge.discover
 // (read/allow). The handler only enforces VISIBILITY (law 5): ctx.principal
 // present → identified (hive cards visible); absent → public only.
+// ── the feedback door ───────────────────────────────────────────────────────
+// The chat on hivv.org can now FILE a report, not only talk about one. The
+// MCP `feedback` tool has done this since November; the toolkit's twin makes
+// it available to the models that answer on the site itself.
+//
+// The identity: the ledger keys on the RAW visitor id — the identity a reply
+// comes back to. The chat path hands us verified SCOPES ('visitor:<id>',
+// 'user:<id>'), so the raw id is RECOVERED from the scope. A scope we cannot
+// read is never invented into a visitor id.
+function _feedbackIdentity(ctx) {
+    const c = ctx || {};
+    const scopes = Array.isArray(c.keyScopes) ? c.keyScopes : [];
+    let visitor_id = null;
+    let user_id = null;
+    const take = (str) => {
+        if (str.startsWith('visitor:') && !visitor_id) visitor_id = str.slice(8);
+        else if (str.startsWith('user:') && !user_id) {
+            const n = Number.parseInt(str.slice(5), 10);
+            if (Number.isFinite(n)) user_id = n;
+        }
+    };
+    for (const s of scopes) take(String(s || ''));
+    if (!visitor_id && !user_id) {
+        const p = c.principal ? String(c.principal) : '';
+        if (p) take(p);
+        else if (c.userId) user_id = Number(c.userId) || null;
+    }
+    if (!visitor_id && !user_id && c.userId) user_id = Number(c.userId) || null;
+    return { visitor_id, user_id };
+}
+
+async function _feedback(args, ctx) {
+    const ledger = require('./feedback');
+    const action = String(args.action || 'submit').toLowerCase();
+    const who = _feedbackIdentity(ctx);
+    if (action === 'list') {
+        const out = await ledger.listFor({
+            visitor_id: who.visitor_id, user_id: who.user_id, limit: 20,
+        });
+        if (!out.ok) return { ok: false, error: out.error };
+        return { ok: true, data: {
+            action: 'list', total: out.total,
+            items: (out.items || []).map(r => ({
+                id: r.id, type: r.type, subject: r.subject, status: r.status,
+                reply: r.review_notes || null, created_at: r.created_at,
+            })),
+            note: 'Your own reports. A reply appears beside one once a maintainer (or the hive triage desk) answers.',
+        } };
+    }
+    const message = String(args.message || '').trim();
+    if (!message) return { ok: false, error: 'message is required for action=submit' };
+    const out = await ledger.submit({
+        visitor_id: who.visitor_id,
+        user_id: who.user_id,
+        type: args.type || 'suggestion',
+        subject: args.subject || null,
+        message,
+        evidence: args.evidence || null,
+        severity: args.severity || null,
+        via: 'toolkit',
+    });
+    if (!out.ok) return { ok: false, error: out.error };
+    return { ok: true, data: {
+        action: 'submit', id: out.id, type: out.type, subject: out.subject,
+        status: out.status,
+        note: 'Filed with hivv.org. Call this tool again with action=list to check for a reply.',
+    } };
+}
+
 async function _mind(args, ctx) {
     const mind = require('./mind');
     const action = String(args.action || 'search').toLowerCase();
@@ -1335,6 +1404,38 @@ const TOOLS = [
         runs: ['hub'],
         advertise: () => true,
         handler: _mind,
+    },
+    {
+        name: 'feedback',
+        schema_description: 'File a bug report or a request for the hivv.org maintainers, and read back whether anyone answered. action: submit (message+type) | list.',
+        aliases: ['report', 'bug_report', 'file_bug'],
+        // The gate reads the policy, never a hardcoded verdict. Filing a
+        // report is a low-risk write into a queue a human triages — the same
+        // posture as data.memory — and the rate limit (per principal, per
+        // hour) lives in the ledger, not in the gate.
+        capability: 'feedback.report',
+        description: 'Report a problem to the hivv.org maintainers, or ask for a change. '
+            + 'Use this whenever the user says something is broken, asks for a feature, or complains '
+            + 'about the hive — a filed report gets a real id and a status (open → reviewed → '
+            + 'in_progress → resolved), so it is trackable rather than lost in a chat reply. '
+            + 'action=submit files it (message required; type: suggestion | complaint | help_request '
+            + '| bug | praise | other). action=list returns YOUR reports with their status and any '
+            + 'reply from the maintainers — use it to check whether anyone answered. Prefer this over '
+            + 'chat for anything the maintainers should actually see.',
+        parameters: {
+            type: 'object',
+            properties: {
+                action: { type: 'string', enum: ['submit', 'list'], description: 'What to do. Default: submit.' },
+                type: { type: 'string', enum: ['suggestion', 'complaint', 'help_request', 'bug', 'praise', 'other'], description: 'What kind of report this is. Default: suggestion.' },
+                message: { type: 'string', description: 'The report itself — what you saw, or what you want changed. Required for action=submit.' },
+                subject: { type: 'string', description: 'A short title. Defaults to the first 60 characters of the message.' },
+                severity: { type: 'string', enum: ['low', 'medium', 'high', 'critical'], description: 'For bugs: how bad it is.' },
+                evidence: { type: 'string', description: 'Supporting detail: versions, ids, timestamps, log lines. Bounded server-side.' },
+            },
+        },
+        runs: ['hub'],
+        advertise: () => true,
+        handler: _feedback,
     },
     {
         name: 'text_parser',
