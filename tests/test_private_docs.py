@@ -270,3 +270,57 @@ def test_checksums_cover_every_shipped_file_and_match():
     for name, digest in listed.items():
         actual = hashlib.sha256((dir_ / name).read_bytes()).hexdigest()
         assert actual == digest, f"{name} checksum MISMATCH — file changed without regenerating"
+
+
+# ── D2: the root README labels the two paths ──────────────────────────────
+
+
+def test_root_readme_labels_both_paths():
+    """D2: the first thing a GitHub visitor reads must show BOTH paths,
+    labelled, with the company installer's exact one-liner — and never
+    let the public one look like the private one."""
+    body = read("README.md")
+    # both labels present
+    assert "Two paths" in body, "README must have the two-paths section"
+    assert "Public hive" in body and "Private company" in body
+    # the company one-liner, verbatim
+    assert ONE_LINER in body, "README must carry the exact company one-liner"
+    # and the warning that decides the classic mistake
+    assert "must use the `companies/` installer" in body
+    # the machine-readable pointers travel with it
+    assert "hivv-company.json" in body and "quickstart.json" in body
+
+
+def test_root_readme_never_offers_the_public_installer_as_private():
+    """The public one-liner may appear ONLY in the public column/row — a
+    README that pipes install-hivv.sh under a 'private' heading is the
+    F1 sin committed in the first file everyone reads."""
+    body = read("README.md")
+    priv_start = body.index("Private company")
+    priv_end = body.index("Machine-readable details")
+    section = body[priv_start:priv_end]
+    for line in section.splitlines():
+        if "hivv.org/install-hivv.sh" in line and "companies" not in line:
+            raise AssertionError(
+                f"public installer inside the private section: {line.strip()!r}"
+            )
+
+
+# ── D3: AGENTS.md carries the outbound-egress law ────────────────────────
+
+
+def test_agents_md_carries_the_new_outbound_law():
+    """D3: enforcement (egress-guard + isPrivate) exists — the LAW lives
+    in AGENTS.md so it survives as prose every future session reads. A
+    missing law means P2 erodes one PR at a time."""
+    body = read("AGENTS.md")
+    assert "Every NEW outbound call goes through" in body, (
+        "AGENTS.md must state the outbound-egress law"
+    )
+    # the law must name the REAL functions (not an isPrivate() fantasy)
+    assert "egress-guard" in body and "checkHost()" in body
+    assert "private-mode.js` `isPrivate()" in body or (
+        "private-mode" in body and "isPrivate()" in body
+    )
+    # and the rule of thumb that makes it actionable
+    assert "gate it" in body
