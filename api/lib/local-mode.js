@@ -32,6 +32,10 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
+// P5: the pre-flight for every outbound dial in this module (cycle-safe —
+// neither egress-policy nor private-mode requires local-mode).
+const egressPolicy = require('./egress-policy');
+const privateMode = require('./private-mode');
 
 const DEFAULT_HIVE_URL = 'https://hivv.org';
 
@@ -189,6 +193,26 @@ async function probeLocalModels(timeoutMs = 1200) {
 // ── hive reachability (never blocking, never automatic) ───────────────────
 async function hiveStatus(timeoutMs = 2500) {
   const url = `${hiveUrl()}/api/health`;
+  // P5: a private install never even TRIES the public hive (A0.6 — a company
+  // instance does not contact hivv.org). The verdict is DNS-proven through
+  // egress-policy, so an INTERNAL HIVV_HIVE_URL resolving to company space is
+  // still probed; a public hub is refused BEFORE a socket opens — no fetch,
+  // no EgressBlockedError noise, and partner/health reports why instead of a
+  // fake "unreachable". Non-private installs take the exact path they always
+  // took (canAttempt/allowedResolved are inert outside private mode).
+  if (privateMode.isPrivate()) {
+    const verdict = await egressPolicy.allowedResolved(url, { purpose: 'hive-status' });
+    if (!verdict.allowed) {
+      return {
+        reachable: false,
+        url: hiveUrl(),
+        status: 'disabled',
+        reason: `private install — ${verdict.reason}`,
+        latency_ms: 0,
+        checked_at_ms: Date.now(),
+      };
+    }
+  }
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), timeoutMs);
   const started = Date.now();

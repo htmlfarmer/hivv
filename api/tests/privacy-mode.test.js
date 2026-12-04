@@ -741,3 +741,58 @@ test('D9: HIVV_PRIVATE=1 + a contradictory explicit edition fails closed', () =>
     privacyMode.PrivacyConfigError,
   );
 });
+
+
+// ── P5 · canAttempt: the pre-flight that makes nothing even TRY ───────────
+// "Enforcement exists (P2); this makes nothing even TRY." The matrix pins
+// both laws: INERT unless private (hosted byte-identical), and in private
+// mode a verdict without opening a socket (loopback/allowlist need no DNS;
+// a public literal is denied outright; a name must resolve to company space).
+
+test('P5 canAttempt is INERT outside private mode — hosted stays byte-identical', async () => {
+  const saved = { ...process.env };
+  for (const k of Object.keys(process.env)) if (k.startsWith('HIVV_')) delete process.env[k];
+  try {
+    const r = await egress.canAttempt('https://api.openai.com/v1/chat/completions',
+      { policy: privacyMode.resolve({}) });
+    assert.equal(r.attempt, true, 'a public install attempts exactly what it always did');
+  } finally {
+    for (const k of Object.keys(process.env)) if (k.startsWith('HIVV_')) delete process.env[k];
+    Object.assign(process.env, saved);
+  }
+});
+
+test('P5 canAttempt in private mode: loopback and allowlist attempt, public does not', async () => {
+  const saved = { ...process.env };
+  for (const k of Object.keys(process.env)) if (k.startsWith('HIVV_')) delete process.env[k];
+  process.env.HIVV_PRIVATE = '1';
+  try {
+    const p = privacyMode.resolve({ HIVV_PRIVATE: '1', HIVV_EGRESS_ALLOW: 'vllm.corp.local' });
+    privacyMode.reset();
+
+    // loopback — decided without DNS, always attemptable
+    const lb = await egress.canAttempt('http://127.0.0.1:8080/v1/models', { policy: p });
+    assert.equal(lb.attempt, true, 'loopback is company space');
+
+    // allowlisted NAME — decided without DNS (that is what approved means)
+    const al = await egress.canAttempt('https://vllm.corp.local/v1', { policy: p });
+    assert.equal(al.attempt, true, 'the administrator allowlist is honoured');
+
+    // public IP literal — denied outright, no DNS, no socket
+    const ip = await egress.canAttempt('http://203.0.113.7/health', { policy: p });
+    assert.equal(ip.attempt, false, 'a public address is never tried');
+    assert.equal(ip.decision.allowed, false);
+
+    // public NAME that cannot resolve to company space (.invalid = instant NXDOMAIN)
+    const name = await egress.canAttempt('https://definitely-not-ours.invalid/v1', { policy: p });
+    assert.equal(name.attempt, false, 'a name outside company space is never tried');
+
+    // cloud AI under company strict — denied
+    const cloud = await egress.canAttempt('https://api.openai.com/v1', { policy: p });
+    assert.equal(cloud.attempt, false, 'cloud AI is off on a company install');
+  } finally {
+    for (const k of Object.keys(process.env)) if (k.startsWith('HIVV_')) delete process.env[k];
+    Object.assign(process.env, saved);
+    privacyMode.reset();
+  }
+});

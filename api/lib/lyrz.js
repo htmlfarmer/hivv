@@ -23,6 +23,10 @@
 // the other HIVV modules (see lib/honey.js).
 let pool = null;
 
+// P5: every outbound LYRz call asks the policy first (cycle-safe —
+// egress-policy requires neither lyrz nor anything that requires it).
+const egressPolicy = require('./egress-policy');
+
 function inject(dbPool) {
   pool = dbPool;
 }
@@ -83,6 +87,13 @@ async function ensureQueueTable() {
 
 async function lyrzFetch(path, options = {}) {
   if (!LYRZ_API_KEY) throw new Error('LYRZ_API_KEY is not configured');
+  // P5: the boundary for EVERY on-demand LYRz call too — a private install
+  // refuses before a socket opens (the tick above keeps the timer quiet).
+  if (!(await egressPolicy.canAttempt(`${LYRZ_API}${path}`, { purpose: 'lyrz' })).attempt) {
+    const blocked = new Error('EGRESS_BLOCKED: private install — the LYRz provider is unreachable from this instance');
+    blocked.code = 'EGRESS_BLOCKED';
+    throw blocked;
+  }
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 10000);
   try {
@@ -246,7 +257,12 @@ function startSettlementLoop() {
     console.warn('[lyrz] settlement disabled: LYRZ_API_KEY is not configured');
     return;
   }
-  const tick = () => {
+  const tick = async () => {
+    // P5: a private install never settles to an external provider — skip
+    // QUIETLY (no socket, no DNS, and no error line every interval).
+    if (!(await egressPolicy.canAttempt(LYRZ_API, { purpose: 'lyrz-settlement' })).attempt) {
+      return;
+    }
     settleBatch()
       .then(s => {
         if (s.settled || s.failed) {

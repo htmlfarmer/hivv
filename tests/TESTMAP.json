@@ -296,6 +296,7 @@
    "api/tests/polite.test.js"
   ],
   "api/lib/privacy-mode.js": [
+   "api/tests/local-mode.test.js",
    "api/tests/privacy-mode.test.js",
    "tests/test_company_privacy.py"
   ],
@@ -1107,7 +1108,8 @@
    "api/lib/router.js"
   ],
   "api/tests/local-mode.test.js": [
-   "api/lib/local-mode.js"
+   "api/lib/local-mode.js",
+   "api/lib/privacy-mode.js"
   ],
   "api/tests/locked-llm.test.js": [
    "api/lib/locked-llm.js"
@@ -1150,6 +1152,7 @@
   "api/tests/oprf.test.js": [
    "api/lib/oprf.js"
   ],
+  "api/tests/outbound-guards.test.js": [],
   "api/tests/owner-first.test.js": [
    "api/lib/router.js"
   ],

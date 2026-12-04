@@ -51,6 +51,8 @@
 const dns = require('dns').promises;
 const net = require('net');
 const privacyMode = require('./privacy-mode');
+// P5's arming law mirrors egress-guard's: raw env, read fresh, no state.
+const privateMode = require('./private-mode');
 
 // ── E2: known service classes. Ordered — the FIRST match wins, so the more
 //    specific class must come first (hive hub before generic external). ────
@@ -251,9 +253,39 @@ async function guardedFetch(url, opts) {
   return fetch(url, rest);
 }
 
+/**
+ * P5 — the pre-flight: may this module even TRY?
+ *
+ * "Enforcement exists (P2); this makes nothing even TRY." The monkey-patch
+ * (egress-guard) makes a misbehaving module IMPOSSIBLE; this helper makes a
+ * well-behaved one QUIET — it asks first, so a denied destination never
+ * becomes a socket, a DNS-proof failure, or a retry storm in the logs.
+ *
+ * LAWS:
+ *   * INERT UNLESS PRIVATE — outside a private install it answers
+ *     "attempt: true" immediately: hosted behaviour stays byte-identical
+ *     (the same law egress-guard.install() keeps).
+ *   * DNS-PROVEN, never guessed — in private mode the verdict comes from
+ *     allowedResolved(): loopback/company space/allowlist are decided without
+ *     DNS; a bare name must RESOLVE to company space before it may be tried
+ *     (E3). A name that resolves public → {attempt:false} and no socket opens.
+ *   * needs no caller error handling — returns {attempt, decision}; the
+ *     caller skips QUIETLY (a denial is not an exception, it is a decision).
+ *
+ * @param {string} url
+ * @param {object} [opts] { purpose, policy }
+ * @returns {Promise<{attempt: boolean, decision: object}>}
+ */
+async function canAttempt(url, opts) {
+  if (!privateMode.isPrivate()) return { attempt: true };
+  const decision = await allowedResolved(url, opts);
+  return { attempt: !!(decision && decision.allowed), decision };
+}
+
 module.exports = {
   allowed,
   allowedResolved,
+  canAttempt,
   guardedFetch,
   recordBlocked,
   blockedAttempts,
