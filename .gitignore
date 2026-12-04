@@ -105,3 +105,6 @@ public_html/bridge-status.json
 msg.txt
 commit-msg*.txt
 pin*.py
+fix-*.py
+move-*.py
+_*.txt
