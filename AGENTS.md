@@ -1887,6 +1887,17 @@ pm2 logs hivv-ai-gateway --lines 20 | grep -i "discover\|register"
 - LLM ports should be LAN-only or Tailscale VPN (use `hivv firewall`)
 - CSRF protection on all state-changing endpoints
 - Rate limiting: 60 req/min per IP
+- **Every NEW outbound call goes through `egress-guard` + `private-mode.isPrivate()`**
+  (D3, 2026-12-04): a private/company install must make **zero** non-loopback
+  connections, so any code that opens a socket or fetches a URL must (1) route
+  it through `api/lib/egress-guard.js` (`checkHost()` before dialing —
+  `server.js` already calls `install()` to patch the globals) and (2) short-
+  circuit on `api/lib/private-mode.js` `isPrivate()` when the destination is
+  not loopback. Enforcement exists (P1/P2); this rule keeps it from eroding
+  one PR at a time. A direct `fetch`/`axios`/`urlopen` added without both
+  checks is a privacy bug even if it "only phones home for updates" — the
+  update path is exactly where the first leak would land. When in doubt,
+  gate it: private → loopback-only, everything else → `egress-guard`.
 
 ## CLI Commands (hivv-cli.py)
 

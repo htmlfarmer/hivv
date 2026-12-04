@@ -400,6 +400,32 @@ class TestTheOwnersKeyComesFirst(unittest.TestCase):
                          "privacy 'hive' forbids the cloud even for the owner's own key")
 
 
+class TestTheReceiptNamesTheWinner(unittest.TestCase):
+    """A reply that cannot name its provider is a reply nobody can trust."""
+
+    def test_the_cloud_tier_names_itself(self):
+        out = _node("""
+          const AIRouter = require('./lib/router');
+          const r = Object.create(AIRouter.prototype);
+          r.maxRetries = 1;
+          r._cloudCandidates = () => ({candidates: [
+            {name: 'minimax', provider: {id: 4, name: 'minimax', is_cloud: true}},
+          ]});
+          r.selectKey = () => ({key: {id: 1, keyName: 'mine'}});
+          r._clientFor = () => ({makeRequest: async () => ({ok: true, latency: 5,
+            data: {choices: [{message: {content: 'hi'}}]}})});
+          r._noteProviderSpend = () => {};
+          r._tryCloudTier([{role: 'user', content: 'hi'}], null,
+            {privacy: 'any'}, null, null).then(res =>
+            console.log(JSON.stringify({ok: res.ok, provider: res.provider,
+              answeredBy: res.answeredBy, servedModel: res.servedModel})));
+        """)
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["provider"], "minimax")
+        self.assertEqual(out["answeredBy"], "minimax/auto (cloud)",
+                         "the receipt must NAME the provider that answered")
+
+
 class TestTheChatPath(unittest.TestCase):
     """A BASE url is not a CHAT url."""
 

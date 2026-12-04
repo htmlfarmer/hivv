@@ -480,8 +480,16 @@ if [[ "$MODE" == "local" ]]; then
     # hive node. That needs the CLI agent (`hivv start`), which registers with
     # the hub. So we ASK and actually do it, instead of printing a README line
     # the user has to follow by hand.
+    #
+    # I4: NEVER ask a private/company box — the prompt's non-TTY default
+    # is "y", so a piped run used to register a company machine with
+    # hivv.org without anyone reading a word. On a private install the
+    # answer is always no; say so and move on.
     JOIN_HIVE=0
-    if [[ "$CHECK_ONLY" -eq 0 ]]; then
+    if d_is_private_install; then
+        echo "  ${DIM}Private install — skipping the hive join (this box never contacts hivv.org).${NC}"
+        echo ""
+    elif [[ "$CHECK_ONLY" -eq 0 ]]; then
         echo ""
         echo "  ${BOLD}Join the global hive?${NC}"
         echo "    Your computer becomes a bee — it shares spare CPU/GPU with the"
@@ -539,9 +547,14 @@ if [[ "$MODE" == "local" ]]; then
             echo ""
         fi
     else
-        echo "  ${DIM}Not joining the hive (local-only). To join later:${NC}"
-        print_hint "hivv start            # registers this machine as a bee"
-        print_hint "hivv nodes            # see the network"
+        echo "  ${DIM}Not joining the hive (local-only).${NC}"
+        # I4: "hivv start" is refused on a private install (C2) — do not
+        # advertise a command this box will reject.
+        if ! d_is_private_install; then
+            echo "  ${DIM}To join later:${NC}"
+            print_hint "hivv start            # registers this machine as a bee"
+            print_hint "hivv nodes            # see the network"
+        fi
         echo ""
     fi
     exit 0

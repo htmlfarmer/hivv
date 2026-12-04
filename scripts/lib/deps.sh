@@ -888,6 +888,34 @@ d_ensure_gateway_deps() {
     return 0
 }
 
+# ── private (company) installs — I4, HIVV_PRIVATE_PLAN ───────────────────
+# d_is_private_install → 0 when this box is a private/company HIVV.
+#
+# The clone on-ramp must never talk a private box into joining the public
+# hive: the join prompt's non-TTY default is "y", so a piped run on a
+# company machine silently registered it with hivv.org. Detection reads
+# BOTH contracts (the D9 alias — HIVV_PRIVATE=1 OR HIVV_EDITION=company)
+# from the environment AND from the env FILE the installers write (the
+# file IS the contract; the shell running setup may never have seen it).
+# Same four paths as the CLI's C2 detection — one policy, two spellings.
+d_is_private_install() {
+    case "${HIVV_PRIVATE:-}" in
+        1|true|yes|on) return 0 ;;
+    esac
+    [ "${HIVV_EDITION:-}" = "company" ] && return 0
+    local f
+    for f in ${HIVV_DATA_DIR:+"$HIVV_DATA_DIR/hivv.env"} \
+             "${HOME:-}/.local/share/hivv/hivv.env" \
+             "/etc/hivv/hivv.env" \
+             "${HOME:-}/.config/hivv/hivv.env"; do
+        [ -n "$f" ] && [ -r "$f" ] || continue
+        if grep -qE '^HIVV_PRIVATE=(1|true|yes|on)|^HIVV_EDITION=company' "$f" 2>/dev/null; then
+            return 0
+        fi
+    done
+    return 1
+}
+
 # ── interactive prompts ──────────────────────────────────────────────────
 # d_ask_yesno "question" [default]
 #   default: "y" or "n" (used when there is no TTY). Returns 0 for yes.

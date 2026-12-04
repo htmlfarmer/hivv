@@ -76,3 +76,26 @@ test('the privacy gate still forbids the owner\'s key when privacy says no', asy
     });
     assert.deepEqual(order, ['local'], 'privacy wins over the owner\'s own key');
 });
+
+test('the cloud tier NAMES ITSELF in the receipt', async () => {
+    // Without this the receipt said 'unknown' and X-Hivv-Answered-By was
+    // absent — so a client could not tell whether their OWN key had been used
+    // at all. The local tier names itself 'node/model (direct)'; the cloud
+    // names itself 'provider/model (cloud)'.
+    const r = Object.create(AIRouter.prototype);
+    r.maxRetries = 1;
+    r._cloudCandidates = () => ({ candidates: [
+        { name: 'minimax', provider: { id: 4, name: 'minimax', is_cloud: true } },
+    ] });
+    r.selectKey = () => ({ key: { id: 1, keyName: 'mine' } });
+    r._clientFor = () => ({
+        makeRequest: async () => ({ ok: true, latency: 5, data: { choices: [{ message: { content: 'hi' } }] } }),
+    });
+    r._noteProviderSpend = () => {};
+    const res = await r._tryCloudTier([{ role: 'user', content: 'hi' }], null,
+        { privacy: 'any' }, null, null);
+    assert.equal(res.ok, true);
+    assert.equal(res.provider, 'minimax');
+    assert.equal(res.answeredBy, 'minimax/auto (cloud)',
+        'the receipt must NAME the provider that answered');
+});
