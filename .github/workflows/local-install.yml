@@ -138,9 +138,10 @@ jobs:
     # A HANGING job is worse than a failing one: it gives no signal and
     # burns GitHub's default 6 hours. The suite runs ~40 test files in
     # parallel against one gateway, and a file waiting on a contended port
-    # waits forever (node's default --test-timeout is 0). 20 minutes is
-    # generous — the slowest individual test here is ~17s.
-    timeout-minutes: 20
+    # waits forever (node's default --test-timeout is 0). 25 minutes: the
+    # offline suite measured ~18min on the slowest leg (macos), and K5.2
+    # added the LIVE suites (which used to skip) on top.
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -165,15 +166,46 @@ jobs:
         # before a single assertion is reached (it did, on every push to
         # main, for 3 straight runs on 2026-11-25).
         run: python -m pip install --quiet pytest pyyaml
+      - name: Boot a local-mode gateway
+        # K5.2 (HIVV_BACKLOG §K5): 18 test files check gatewayUp() on :3011
+        # and SKIP when it is absent — so "CI green" meant "the offline tests
+        # are green", the blind spot that hid the browser-sign bug until
+        # production. Local mode: no database, no network, no secrets (the
+        # local-first law), and health-gated so a boot that never comes up
+        # FAILS the job instead of quietly restoring the old blind spot.
+        run: |
+          HIVV_MODE=local HIVV_DB_REQUIRED=0 node api/server.js > gateway.log 2>&1 &
+          echo $! > gateway.pid
+          for i in $(seq 1 90); do
+            if curl -fsS http://127.0.0.1:3011/api/health >/dev/null 2>&1; then
+              echo "gateway healthy after ${i}s"
+              curl -fsS http://127.0.0.1:3011/api/health
+              echo
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "::error::gateway never became healthy in 90s"
+          tail -60 gateway.log
+          exit 1
       - name: Node tests
         working-directory: api
         # --test-timeout is the fix for an indefinite hang: node defaults to
         # 0 (never time out), so a test file stuck on a contended port stalls
         # the whole run. Measured on this box: without it the suite never
-        # finished; with it, 540 tests completed.
+        # finished; with it, 540 tests completed. With the gateway up, the
+        # LIVE suites run instead of skipping (K5.2).
         run: node --test --test-timeout=60000
       - name: Python tests
         # Only tests/test_upgrade_review.py is pytest-shaped; the other
         # tests/*.py files are standalone scripts (main() guards), and
         # tests/local_install is a gateway harness driven by its own job.
         run: python -m pytest tests/ -q
+      - name: Gateway log + teardown
+        # always(): a red step must still leave its evidence behind — the
+        # gateway log is the first thing to read when a LIVE test fails.
+        if: always()
+        run: |
+          kill "$(cat gateway.pid 2>/dev/null)" 2>/dev/null || true
+          echo "===== gateway.log (last 80 lines) ====="
+          tail -80 gateway.log || true

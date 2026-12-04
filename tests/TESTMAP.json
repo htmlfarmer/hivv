@@ -1231,6 +1231,9 @@
    "public_html/control.html",
    "public_html/js/hivv-nav.js"
   ],
+  "tests/test_ci_live_gateway.py": [
+   "github/workflows/local-install.yml"
+  ],
   "tests/test_cli_chat_diagnostics.py": [
    "public_html/hivv-cli.py"
   ],
