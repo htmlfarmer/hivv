@@ -196,6 +196,40 @@ test('L2 — a FAILED attempt is not a verdict: the row stays a candidate', asyn
     assert.equal(out.swept, 1, 'a report with a failed attempt was never retried');
 });
 
+test('a SPLIT board is needs-human, not no-data', async () => {
+    // The board answered and the answers disagree. That is DATA — and it
+    // means exactly what "needs-human" says: the models cannot tell
+    // whether this is a code fix or a question, so a person should read it.
+    // (No data — nobody answered at all — leaves the report alone.)
+    const pool = fakePool({
+        "metadata->'triage'->>'cls' IS NULL\n            AND created_at": () => ({ rows: [OPEN_ROW] }),
+        "status IN ('open','reviewed','in_progress')": () => ({ rows: [OPEN_ROW] }),
+        'FROM hivv_proposals': () => ({ rows: [] }),
+        "SET status = 'reviewed'": () => ({ rows: [{ id: 7 }] }),
+    });
+    let call = 0;
+    const router = {
+        // TWO families, so the board really has two brains to disagree.
+        getAllEndpoints() {
+            return [{ model: 'qwen/qwen2.5-0.5b.gguf' }, { model: 'gemma/gemma-4-e2b.gguf' }];
+        },
+        async chatCompletion() {
+            call += 1;
+            const answer = call === 1
+                ? 'CLASS: code-fix\nSEVERITY: high\nWHY: a\nNEXT: b'
+                : 'CLASS: question\nSEVERITY: low\nWHY: c\nNEXT: d';
+            return { ok: true, servedModel: 'm' + call, data: { choices: [{ message: { content: answer } }] } };
+        },
+    };
+    triage.inject({ pool, router });
+    const out = await triage.sweep({ reason: 'test' });
+    assert.equal(out.swept, 1, 'a split board did not produce a verdict');
+    const update = pool.calls.find(c => c.sql.includes("SET status = 'reviewed'"));
+    assert.match(update.params[1], /human/i, 'the reply does not say it needs a human');
+    const meta = JSON.parse(update.params[2]);
+    assert.equal(meta.triage.cls, 'needs-human');
+});
+
 test('a good answer parses into the closed vocabulary', () => {
     const p = triage.parseTriage(GOOD_ANSWER);
     assert.equal(p.cls, 'code-fix');

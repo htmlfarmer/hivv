@@ -318,8 +318,23 @@ async function board(subject) {
         else if (n === bestN) tied = true;
     }
     if (!best || tied) {
-        return { ok: false, reason: 'the board did not agree', votes, answered: answered.length,
-            split: [...counts.entries()].map(([k, n]) => ({ cls: k, n })) };
+        // A SPLIT is not no-data: the board answered, and the answers
+        // disagree. That is exactly what "needs-human" means — the models
+        // cannot tell whether this is a code fix or a question, so a person
+        // should. (No data — nobody answered at all — is the case that
+        // leaves the report ALONE.)
+        return {
+            ok: true,
+            cls: 'needs-human',
+            severity: 'medium',
+            answered: answered.length,
+            families: [...new Set(answered.map(v => v.family))],
+            votes,
+            basis: 'model-board-split',
+            split: [...counts.entries()].map(([k, n]) => ({ cls: k, n })),
+            why: 'the board did not agree on what this report is',
+            next: 'a person should read it',
+        };
     }
     // Severity rides the winning class: the worst severity among the votes
     // that chose it. A loud minority does not get to inflate it.
