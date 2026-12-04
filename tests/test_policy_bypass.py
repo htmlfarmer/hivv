@@ -98,8 +98,6 @@ ALLOWLIST = {
         "tip shown/click counters — event validated against a closed set",
     "api/routes/telemetry-routes.js|POST /observe":
         "bees push their own metrics — Prometheus-name validated, counters only",
-    "api/server.js|POST /api/problems/submit":
-        "public problem intake — validated INSERT into problems, no spend",
     # cryptographic verification doors: accept/reject IS the work
     "api/routes/identity-routes.js|POST /verify":
         "signature verification — read-only",
