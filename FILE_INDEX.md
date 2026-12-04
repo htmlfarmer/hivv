@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**832 files** · **793 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**837 files** · **798 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -44,6 +44,7 @@ _repository root — guides, plans, entry scripts_
 - `.gitignore` — HIVV — a distributed AI network (at home and around the world)
 - `.secret-guard-ignore` — .secret-guard-ignore — known false positives for scripts/scan_secrets.py
 - `.secret-guard-suppress` — .secret-guard-suppress — regex SUPPRESSIONS for the machine-wide guard hook
+- `056.sql` — 056_ai_key_access.sql — WHO may spend a key.
 - `AGENTS.md` — AGENTS.md — AI Guide for HIVV
 - `CONTRIBUTING.md` — Contributing to HIVV
 - `FILE_INDEX.md` — FILE_INDEX.md — what every file in this repo is
@@ -287,6 +288,11 @@ _route factories mounted by server.js_
 - `api/lib/routes/hivv-routes.js` — Defer the require until call time to break the circular dependency with server.js.
 - `api/lib/routes/index.js` — barrel that re-exports the route factories
 
+## `api/lib/work/`
+
+- `api/lib/work/job-manager.js` — api/lib/work/job-manager.js — jobs, tasks, and the privacy of each one.
+- `api/lib/work/task-dispatcher.js` — api/lib/work/task-dispatcher.js — the only place a task leaves the company.
+
 ## `api/migrations/`
 
 _SQL schema — numbered and idempotent; 007 honey/perf/relay, 008 capabilities/policy, 034 proposals_
@@ -347,6 +353,7 @@ _SQL schema — numbered and idempotent; 007 honey/perf/relay, 008 capabilities/
 - `api/migrations/053_ai_key_spend_controls.sql` — 053_ai_key_spend_controls.sql — S7: the missing half of key donation.
 - `api/migrations/054_hivv_feedback_ledger.sql` — THE FEEDBACK LEDGER'S TRAIL.
 - `api/migrations/055_ai_key_share.sql` — 055_ai_key_share.sql — THE SHARE: how much of the owner's key the hive may spend.
+- `api/migrations/056_ai_key_access.sql` — 056_ai_key_access.sql — WHO may spend a key.
 
 ## `api/routes/`
 
@@ -505,6 +512,7 @@ _live-gateway test suite (node:test — needs a running gateway)_
 - `api/tests/version-date.test.js` — WHEN was each CLI version built? — sha8 → 'YYYY-MM-DD HH:MM' from git.
 - `api/tests/viz-page.test.js` — api/tests/viz-page.test.js — the gallery's laws, pinned.
 - `api/tests/warm-cache.test.js` — api/tests/warm-cache.test.js — warm vs cold, and the warmer that keeps it warm.
+- `api/tests/work-dispatch.test.js` — api/tests/work-dispatch.test.js — C3, the job engine.
 
 ## `backups/`
 

@@ -781,3 +781,66 @@ def test_the_list_shows_the_model_that_will_be_used(cli, store, hub, capsys):
     out = capsys.readouterr().out
     assert "MiniMax-M3.1-Flash" in out, "the list must name the model the key will use"
 
+
+# ══════════════════════════════════════════════════════════════════════════
+# THE WIRING — the config names the key FILE, never the key
+# ══════════════════════════════════════════════════════════════════════════
+
+
+def test_a_record_also_writes_the_raw_key_file(cli, store):
+    # some tools want a BARE key in a file they can point at; OpenCode's
+    # {file:...} is exactly that
+    cli._key_write(_record(name="bare", api_key="z" * 48))
+    raw = Path(store) / "keys" / "bare.key"
+    assert raw.exists(), "the raw key file must exist"
+    assert raw.read_text() == "z" * 48
+    assert (raw.stat().st_mode & 0o777) == 0o600, "the raw key file is 0600"
+
+
+def test_the_opencode_providers_name_the_file_not_the_key(cli, store):
+    cli._key_write(_record(name="wired", api_key="q" * 48,
+                           provider="minimax",
+                           api_endpoint="https://api.minimax.io/v1"))
+    provs = cli._key_opencode_providers()
+    assert "minimax" in provs, "the key must become a provider"
+    entry = provs["minimax"]
+    key = entry["settings"]["apiKey"]
+    assert key.startswith("{file:"), "the config points at the FILE"
+    assert "q" * 48 not in str(entry), "the key must NOT be in the config"
+    assert entry["settings"]["baseURL"] == "https://api.minimax.io/v1"
+    assert entry["models"], "the provider needs its models"
+
+
+def test_wire_writes_the_providers_into_the_config(cli, store, tmp_path):
+    cli._key_write(_record(name="wired", api_key="q" * 48,
+                           provider="minimax",
+                           api_endpoint="https://api.minimax.io/v1"))
+    target = tmp_path / "opencode.jsonc"
+    info = cli._key_wire_opencode(target)
+    assert info.get("action") in ("created", "merged"), info
+    written = target.read_text()
+    assert "minimax" in written
+    assert "q" * 48 not in written, "a key must never land in the config"
+
+
+def test_wire_dry_run_writes_nothing(cli, store, tmp_path):
+    cli._key_write(_record(name="wired", api_key="q" * 48, provider="minimax",
+                           api_endpoint="https://api.minimax.io/v1"))
+    target = tmp_path / "opencode.jsonc"
+    info = cli._key_wire_opencode(target, dry_run=True)
+    assert "dry run" in info.get("action", "")
+    assert not target.exists(), "a dry run writes nothing"
+
+
+def test_a_bare_url_is_an_add(cli, store, hub, monkeypatch):
+    # "hivv setup keys https://..." is the same flow one word shorter
+    calls, answer = hub
+    answer["resp"] = {"success": True, "id": 7, "usage_token": "t"}
+    _no_network(cli, monkeypatch)
+    args = types.SimpleNamespace(
+        action="https://api.minimax.io/v1", name=None, value=None,
+        key=FAKE_KEY, key_name="smoke", private=True, shared=False,
+        share_pct=2, share_max=None, model=None, hub_id=None,
+        replace=False, yes=True, json_output=False)
+    cli.cmd_keys(args)
+    assert any(c["path"] == "/api/keys/donate" for c in calls), "a bare URL must ADD"

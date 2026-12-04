@@ -421,15 +421,31 @@ HIVV_ALLOWED_PEERS=node2.corp,node3.corp,10.0.0.5,node:9f3a…
 - [ ] key recovery + backup documented · **interoperability tests**
 - [ ] *Use established libraries. Never invent primitives.*
 
-## C3 · HIVV-WORK ⬜
+## C3 · HIVV-WORK 🚧 (engine + dispatch shipped 2026-12-04)
 
-- [ ] jobs → subtasks · ids · dependencies · resource requirements
-- [ ] **privacy classification levels 0–3** on every task
-- [ ] worker selection · authorized dispatch · execution tracking
-- [ ] failures · retries · **result verification** · merge
-- [ ] human approval · cancellation · expiration
+> **Note for session M:** api/lib/work/{job-manager,task-dispatcher}.js are
+> SHIPPED. They are built ON C1 (peer-authentication) and C2 (job-envelope)
+> rather than beside them — dispatch applies the allowlist, the encryption and
+> the signature in one order that cannot be skipped. Build the API layer (C8)
+> on top of these.
+
+- [x] **jobs → subtasks · ids · dependencies** — api/lib/work/job-manager.js;
+      ids must be 64 hex (enforced at PLAN time, where the id is created, not
+      three layers later inside crypto)
+- [x] **privacy classification levels 0–3** on every task, and **W1: a job is
+      as private as its most exposed task** (max, not min — nine level-0 tasks
+      cannot launder one level-2 task)
+- [x] **authorized dispatch** — api/lib/work/task-dispatcher.js applies three
+      gates IN ORDER: W2 (level 0 never leaves) → P2 (peer on the allowlist)
+      → W1 (task not above the job) → then encrypt, then sign
+- [x] **result verification** — the worker signs the RESULT hash; a swapped
+      body fails
+- [x] **prevent unauthorized task execution** — malformed input is a refusal,
+      never a crash
+- [ ] worker selection · execution tracking · **failures · retries · merge**
+- [ ] human approval · cancellation · expiration (manifest expiry exists;
+      job-level cancellation does not)
 - [ ] local-only AND distributed execution · cost/resource limits
-- [ ] prevent unauthorized task execution
 
 ### The four levels of distributed work
 

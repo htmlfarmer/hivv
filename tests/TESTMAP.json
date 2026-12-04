@@ -62,6 +62,7 @@
    "api/tests/proposal-funnel.test.js",
    "api/tests/proposal-sign.test.js",
    "api/tests/trust.test.js",
+   "api/tests/work-dispatch.test.js",
    "tests/test_identity_cli.py"
   ],
   "api/lib/bee-identity.js": [
@@ -97,7 +98,8 @@
    "api/tests/crypto-utils.test.js"
   ],
   "api/lib/crypto/job-envelope.js": [
-   "api/tests/job-envelope.test.js"
+   "api/tests/job-envelope.test.js",
+   "api/tests/work-dispatch.test.js"
   ],
   "api/lib/db-analysis.js": [
    "tests/test_database_analysis.py"
@@ -307,6 +309,7 @@
    "api/tests/local-mode.test.js",
    "api/tests/peer-auth.test.js",
    "api/tests/privacy-mode.test.js",
+   "api/tests/work-dispatch.test.js",
    "tests/test_company_privacy.py"
   ],
   "api/lib/private-mode.js": [
@@ -422,6 +425,12 @@
   "api/lib/warmer.js": [
    "api/tests/warm-cache.test.js"
   ],
+  "api/lib/work/job-manager.js": [
+   "api/tests/work-dispatch.test.js"
+  ],
+  "api/lib/work/task-dispatcher.js": [
+   "api/tests/work-dispatch.test.js"
+  ],
   "api/migrations": [
    "tests/test_eval_bench.py",
    "tests/test_hivv_key_share.py",
@@ -517,6 +526,7 @@
    "tests/test_policy_bypass.py"
   ],
   "api/routes/mcp-routes.js": [
+   "api/tests/feedback-ledger.test.js",
    "api/tests/mcp-tool-registration.test.js",
    "tests/test_policy_bypass.py",
    "tests/test_submission.py"
@@ -1043,7 +1053,8 @@
   "api/tests/feedback-ledger.test.js": [
    "api/lib/capabilities.js",
    "api/lib/feedback.js",
-   "api/lib/toolkit.js"
+   "api/lib/toolkit.js",
+   "api/routes/mcp-routes.js"
   ],
   "api/tests/feedback-triage.test.js": [
    "api/lib/feedback-triage.js"
@@ -1320,6 +1331,13 @@
    "api/lib/router.js",
    "api/lib/toolkit.js",
    "api/lib/warmer.js"
+  ],
+  "api/tests/work-dispatch.test.js": [
+   "api/lib/attest.js",
+   "api/lib/crypto/job-envelope.js",
+   "api/lib/privacy-mode.js",
+   "api/lib/work/job-manager.js",
+   "api/lib/work/task-dispatcher.js"
   ],
   "tests/test_add_personal.py": [
    "public_html/hivv-cli.py"

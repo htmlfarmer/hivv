@@ -383,11 +383,11 @@ function keyCandidates(keys, preferredModel = null, userId = null, principals = 
         const kk = k.key;
         if (!kk.userId && !kk.principal) {return false;}   // donated / system key
         if (kk.isShared) {return false;}
-        if (keyShare.isOwnerCaller(kk, userId, scopes)) {return false;}   // the owner
-        // THE SHARE — the hive's slice of the owner's key, bounded.
-        const allowance = keyShare.shareAllowance(kk, { userId, scopes });
-        if (allowance.allowed && allowance.reason === 'share_ok') {return false;}
-        return true;
+        // THE ACCESS SCOPE (056) decides WHO may spend this key: owner |
+        // hive (bounded by the share) | list (exactly the named principals).
+        // It is a HARD filter — the model pin may be relaxed, the ACCESS may
+        // never be.
+        return !keyShare.maySpend(kk, userId, scopes).allowed;
     };
 
     // Available AND within its spend caps (key-donation.js windows).
