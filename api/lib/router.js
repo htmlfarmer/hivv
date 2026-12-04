@@ -1,6 +1,8 @@
 const { AIProvider, AIKey, ProviderClient, StreamCapture } = require('./providers');
 const CircuitBreaker = require('./circuit-breaker');
 const keyDonation = require('./key-donation');   // K2: spend caps + donor guard-rails
+const keyShare = require('./key-share');       // THE SHARE: how much of the owner's key the hive may spend
+const affinity = require('./conversation-affinity');  // ONE AI per conversation (the context stays hot)
 
 const { PROVIDER_DEFAULTS, providerVisionOk } = require('./providers');
 // THE PRIVACY CONTRACT (api/lib/privacy-mode.js) - edition + privacy mode are
@@ -363,12 +365,27 @@ function keyCandidates(keys, preferredModel = null, userId = null, principals = 
         : (Array.isArray(principals) ? principals : [principals]).filter(Boolean);
 
     // Is this key owned by somebody who is NOT the current caller?
+    //
+    // THE OWNERSHIP GATE — and its ONE exception: the owner's SHARE.
+    //   · the OWNER (their verified scope matches) — always allowed;
+    //   · the HIVE — allowed ONLY through an explicit share_pct, and only
+    //     while the share's ceiling has room (lib/key-share.js);
+    //   · everybody else — never.
+    //
+    // The predicate itself lives in key-share.js so the router and the share
+    // law can never disagree about who the owner is. It used to live here
+    // only, and it read `kk.principal` — a field the AIKey constructor never
+    // populated — so every visitor/node-bound personal key (exactly what
+    // `hivv add --personal` makes from a bee) read as 'donated' and was
+    // spent HIVE-WIDE. The binding is loaded now (providers.js).
     const ownedByOther = (k) => {
         const kk = k.key;
         if (!kk.userId && !kk.principal) {return false;}   // donated / system key
         if (kk.isShared) {return false;}
-        if (userId != null && kk.userId && kk.userId === userId) {return false;}
-        if (kk.principal && scopes.includes(kk.principal)) {return false;}
+        if (keyShare.isOwnerCaller(kk, userId, scopes)) {return false;}   // the owner
+        // THE SHARE — the hive's slice of the owner's key, bounded.
+        const allowance = keyShare.shareAllowance(kk, { userId, scopes });
+        if (allowance.allowed && allowance.reason === 'share_ok') {return false;}
         return true;
     };
 
@@ -702,6 +719,13 @@ class AIRouter {
     //   · the clamp gates exploration ONLY once the rate is measured — see
     //     _starvationBoost(). Withholding a turn on a GUESS is how yalla went
     //     invisible for nine days.
+    // THE OWNER'S OWN KEY — how much a caller who brought the key is
+    // preferred over the crowd. It is a BONUS on top of the factor score, not
+    // a factor and not a gate: the candidate had to pass every gate to be in
+    // the list at all. Sized above the warm-cache bonus (+45) because a paid
+    // key the caller owns is a deliberate choice, while a warm bee is a cache.
+    static PERSONAL_KEY_BONUS = 60;
+
     static LOCAL_TIMEOUT_MAX_MS = 45000;
     static LOCAL_TIMEOUT_GEN_MS = 15000;
 
@@ -2115,6 +2139,27 @@ class AIRouter {
     }
 
     /**
+     * Does the CALLER own one of the keys behind this cloud candidate?
+     *
+     * @returns {string|null} the key's name when they do, null when they do not
+     */
+    _callerOwnsKey(candidate, preferredModel, options = {}) {
+        try {
+            if (!candidate || !candidate.provider) {return null;}
+            const keys = this._keyCandidates(candidate.provider.id, preferredModel,
+                options.userId, options.keyScopes);
+            for (const k of keys) {
+                // A donation belongs to nobody — it is not 'the caller's key'.
+                if (!keyShare.isOwned(k.key)) {continue;}
+                if (keyShare.isOwnerCaller(k.key, options.userId, options.keyScopes)) {
+                    return k.key.keyName || candidate.name;
+                }
+            }
+        } catch (_e) { /* a scoring pass never breaks a request */ }
+        return null;
+    }
+
+    /**
      * Every cloud provider this caller may use, ranked by the factor vector.
      * @returns {{candidates: Array}} the ranked candidates
      */
@@ -2180,7 +2225,22 @@ class AIRouter {
                 quota: this._cloudQuotaSignals(c.name),
                 affinity: null,
             });
-            const score = routeFactors.scoreWith(weights, built.factors);
+            let score = routeFactors.scoreWith(weights, built.factors);
+            // ── YOUR OWN KEY IS YOUR OWN BUSINESS ───────────────────────────
+            // If the CALLER brought this key, it is the one they meant to use:
+            // their money, their latency, their data, and it keeps the hive's
+            // free capacity for everybody else. So a cloud candidate backed by
+            // a key the caller OWNS gets a decisive bonus.
+            //
+            // This is a PREFERENCE, not a gate: the candidate still had to
+            // pass every gate (privacy, capability, quota, cost, retention)
+            // to be in the list at all, and a failing provider still falls
+            // through to the next candidate. Without it, a caller's own key
+            // would almost never be chosen in balanced mode — the free bees
+            // outrank every cloud — which would make 'bring your own key'
+            // meaningless in exactly the mode people use by default.
+            const ownKey = this._callerOwnsKey(c, preferredModel, options);
+            if (ownKey) { score += AIRouter.PERSONAL_KEY_BONUS; }
             const roundF = {};
             for (const k of routeFactors.FACTORS) roundF[k] = Number(built.factors[k].toFixed(3));
             return {
@@ -2192,6 +2252,9 @@ class AIRouter {
                     reliability: built.factors.reliability,
                     quota: built.factors.quota,
                     latency_ms: freeHealth.poolHealth(c.name).ewma_latency_ms,
+                    // the reason a candidate won, in words — the dry-run
+                    // shows it, so a surprising choice can be explained.
+                    personal_key: ownKey || null,
                     factors: roundF,
                 },
             };
@@ -2202,13 +2265,18 @@ class AIRouter {
 
     // Account provider-reported usage against the key's daily token budget.
     // Fire-and-forget: a missing `usage` block simply counts nothing extra.
-    _noteProviderSpend(key, res) {
+    //
+    // WHO spent it matters: the owner's own traffic and the hive's traffic on
+    // the owner's key are counted APART, because that split is what makes
+    // '2% of my daily tokens' a measurable number (lib/key-share.js).
+    _noteProviderSpend(key, res, options = {}, userId = null) {
         try {
             if (!res || !res.ok) {return;}
             const u = (res.data && res.data.usage) || res.usage || null;
             if (!u) {return;}
             const total = u.total_tokens || ((u.prompt_tokens || 0) + (u.completion_tokens || 0));
-            keyDonation.noteKeyTokens(key.id, total);
+            const isOwner = keyShare.isOwnerCaller(key, userId, options.keyScopes);
+            keyShare.noteSpend(key.id, total, { isOwner });
         } catch (_e) { /* accounting never breaks a reply */ }
     }
 
@@ -3177,10 +3245,43 @@ class AIRouter {
      * order. Used by the normal path AND by the burst rule.
      */
     async _tryCloudTier(messages, streamToRes, options = {}, preferredModel = null, userId = null) {
+        // ── THE PRIVACY GATE — CLOUD IS REFUSED, NOT RANKED ──────────────────
+        // privacy 'any' is the ONLY tier that may reach a cloud provider.
+        // 'hive' (which route.mode=private maps to) means local + direct +
+        // relay and NEVER a cloud: the payload must not leave the network.
+        //
+        // The dry-run has always promised this (the `transports` block below
+        // lists cloud only when privacy === 'any'), but the LIVE path lost
+        // the filter in the free-pools refactor — the gate was dropped when
+        // the cloud tier was extracted into this method, and nothing carried
+        // it over. So a `route.mode=private` request could still be answered
+        // by a cloud provider while the dry-run said it never would be.
+        //
+        // A gate is a gate: it is checked HERE, before a single candidate is
+        // built, and no weight can ever buy it back.
+        const privacyTier = options.privacy || 'any';
+        if (privacyTier !== 'any') {
+            return {
+                ok: false,
+                error: `privacy gate: route privacy '${privacyTier}' forbids cloud providers`,
+                privacyBlocked: true,
+                privacy: privacyTier,
+            };
+        }
+
         // The clouds are ranked by the SAME factor vector the bees use, so a
         // free pool with headroom beats a priced endpoint in cost mode and a
         // pool whose daily budget is spent demotes ITSELF.
-        const { candidates: cloudCands } = this._cloudCandidates(preferredModel, options);
+        const ranked = this._cloudCandidates(preferredModel, options);
+
+        // ── ONE AI PER CONVERSATION ─────────────────────────────────────────
+        // The provider that answered this conversation last time is tried
+        // FIRST, so the context stays hot with one model. A PREFERENCE, not a
+        // pin: the list is reordered, never truncated, so a 429 on the
+        // remembered provider still falls through to the next candidate.
+        // The gates already ran — affinity can only REORDER what survived.
+        const convKey = affinity.conversationKey(messages, options.conversation_id);
+        const { candidates: cloudCands } = affinity.prefer(convKey, ranked.candidates);
 
         let visionBlockedAny = false;
         for (const cand of cloudCands) {
@@ -3207,7 +3308,10 @@ class AIRouter {
                 });
                 if (res.visionBlocked) { visionBlockedAny = true; break; } // this provider's KEY pins a text-only model — no point retrying it
                 if (res.ok) {
-                    this._noteProviderSpend(keyPair.key, res);
+                    this._noteProviderSpend(keyPair.key, res, options, userId);
+                    // THE CONVERSATION NOW HAS AN AI. Remember it, so the next
+                    // turn of THIS conversation goes back to the same one.
+                    if (convKey) {affinity.set(convKey, provider.name, modelUsed);}
                     freeHealth.noteOk(provider.name, modelUsed, res.latency);
                     if (res.usage) {
                         const used = (res.usage.inputTokens || 0) + (res.usage.outputTokens || 0);

@@ -1,0 +1,510 @@
+"""tests/test_hivv_keys.py — `hivv keys`: the operator's OWN API keys.
+
+THE FLOW THIS PINS
+──────────────────
+`hivv add` DONATES a key to the hive. `hivv keys` manages the keys that
+stay on THIS box:
+
+    hivv keys list | add <url|provider> | remove <name> | share <name> [pct]
+                | privacy <name> <private|shared> | probe <name> | export <name>
+
+The flow is the point: a bare URL must be enough. The CLI works out the
+provider, the wire dialect and the models; it PROVES the key works before
+it stores it; it stores it 0600 under $STATE_DIR (never in a git checkout);
+it registers it with the hub and reports the hub's answer HONESTLY; and it
+prints a FINGERPRINT everywhere except `export`, which asks first.
+
+THE LAWS PINNED HERE
+  K1  a key never reaches the terminal by accident — only `export` prints
+      one, and it asks first.
+  K2  a key file lives under $STATE_DIR, mode 0600, in a 0700 directory.
+  K3  a key that does not work is not stored.
+  K4  the hub refusing to bind does NOT undo the local setup.
+  K5  the share is 0-100 — a ceiling, never a hole.
+
+No network, no $HOME writes, no database. The hub is pointed at a dead port
+and HIVV_TIPS is off, so not even the tip-analytics thread can reach out.
+"""
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import re
+import stat
+import sys
+import tempfile
+import types
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[1]
+CLI = REPO / "public_html" / "hivv-cli.py"
+DONATION = REPO / "api" / "lib" / "key-donation.js"
+FREE_POOLS = REPO / "api" / "lib" / "free-pools.js"
+
+
+# A FAKE key, split so the SOURCE never contains a credential-shaped
+# string — the secret scanner reads the source, and a fixture that LOOKS
+# like a live key blocks every push (tests/test_add_personal.py:40).
+FAKE_KEY = "sk-" + "live-0123456789abcdefXYZ"
+
+def _load_cli():
+    spec = importlib.util.spec_from_file_location("hivvcli_keys", CLI)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["hivvcli_keys"] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+@pytest.fixture(scope="module")
+def cli():
+    """The CLI, loaded once, with its state in a temp place.
+
+    The module resolves STATE_DIR at IMPORT time, so the environment is
+    set before the import — otherwise this file would write into $HOME.
+    """
+    saved = {k: os.environ.get(k) for k in
+             ("HIVV_STATE_DIR", "HIVV_HUB", "HIVV_TIPS")}
+    os.environ["HIVV_STATE_DIR"] = tempfile.mkdtemp(prefix="hivv-keys-test-")
+    os.environ["HIVV_HUB"] = "http://127.0.0.1:1"   # a dead port, never reached
+    os.environ["HIVV_TIPS"] = "off"                  # no tip-analytics thread
+    try:
+        yield _load_cli()
+    finally:
+        for k, v in saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+
+@pytest.fixture()
+def store(cli, tmp_path, monkeypatch):
+    """A private STATE_DIR for one test — nothing lands outside tmp_path."""
+    monkeypatch.setattr(cli, "STATE_DIR", tmp_path)
+    return tmp_path
+
+
+def _record(**over):
+    """A key file with everything the CLI expects."""
+    rec = {
+        "name": "smoke",
+        "provider": "minimax",
+        "api_key": FAKE_KEY,
+        "api_endpoint": "https://api.minimax.io/v1",
+        "format": "openai",
+        "model": None,
+        "privacy": "private",
+        "share_pct": 0,
+        "share_max_tokens_per_day": None,
+        "models": ["MiniMax-M3.1-Flash"],
+        "added_at": "2026-12-03T00:00:00Z",
+        "hub_key_id": None,
+    }
+    rec.update(over)
+    return rec
+
+
+# ── the provider table (pure functions, no network) ────────────────────────
+
+HOST_TABLE = {
+    "minimax.io":                    "minimax",
+    "xiaomimimo.com":                "mimo",
+    "api.openai.com":                "openai",
+    "api.anthropic.com":             "anthropic",
+    "generativelanguage.googleapis.com": "google",
+    "api.groq.com":                  "groq",
+    "api.deepseek.com":              "deepseek",
+    "openrouter.ai":                 "openrouter",
+    "api.mistral.ai":                "mistral",
+    "dashscope.aliyuncs.com":        "qwen",
+    "open.bigmodel.cn":              "zhipu",
+    "api.stepfun.com":               "stepfun",
+    "api.moonshot.cn":               "moonshot",
+}
+
+
+@pytest.mark.parametrize("host,provider", sorted(HOST_TABLE.items()))
+def test_a_hostname_names_its_provider(cli, host, provider):
+    assert cli._key_provider_for_host(host) == provider
+
+
+def test_a_subdomain_lands_on_its_parent_provider(cli):
+    # api.minimax.io is minimax.io; sgp.xiaomimimo.com is xiaomimimo.com.
+    assert cli._key_provider_for_host("api.minimax.io") == "minimax"
+    assert cli._key_provider_for_host("sgp.xiaomimimo.com") == "mimo"
+
+
+def test_an_unknown_hostname_is_never_guessed(cli):
+    assert cli._key_provider_for_host("api.example.invalid") == ""
+    assert cli._key_provider_for_url("https://api.example.invalid/v1") == ""
+
+
+def test_a_url_and_a_bare_name_are_different_things(cli):
+    assert cli._key_is_url("https://api.minimax.io/v1") is True
+    assert cli._key_is_url("api.minimax.io") is True
+    assert cli._key_is_url("http://127.0.0.1:8080/v1") is True
+    assert cli._key_is_url("minimax") is False
+    assert cli._key_is_url("mimo") is False
+
+
+# ── the URL → base + dialect normalisation ─────────────────────────────────
+
+def test_a_bare_host_gets_the_v1_suffix(cli):
+    assert cli._key_endpoint_for("https://api.minimax.io") == (
+        "https://api.minimax.io/v1", "openai")
+    assert cli._key_endpoint_for("https://token-plan-sgp.xiaomimimo.com/v1") == (
+        "https://token-plan-sgp.xiaomimimo.com/v1", "openai")
+
+
+def test_an_existing_version_is_never_doubled(cli):
+    # /v1beta is a version too — appending /v1 would ask for a path that
+    # does not exist.
+    base, dialect = cli._key_endpoint_for(
+        "https://generativelanguage.googleapis.com/v1beta")
+    assert base == "https://generativelanguage.googleapis.com/v1beta"
+    assert dialect == "openai"
+
+
+def test_the_anthropic_dialect_is_detected_from_the_path(cli):
+    base, dialect = cli._key_endpoint_for("https://api.minimax.io/anthropic")
+    assert dialect == "anthropic"
+    assert base == "https://api.minimax.io"
+    assert cli._key_chat_url(base, dialect) == "https://api.minimax.io/v1/messages"
+
+
+def test_the_openai_dialect_talks_to_chat_completions(cli):
+    base, dialect = cli._key_endpoint_for("https://api.minimax.io")
+    assert dialect == "openai"
+    assert cli._key_chat_url(base, dialect) == "https://api.minimax.io/v1/chat/completions"
+
+
+def test_the_auth_headers_follow_the_dialect(cli):
+    assert cli._key_auth_headers("sk-x", "openai") == {"Authorization": "Bearer sk-x"}
+    anthropic = cli._key_auth_headers("sk-x", "anthropic")
+    assert anthropic["x-api-key"] == "sk-x"
+    assert anthropic["anthropic-version"] == "2023-06-01"
+
+
+def test_the_env_names_follow_the_provider(cli):
+    assert cli._key_env_names("minimax") == ["HIVV_MINIMAX_KEY", "MINIMAX_API_KEY"]
+    assert cli._key_env_names("mimo") == ["HIVV_MIMO_KEY", "MIMO_API_KEY"]
+
+
+# ── K1 · the fingerprint never exposes the middle ──────────────────────────
+
+def test_the_fingerprint_never_exposes_the_middle_of_a_key(cli):
+    secret = FAKE_KEY
+    fp = cli._key_fingerprint(secret)
+    assert fp.startswith("sk-l")
+    assert fp.endswith("XYZ")
+    for chunk in ("0123456789", "23456789", "abcdef"):
+        assert chunk not in fp, "the middle of a key must never be printed"
+    assert secret not in fp
+    assert len(fp) < len(secret)
+
+
+def test_a_short_key_is_masked_entirely(cli):
+    assert cli._key_fingerprint("short") == "****"
+    assert cli._key_fingerprint("") == "****"
+
+
+def test_a_provider_error_is_redacted_before_it_is_printed(cli):
+    secret = FAKE_KEY
+    body = '{"error":"bad key ' + secret + '"}'
+    assert secret not in cli._key_redact(body, secret)
+
+
+# ── K2 · the local store ───────────────────────────────────────────────────
+
+def test_the_key_store_lives_under_state_dir(cli, store):
+    d = cli._key_store_dir()
+    assert d == Path(store) / "keys"
+    # never inside the checkout, never beside the CLI
+    assert REPO not in d.parents
+    assert CLI.parent not in d.parents
+
+
+def test_a_key_file_is_written_0600_in_a_0700_directory(cli, store):
+    path = cli._key_write(_record())
+    assert path == Path(store) / "keys" / "smoke.json"
+    assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
+    assert stat.S_IMODE(os.stat(path.parent).st_mode) == 0o700
+    # the private bookkeeping keys never reach the disk
+    data = json.loads(path.read_text(encoding="utf-8"))
+    for k in ("name", "provider", "api_key", "api_endpoint", "format", "model",
+              "privacy", "share_pct", "share_max_tokens_per_day", "models",
+              "added_at", "hub_key_id"):
+        assert k in data, f"{k} must be in the key file"
+    assert not any(str(k).startswith("_") for k in data)
+
+
+def test_a_key_name_is_reduced_to_a_safe_slug(cli, store):
+    assert cli._key_slug("../../etc/passwd") == ".._.._etc_passwd"
+    assert cli._key_slug("my key!") == "my_key_"
+    assert cli._key_slug("") == "key"
+
+
+# ── a missing or malformed key file is a clean failure, never a traceback ──
+
+def test_an_absent_key_file_fails_cleanly(cli, store):
+    with pytest.raises(SystemExit) as exc:
+        cli._key_load("nope")
+    assert exc.value.code == 1
+
+
+def test_a_malformed_key_file_fails_cleanly(cli, store):
+    d = cli._key_store_dir()
+    d.mkdir(parents=True, exist_ok=True)
+    broken = d / "broken.json"
+    broken.write_text("{not json at all", encoding="utf-8")
+    assert cli._key_read_file(broken) is None
+    with pytest.raises(SystemExit):
+        cli._key_load("broken")
+
+
+def test_a_malformed_key_file_does_not_break_the_listing(cli, store):
+    d = cli._key_store_dir()
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "broken.json").write_text("not json", encoding="utf-8")
+    (d / "good.json").write_text(json.dumps({"name": "good"}), encoding="utf-8")
+    names = [r.get("name") for r in cli._key_list()]
+    assert "good" in names
+    assert "broken" not in names
+
+
+def test_an_unknown_verb_fails_cleanly(cli):
+    with pytest.raises(SystemExit):
+        cli.cmd_keys(types.SimpleNamespace(action="frobnicate"))
+
+
+# ── K5 · the share is a ceiling ────────────────────────────────────────────
+
+@pytest.mark.parametrize("value,expected", [
+    ("0", 0), ("1", 1), ("50", 50), ("100", 100), (50, 50),
+])
+def test_a_share_inside_the_range_is_accepted(cli, value, expected):
+    assert cli._key_share_pct(value) == expected
+
+
+@pytest.mark.parametrize("value", ["-1", "101", "500", "abc", "", None])
+def test_a_share_outside_the_range_is_refused(cli, value):
+    assert cli._key_share_pct(value) is None
+
+
+def test_the_share_is_refused_with_a_message_not_a_traceback(cli, store, capsys):
+    cli._key_write(_record())
+    args = types.SimpleNamespace(action="share", name="smoke", value="500",
+                                 share_pct=None)
+    with pytest.raises(SystemExit):
+        cli.cmd_keys(args)
+    err = capsys.readouterr().err
+    assert "0 and 100" in err
+
+
+# ── the provider allow-list ────────────────────────────────────────────────
+
+def test_the_allow_list_accepts_mimo_and_minimax(cli):
+    assert "minimax" in cli._KEY_PROVIDERS
+    assert "mimo" in cli._KEY_PROVIDERS
+    assert "xiaomi" in cli._KEY_PROVIDERS
+    assert "custom" in cli._KEY_PROVIDERS
+    assert "openai" in cli._KEY_PROVIDERS
+
+
+def test_the_allow_list_cannot_drift_from_the_hub(cli):
+    """Every provider the HUB accepts must be accepted here too.
+
+    The hub's list is KNOWN_PROVIDERS (api/lib/key-donation.js) plus the
+    free-pool registry (api/lib/free-pools.js). A provider that is
+    routable but not donatable — or donatable but not routable — is the
+    bug this pins.
+    """
+    src = DONATION.read_text(encoding="utf-8")
+    block = src.split("KNOWN_PROVIDERS = new Set([", 1)[1].split("]);", 1)[0]
+    hub_providers = set(re.findall(r"'([a-z0-9_]+)'", block))
+    pools = set(re.findall(r"^        id: '([a-z0-9_]+)'",
+                           FREE_POOLS.read_text(encoding="utf-8"), re.M))
+    assert hub_providers, "the hub's provider list must be readable"
+    assert pools, "the free-pool registry must be readable"
+    missing = (hub_providers | pools) - cli._KEY_PROVIDERS
+    assert not missing, f"the CLI refuses providers the hub accepts: {sorted(missing)}"
+
+
+# ── the parser ─────────────────────────────────────────────────────────────
+
+def test_the_parser_accepts_keys_list(cli):
+    args = cli.build_parser().parse_args(["keys", "list"])
+    assert args.action == "list"
+
+
+def test_the_parser_accepts_keys_add_with_a_url(cli):
+    args = cli.build_parser().parse_args(
+        ["keys", "add", "https://token-plan-sgp.xiaomimimo.com/v1"])
+    assert args.action == "add"
+    assert args.name == "https://token-plan-sgp.xiaomimimo.com/v1"
+
+
+def test_the_parser_accepts_setup_keys(cli):
+    args = cli.build_parser().parse_args(["setup", "keys"])
+    assert args.plan == "keys"
+
+
+def test_the_parser_takes_the_share_and_the_privacy(cli):
+    args = cli.build_parser().parse_args(["keys", "share", "smoke", "25"])
+    assert (args.action, args.name, args.value) == ("share", "smoke", "25")
+    args = cli.build_parser().parse_args(["keys", "privacy", "smoke", "shared"])
+    assert (args.action, args.name, args.value) == ("privacy", "smoke", "shared")
+
+
+def test_the_parser_has_json_on_every_verb(cli):
+    for argv in (["keys", "list"], ["keys", "add", "https://api.minimax.io/v1"],
+                 ["keys", "remove", "smoke"], ["keys", "share", "smoke", "5"],
+                 ["keys", "privacy", "smoke", "private"], ["keys", "probe", "smoke"],
+                 ["keys", "export", "smoke"]):
+        args = cli.build_parser().parse_args(argv + ["--json"])
+        assert args.json_output is True, argv
+
+
+def test_the_keys_command_is_registered(cli):
+    assert cli.COMMANDS.get("keys") is cli.cmd_keys
+
+
+# ── setup keys is the keys flow, one word shorter ─────────────────────────
+
+def test_setup_keys_runs_the_keys_flow(cli, monkeypatch):
+    seen = {}
+    monkeypatch.setattr(cli, "cmd_keys",
+                        lambda args: seen.setdefault("called", args))
+    args = cli.build_parser().parse_args(["setup", "keys"])
+    cli.cmd_setup(args)
+    assert seen.get("called") is args
+
+
+def test_setup_keys_reaches_the_same_verbs(cli, store, capsys):
+    # main() rewrites setup keys into keys — the sub-verbs have to survive
+    # the rewrite, and they have to reach the SAME handler.
+    cli.cmd_keys(types.SimpleNamespace(action="list", json_output=False))
+    out = capsys.readouterr().out
+    assert "hivv keys" in out
+
+
+# ── K1 · nothing prints the key by accident ─────────────────────────────────
+
+def test_the_listing_prints_a_fingerprint_and_never_the_key(cli, store, capsys):
+    secret = FAKE_KEY
+    cli._key_write(_record(api_key=secret))
+    cli.cmd_keys_list(types.SimpleNamespace(json_output=False))
+    out = capsys.readouterr().out
+    assert secret not in out, "the key must never be printed by the listing"
+    assert cli._key_fingerprint(secret) in out
+
+
+def test_the_json_listing_prints_a_fingerprint_and_never_the_key(cli, store, capsys):
+    secret = FAKE_KEY
+    cli._key_write(_record(api_key=secret, models=[]))
+    cli.cmd_keys_list(types.SimpleNamespace(json_output=True))
+    out = capsys.readouterr().out
+    assert secret not in out
+    data = json.loads(out)
+    assert data["keys"][0]["fingerprint"] == cli._key_fingerprint(secret)
+    assert "api_key" not in data["keys"][0]
+
+
+def test_export_asks_before_it_prints_a_key(cli, store, capsys):
+    secret = FAKE_KEY
+    cli._key_write(_record(api_key=secret))
+    args = types.SimpleNamespace(name="smoke", yes=False)
+    with pytest.raises(SystemExit):
+        cli.cmd_keys_export(args)
+    captured = capsys.readouterr()
+    assert secret not in captured.out
+    assert "shell history" in captured.out
+
+
+# ── the hub side of the share, with the hub stubbed ────────────────────────
+
+@pytest.fixture()
+def hub(cli, monkeypatch):
+    """A stub for the hub: it records the calls and answers what the test says."""
+    calls = []
+    answer = {"code": 200, "resp": {"success": True, "note": "the hive may spend 2%"}}
+
+    def _http(method, path, *, body=None, **kw):
+        calls.append({"method": method, "path": path, "body": body})
+        return answer["code"], answer["resp"]
+
+    monkeypatch.setattr(cli, "http", _http)
+    return calls, answer
+
+
+def test_share_patches_the_hub_with_the_key_id(cli, store, hub):
+    calls, answer = hub
+    cli._key_write(_record(hub_key_id=42))
+    cli.cmd_keys_share(types.SimpleNamespace(action="share", name="smoke",
+                                             value="2", share_pct=None,
+                                             hub_id=None))
+    assert len(calls) == 1
+    assert calls[0]["method"] == "PATCH"
+    assert calls[0]["path"] == "/api/keys/42/share"
+    assert calls[0]["body"]["share_pct"] == 2
+
+
+def test_share_reports_a_refusal_honestly(cli, store, hub, capsys):
+    calls, answer = hub
+    answer["code"] = 403
+    answer["resp"] = {"error": "not your key", "code": "NOT_OWNER"}
+    cli._key_write(_record(hub_key_id=42))
+    cli.cmd_keys_share(types.SimpleNamespace(action="share", name="smoke",
+                                             value="2", share_pct=None,
+                                             hub_id=None))
+    out = capsys.readouterr().out
+    assert "not yours" in out
+    assert "NOT changed there" in out
+
+
+def test_share_says_plainly_when_there_is_no_hub_key(cli, store, hub, capsys):
+    calls, answer = hub
+    cli._key_write(_record(hub_key_id=None))
+    cli.cmd_keys_share(types.SimpleNamespace(action="share", name="smoke",
+                                             value="2", share_pct=None,
+                                             hub_id=None))
+    assert calls == [], "there is nothing to PATCH without a hub key id"
+    out = capsys.readouterr().out
+    assert "not registered on the hub" in out
+
+
+def test_the_hub_id_can_be_supplied_and_is_remembered(cli, store, hub):
+    calls, answer = hub
+    cli._key_write(_record(hub_key_id=None))
+    cli.cmd_keys_share(types.SimpleNamespace(action="share", name="smoke",
+                                             value="2", share_pct=None,
+                                             hub_id="42"))
+    assert calls[0]["path"] == "/api/keys/42/share"
+    stored = json.loads((Path(store) / "keys" / "smoke.json").read_text())
+    assert stored["hub_key_id"] == 42
+    assert stored["share_pct"] == 2
+
+
+def test_remove_forgets_the_key_and_deactivates_it_on_the_hub(cli, store, hub):
+    calls, answer = hub
+    cli._key_write(_record(hub_key_id=42))
+    cli.cmd_keys_remove(types.SimpleNamespace(action="remove", name="smoke",
+                                              hub_id=None))
+    assert not (Path(store) / "keys" / "smoke.json").exists()
+    assert calls[0]["method"] == "POST"
+    assert calls[0]["path"] == "/api/keys/deactivate"
+    assert calls[0]["body"] == {"id": 42}
+
+
+def test_privacy_says_that_the_hub_copy_did_not_change(cli, store, hub, capsys):
+    cli._key_write(_record(hub_key_id=42))
+    cli.cmd_keys_privacy(types.SimpleNamespace(action="privacy", name="smoke",
+                                               value="shared"))
+    out = capsys.readouterr().out
+    assert "hub copy was NOT changed" in out
+    stored = json.loads((Path(store) / "keys" / "smoke.json").read_text())
+    assert stored["privacy"] == "shared"
+

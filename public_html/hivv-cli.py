@@ -16481,6 +16481,1079 @@ def cmd_add(args) -> None:
                 print(f"    \033[2m{p['hint']}\033[0m")
         print()
 
+# ══════════════════════════════════════════════════════════════════════════
+# HIVV KEYS — the operator's OWN API keys, on THIS box
+# ══════════════════════════════════════════════════════════════════════════
+#
+# `hivv add` DONATES a key to the hive. `hivv keys` manages the keys that
+# stay HERE: a local 0600 file under $STATE_DIR/keys, a provider the router
+# can reach, and a share the hive may spend on it.
+#
+# THE LAWS
+#   K1  A KEY NEVER REACHES THE TERMINAL BY ACCIDENT. Every verb prints a
+#       FINGERPRINT (first 4 + last 4). The one exception is `keys export`,
+#       which exists precisely to print a key — so it asks first, and says
+#       where the value will land (the shell history).
+#   K2  A KEY FILE LIVES UNDER $STATE_DIR, MODE 0600, IN A 0700 DIRECTORY.
+#       Never inside a git checkout, never beside the CLI — a checkout is a
+#       thing people commit, and a key in it is a key in the world.
+#   K3  A KEY THAT DOES NOT WORK IS NOT STORED. `add` PROVES it first (the
+#       model's list, or one 1-token completion) and refuses to keep a key
+#       the provider rejected.
+#   K4  THE HUB IS NOT THE OWNER OF THE FILE. A hub that refuses to bind
+#       (401 IDENTITY_REQUIRED) leaves the LOCAL setup intact — the key is
+#       saved; only the binding did not happen.
+#   K5  THE SHARE IS A CEILING, NOT A HOLE — a percentage of the owner's OWN
+#       measured daily tokens, optionally capped by an absolute number.
+
+# The hub's provider ids (api/lib/key-donation.js KNOWN_PROVIDERS) plus the
+# free-pool registry (api/lib/free-pools.js). The hub's 400 is the
+# authority; this list is the friendly first door.
+_KEY_PROVIDERS = {
+    "openai", "anthropic", "google", "groq", "mistral", "deepseek",
+    "openrouter", "together", "qwen", "fireworks", "perplexity",
+    "ollama", "llamacpp", "lmstudio", "localai", "vllm", "textgen",
+    "custom",
+    # MINIMAX + XIAOMI MIMO — routable AND donatable.
+    "minimax", "mimo", "xiaomi",
+    # the free/trial pools
+    "nvidia", "huggingface", "github_models", "cerebras", "cloudflare",
+    "cohere", "pollinations", "siliconflow", "runcrate", "sambanova",
+    "novita", "chutes", "deepinfra", "nebius", "baseten", "replicate",
+    "scaleway", "upstage", "ai21", "zhipu", "stepfun", "moonshot",
+    "vercel", "portkey", "ovh",
+}
+
+# hostname → hub provider id. A URL is the hint; the provider id is what
+# gets registered. A sub-domain matches its parent (api.minimax.io is
+# minimax.io), so a regional endpoint still lands on the right provider.
+_KEY_PROVIDER_HOSTS = {
+    "api.minimax.io":                "minimax",
+    "minimax.io":                    "minimax",
+    "token-plan-sgp.xiaomimimo.com": "mimo",
+    "xiaomimimo.com":                "mimo",
+    "api.openai.com":                "openai",
+    "openai.com":                    "openai",
+    "api.anthropic.com":             "anthropic",
+    "anthropic.com":                 "anthropic",
+    "generativelanguage.googleapis.com": "google",
+    "api.groq.com":                  "groq",
+    "groq.com":                      "groq",
+    "api.deepseek.com":              "deepseek",
+    "deepseek.com":                  "deepseek",
+    "openrouter.ai":                 "openrouter",
+    "api.mistral.ai":                "mistral",
+    "mistral.ai":                    "mistral",
+    "dashscope.aliyuncs.com":        "qwen",
+    "open.bigmodel.cn":              "zhipu",
+    "api.stepfun.com":               "stepfun",
+    "stepfun.com":                   "stepfun",
+    "api.moonshot.cn":               "moonshot",
+    "moonshot.cn":                   "moonshot",
+}
+
+# The default endpoint + dialect + model of a provider, for `keys add
+# minimax` (a NAME instead of a URL). These mirror api/lib/providers.js
+# PROVIDER_DEFAULTS — the hub's own table — so the two cannot disagree
+# about where a provider lives. The two providers whose wire shape is NOT
+# the OpenAI one (cloudflare, cohere) are deliberately absent: a URL is
+# the only honest way to name those.
+_KEY_PROVIDER_DEFAULTS = {
+    "openai":     ("https://api.openai.com/v1", "openai", "gpt-4o"),
+    "anthropic":  ("https://api.anthropic.com", "anthropic", "claude-sonnet-4-20250514"),
+    "google":     ("https://generativelanguage.googleapis.com/v1beta", "openai", "gemini-flash-lite-latest"),
+    "minimax":    ("https://api.minimax.io/v1", "openai", "MiniMax-M3.1-Flash"),
+    "mimo":       ("https://token-plan-sgp.xiaomimimo.com/v1", "openai", "mimo-v2.6-pro"),
+    "mistral":    ("https://api.mistral.ai/v1", "openai", "mistral-medium-latest"),
+    "groq":       ("https://api.groq.com/openai/v1", "openai", "llama-3.3-70b-versatile"),
+    "deepseek":   ("https://api.deepseek.com/v1", "openai", "deepseek-chat"),
+    "openrouter": ("https://openrouter.ai/api/v1", "openai", "openrouter/auto"),
+    "together":   ("https://api.together.xyz/v1", "openai", "meta-llama/Llama-3.3-70B-Instruct-Turbo"),
+    "fireworks":  ("https://api.fireworks.ai/inference/v1", "openai", "accounts/fireworks/models/llama-v3p3-70b-instruct"),
+    "perplexity": ("https://api.perplexity.ai", "openai", "sonar"),
+    "qwen":       ("https://dashscope.aliyuncs.com/compatible-mode/v1", "openai", "qwen-max"),
+    "zhipu":      ("https://open.bigmodel.cn/api/paas/v4", "openai", "glm-4-flash"),
+    "stepfun":    ("https://api.stepfun.com/v1", "openai", "step-3.5-flash"),
+    "moonshot":   ("https://api.moonshot.cn/v1", "openai", "kimi-k2-0905-preview"),
+    # the free/trial pools
+    "nvidia":     ("https://integrate.api.nvidia.com/v1", "openai", "nvidia/nemotron-3.5-super-vl-120b-a12b"),
+    "huggingface": ("https://router.huggingface.co/v1", "openai", "deepseek-ai/DeepSeek-V4.1-Flash-1017"),
+    "github_models": ("https://models.github.ai/inference", "openai", "openai/gpt-4.1"),
+    "cerebras":   ("https://api.cerebras.ai/v1", "openai", "llama-3.3-70b"),
+    "pollinations": ("https://text.pollinations.ai/openai", "openai", "openai-fast"),
+    "siliconflow": ("https://api.siliconflow.cn/v1", "openai", "Qwen/Qwen3-8B"),
+    "sambanova":  ("https://api.sambanova.ai/v1", "openai", "GLM-5.3"),
+    "novita":     ("https://api.novita.ai/v3/openai", "openai", "deepseek/deepseek-v4.1-flash-1017"),
+    "chutes":     ("https://llm.chutes.ai/v1", "openai", "Qwen/Qwen3-235B-A22B"),
+    "deepinfra":  ("https://api.deepinfra.com/v1/openai", "openai", "meta-llama/Llama-3.3-70B-Instruct"),
+    "nebius":     ("https://api.studio.nebius.ai/v1", "openai", "meta-llama/Llama-3.3-70B-Instruct"),
+    "baseten":    ("https://inference.baseten.co/v1", "openai", "Qwen/Qwen3-32B"),
+    "replicate":  ("https://api.replicate.com/v1", "openai", "meta/meta-llama-3-70b-instruct"),
+    "scaleway":   ("https://api.scaleway.com/v1", "openai", "meta-llama/Llama-3.1-70b-instruct"),
+    "upstage":    ("https://api.upstage.ai/v1", "openai", "solar-pro"),
+    "ai21":       ("https://api.ai21.com/studio/v1", "openai", "jamba-mini"),
+    "vercel":     ("https://ai-gateway.vercel.sh/v1", "openai", "openai/gpt-4o-mini"),
+    "portkey":    ("https://api.portkey.ai/v1", "openai", "gpt-4o-mini"),
+    "ovh":        ("https://oai.endpoints.kepler.ai.cloud.ovh.net/v1", "openai", "meta-llama/Llama-3.3-70B-Instruct"),
+    "runcrate":   ("https://api.runcrate.ai/v1", "openai", "Qwen/Qwen3.5-27B"),
+}
+
+_KEY_VERBS = ("list", "add", "remove", "share", "privacy", "probe", "export")
+
+
+def _key_tty() -> bool:
+    """True when there is a human on the other end of stdin."""
+    try:
+        return bool(sys.stdin and sys.stdin.isatty())
+    except Exception:
+        return False
+
+
+def _key_host(url: str) -> str:
+    """The hostname of a URL (or of a bare host) — lowercase, no port."""
+    u = str(url or "").strip()
+    if not u:
+        return ""
+    if "://" not in u:
+        u = "https://" + u
+    try:
+        host = urllib.parse.urlsplit(u).hostname or ""
+    except ValueError:
+        return ""
+    return host.lower()
+
+
+def _key_is_url(target: str) -> bool:
+    """True when the thing typed is a URL, not a provider NAME.
+
+    "minimax" is a name; "api.minimax.io" and "http://127.0.0.1:8080/v1"
+    are URLs. Without this, a bare provider name would be read as the
+    hostname "minimax" and the operator would be asked to name a provider
+    they had already named.
+    """
+    t = str(target or "").strip()
+    if not t:
+        return False
+    if "://" in t:
+        return True
+    head = t.split("/")[0]
+    return "." in head or ":" in head
+
+
+def _key_provider_for_host(host: str) -> str:
+    """The hub provider id for a hostname — "" when we do not know it."""
+    h = str(host or "").strip().lower()
+    if not h:
+        return ""
+    if h in _KEY_PROVIDER_HOSTS:
+        return _KEY_PROVIDER_HOSTS[h]
+    # a sub-domain of a known host (api.minimax.io, sgp.xiaomimimo.com, …)
+    for known, pid in _KEY_PROVIDER_HOSTS.items():
+        if h.endswith("." + known):
+            return pid
+    return ""
+
+
+def _key_provider_for_url(url: str) -> str:
+    """The hub provider id for a URL — "" when we do not know it."""
+    return _key_provider_for_host(_key_host(url))
+
+
+def _key_endpoint_for(url: str) -> tuple:
+    """(base, dialect) for a provider URL.
+
+    openai:    {base}/chat/completions   — Authorization: Bearer <key>
+    anthropic: {base}/v1/messages         — x-api-key + anthropic-version
+
+    A path ending in /anthropic selects the Anthropic dialect. An OpenAI
+    base without a version gets /v1 — but a base that ALREADY names one
+    (…/v1, …/v1beta, …/openai/v1) is left alone: appending /v1 to /v1beta
+    would ask for a path that does not exist.
+    """
+    u = str(url or "").strip().rstrip("/")
+    if not u:
+        return "", "openai"
+    if "://" not in u:
+        u = "https://" + u
+    try:
+        parts = urllib.parse.urlsplit(u)
+    except ValueError:
+        return "", "openai"
+    path = parts.path.rstrip("/")
+    dialect = "openai"
+    if path.endswith("/anthropic"):
+        dialect = "anthropic"
+        path = path[: -len("/anthropic")]
+    base = urllib.parse.urlunsplit((parts.scheme, parts.netloc, path, "", ""))
+    if dialect == "openai":
+        last = path.rsplit("/", 1)[-1]
+        if not re.match(r"^v\d", last or ""):
+            base = base + "/v1"
+    return base, dialect
+
+
+def _key_chat_url(base: str, dialect: str) -> str:
+    """Where a completion goes for this dialect."""
+    if dialect == "anthropic":
+        return base.rstrip("/") + "/v1/messages"
+    return base.rstrip("/") + "/chat/completions"
+
+
+def _key_models_url(base: str, dialect: str) -> str:
+    """Where the model's list lives for this dialect."""
+    if dialect == "anthropic":
+        return base.rstrip("/") + "/v1/models"
+    return base.rstrip("/") + "/models"
+
+
+def _key_auth_headers(api_key: str, dialect: str) -> dict:
+    """The auth headers of this dialect — the key rides nothing else."""
+    if dialect == "anthropic":
+        return {"x-api-key": api_key, "anthropic-version": "2023-06-01"}
+    return {"Authorization": f"Bearer {api_key}"}
+
+
+def _key_fingerprint(api_key: str) -> str:
+    """A fingerprint for a key — first 4 + last 4. NEVER the middle.
+
+    A key shorter than 12 characters has no printable middle worth hiding,
+    so it prints as **** — four characters of a short secret is most of it.
+    """
+    k = str(api_key or "")
+    if len(k) < 12:
+        return "****"
+    return f"{k[:4]}…{k[-4:]}"
+
+
+def _key_redact(text: str, api_key: str) -> str:
+    """A provider's answer with the key taken out of it."""
+    s = str(text or "")
+    if api_key:
+        s = s.replace(api_key, "<redacted>")
+    return s
+
+
+def _key_env_names(provider: str) -> list:
+    """The environment variables a key may already live in."""
+    p = re.sub(r"[^A-Za-z0-9]+", "_", str(provider or "").strip().lower()).strip("_").upper()
+    if not p:
+        return []
+    return [f"HIVV_{p}_KEY", f"{p}_API_KEY"]
+
+
+def _key_slug(name: str) -> str:
+    """A safe filename — anything outside [A-Za-z0-9._-] becomes _."""
+    slug = re.sub(r"[^A-Za-z0-9._-]", "_", str(name or "").strip())
+    return slug or "key"
+
+
+def _key_store_dir() -> Path:
+    """Where the operator's keys live — under STATE_DIR, never in a checkout."""
+    return Path(STATE_DIR) / "keys"
+
+
+def _key_hub_token() -> str | None:
+    """The user's OWN hub token, when there is one.
+
+    A personal key binds to the caller's VERIFIED scopes. The bee's node
+    secret proves ONE of them (node:<id>); a Bearer users.api_key proves
+    another (user:<id>). They are the same PERSON, and the hub binds a key to
+    EVERY scope the caller proved — so sending the api key as the bearer
+    (while the node secret rides along in the headers) makes the key reachable
+    from BOTH: the browser session, the bee, and the API key OpenCode carries.
+
+    WITHOUT it the key binds to the bee alone, and OpenCode's user:<id>
+    scope cannot spend it — the key would work in the CLI and nowhere else.
+
+    Never printed, never written to a repo: read from the environment or from
+    the 0600 file beside the other keys.
+    """
+    for candidate in (os.environ.get("HIVV_API_KEY"),):
+        if candidate and len(candidate.strip()) >= 16:
+            return candidate.strip()
+    try:
+        f = _key_store_dir() / "hivv.key"
+        if f.exists():
+            tok = f.read_text(encoding="utf-8").strip()
+            if len(tok) >= 16:
+                return tok
+    except OSError:
+        pass
+    return None
+
+
+def _key_path(name: str) -> Path:
+    """The file one key lives in."""
+    return _key_store_dir() / (f"{_key_slug(name)}.json")
+
+
+def _key_write(rec: dict) -> Path:
+    """Write one key file — 0600, in a 0700 directory, under STATE_DIR."""
+    d = _key_store_dir()
+    try:
+        d.mkdir(parents=True, exist_ok=True, mode=0o700)
+        os.chmod(d, 0o700)
+    except OSError as e:
+        die(f"cannot create the key directory {d}: {e}")
+    body = {k: v for k, v in rec.items() if not str(k).startswith("_")}
+    path = _key_path(body.get("name") or "key")
+    tmp = path.with_name(path.name + ".tmp")
+    try:
+        fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(body, indent=2) + "\n")
+        os.replace(str(tmp), str(path))
+        os.chmod(path, 0o600)
+    except OSError as e:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        die(f"cannot write {path}: {e}")
+    return path
+
+
+def _key_read_file(path) -> dict | None:
+    """Read one key file. A missing or malformed file is None — never a crash."""
+    try:
+        raw = Path(path).read_text(encoding="utf-8", errors="replace")
+    except (OSError, ValueError):
+        return None
+    try:
+        data = json.loads(raw)
+    except (json.JSONDecodeError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _key_load(name: str) -> dict:
+    """The key record for a name — or a clean failure (no traceback)."""
+    path = _key_path(name)
+    if not path.exists():
+        die(f"no key named {name!r} — {APP} keys list to see the ones you have")
+    rec = _key_read_file(path)
+    if not rec:
+        die(f"the key file for {name!r} is unreadable or malformed: {path}\n"
+            f"  it is a local file — move it aside and add the key again")
+    rec.setdefault("name", _key_slug(name))
+    rec["_path"] = str(path)
+    return rec
+
+
+def _key_list() -> list:
+    """Every key file on this box — a malformed one is skipped, not fatal."""
+    d = _key_store_dir()
+    out = []
+    try:
+        files = sorted(d.glob("*.json"))
+    except OSError:
+        return out
+    for f in files:
+        rec = _key_read_file(f)
+        if not rec:
+            continue
+        rec.setdefault("name", f.stem)
+        rec["_path"] = str(f)
+        out.append(rec)
+    return out
+
+
+def _key_share_pct(value) -> int | None:
+    """A share percentage — a whole number 0..100. None when it is not one."""
+    if value is None:
+        return None
+    s = str(value).strip()
+    if not s:
+        return None
+    try:
+        pct = int(s)
+    except ValueError:
+        # the hub parses with parseInt — "12.7" is 12 there too
+        try:
+            pct = int(float(s))
+        except (TypeError, ValueError):
+            return None
+    if pct < 0 or pct > 100:
+        return None
+    return pct
+
+
+def _key_ask(prompt: str, default: str = "") -> str:
+    """One question — the default on an empty answer, EOF-safe."""
+    try:
+        hint = f" [{default}]" if default else ""
+        ans = input(f"  {prompt}{hint}: ").strip()
+    except (EOFError, KeyboardInterrupt):
+        print()
+        return default
+    return ans or default
+
+
+def _key_request(url: str, api_key: str, dialect: str, *, method: str = "GET",
+                 body=None, timeout: float = 25.0) -> tuple:
+    """One request to the PROVIDER (never to hivv.org) → (status, body, ms)."""
+    headers = {"accept": "application/json", "user-agent": f"{APP}/{VERSION}"}
+    headers.update(_key_auth_headers(api_key, dialect))
+    data = None
+    if body is not None:
+        data = json.dumps(body).encode()
+        headers["content-type"] = "application/json"
+    started = time.time()
+    req = urllib.request.Request(url, data=data, method=method, headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            raw = r.read().decode("utf-8", errors="replace")
+            return r.status, raw, int((time.time() - started) * 1000)
+    except urllib.error.HTTPError as e:
+        raw = e.read().decode("utf-8", errors="replace") if e.fp else ""
+        return e.code, raw, int((time.time() - started) * 1000)
+    except Exception as e:
+        return 0, f"network error: {e}", int((time.time() - started) * 1000)
+
+
+def _key_models(base: str, api_key: str, dialect: str) -> tuple:
+    """The provider's model ids — ([], status, body) when it will not say."""
+    status, raw, _ms = _key_request(_key_models_url(base, dialect), api_key, dialect)
+    if status != 200:
+        return [], status, raw
+    try:
+        data = json.loads(raw)
+    except (json.JSONDecodeError, ValueError):
+        return [], status, raw
+    if not isinstance(data, dict):
+        return [], status, raw
+    items = data.get("data")
+    if not isinstance(items, list):
+        items = data.get("models")
+    if not isinstance(items, list):
+        return [], status, raw
+    ids = []
+    for it in items:
+        mid = None
+        if isinstance(it, dict):
+            mid = it.get("id") or it.get("name")
+        elif isinstance(it, str):
+            mid = it
+        if mid:
+            ids.append(str(mid))
+    return ids, status, raw
+
+
+def _key_answer(raw: str) -> str:
+    """The text of a provider's answer — both dialects, one reader."""
+    try:
+        data = json.loads(raw)
+    except (json.JSONDecodeError, ValueError):
+        return ""
+    if not isinstance(data, dict):
+        return ""
+    choices = data.get("choices")
+    if isinstance(choices, list) and choices and isinstance(choices[0], dict):
+        msg = choices[0].get("message") or {}
+        if isinstance(msg, dict):
+            content = msg.get("content")
+            if isinstance(content, list):
+                parts = []
+                for c in content:
+                    if isinstance(c, dict) and c.get("text"):
+                        parts.append(str(c["text"]))
+                return "".join(parts)
+            if content:
+                return str(content)
+    # the Anthropic dialect
+    blocks = data.get("content")
+    if isinstance(blocks, list):
+        return "".join(str(b.get("text", "")) for b in blocks if isinstance(b, dict))
+    return ""
+
+
+def _key_usage(raw: str) -> dict:
+    """The token usage a provider reported — {} when it reported none."""
+    try:
+        data = json.loads(raw)
+    except (json.JSONDecodeError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    usage = data.get("usage")
+    return usage if isinstance(usage, dict) else {}
+
+
+def _key_default_model(provider: str) -> str:
+    """The provider's default model — "" when we do not know one."""
+    row = _KEY_PROVIDER_DEFAULTS.get(str(provider or "").strip().lower())
+    return row[2] if row else ""
+
+
+_KEYS_HELP = f"""\033[1m{APP} keys\033[0m — YOUR own API keys, on this box
+
+  {APP} keys list                      every key here (never the key itself)
+  {APP} keys add <url|provider>        the magic: give it a URL, it works it out
+  {APP} keys remove <name>             forget one (and deactivate it on the hub)
+  {APP} keys share <name> [pct]        how much of YOUR tokens the hive may spend (0-100)
+  {APP} keys privacy <name> <private|shared>
+  {APP} keys probe <name>              test it DIRECT — never touches hivv.org
+  {APP} keys export <name>             the env vars to paste (prints the key — it asks first)
+
+  flags: --key KEY  --name NAME  --private  --shared  --share N  --share-max N
+         --model M  --yes  --json
+
+  a key file lives in $STATE_DIR/keys, mode 0600, in a 0700 directory.
+  it never goes into a git checkout, and it never reaches this terminal
+  unless you ask for it with `export`."""
+
+
+def cmd_keys(args) -> None:
+    """hivv keys <verb> — the operator's OWN API keys, on THIS box.
+
+    list | add <url|provider> | remove <name> | share <name> [pct]
+    | privacy <name> <private|shared> | probe <name> | export <name>
+
+    Every verb prints a FINGERPRINT, never the key. `export` is the one
+    exception, and it asks first.
+    """
+    action = str(getattr(args, "action", None) or "list").strip().lower()
+    if action in ("list", "ls"):
+        return cmd_keys_list(args)
+    if action == "add":
+        return cmd_keys_add(args)
+    if action in ("remove", "rm", "delete", "forget"):
+        return cmd_keys_remove(args)
+    if action == "share":
+        return cmd_keys_share(args)
+    if action == "privacy":
+        return cmd_keys_privacy(args)
+    if action == "probe":
+        return cmd_keys_probe(args)
+    if action == "export":
+        return cmd_keys_export(args)
+    if action in ("help", "-h", "--help"):
+        print(_KEYS_HELP)
+        return
+    die(f"unknown keys action {action!r} — try: {APP} keys "
+        f"{' | '.join(_KEY_VERBS)}")
+
+
+def cmd_keys_list(args) -> None:
+    """hivv keys list — every key on THIS box (the key is never printed)."""
+    recs = _key_list()
+    as_json = bool(getattr(args, "json_output", False))
+    if as_json:
+        print(json.dumps({
+            "dir": str(_key_store_dir()),
+            "keys": [{
+                "name": r.get("name"),
+                "provider": r.get("provider"),
+                "endpoint": r.get("api_endpoint"),
+                "format": r.get("format"),
+                "privacy": r.get("privacy"),
+                "share_pct": r.get("share_pct"),
+                "share_max_tokens_per_day": r.get("share_max_tokens_per_day"),
+                "models": r.get("models") or [],
+                "hub_key_id": r.get("hub_key_id"),
+                "fingerprint": _key_fingerprint(r.get("api_key")),
+                "path": r.get("_path"),
+            } for r in recs],
+        }, indent=2))
+        return
+    d = _key_store_dir()
+    if not recs:
+        print(f"\033[1m{APP} keys\033[0m — none yet")
+        print(f"  directory: {d}")
+        print(f"  \033[2madd one: {APP} keys add https://api.minimax.io/v1\033[0m")
+        return
+    print(f"\033[1m{APP} keys\033[0m — {len(recs)} on this box")
+    print(f"  {'NAME':<16}{'PROVIDER':<12}{'PRIVACY':<9}{'SHARE':<7}{'HUB':<7}{'KEY':<15}MODELS")
+    for r in recs:
+        models = r.get("models") or []
+        shown = ", ".join(str(m) for m in models[:2])
+        if len(models) > 2:
+            shown += f" (+{len(models) - 2})"
+        if not shown:
+            shown = "-"
+        privacy = str(r.get("privacy") or "private")
+        share = r.get("share_pct")
+        share = f"{share}%" if share is not None else "-"
+        hub = "yes" if r.get("hub_key_id") else "no"
+        print(f"  {str(r.get('name',''))[:15]:<16}"
+              f"{str(r.get('provider',''))[:11]:<12}"
+              f"{privacy[:8]:<9}{share:<7}{hub:<7}"
+              f"{_key_fingerprint(r.get('api_key')):<15}{shown}")
+    print()
+    for r in recs:
+        print(f"  \033[2m{r.get('name')}: {r.get('_path')}\033[0m")
+    print(f"  \033[2mthe directory: {d}\033[0m")
+    print(f"  \033[2mthese keys live on THIS machine only — nothing here was\033[0m")
+    print(f"  \033[2msent anywhere, and nothing here will print one by accident.\033[0m")
+
+
+def cmd_keys_add(args) -> None:
+    """hivv keys add <url|provider> — give it a URL, it works out the rest."""
+    target = str(getattr(args, "name", None) or "").strip()
+    if not target:
+        die(f"what should we add? a URL or a provider name — e.g. "
+            f"{APP} keys add https://token-plan-sgp.xiaomimimo.com/v1")
+
+    # ── 1 · the provider ─────────────────────────────────────────────
+    host = _key_host(target)
+    is_url = _key_is_url(target)
+    provider = _key_provider_for_url(target) if is_url else ""
+    if not provider and not is_url:
+        # a bare provider NAME ("minimax")
+        provider = target.lower()
+    if not provider:
+        # an unknown hostname → the operator names it, and the answer is
+        # remembered for the rest of this flow. Without a terminal there is
+        # nobody to ask, so it becomes what the spec says: custom.
+        provider = ""
+        if _key_tty():
+            provider = _key_ask(
+                f"which provider is {host}? (blank = custom)", "custom").strip().lower()
+        provider = provider or "custom"
+    if provider not in _KEY_PROVIDERS:
+        die(f"unknown provider {provider!r} — the hub knows: "
+            f"{', '.join(sorted(_KEY_PROVIDERS))}")
+    print(f"  provider: \033[1m{provider}\033[0m")
+
+    # ── 2 · the wire format ──────────────────────────────────────────
+    if is_url:
+        base, dialect = _key_endpoint_for(target)
+        if not base:
+            die(f"{target!r} is not a URL I can talk to")
+    else:
+        row = _KEY_PROVIDER_DEFAULTS.get(provider)
+        base = row[0] if row else ""
+        dialect = row[1] if row else "openai"
+        if not base:
+            die(f"the CLI does not know where {provider} lives — give the URL "
+                f"instead: {APP} keys add https://<{provider}-host>/v1")
+    # The one place the URL rule bends: api.anthropic.com speaks the
+    # Anthropic dialect, and the OpenAI one cannot work there at all. The
+    # URL's own shape still wins everywhere else.
+    if provider == "anthropic" and dialect != "anthropic":
+        dialect = "anthropic"
+        base = base.rstrip("/")
+        if base.endswith("/v1"):
+            base = base[:-3]
+    print(f"  endpoint: {base}  (\033[2m{dialect} dialect\033[0m)")
+
+    # ── 3 · the key ──────────────────────────────────────────────────
+    api_key = str(getattr(args, "key", None) or "").strip()
+    if not api_key:
+        for env in _key_env_names(provider):
+            val = str(os.environ.get(env) or "").strip()
+            if val:
+                api_key = val
+                print(f"  \033[2musing the {env} environment variable — "
+                      f"it never leaves this box\033[0m")
+                break
+    if not api_key:
+        if not _key_tty():
+            die(f"no key for {provider} — pass --key, or set "
+                f"{' or '.join(_key_env_names(provider))}")
+        try:
+            api_key = getpass.getpass(f"  API key for {provider}: ").strip()
+        except (EOFError, KeyboardInterrupt):
+            die("no key given")
+    if not api_key:
+        die(f"no key for {provider} — pass --key, or set "
+            f"{' or '.join(_key_env_names(provider))}")
+
+    # ── 4 · prove it works BEFORE storing anything ───────────────────
+    models, mstatus, _mraw = _key_models(base, api_key, dialect)
+    if models:
+        print(f"  \033[32m✓\033[0m the key works — {len(models)} model(s)")
+        for m in models[:12]:
+            print(f"      \033[2m{m}\033[0m")
+        if len(models) > 12:
+            print(f"      \033[2m… and {len(models) - 12} more\033[0m")
+    else:
+        # /models would not say → prove the key with ONE 1-token completion
+        probe_model = str(getattr(args, "model", None) or "") or _key_default_model(provider)
+        body = {"messages": [{"role": "user", "content": "hi"}], "max_tokens": 1}
+        if probe_model:
+            body["model"] = probe_model
+        status, raw, _ms = _key_request(
+            _key_chat_url(base, dialect), api_key, dialect,
+            method="POST", body=body, timeout=45)
+        if status == 0:
+            die(f"could not reach {base} — {raw}")
+        if status in (401, 403):
+            die(f"the provider refused the key (HTTP {status}) — nothing was stored\n"
+                f"  {_key_redact(raw, api_key)[:300]}")
+        if 200 <= status < 300:
+            print(f"  \033[32m✓\033[0m the key works (HTTP {status}) — "
+                  f"this provider has no model list (its /models answered {mstatus})")
+        else:
+            die(f"the provider answered HTTP {status} — nothing was stored\n"
+                f"  {_key_redact(raw, api_key)[:300]}")
+
+    # ── 5 · the privacy ───────────────────────────────────────────────
+    if getattr(args, "private", False):
+        privacy = "private"
+    elif getattr(args, "shared", False):
+        privacy = "shared"
+    elif _key_tty():
+        privacy = _key_ask(
+            "private (only you) or shared (the whole hive)?", "private").lower()
+        if privacy not in ("private", "shared"):
+            privacy = "private"
+    else:
+        privacy = "private"
+    print(f"  privacy: \033[1m{privacy}\033[0m")
+
+    # ── 6 · the share ────────────────────────────────────────────────
+    raw_share = getattr(args, "share_pct", None)
+    share_pct = _key_share_pct(raw_share)
+    if share_pct is None and raw_share is not None:
+        die(f"the share must be a whole number between 0 and 100 — got {raw_share!r}")
+    if share_pct is None:
+        ans = _key_ask("what % of your daily tokens may the hive spend?", "0") \
+            if _key_tty() else "0"
+        share_pct = _key_share_pct(ans)
+        if share_pct is None:
+            die(f"the share must be a whole number between 0 and 100 — got {ans!r}")
+    share_max = None
+    raw_max = getattr(args, "share_max", None)
+    if raw_max is not None:
+        try:
+            share_max = int(str(raw_max).strip())
+        except ValueError:
+            die(f"--share-max must be a whole number of tokens per day — got {raw_max!r}")
+        if share_max < 0:
+            die("--share-max must be 0 or more")
+    print(f"  share:   \033[1m{share_pct}%\033[0m of YOUR daily tokens"
+          + (f" (never more than {share_max}/day)" if share_max is not None else ""))
+
+    # ── 7 · store it LOCALLY and SAFELY ──────────────────────────────
+    name = str(getattr(args, "key_name", None) or "").strip()
+    if not name:
+        name = provider
+        if _key_tty():
+            ans = _key_ask("name it", provider)
+            if ans:
+                name = ans
+    rec = {
+        "name": _key_slug(name),
+        "provider": provider,
+        "api_key": api_key,
+        "api_endpoint": base,
+        "format": dialect,
+        "model": str(getattr(args, "model", None) or "") or None,
+        "privacy": privacy,
+        "share_pct": share_pct,
+        "share_max_tokens_per_day": share_max,
+        "models": models[:60],
+        "added_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "hub_key_id": None,
+    }
+    path = _key_write(rec)
+    print(f"  \033[32m✓\033[0m saved locally: {path} \033[2m(mode 0600)\033[0m")
+
+    # ── 8 · register it with the hub ─────────────────────────────────
+    registered = False
+    hub_id = None
+    usage_token = None
+    hub_body = {
+        "provider": provider,
+        "api_key": api_key,
+        "endpoint": base,
+        "name": rec["name"],
+        "model": rec["model"] or "*",
+        "personal": privacy == "private",
+        "share_pct": share_pct,
+    }
+    if share_max is not None:
+        hub_body["share_max_tokens_per_day"] = share_max
+    # Present the user's OWN api key as the bearer (the node secret rides
+    # along in the headers), so the hub binds the key to BOTH identities.
+    _tk = _key_hub_token()
+    code, resp = http("POST", "/api/keys/donate", body=hub_body, timeout=40, token=_tk)
+    if code == 0:
+        print(f"  \033[33m!\033[0m the hub did not answer ({str(resp)[:120]}) — "
+              f"the key is saved on THIS box")
+    elif code in (200, 201) and isinstance(resp, dict) and resp.get("success"):
+        registered = True
+        usage_token = resp.get("usage_token")
+        hub_id = (resp.get("id") or resp.get("key_id")
+                  or (resp.get("key") or {}).get("id"))
+        rec["hub_key_id"] = hub_id
+        rec["usage_token"] = usage_token
+        _key_write(rec)
+        print(f"  \033[32m✓\033[0m registered on the hub"
+              + (f" (key id {hub_id})" if hub_id else ""))
+        if resp.get("share_note"):
+            print(f"    \033[2m{resp['share_note']}\033[0m")
+        if usage_token:
+            usage_url = resp.get("usage_url") or ("/api/keys/usage?token=" + usage_token)
+            print(f"    \033[2myour spend window: {usage_url}\033[0m")
+    elif code == 401 and isinstance(resp, dict) and resp.get("code") == "IDENTITY_REQUIRED":
+        print(f"  \033[33m!\033[0m the key is saved LOCALLY, but the hub refused to bind it")
+        hint = resp.get("hint") or "the hub needs a verified identity"
+        print(f"    \033[2m{hint}\033[0m")
+        print(f"    \033[2mfix: log in on hivv.org, or run `{APP} start` so the hub can "
+              f"prove which bee you are — then add the key again\033[0m")
+    elif code == 400:
+        known = []
+        if isinstance(resp, dict):
+            known = resp.get("known") or resp.get("providers") or []
+        err = resp.get("error") if isinstance(resp, dict) else str(resp)
+        print(f"  \033[33m!\033[0m the hub refused the key — the key is saved LOCALLY")
+        print(f"    \033[2m{err}\033[0m")
+        if known:
+            print(f"    \033[2mknown providers: {', '.join(sorted(str(k) for k in known))}\033[0m")
+    else:
+        err = resp.get("error") if isinstance(resp, dict) else resp
+        print(f"  \033[33m!\033[0m the hub refused the key (HTTP {code}) — "
+              f"the key is saved LOCALLY")
+        print(f"    \033[2m{err}\033[0m")
+
+    # ── 9 · prove it end to end, THROUGH THE HUB ─────────────────────
+    if registered and privacy == "private":
+        _key_verify_through_hub(rec)
+
+    # ── the summary ──────────────────────────────────────────────────
+    found = ", ".join(str(m) for m in models[:4]) if models else "(the provider has no model list)"
+    if len(models) > 4:
+        found += f" (+{len(models) - 4} more)"
+    print()
+    print(f"  \033[1m{rec['name']}\033[0m  ·  {provider}  ·  {base}")
+    print(f"    privacy: {privacy}   share: {share_pct}%   models: {found}")
+    print(f"    file:    {path}")
+    print(f"    next:    {APP} keys probe {rec['name']}")
+    print(f"             {APP} keys share {rec['name']} 2")
+
+
+def _key_verify_through_hub(rec: dict) -> None:
+    """ONE real completion THROUGH THE HUB — which provider answered?
+
+    This is the receipt that matters: the key is not "added", it is
+    ROUTABLE. The hub's X-Hivv-Answered-By header names the winner.
+    """
+    body = {"model": "auto", "stream": False, "max_tokens": 24,
+            "messages": [{"role": "user", "content": "reply with the single word: ok"}]}
+    code, resp, hdrs = http("POST", "/v1/chat/completions", body=body,
+                            timeout=60, with_headers=True)
+    hdrs = hdrs or {}
+    if code == 0:
+        print(f"  \033[33m!\033[0m the hub did not answer ({str(resp)[:120]}) — "
+              f"the key is saved, but the route was not proven")
+        print(f"    \033[2mcheck it directly: {APP} keys probe {rec.get('name')}\033[0m")
+        return
+    who = hdrs.get("X-Hivv-Answered-By") or hdrs.get("x-hivv-answered-by") or ""
+    if code != 200:
+        print(f"  \033[33m!\033[0m the hub answered HTTP {code} — the key is saved, "
+              f"but that request did not use it")
+        print(f"    \033[2mcheck it directly: {APP} keys probe {rec.get('name')}\033[0m")
+        return
+    print(f"  \033[32m✓\033[0m the hub routed it: \033[1m{who or 'a bee'}\033[0m")
+
+
+def _key_hub_id(args, rec: dict):
+    """The hub's key id for this key — the file's, or the operator's.
+
+    The donation door does not always hand the id back, and the share and
+    deactivate doors both need it. So the operator may supply it (the id
+    is on the hub's key page) and it is then remembered in the file.
+    """
+    given = getattr(args, "hub_id", None)
+    if given not in (None, ""):
+        try:
+            return int(str(given).strip())
+        except ValueError:
+            die(f"--hub-id must be the hub's numeric key id — got {given!r}")
+    hid = rec.get("hub_key_id")
+    if hid in (None, ""):
+        return None
+    try:
+        return int(hid)
+    except (TypeError, ValueError):
+        return None
+
+
+def cmd_keys_remove(args) -> None:
+    """hivv keys remove <name> — forget one here, and deactivate it there."""
+    name = str(getattr(args, "name", None) or "").strip()
+    if not name:
+        die(f"which key? — {APP} keys list to see them")
+    rec = _key_load(name)
+    path = Path(rec["_path"])
+    hub_id = _key_hub_id(args, rec)
+    try:
+        path.unlink()
+    except OSError as e:
+        die(f"cannot remove {path}: {e}")
+    print(f"  \033[32m✓\033[0m forgotten on this box: {path}")
+    if hub_id:
+        code, resp = http("POST", "/api/keys/deactivate",
+                          body={"id": hub_id}, timeout=30)
+        if code == 200 and isinstance(resp, dict) and resp.get("success"):
+            print(f"  \033[32m✓\033[0m deactivated on the hub (key id {hub_id})")
+        else:
+            err = resp.get("error") if isinstance(resp, dict) else resp
+            print(f"  \033[33m!\033[0m the hub copy was NOT deactivated "
+                  f"(HTTP {code}: {err})")
+            print(f"    \033[2mthe hub's key page can do it — key id {hub_id}\033[0m")
+    else:
+        print(f"  \033[2mthis key was never registered on the hub — nothing to undo "
+              f"there\033[0m")
+
+
+def cmd_keys_share(args) -> None:
+    """hivv keys share <name> [pct] — how much of YOUR tokens the hive may spend."""
+    name = str(getattr(args, "name", None) or "").strip()
+    if not name:
+        die(f"which key? — {APP} keys list to see them")
+    raw = getattr(args, "value", None)
+    if raw is None:
+        raw = getattr(args, "share_pct", None)
+    if raw is None:
+        raw = _key_ask("what % of your daily tokens may the hive spend?", "0") \
+            if _key_tty() else "0"
+    pct = _key_share_pct(raw)
+    if pct is None:
+        die(f"the share must be a whole number between 0 and 100 — got {raw!r}")
+    rec = _key_load(name)
+    rec["share_pct"] = pct
+    hub_id = _key_hub_id(args, rec)
+    if hub_id:
+        rec["hub_key_id"] = hub_id
+    path = _key_write(rec)
+    print(f"  \033[32m✓\033[0m {rec['name']}: the hive may spend {pct}% of your "
+          f"daily tokens")
+    print(f"    \033[2msaved: {path}\033[0m")
+    if not hub_id:
+        print(f"  \033[2mthis key is not registered on the hub, so there is nothing to "
+              f"change there — the share above is the local one\033[0m")
+        return
+    body = {"share_pct": pct}
+    if rec.get("share_max_tokens_per_day") is not None:
+        body["share_max_tokens_per_day"] = rec["share_max_tokens_per_day"]
+    code, resp = http("PATCH", f"/api/keys/{hub_id}/share", body=body, timeout=30)
+    if code == 200 and isinstance(resp, dict) and resp.get("success"):
+        note = resp.get("note") or f"{pct}%"
+        print(f"  \033[32m✓\033[0m the hub agrees: {note}")
+        return
+    if code == 403 and isinstance(resp, dict) and resp.get("code") == "NOT_OWNER":
+        print(f"  \033[33m!\033[0m the hub says that key is not yours — "
+              f"the share was NOT changed there")
+        print(f"    \033[2mit is still {pct}% on this box\033[0m")
+        return
+    err = resp.get("error") if isinstance(resp, dict) else resp
+    print(f"  \033[33m!\033[0m the hub did not take the share (HTTP {code}: {err}) — "
+          f"the share was NOT changed there")
+    print(f"    \033[2mit is still {pct}% on this box\033[0m")
+
+
+def cmd_keys_privacy(args) -> None:
+    """hivv keys privacy <name> <private|shared> — who may spend it."""
+    name = str(getattr(args, "name", None) or "").strip()
+    if not name:
+        die(f"which key? — {APP} keys list to see them")
+    value = str(getattr(args, "value", None) or "").strip().lower()
+    if value not in ("private", "shared"):
+        die(f"privacy must be private or shared — got {value!r}")
+    rec = _key_load(name)
+    rec["privacy"] = value
+    path = _key_write(rec)
+    print(f"  \033[32m✓\033[0m {rec['name']} is now {value} (this box)")
+    print(f"    \033[2msaved: {path}\033[0m")
+    if rec.get("hub_key_id"):
+        print(f"  \033[33m!\033[0m the hub copy was NOT changed — a private key is BOUND "
+              f"when it is registered")
+        print(f"    \033[2mto make the hub agree: remove it there and add it again "
+              f"({APP} keys remove {rec['name']} · {APP} keys add <url> --{value})\033[0m")
+    else:
+        print(f"  \033[2mnot registered on the hub — nothing to change there\033[0m")
+
+
+def cmd_keys_probe(args) -> None:
+    """hivv keys probe <name> — test the key DIRECT. It never touches hivv.org."""
+    name = str(getattr(args, "name", None) or "").strip()
+    if not name:
+        die(f"which key? — {APP} keys list to see them")
+    rec = _key_load(name)
+    base = str(rec.get("api_endpoint") or "")
+    dialect = str(rec.get("format") or "openai")
+    api_key = str(rec.get("api_key") or "")
+    if not base or not api_key:
+        die(f"the key file for {name!r} has no endpoint or no key — add it again")
+    as_json = bool(getattr(args, "json_output", False))
+
+    models, status, _raw = _key_models(base, api_key, dialect)
+    model = str(rec.get("model") or "") or (_key_default_model(rec.get("provider")) or "")
+    if models and not model:
+        model = str(models[0])
+
+    body = {"messages": [{"role": "user", "content": "Reply with the single word: ok"}],
+            "max_tokens": 24}
+    if model:
+        body["model"] = model
+    cstatus, craw, ms = _key_request(_key_chat_url(base, dialect), api_key, dialect,
+                                      method="POST", body=body, timeout=60)
+    answer = _key_answer(craw)
+    usage = _key_usage(craw)
+    if as_json:
+        print(json.dumps({
+            "name": rec.get("name"), "provider": rec.get("provider"),
+            "endpoint": base, "format": dialect,
+            "models": models, "models_status": status,
+            "completion_status": cstatus, "latency_ms": ms,
+            "model": model, "answer": answer[:120], "usage": usage,
+            "error": None if cstatus == 200 else _key_redact(craw, api_key)[:400],
+        }, indent=2))
+        return
+    print(f"\033[1m{rec.get('name')}\033[0m  ·  {rec.get('provider')}  ·  {base}")
+    if models:
+        listed = ", ".join(str(m) for m in models[:8])
+        print(f"  models: {len(models)} — \033[2m{listed}\033[0m")
+    else:
+        print(f"  models: \033[2mnone (the provider answered HTTP {status})\033[0m")
+    print(f"  completion: HTTP {cstatus} in {ms}ms"
+          + (f"  ·  model {model}" if model else ""))
+    if cstatus == 200:
+        print(f"  answer: \033[1m{answer[:120]}\033[0m")
+        if usage:
+            print(f"  usage:  {usage}")
+    else:
+        print(f"  \033[31m✗\033[0m {_key_redact(craw, api_key)[:300]}")
+    print(f"  \033[2mthis was the DIRECT path — hivv.org was not involved\033[0m")
+
+
+def cmd_keys_export(args) -> None:
+    """hivv keys export <name> — the env vars to paste. This ONE prints the key."""
+    name = str(getattr(args, "name", None) or "").strip()
+    if not name:
+        die(f"which key? — {APP} keys list to see them")
+    rec = _key_load(name)
+    provider = str(rec.get("provider") or "custom")
+    p = re.sub(r"[^A-Za-z0-9]+", "_", provider.strip().lower()).strip("_").upper() or "CUSTOM"
+    base = str(rec.get("api_endpoint") or "")
+    api_key = str(rec.get("api_key") or "")
+    if not api_key:
+        die(f"the key file for {name!r} has no key — add it again")
+    if not bool(getattr(args, "yes", False)):
+        print(f"  \033[33m!\033[0m this prints the KEY for {rec.get('name')} in plain text.")
+        print(f"    \033[2mit lands in your shell history — and in anything that "
+              f"records it\033[0m")
+        if not _key_tty():
+            die(f"not a terminal — re-run with --yes if that is what you want")
+        try:
+            okans = input(f"  print it anyway? [y/N] ").strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            okans = ""
+        if okans not in ("y", "yes"):
+            print(f"  \033[2mnothing printed\033[0m")
+            return
+    print(f"# {rec.get('name')} — {provider} · {base}")
+    print(f"export HIVV_{p}_API_KEY=\"{api_key}\"   "
+          f"# <- THIS PRINTS THE KEY, because you asked for it")
+    print(f"export {p}_BASE_URL=\"{base}\"")
+    print(f"export HIVV_{p}_BASE_URL=\"{base}\"")
+    print(f"\033[2m# paste it into the shell you want it in — and clear your history "
+          f"afterwards (history -c)\033[0m")
+
+
 def cmd_prefs(args) -> None:
     """hivv prefs [show|set MODE|privacy P|self BEE...|clear] — YOUR routing defaults.
 
@@ -22584,9 +23657,15 @@ def cmd_verify(args) -> None:
     if has_pytest:
         print("  running: python3 -m pytest tests/ -q")
         print()
+        # 3600, not 900: the suite crossed ~1800s on 2026-12-03 (2700+ checks
+        # after the Company Private and mesh work), so a 15-minute cap made
+        # "hivv verify" TIME OUT on a perfectly green tree — and every ship and
+        # deploy that drives it failed while the suite itself still passed. A
+        # verification command that cannot finish is worse than none: it reads
+        # as "your changes broke it".
         r = subprocess.run([sys.executable, "-m", "pytest", "tests/", "-q"],
                            cwd=str(repo), capture_output=True, text=True,
-                           timeout=900, env=child_env)
+                           timeout=3600, env=child_env)
         print(r.stdout or "")
         if r.stderr.strip():
             print(r.stderr)
@@ -22598,7 +23677,7 @@ def cmd_verify(args) -> None:
         r = subprocess.run([sys.executable, "-m", "unittest", "discover",
                             "-s", "tests", "-p", "test_*.py", "-q"],
                            cwd=str(repo), capture_output=True, text=True,
-                           timeout=900, env=child_env)
+                           timeout=3600, env=child_env)
         print(r.stdout or "")
         if r.stderr.strip():
             print(r.stderr)
@@ -31564,8 +32643,14 @@ def cmd_setup(args) -> None:
     plan = (getattr(args, "plan", None) or "").strip().lower()
     if plan == "auto":
         return cmd_setup_auto(args)
+    if plan == "keys":
+        # `hivv setup keys` is `hivv keys` — the same flow, one word
+        # shorter. (main() rewrites `setup keys …` into `keys …` so the
+        # SUB-VERBS parse; this branch is the same flow for a direct
+        # caller, and the fallback when the rewrite does not apply.)
+        return cmd_keys(args)
     if plan:
-        die(f"unknown setup {plan!r} — try: {APP} setup auto")
+        die(f"unknown setup {plan!r} — try: {APP} setup auto · {APP} setup keys")
     det = _setup_detect()
     as_json = bool(getattr(args, "json_output", False))
     write_arg = getattr(args, "write", None)     # None = no --write, "" = default path
@@ -33167,6 +34252,36 @@ def build_parser() -> argparse.ArgumentParser:
     sp_a2.add_argument("--name", help="friendly name")
     sp_a2.add_argument("--personal", action="store_true",
                        help="keep this key YOURS — only your requests can spend it")
+    # hivv keys — the operator's OWN keys, on this box. One verb, several
+    # sub-verbs, all reached through cmd_keys (the "free" pattern).
+    sp_k = sub.add_parser("keys", help="your OWN API keys on this box (list | add | remove | share | privacy | probe | export)")
+    sp_k.add_argument("action", nargs="?", default="list",
+                      help="list (default) | add | remove | share | privacy | probe | export")
+    sp_k.add_argument("name", nargs="?", default=None,
+                      help="the key's name — for add: the url or provider to register")
+    sp_k.add_argument("value", nargs="?", default=None,
+                      help="share: the percentage (0-100) · privacy: private|shared")
+    sp_k.add_argument("--key", default=None,
+                      help="the API key itself (skips the prompt — for automation)")
+    sp_k.add_argument("--name", dest="key_name", default=None,
+                      help="the name to store it under (default: the provider)")
+    sp_k.add_argument("--private", action="store_true",
+                      help="keep it YOURS — only your requests spend it")
+    sp_k.add_argument("--shared", action="store_true",
+                      help="share it with the whole hive")
+    sp_k.add_argument("--share", dest="share_pct", default=None, metavar="N",
+                      help="%% of YOUR daily tokens the hive may spend (0-100, default 0)")
+    sp_k.add_argument("--share-max", dest="share_max", default=None, metavar="N",
+                      help="an absolute ceiling: tokens/day the hive may spend on it")
+    sp_k.add_argument("--model", default=None,
+                      help="pin one model for this key")
+    sp_k.add_argument("--hub-id", dest="hub_id", default=None, metavar="ID",
+                      help="the hub's key id for this key — for when the hub "
+                           "did not hand one back with it")
+    sp_k.add_argument("--yes", "-y", action="store_true",
+                      help="skip the confirmations (export prints the key)")
+    sp_k.add_argument("--json", dest="json_output", action="store_true",
+                      help="output raw JSON")
     sp_p = sub.add_parser("prefs", help="YOUR routing defaults — mode, privacy, self bees (defaults only; explicit flags win)")
     sp_p.add_argument("action", nargs="?", help="show (default) | set | privacy | self | clear")
     sp_p.add_argument("values", nargs="*",
@@ -35324,13 +36439,19 @@ def _ship_run_tests(staged: list, tier: int, root: str) -> int:
 
     if not run_py and not run_js:
         print("  no mapped tests — full suite (safe default) …")
-        return subprocess.run(full, cwd=root, timeout=1800).returncode
+        # was 1800; the full suite itself now runs ~1800s, leaving zero
+        # headroom, so the safe default was the thing most likely to time out.
+        return subprocess.run(full, cwd=root, timeout=3600).returncode
 
     rc = 0
     if run_py:
         print(f"  pytest: {len(run_py)} file(s)")
+        # 3600, not 900: the mapped set for a code change is 80+ files and
+        # runs to ~1800s now, so a 15-minute cap made ship ABORT with a
+        # green tree ("nothing was committed or pushed") — a gate that fails
+        # on success is worse than no gate.
         r = subprocess.run([sys.executable, "-m", "pytest", *run_py,
-                            "-q", "--tb=line"], cwd=root, timeout=900)
+                            "-q", "--tb=line"], cwd=root, timeout=3600)
         rc = r.returncode or rc
     if run_js:
         print(f"  node: {len(run_js)} file(s)")
@@ -37483,6 +38604,7 @@ COMMANDS = _resolve_cmds({
     "add":             "cmd_add",
     "prefs":           "cmd_prefs",
     "add-ai":          "cmd_add",
+    "keys":            "cmd_keys",
     "stats":           "cmd_stats",
     "incidents":       "cmd_incidents",
     "guard":           "cmd_guard",
@@ -37759,6 +38881,15 @@ def main(argv: list[str]) -> None:
     if cmd_name == "capability":
         cmd_name = "cap"
         argv[0] = "cap"
+    # `hivv setup keys` is `hivv keys` — the same flow, one word shorter.
+    # The REWRITE (not a parser branch) is what lets the sub-verbs parse:
+    # `hivv setup keys add <url>` has to reach the keys parser, and the
+    # setup parser has no room for them — its own `plan` is one word, and
+    # a REMAINDER there would swallow `--yes` and `--write` (argparse
+    # gives a REMAINDER every option string that follows it).
+    if cmd_name == "setup" and len(argv) > 1 and argv[1] == "keys":
+        argv = ["keys"] + list(argv[2:])
+        cmd_name = "keys"
     # `install llm` used to fall through to the smart-default and get SENT TO
     # THE MODEL as a chat message ("install llm"). Route it to the one-shot
     # installer instead — same trap family as `upgrade`/`capability` above.
@@ -38077,6 +39208,8 @@ hub = {HUB}   version = {VERSION}
   logs [N] [-f]      tail ~/.local/share/hivv/agent.log (last N lines; -f to follow)
   free               host memory + swap + disk + per-process RSS
                     (or: hivv free list - the free AI pools)
+  keys               YOUR OWN API keys on this box (list | add | remove | share |
+                    privacy | probe | export) — or: hivv setup keys, the same flow
   pct [--watch=N]    live CPU%/MEM% line (refreshes every N seconds)
   info               hub URL, version, install paths, hub_health
   update             pull the latest hivv-cli.py + run health checks
@@ -38382,6 +39515,7 @@ def _print_sub_help(cmd: str) -> None:
         "tools":     "the toolkit: local tool server + the whole hive catalog\n  usage: hivv tools [list|status|on|off|share|test]\n  test = the diagnostic: checks the catalog, the local server, real tool\n         calls both ways, policy posture, SSRF — then asks a MODEL",
         "watch":     "the watchdog — restart a stuck local service, never in a loop\n  usage: hivv watch [status|on|off|run|reset]\n  watches: tools · llama · agent(report-only) · restarts only what you turned ON\n  loop-breaker: 2 failed probes → restart, growing backoff, then a hard\n         restart budget → QUARANTINE (a human must look, not a loop)",
         "add":      "add any AI key/endpoint to the network — DONATED (hive-shared) or PERSONAL (only you)\n  usage: hivv add <provider> <key> [--endpoint URL] [--name N] [--personal]\n  WITHOUT --personal the key is a donation: every bee on hivv.org can spend\n  it (capped: req/hour + tokens/day, shown on success). WITH --personal only\n  YOUR requests can spend it — needs a login on hivv.org or a registered bee.\n  providers: openai anthropic google groq mistral ollama llamacpp custom",
+        "keys":     "YOUR own API keys, on THIS box (never printed by accident)\n  usage: hivv keys list | add <url|provider> | remove <name> |\n                share <name> [pct] | privacy <name> <private|shared> |\n                probe <name> | export <name>\n  alias: hivv setup keys — the same flow, one word shorter\n  add takes a URL and works out the provider, the dialect and the key:\n  a key file lives in $STATE_DIR/keys, mode 0600, in a 0700 directory —\n  never in a git checkout. the key is PROVED before it is stored.\n  export is the ONE verb that prints a key: it asks first, and warns that\n  the value lands in your shell history.\n  share is a CEILING: a percentage of YOUR OWN measured daily tokens.",
         "add-ai":   "alias for add — same flags, same honesty\n  usage: hivv add-ai <provider> <key> [--endpoint URL] [--personal]",
         "prefs":    "YOUR routing defaults — filled in only when a request doesn't say (K3/K4)\n  usage: hivv prefs [show|set MODE|privacy P|self BEE...|clear]\n  set fast        default route mode for YOUR chats\n  privacy self    ONLY your own bees (+ hub local) may answer you\n  self <bee>      claim a bee for self-routing (replaces your list) · self off releases\n  clear           wipe everything you've set\n  an explicit --mode on a chat always wins over a pref",
         "volunteer": "relay jobs (cross-NAT compute) — ON by default since 2026-11-18\n  usage: hivv volunteer [on|off|status]   ·  opt out: hivv volunteer off",
