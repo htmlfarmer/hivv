@@ -20,7 +20,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/lib/a2a-client.js` | `api/tests/interop.test.js` |
 | `api/lib/activity-feed.js` | `api/tests/activity-feed.test.js` |
 | `api/lib/attendance.js` | `api/tests/salah.test.js` |
-| `api/lib/attest.js` | `api/tests/identity.test.js`, `api/tests/proposal-auth.test.js`, `api/tests/proposal-funnel.test.js`, `api/tests/proposal-sign.test.js`, `api/tests/trust.test.js`, `tests/test_identity_cli.py` |
+| `api/lib/attest.js` | `api/tests/identity.test.js`, `api/tests/job-envelope.test.js`, `api/tests/peer-auth.test.js`, `api/tests/proposal-auth.test.js`, `api/tests/proposal-funnel.test.js`, `api/tests/proposal-sign.test.js`, `api/tests/trust.test.js`, `tests/test_identity_cli.py` |
 | `api/lib/bee-identity.js` | `api/tests/ritual.test.js`, `tests/test_hw_fingerprint.py` |
 | `api/lib/brainboard.js` | `api/tests/brainboard.test.js` |
 | `api/lib/cache.js` | `api/tests/cache.test.js` |
@@ -30,6 +30,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/lib/contributors.js` | `tests/test_contributors.py` |
 | `api/lib/conversation-affinity.js` | `api/tests/cloud-tier.test.js` |
 | `api/lib/crypto-utils.js` | `api/tests/crypto-utils.test.js` |
+| `api/lib/crypto/job-envelope.js` | `api/tests/job-envelope.test.js` |
 | `api/lib/db-analysis.js` | `tests/test_database_analysis.py` |
 | `api/lib/degenerate.js` | `api/tests/degenerate.test.js` |
 | `api/lib/edge.js` | `api/tests/edge.test.js` |
@@ -72,6 +73,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/lib/model-board.js` | `api/tests/eval-snapshot.test.js`, `tests/test_eval_bench.py` |
 | `api/lib/model-kind.js` | `api/tests/embed-model.test.js`, `tests/test_chat_attachments.py` |
 | `api/lib/moon.js` | `api/tests/ritual.test.js` |
+| `api/lib/network/peer-authentication.js` | `api/tests/peer-auth.test.js` |
 | `api/lib/obs-advice.js` | `tests/test_obs_advice.py` |
 | `api/lib/obs-correlate.js` | `api/tests/obs-correlate.test.js` |
 | `api/lib/obs-deps.js` | `api/tests/obs-correlate.test.js` |
@@ -84,7 +86,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/lib/place-tz.js` | `api/tests/place-tz.test.js` |
 | `api/lib/policy.js` | `api/tests/github-relay.test.js`, `api/tests/proposal-funnel.test.js`, `tests/test_chat_attachments.py` |
 | `api/lib/polite.js` | `api/tests/polite.test.js` |
-| `api/lib/privacy-mode.js` | `api/tests/local-mode.test.js`, `api/tests/privacy-mode.test.js`, `tests/test_company_privacy.py` |
+| `api/lib/privacy-mode.js` | `api/tests/local-mode.test.js`, `api/tests/peer-auth.test.js`, `api/tests/privacy-mode.test.js`, `tests/test_company_privacy.py` |
 | `api/lib/private-mode.js` | `api/tests/privacy-mode.test.js`, `api/tests/private-mode.test.js`, `tests/test_private_routes.py` |
 | `api/lib/proposal-funnel.js` | `api/tests/proposal-funnel.test.js` |
 | `api/lib/proposal.js` | `api/tests/proposal-funnel.test.js`, `api/tests/proposal.test.js` |
@@ -273,6 +275,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/tests/install-tabs.test.js` | *(no static source reference — part of the full suite)* |
 | `api/tests/integration.test.js` | *(no static source reference — part of the full suite)* |
 | `api/tests/interop.test.js` | `api/lib/a2a-client.js`, `api/lib/hive-clients.js`, `api/lib/mcp-client.js`, `api/lib/ssrf.js`, `api/routes/a2a-routes.js` |
+| `api/tests/job-envelope.test.js` | `api/lib/attest.js`, `api/lib/crypto/job-envelope.js` |
 | `api/tests/key-donation.test.js` | `api/lib/key-donation.js`, `api/lib/ssrf.js` |
 | `api/tests/key-isolation.test.js` | `api/lib/key-donation.js`, `api/lib/router.js` |
 | `api/tests/key-share.test.js` | `api/lib/key-donation.js`, `api/lib/key-share.js`, `api/lib/providers.js`, `api/lib/router.js` |
@@ -299,6 +302,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/tests/oprf.test.js` | `api/lib/oprf.js` |
 | `api/tests/outbound-guards.test.js` | *(no static source reference — part of the full suite)* |
 | `api/tests/owner-first.test.js` | `api/lib/router.js` |
+| `api/tests/peer-auth.test.js` | `api/lib/attest.js`, `api/lib/network/peer-authentication.js`, `api/lib/privacy-mode.js` |
 | `api/tests/place-tz.test.js` | `api/lib/place-tz.js`, `api/lib/toolkit.js` |
 | `api/tests/polite.test.js` | `api/lib/polite.js`, `api/lib/toolkit.js` |
 | `api/tests/privacy-mode.test.js` | `api/lib/egress-policy.js`, `api/lib/privacy-mode.js`, `api/lib/private-mode.js`, `api/lib/router.js` |
