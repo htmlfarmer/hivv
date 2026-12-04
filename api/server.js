@@ -4610,6 +4610,11 @@ app.post('/api/keys/donate', async (req, res) => {
 
         res.json({
             success: true,
+            // THE KEY'S OWN ID. The CLI needs it to change the share, to
+            // retire the key, and to rotate it — and without it every one of
+            // those said "this key is not yours" on the owner's own key.
+            id: inserted.rows[0].id,
+            key_id: inserted.rows[0].id,
             personal: isPersonal,
             provider: plan.provider,
             name: keyName,

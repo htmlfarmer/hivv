@@ -17154,7 +17154,7 @@ def cmd_keys_status(args) -> None:
         return "—" if v is None else f"{v:,}"
 
     print(f"  your tokens today     {_n(owner_tokens):>12}")
-    print(f"  the hive s today       {_n(shared_tokens):>12}")
+    print(f"  the hive's today       {_n(shared_tokens):>12}")
     print(f"  the ceiling            {_n(ceiling):>12}")
     print(f"  what is left           {_n(left):>12}")
     if ceiling is None:

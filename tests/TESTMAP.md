@@ -105,6 +105,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/lib/telemetry.js` | `api/tests/edge.test.js`, `api/tests/telemetry.test.js`, `tests/test_obs_events.py` |
 | `api/lib/toolkit.js` | `api/tests/feedback-ledger.test.js`, `api/tests/place-tz.test.js`, `api/tests/polite.test.js`, `api/tests/tool-profiles.test.js`, `api/tests/warm-cache.test.js` |
 | `api/lib/trust.js` | `api/tests/trust.test.js` |
+| `api/lib/usage-shape.js` | `api/tests/usage-shape.test.js` |
 | `api/lib/version-date.js` | `api/tests/version-date.test.js` |
 | `api/lib/warmer.js` | `api/tests/warm-cache.test.js` |
 | `api/migrations` | `tests/test_eval_bench.py`, `tests/test_hivv_key_share.py`, `tests/test_migration_gate.py` |
@@ -330,6 +331,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/tests/track.test.js` | *(no static source reference — part of the full suite)* |
 | `api/tests/traffic-count.test.js` | `api/lib/orchestrator.js`, `api/lib/router.js` |
 | `api/tests/trust.test.js` | `api/lib/attest.js`, `api/lib/guard.js`, `api/lib/identity.js`, `api/lib/trust.js` |
+| `api/tests/usage-shape.test.js` | `api/lib/usage-shape.js` |
 | `api/tests/version-date.test.js` | `api/lib/version-date.js` |
 | `api/tests/viz-page.test.js` | *(no static source reference — part of the full suite)* |
 | `api/tests/warm-cache.test.js` | `api/lib/hub-prompt.js`, `api/lib/perf.js`, `api/lib/router.js`, `api/lib/toolkit.js`, `api/lib/warmer.js` |
