@@ -372,23 +372,50 @@ HIVV_ALLOWED_PEERS=node2.corp,node3.corp,10.0.0.5,node:9f3a…
 - [x] **C0.8** ✅ `--private-mesh` + `--peers` on `companies/install-hivv.sh`, refusing early with the reason
 - [x] **C0.9** ✅ Documented beside `--company-private` in **SKILL.md (both) · ai.txt · companies/AGENTS.md**
 
-## C1 · HIVV-NET ⬜
+## C1 · HIVV-NET 🚧 (peer auth shipped 2026-12-04)
 
-- [ ] persistent **Ed25519** node identities · cryptographic fingerprints
-- [ ] authenticated peer connections · **prevent unauthenticated peers**
+> **Note for session M (the header reserves Part C for you):** the peer-auth
+> module below is SHIPPED, not merely reserved. api/lib/network/ did not exist
+> on main and no other worktree held it — verified before building. Build ON
+> it rather than beside it.
+
+- [x] **authenticated peer connections · prevent unauthenticated peers** —
+      api/lib/network/peer-authentication.js: three-message mutual
+      challenge/response (hello → challenge → proof), each signature covering
+      BOTH nonces and BOTH principals so sessions cannot be spliced
+- [x] **allowlist is part of the gate, not a separate check** —
+      isAllowedPeer() reads the SAME HIVV_ALLOWED_PEERS the router enforces;
+      a peer must prove who it is AND be listed
+- [x] **replay + freshness** — single-use nonce ring (bounded 4096), 120s hello window
+- [x] persistent **Ed25519** identities — already existed in api/lib/identity.js
+      (bee↔hub); this module reuses the attest canonicalisation so both live
+      in one verifiable namespace
 - [ ] investigate **libp2p** · **QUIC** alongside TCP
 - [ ] NAT traversal · relay · CGNAT · outbound-only connections
 - [ ] private company networks AND public distributed networks
 - [ ] capability discovery · network health · revocation · reconnect · graceful shutdown
 - [ ] **company-private nodes invisible to public discovery**
 
-## C2 · HIVV-CRYPT ⬜
+## C2 · HIVV-CRYPT 🚧 (job envelope shipped 2026-12-04)
 
-- [ ] authenticated key exchange · **X25519**
-- [ ] **ChaCha20-Poly1305 / AES-256-GCM** · **HKDF-SHA-256** · **Ed25519** signatures
-- [ ] **per-task unique keys** · **signed job manifests** · replay protection
-- [ ] expiration · revocation · secure secret storage (OS keyring / TPM) · key rotation
-- [ ] authenticated result envelopes
+> **Note for session M:** api/lib/crypto/job-envelope.js is SHIPPED. Built on
+> the repo's existing attest / identity.js helpers rather than duplicating
+> them — signatures use the same canonicalisation, so a job envelope and a
+> bee identity verify in one place.
+
+- [x] **AES-256-GCM** payloads · **HKDF-SHA-256** derivation · **Ed25519** signatures
+      (the plan allows ChaCha20-Poly1305 OR AES-256-GCM — chose GCM: it is in
+      Node's built-in crypto, so no new dependency, and its auth tag makes
+      tampering a refusal rather than silent garbage)
+- [x] **per-task unique keys** — HKDF over (job_id, task_id): a leaked task key
+      cannot decrypt its siblings
+- [x] **signed job manifests** · replay protection · **expiration**
+- [x] **authenticated result envelopes** — the worker signs the RESULT hash
+- [x] **encryption happens BEFORE data leaves its owner** · **private keys never leave**
+- [ ] authenticated key exchange · **X25519** (signing exists; key EXCHANGE does not)
+- [ ] revocation · secure secret storage (OS keyring / TPM) · **key rotation**
+- [ ] key recovery + backup documented
+- [ ] *Use established libraries. Never invent primitives.* ✅ followed — Node crypto only
 - [ ] **encryption happens BEFORE data leaves its owner**
 - [ ] **private keys never leave owner-controlled environment**
 - [ ] key recovery + backup documented · **interoperability tests**

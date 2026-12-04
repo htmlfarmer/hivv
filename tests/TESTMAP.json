@@ -56,6 +56,8 @@
   ],
   "api/lib/attest.js": [
    "api/tests/identity.test.js",
+   "api/tests/job-envelope.test.js",
+   "api/tests/peer-auth.test.js",
    "api/tests/proposal-auth.test.js",
    "api/tests/proposal-funnel.test.js",
    "api/tests/proposal-sign.test.js",
@@ -93,6 +95,9 @@
   ],
   "api/lib/crypto-utils.js": [
    "api/tests/crypto-utils.test.js"
+  ],
+  "api/lib/crypto/job-envelope.js": [
+   "api/tests/job-envelope.test.js"
   ],
   "api/lib/db-analysis.js": [
    "tests/test_database_analysis.py"
@@ -248,6 +253,9 @@
   "api/lib/moon.js": [
    "api/tests/ritual.test.js"
   ],
+  "api/lib/network/peer-authentication.js": [
+   "api/tests/peer-auth.test.js"
+  ],
   "api/lib/obs-advice.js": [
    "tests/test_obs_advice.py"
   ],
@@ -297,6 +305,7 @@
   ],
   "api/lib/privacy-mode.js": [
    "api/tests/local-mode.test.js",
+   "api/tests/peer-auth.test.js",
    "api/tests/privacy-mode.test.js",
    "tests/test_company_privacy.py"
   ],
@@ -1083,6 +1092,10 @@
    "api/lib/ssrf.js",
    "api/routes/a2a-routes.js"
   ],
+  "api/tests/job-envelope.test.js": [
+   "api/lib/attest.js",
+   "api/lib/crypto/job-envelope.js"
+  ],
   "api/tests/key-donation.test.js": [
    "api/lib/key-donation.js",
    "api/lib/ssrf.js"
@@ -1164,6 +1177,11 @@
   "api/tests/outbound-guards.test.js": [],
   "api/tests/owner-first.test.js": [
    "api/lib/router.js"
+  ],
+  "api/tests/peer-auth.test.js": [
+   "api/lib/attest.js",
+   "api/lib/network/peer-authentication.js",
+   "api/lib/privacy-mode.js"
   ],
   "api/tests/place-tz.test.js": [
    "api/lib/place-tz.js",
