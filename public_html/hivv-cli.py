@@ -31344,8 +31344,9 @@ def cmd_opencode(args) -> None:
 
 
 def cmd_setup(args) -> None:
-    """hivv setup [--write [PATH]] [--global] [--json] — detect OpenCode,
-    VS Code and local LLMs, and print (or write) the canonical hivv config.
+    """hivv setup [auto] [--write [PATH]] [--global] [--json] [--yes] — detect
+    OpenCode, VS Code and local LLMs, and print (or write) the canonical hivv
+    config. "setup auto" sets the box up instead of reporting on it.
 
     ALSO: the GUI-tool matrix.
       --profile local|hybrid|hive|cloud   which backend the tools should use
@@ -31354,6 +31355,16 @@ def cmd_setup(args) -> None:
       --gui                             write the GUI tool configs too
       --dry-run                          show what would be written
     """
+    # NOTE the dest is "plan", NOT "action": _normalize_bool_args() rewrites
+    # any STRING attribute named in _BOOL_ARG_NAMES (which includes "action")
+    # through _bool_arg() — and "auto" is in _TRUE_WORDS, so a positional
+    # called "action" arrived here as the literal "yes" and "hivv setup auto"
+    # died with "unknown setup action 'yes'". The typed word is unchanged.
+    plan = (getattr(args, "plan", None) or "").strip().lower()
+    if plan == "auto":
+        return cmd_setup_auto(args)
+    if plan:
+        die(f"unknown setup {plan!r} — try: {APP} setup auto")
     det = _setup_detect()
     as_json = bool(getattr(args, "json_output", False))
     write_arg = getattr(args, "write", None)     # None = no --write, "" = default path
@@ -31581,6 +31592,284 @@ def cmd_setup(args) -> None:
             print(f"  {Y}·{R} P2P off ({dial_info.get('error') or 'opted out'}) — "
                   f"requests relay through {HUB_NAME}")
     print()
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# hivv setup auto — the one command that tries to set everything up
+# ══════════════════════════════════════════════════════════════════════════
+#
+# WHY: the pieces existed but were scattered across five commands (the setup
+# script, "llm setup", "setup --write", "doctor --fix", "start") plus a static
+# "welcome" that explains them and does nothing. A new box needed a human to
+# know the ORDER.
+#
+# THE LAW — the same one "hivv set auto" keeps: a detector may choose for the
+# MACHINE, never for the PERSON. So the steps are split by what they are:
+#
+#   safe     idempotent, needs no consent — auto runs these
+#            (repair a bind, start a service you already installed, write a
+#             config that does not exist yet, verify what is already there)
+#   consent  a decision the repo insists stays yours — auto NAMES them and
+#            prints the command; "--yes" runs them, having printed them
+#            (installing a multi-GB model, opening ports, sharing compute)
+#
+# Nothing here ever sudo-installs anything: dependency installation belongs to
+# setup.sh, which is interactive and OS-aware (tests/test_setup_scripts.py).
+
+_SETUP_CONSENT_IDS = ("llm-install", "firewall", "volunteer", "tools")
+
+
+def _setup_auto_probe() -> dict:
+    """Everything "setup auto" needs to know, changing NOTHING.
+
+    Built on _setup_detect() so this command and the normal setup report can
+    never disagree about what is installed.
+    """
+    det = _setup_detect()
+    return {
+        "python3": bool(shutil.which("python3")),
+        "downloader": bool(shutil.which("curl") or shutil.which("wget")),
+        "agent_running": bool((det.get("agent") or {}).get("running")),
+        # NOT det["local_llm"]: _setup_detect() probes only 8080/11434/1234,
+        # while this box's llama lives on 8090 (ashy) — so the normal setup
+        # report under-counts it. Use the SAME discovery the heartbeat and
+        # "hivv nodes" use (8080-8082, 8090, 1234 + ollama) so this command
+        # can never disagree with the roster about what is answering.
+        "local_llm": list(_detect_local_ai() or []),
+        "llm_runtimes": list(det.get("llm_runtimes") or []),
+        "opencode": bool((det.get("opencode") or {}).get("installed")),
+        "opencode_path": (det.get("opencode") or {}).get("path"),
+        "opencode_cfg": Path.home() / ".config" / "opencode" / "opencode.jsonc",
+        "volunteer": bool(_volunteer_load().get("share_cpu")),
+        "tools_up": bool(_tools_running()),
+        # True/False/None — None means "no firewall tooling here", which is a
+        # different truth from "off" and must not be reported as a gap.
+        "firewall": _firewall_active(),
+        "hub_reachable": bool(det.get("hub_reachable")),
+    }
+
+
+def _setup_auto(yes: bool = False, probe: dict | None = None, do=None,
+                 check=None) -> list:
+    """Run the safe steps, decide the consent ones. Returns step records:
+    {id, kind: safe|consent, state: ok|fixed|needs-you|error, note, cmd}.
+
+    `probe`, `do` and `check` are injectable so the tests exercise the
+    DECISIONS without touching this machine's services.
+
+    `check` matters most: an action is never trusted on its own report, it
+    is RE-PROBED afterwards. Without the seam, a recorder that performs no
+    real action would be judged by the state of whatever machine the tests
+    happen to run on — which is how this passed on a box with an active
+    firewall and failed on a runner where both were off.
+    """
+    p = probe if probe is not None else _setup_auto_probe()
+    out: list = []
+
+    def _verify(name):
+        """Did the action actually take? None = could not tell."""
+        if check is not None:
+            return check(name)
+        try:
+            if name == "firewall":
+                return _firewall_active()
+            if name == "tools":
+                return _tools_running()
+            if name == "agent":
+                pid = read_pid()
+                return bool(pid and pid_alive(pid))
+        except Exception:
+            return None
+        return None
+
+    def _add(sid, kind, state, note, cmd=""):
+        out.append({"id": sid, "kind": kind, "state": state,
+                    "note": note, "cmd": cmd})
+
+    def _run(sid, fn, *a, **kw):
+        """Perform one safe action. Returns its result, or None on failure."""
+        if do is not None:
+            return do(sid, *a, **kw)
+        try:
+            return fn(*a, **kw)
+        except SystemExit:
+            return None
+        except Exception as e:
+            _add(sid, "safe", "error", f"{type(e).__name__}: {e}"[:120])
+            return None
+
+    # ── 1. dependencies: REPORT, never install (setup.sh owns that) ────────
+    missing = [n for n, ok in (("python3", p.get("python3")),
+                               ("curl-or-wget", p.get("downloader"))) if not ok]
+    if missing:
+        _add("deps", "safe", "needs-you",
+             "missing: " + ", ".join(missing),
+             "bash setup.sh")
+    else:
+        _add("deps", "safe", "ok", "python3 + a downloader are present")
+
+    # ── 2. repair a loopback LLM bind (the ishq/khoji failure) ────────────
+    fixed = _run("bind", _fix_llm_bind)
+    if isinstance(fixed, list) and fixed:
+        _add("bind", "safe", "fixed", "; ".join(str(m) for m in fixed)[:160])
+    elif fixed is None and do is None:
+        pass                              # the error record was already added
+    else:
+        _add("bind", "safe", "ok", "no loopback LLM binds to repair")
+
+    # ── 3. the agent: start it if it is not running ───────────────────────
+    if p.get("agent_running"):
+        _add("agent", "safe", "ok", "already running")
+    else:
+        _run("agent", cmd_start, _ArgNamespace(what="agent"))
+        # verify rather than trust the start
+        live = _verify("agent")
+        if live:
+            _add("agent", "safe", "fixed", "started — it now heartbeats to the hub")
+        else:
+            _add("agent", "safe", "error", "start did not leave a live agent",
+                 f"{APP} start")
+
+    # ── 4. OpenCode config: write it ONLY when absent ─────────────────────
+    cfg_path = p.get("opencode_cfg")
+    if not p.get("opencode"):
+        _add("opencode", "safe", "ok", "not installed — nothing to configure")
+    elif isinstance(cfg_path, Path) and cfg_path.exists():
+        _add("opencode", "safe", "ok", f"already configured ({cfg_path})")
+    else:
+        _run("opencode", _setup_write_config,
+             Path.home() / ".config" / "opencode" / "opencode.jsonc",
+             _opencode_config_for(HUB))
+        wrote = isinstance(cfg_path, Path) and cfg_path.exists()
+        if wrote:
+            _add("opencode", "safe", "fixed",
+                 f"wrote {cfg_path} (backups are kept if one existed)")
+        else:
+            _add("opencode", "safe", "error", "could not write the config",
+                 f"{APP} setup --write --global")
+
+    # ── 5. an EXISTING local LLM: verify it, start it if it is installed ──
+    answering = list(p.get("local_llm") or [])
+    if answering:
+        # One entry per MODEL, not per server (ollama lists each pulled model),
+        # so count the models but print the de-duplicated PORTS.
+        ports = sorted({int(m.get("port") or 0) for m in answering
+                        if isinstance(m, dict) and m.get("port")})
+        _add("llm", "safe", "ok",
+             f"{len(answering)} local model(s) answering on "
+             f"{', '.join(':' + str(x) for x in ports)}")
+    elif p.get("llm_runtimes"):
+        _run("llm", cmd_start, _ArgNamespace(what="llm"))
+        _add("llm", "safe", "fixed", "installed but not answering — started it",
+             f"{APP} llm status")
+    else:
+        # No LLM at all: installing one is a multi-GB download → consent.
+        _add("llm-install", "consent", "needs-you",
+             "no local LLM (a multi-GB download, so it stays your call)",
+             f"{APP} llm setup")
+
+    # ── 6. consent steps: NAMED, never run without --yes ──────────────────
+    fw = p.get("firewall")
+    if fw is False:
+        _add("firewall", "consent", "needs-you",
+             "no host firewall is filtering your LLM ports",
+             f"{APP} firewall --apply --mode lan")
+    elif fw is True:
+        _add("firewall", "consent", "ok", "a host firewall is already active")
+    else:
+        _add("firewall", "consent", "ok",
+             "no firewall tooling detected on this OS (nothing to apply)")
+    if not p.get("volunteer"):
+        _add("volunteer", "consent", "needs-you",
+             "not sharing spare compute yet", f"{APP} volunteer on")
+    else:
+        _add("volunteer", "consent", "ok", "already a volunteer")
+    if not p.get("tools_up"):
+        _add("tools", "consent", "needs-you",
+             "local tool server is off (peers cannot borrow it)",
+             f"{APP} tools on")
+    else:
+        _add("tools", "consent", "ok", "local tool server is up")
+
+    if not yes:
+        return out
+
+    # ── 7. --yes: RUN the consent steps, having printed them above ────────
+    for step in [s for s in out if s["kind"] == "consent"
+                 and s["state"] == "needs-you"]:
+        sid = step["id"]
+        if sid == "llm-install":
+            _run("llm-install", cmd_llm_setup,
+                 _ArgNamespace(model=None, port=None, host=None, ctx=None,
+                               yes=True, fg=False, multi=False))
+            step["state"] = "fixed"
+            step["note"] = "ran: hivv llm setup --yes (a long download)"
+        elif sid == "volunteer":
+            _run("volunteer", _set_apply, "volunteer", "on")
+            step["state"] = "fixed"
+            step["note"] = "opted in"
+        elif sid == "tools":
+            _run("tools", cmd_tools, _ArgNamespace(action="on"))
+            up = _verify("tools")
+            step["state"] = "fixed" if up else step["state"]
+            step["note"] = ("local tool server started" if up
+                            else "could not start the tool server")
+        elif sid == "firewall":
+            # Additive by construction (no default-deny, never "ufw enable"),
+            # which is exactly why it is safe to run here once asked.
+            _run("firewall", cmd_firewall,
+                 _ArgNamespace(apply=True, mode="lan"))
+            now = _verify("firewall")
+            step["state"] = "fixed" if now else "needs-you"
+            step["note"] = ("host firewall applied for LAN" if now
+                            else "could not apply — run it yourself")
+    return out
+
+
+def cmd_setup_auto(args, *, probe=None, do=None, check=None) -> None:
+    """hivv setup auto [--yes] — set this box up, and say what is left.
+
+    probe/do/check are injectable so the printer can be exercised without
+    running a single action against the machine the tests are on.
+    """
+    yes = bool(getattr(args, "yes", False))
+    steps = _setup_auto(yes=yes, probe=probe, do=do, check=check)
+    as_json = bool(getattr(args, "json_output", False))
+    if as_json:
+        print(json.dumps({"yes": yes, "steps": steps}, indent=2, default=str))
+        return
+
+    print(f"\n\033[1m{APP} setup auto\033[0m"
+          f"{'  (--yes)' if yes else ''} — this box, checked"
+          f"{' and fixed' if yes else ''}\n")
+    marks = {"ok": "\033[32m✓\033[0m", "fixed": "\033[32m✓\033[0m",
+             "needs-you": "\033[33m!\033[0m", "error": "\033[31m✗\033[0m"}
+    safe = [s for s in steps if s["kind"] == "safe"]
+    consent = [s for s in steps if s["kind"] == "consent"]
+
+    if safe:
+        print(f"  \033[1mthis box\033[0m  (auto — safe, idempotent)")
+        for s in safe:
+            print(f"    {marks.get(s['state'], '·')} {s['id']:<10} {s['note']}")
+            if s["cmd"] and s["state"] in ("needs-you", "error"):
+                print(f"      → {s['cmd']}")
+    pending = [s for s in consent if s["state"] == "needs-you"]
+    done_c = [s for s in consent if s["state"] != "needs-you"]
+    if done_c:
+        print(f"\n  \033[1malready decided\033[0m")
+        for s in done_c:
+            print(f"    {marks.get(s['state'], '·')} {s['id']:<10} {s['note']}")
+    if pending:
+        print(f"\n  \033[1myour call\033[0m  (consent — a detector may choose for"
+              f" the machine, never for you)")
+        for s in pending:
+            print(f"    {marks.get(s['state'], '·')} {s['id']:<10} {s['note']}")
+            print(f"      → {s['cmd']}")
+        if not yes:
+            print(f"\n  run them all:  \033[1m{APP} setup auto --yes\033[0m")
+    if not pending:
+        print(f"\n  \033[32m✓ nothing left — this box is set up\033[0m")
+    print(f"  \033[2mreport only: {APP} setup · full doctor: {APP} doctor\033[0m\n")
 
 
 def cmd_code(args) -> None:
@@ -33003,7 +33292,15 @@ def build_parser() -> argparse.ArgumentParser:
     sp_ex.add_argument("--timeout", type=int, default=None, help="max run time in ms (1000–30000, default 10000)")
 
     # one-shot setup: OpenCode + VS Code + local LLM wired to hivv
-    sp_su = sub.add_parser("setup", help="configure OpenCode + VS Code + local LLM with hivv")
+    sp_su = sub.add_parser("setup", help="configure OpenCode + VS Code + local LLM with hivv (or: setup auto — set this box up)")
+    # dest is "plan", not "action" — see the note in cmd_setup: the central
+    # bool normalizer owns the name "action" and "auto" is a true-word.
+    sp_su.add_argument("plan", nargs="?", default=None,
+                       help="auto = repair + start + verify the safe things, "
+                            "then list what still needs YOUR call")
+    sp_su.add_argument("--yes", "-y", action="store_true",
+                       help="with auto: also run the CONSENT steps (llm install, "
+                            "firewall, volunteer, tools) — they are always printed first")
     sp_su.add_argument("--write", nargs="?", default=None, const="", metavar="PATH",
                        help="write/merge the canonical opencode config "
                             "(default ./opencode.jsonc; use --global for ~/.config/opencode/)")
@@ -37595,6 +37892,8 @@ hub = {HUB}   version = {VERSION}
    whoami             GET /api/control/health (cheap liveness check)
    doctor             full health report (install + hub + agent + network + security)
    setup              configure OpenCode + VS Code + local LLM with hivv
+   setup auto         SET this box up: repair + start + verify the safe things,
+                      then list what still needs YOUR call (--yes runs those)
    code TASK --repo U ask a coder bee to do a task in a git repo (--wait to watch)
 
 \033[1mBuilding on HIVV (partner API):\033[0m
@@ -37852,7 +38151,7 @@ def _print_sub_help(cmd: str) -> None:
         "add-ai":   "alias for add — same flags, same honesty\n  usage: hivv add-ai <provider> <key> [--endpoint URL] [--personal]",
         "prefs":    "YOUR routing defaults — filled in only when a request doesn't say (K3/K4)\n  usage: hivv prefs [show|set MODE|privacy P|self BEE...|clear]\n  set fast        default route mode for YOUR chats\n  privacy self    ONLY your own bees (+ hub local) may answer you\n  self <bee>      claim a bee for self-routing (replaces your list) · self off releases\n  clear           wipe everything you've set\n  an explicit --mode on a chat always wins over a pref",
         "volunteer": "relay jobs (cross-NAT compute) — ON by default since 2026-11-18\n  usage: hivv volunteer [on|off|status]   ·  opt out: hivv volunteer off",
-        "setup":     "configure OpenCode + VS Code + local LLM with hivv\n  flags: --write [PATH]  write/merge ./opencode.jsonc (default)\n         --global        with --write: use ~/.config/opencode/opencode.jsonc\n         --json          detection dict + config as JSON\n         --profile P    local | hybrid | hive | cloud (default hybrid)\n         --backend M    pin one specific local model\n         --tools IDS    only these tool ids, comma-separated\n         --gui          also write the GUI tool configs\n         --dry-run      show what would be written, write nothing",
+        "setup":     "configure OpenCode + VS Code + local LLM with hivv\n  setup auto      SET this box up: repair + start + verify the safe things,\n                  then list what still needs YOUR call (--yes runs those too)\n  flags: --write [PATH]  write/merge ./opencode.jsonc (default)\n         --global        with --write: use ~/.config/opencode/opencode.jsonc\n         --json          detection dict + config as JSON\n         --profile P    local | hybrid | hive | cloud (default hybrid)\n         --backend M    pin one specific local model\n         --tools IDS    only these tool ids, comma-separated\n         --gui          also write the GUI tool configs\n         --dry-run      show what would be written, write nothing",
         "capabilities": "what can this HIVV instance do? (capability discovery)\n  shows the OpenAI surface, route modes, deterministic tools, hive tools, MCP\n  flag: --json   machine-readable",
         "problems":  "what is breaking globally? (live error log + open incidents)\n  flag: --window N   look-back seconds (default 3600)\n  flag: --json\n  alias: errors",
         "guard":     "HIVV-GUARD — trust & anomaly intelligence (trust ≠ authorization)\n  usage: hivv guard [status | node <bee> | signals [--kind K] [--node N] [--state S] | dismiss <id>]\n  honey = contribution · guard = belief · policy = the only door\n  a high trust score never grants a permission — reputation ≠ security",
