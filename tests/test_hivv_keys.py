@@ -743,6 +743,20 @@ def test_rotate_hivv_mints_the_key_and_writes_the_file(cli, store, hub, capsys):
     assert mode == 0o600, "the key file stays 0600"
 
 
+def test_rotate_hivv_says_the_opencode_service_must_be_restarted(cli, store, hub, capsys):
+    # the OpenCode SERVICE read the key file once, at load, and kept the old
+    # key - so the rotation looked like it had not happened
+    calls, answer = hub
+    answer["resp"] = {"ok": True, "api_key": "b" * 48}
+    keys_dir = Path(store) / "keys"
+    keys_dir.mkdir(parents=True, exist_ok=True)
+    (keys_dir / "hivv.key").write_text("a" * 48)
+    cli.cmd_keys_rotate_hivv(types.SimpleNamespace(action="rotate-hivv",
+                                                json_output=False))
+    out = capsys.readouterr().out
+    assert "opencode service restart" in out, "the rotation must say what else has to happen"
+
+
 def test_rotate_hivv_refuses_without_a_key(cli, store, monkeypatch):
     monkeypatch.setattr(cli, "_key_hub_token", lambda: None)
     with pytest.raises(SystemExit):
