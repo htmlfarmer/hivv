@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**821 files** · **782 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**822 files** · **783 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -453,7 +453,7 @@ _live-gateway test suite (node:test — needs a running gateway)_
 - `api/tests/obs-correlate.test.js` — api/tests/obs-correlate.test.js — THE CORRELATION ENGINE (K3.2/K3.3).
 - `api/tests/observatory.test.js` — api/tests/observatory.test.js — HIVV-OBSERVATORY's five capability doors.
 - `api/tests/oprf.test.js` — api/tests/oprf.test.js — the PSI blind-fingerprint math (lib/oprf.js).
-- `api/tests/owner-first.test.js` — node:test suite — a caller's OWN key answers before donated or shared ones
+- `api/tests/owner-first.test.js` — node:test suite for owner-first key routing — the caller's own key answers before shared ones
 - `api/tests/place-tz.test.js` — ── place → timezone, and the clock that must never lie ─────────────────────
 - `api/tests/polite.test.js` — api/tests/polite.test.js — the responsible-fetch layer.
 - `api/tests/privacy-mode.test.js` — api/tests/privacy-mode.test.js — THE PRIVACY CONTRACT, pinned.
@@ -1077,6 +1077,7 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_guard_deep.py` — HIVV-GUARD Phase 3A — the ae-deep trainer: end-to-end + Python→JS parity.
 - `tests/test_gui_e2e.py` — End-to-end test: a GUI tool pointed at HIVV actually gets answers.
 - `tests/test_gui_setup.py` — Tests for the HIVV GUI-tool setup matrix.
+- `tests/test_hive_insight.py` — The seven synthesis commands: now . brain . wow . cost . story . mood . trivia.
 - `tests/test_hivv_key_share.py` — tests/test_hivv_key_share.py — HIVV-KEYS (HIVV_KEYS_PLAN.md): your keys,
 - `tests/test_hivv_keys.py` — tests/test_hivv_keys.py — `hivv keys`: the operator's OWN API keys.
 - `tests/test_hivv_net.py` — tests/test_hivv_net.py — HIVV-NET's python gate.
