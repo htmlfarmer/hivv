@@ -11,6 +11,9 @@
 
 const test = require('node:test');
 const assert = require('node:assert');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
 const http = require('http');
 const https = require('https');
 const net = require('net');
@@ -266,5 +269,75 @@ test('stats() exposes the block counter (verify command reads it)', () => {
     const s = t.guard.stats();
     assert.equal(s.private, true);
     assert.ok(s.blocked >= 1);
+    t.restore();
+});
+
+
+// ── A0.11: the allowlist ALSO comes from a FILE ───────────────────────────
+// PRIVACY.md documents "$HIVV_EGRESS_ALLOW or $HIVV_DATA_DIR/privacy.json"
+// — the file half must reach the SOCKET GUARD, not only the policy layer.
+
+test('A0.11: privacy.json allow entries reach the socket guard', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hivv-allow-'));
+    try {
+        fs.writeFileSync(path.join(dir, 'privacy.json'),
+            JSON.stringify({ allow: ['vllm.corp.local', ' FILES.internal/ '] }));
+        const t = freshGuard({ HIVV_PRIVATE: '1', HIVV_DATA_DIR: dir });
+        // exact host, normalized like the env half (trim/lower/slash-strip)
+        assert.equal(t.guard.checkHost('vllm.corp.local'), true, 'file host allowed');
+        assert.equal(t.guard.checkHost('files.internal'), true, 'normalized file host allowed');
+        // still fail-closed for everything NOT in env or file
+        assert.equal(t.guard.hostAllowed('evil.example'), false, 'non-listed host stays blocked');
+        t.restore();
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test('A0.11: env and file UNION — neither alone is the whole allowlist', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hivv-allow2-'));
+    try {
+        fs.writeFileSync(path.join(dir, 'privacy.json'),
+            JSON.stringify({ allow: ['from-file.corp'] }));
+        const t = freshGuard({
+            HIVV_PRIVATE: '1', HIVV_DATA_DIR: dir,
+            HIVV_EGRESS_ALLOW: 'from-env.corp',
+        });
+        assert.equal(t.guard.checkHost('from-env.corp'), true, 'env half');
+        assert.equal(t.guard.checkHost('from-file.corp'), true, 'file half');
+        t.restore();
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test('A0.11: malformed or absent privacy.json is never fatal — env half still applies', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hivv-allow3-'));
+    try {
+        fs.writeFileSync(path.join(dir, 'privacy.json'), '{ not json');
+        const t = freshGuard({
+            HIVV_PRIVATE: '1', HIVV_DATA_DIR: dir,
+            HIVV_EGRESS_ALLOW: 'still-working.corp',
+        });
+        assert.equal(t.guard.checkHost('still-working.corp'), true,
+            'a broken file must not destroy the env allowlist');
+        assert.equal(t.guard.hostAllowed('anything.example'), false,
+            'and must not accidentally allow everything');
+        t.restore();
+
+        // absent file: same promise
+        fs.rmSync(path.join(dir, 'privacy.json'));
+        const t2 = freshGuard({ HIVV_PRIVATE: '1', HIVV_DATA_DIR: dir });
+        assert.equal(t2.guard.hostAllowed('anything.example'), false, 'fail-closed');
+        t2.restore();
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test('A0.11: no HIVV_DATA_DIR → the file half is skipped, env still works', () => {
+    const t = freshGuard({ HIVV_PRIVATE: '1', HIVV_EGRESS_ALLOW: 'env-only.corp' });
+    assert.equal(t.guard.checkHost('env-only.corp'), true);
+    assert.equal(t.guard.hostAllowed('other.example'), false, 'fail-closed without a data dir');
     t.restore();
 });

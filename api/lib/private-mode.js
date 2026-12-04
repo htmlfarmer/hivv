@@ -64,11 +64,28 @@ function dataDir() {
  * @returns {Set<string>} lowercase hostnames, e.g. {"vllm.corp.local"}
  */
 function egressAllowlist() {
-    const raw = String(process.env.HIVV_EGRESS_ALLOW || '');
     const out = new Set();
-    for (const part of raw.split(',')) {
-        const host = part.trim().toLowerCase().replace(/\/+$/, '');
+    const add = (h) => {
+        const host = String(h || '').trim().toLowerCase().replace(/\/+$/, '');
         if (host) out.add(host);
+    };
+    for (const part of String(process.env.HIVV_EGRESS_ALLOW || '').split(',')) add(part);
+    // A0.11 (HIVV_COMPANY_PRIVATE_TODO): the allowlist ALSO comes from a
+    // FILE — $HIVV_DATA_DIR/privacy.json { "allow": ["host"] } — the
+    // alternative PRIVACY.md has always documented ("editing env files to
+    // allow one host is clumsy ops"). privacy-mode.resolve() read it; THIS
+    // parser (and therefore the socket guard, which calls it) did not, so
+    // a documented privacy.json host passed the router and then THREW
+    // EgressBlockedError at the guard — a config that half-worked.
+    // Read FRESH on every call: a revoke takes effect at the security
+    // boundary immediately, no restart. Malformed/absent → no extras,
+    // never fatal (the env half still applies).
+    const dir = process.env.HIVV_DATA_DIR;
+    if (dir) {
+        try {
+            const raw = JSON.parse(fs.readFileSync(path.join(dir, 'privacy.json'), 'utf8'));
+            if (Array.isArray(raw && raw.allow)) raw.allow.forEach(add);
+        } catch (_e) { /* absent, unreadable or malformed → env only */ }
     }
     return out;
 }
