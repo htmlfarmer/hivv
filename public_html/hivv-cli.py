@@ -15495,40 +15495,10 @@ def cmd_node(args) -> None:
     try:
         _pc, _pp = http("GET", "/api/hive/perf", timeout=6)
         if _pc == 200 and isinstance(_pp, dict):
-            # TWO row shapes exist: the DB ledger (node_id · ewma_tps ·
-            # ok_count) and the in-process memory rows a local-first gateway
-            # serves (node · tps · ok). Match BOTH spellings of this bee —
-            # perf keys rows by the NAME the bee reports — and skip a row
-            # with ZERO successes: its 0 tok/s is every attempt FAILING, not
-            # a measurement of zero (khoji 2026-12-03: ok 0 / err 25 —
-            # printing "0.0 tok/s" there would have been a lie). Resolved
-            # values ride alongside the raw row as _tps/_ttfb/_n so the
-            # printer and --json read ONE shape.
+            # ONE reader for every surface (card · brain · wow) — see
+            # _measured_perf for both row shapes and the zero-success law.
             _mine = {str(_nid), str(match.get("name") or "")}
-            perf_rows = []
-            for s in (_pp.get("samples") or []):
-                if not isinstance(s, dict):
-                    continue
-                if str(s.get("node_id") or s.get("node") or "") not in _mine:
-                    continue
-                _tps = s.get("ewma_tps")
-                if _tps is None:
-                    _tps = s.get("tps")
-                if isinstance(_tps, bool) or not isinstance(_tps, (int, float)):
-                    continue
-                _ok = s.get("ok_count")
-                if _ok is None:
-                    _ok = s.get("ok")
-                if isinstance(_ok, (int, float)) and _ok <= 0:
-                    continue           # never succeeded → not a measurement
-                _ttfb = s.get("ewma_ttfb_ms")
-                if _ttfb is None:
-                    _ttfb = s.get("ttfb_ms")
-                _n = _ok if isinstance(_ok, (int, float)) else s.get("samples")
-                s = dict(s)
-                s["_tps"], s["_ttfb"], s["_n"] = float(_tps), _ttfb, _n
-                perf_rows.append(s)
-            perf_rows.sort(key=lambda s: s["_tps"], reverse=True)
+            perf_rows = _measured_perf(_pp.get("samples"), _mine)
     except Exception:
         perf_rows = None
     try:
@@ -20946,6 +20916,46 @@ def _prov_numbers(rows: list) -> list:
     return rows
 
 
+def _measured_perf(samples, mine) -> list:
+    """The ONE perf-row reader — node card · brain · wow all call this.
+
+    TWO row shapes exist: the DB ledger (node_id · ewma_tps · ok_count)
+    and the in-process memory rows a local-first gateway serves (node ·
+    tps · ok). Match BOTH spellings of the bee — perf keys rows by the
+    NAME the bee reports — and skip a row with ZERO successes: its 0 tok/s
+    is every attempt FAILING, not a measurement of zero (khoji 2026-12-03:
+    ok 0 / err 25 — printing "0.0 tok/s" there would have been a lie).
+    Resolved values ride alongside the raw row as _tps/_ttfb/_n so every
+    printer and --json read ONE shape. `mine` is the set of spellings that
+    belong to the bee (empty set → no rows; pass None for ALL bees).
+    """
+    rows = []
+    for s in samples or []:
+        if not isinstance(s, dict):
+            continue
+        if mine is not None and str(s.get("node_id") or s.get("node") or "") not in mine:
+            continue
+        _tps = s.get("ewma_tps")
+        if _tps is None:
+            _tps = s.get("tps")
+        if isinstance(_tps, bool) or not isinstance(_tps, (int, float)):
+            continue
+        _ok = s.get("ok_count")
+        if _ok is None:
+            _ok = s.get("ok")
+        if isinstance(_ok, (int, float)) and _ok <= 0:
+            continue           # never succeeded → not a measurement
+        _ttfb = s.get("ewma_ttfb_ms")
+        if _ttfb is None:
+            _ttfb = s.get("ttfb_ms")
+        _n = _ok if isinstance(_ok, (int, float)) else s.get("samples")
+        s = dict(s)
+        s["_tps"], s["_ttfb"], s["_n"] = float(_tps), _ttfb, _n
+        rows.append(s)
+    rows.sort(key=lambda r: r["_tps"], reverse=True)
+    return rows
+
+
 def cmd_history(args) -> None:
     """hivv history — recent hive activity: every recorded request (duration,
     tok/s, who answered) + this brain's local iq/exam events.
@@ -23280,6 +23290,986 @@ def cmd_up(args) -> None:
 
     # rank-up celebration (quiet unless something changed)
     _celebrate_rank_up()
+
+
+# -- the big picture: now . brain . wow ---------------------------------------
+#
+# The inventory (2026-12-03) ran SIXTEEN "tell me about the hive" commands
+# against the live gateway. Every one DUMPS rows; none SYNTHESISES. Three
+# questions had no single word: "how is everything RIGHT NOW?" (five
+# commands + 100 lines before this), "what IS my AI?", and "tell me
+# something I didn't know". Laws kept by all three: every printed number
+# names its source, a dead door takes its line with it (never a fabricated
+# 0), and wow COMPUTES -- it never invents.
+
+
+def _span(secs) -> str:
+    """Seconds -> '12s' / '49m' / '3d4h'. No data -> em dash, never 0."""
+    if not isinstance(secs, (int, float)) or secs < 0:
+        return "\u2014"
+    s = int(secs)
+    if s < 60:
+        return f"{s}s"
+    if s < 3600:
+        return f"{s // 60}m"
+    h, rem = divmod(s, 3600)
+    m = rem // 60
+    if s < 86400:
+        return f"{h}h{m}m" if m else f"{h}h"
+    d, h2 = divmod(h, 24)
+    return f"{d}d{h2}h" if h2 else f"{d}d"
+
+
+def _fnum(v):
+    """Scalar coercion: a numeric string -> float, else None (= no data).
+
+    Provenance and stats send pg numerics as JSON strings ('15217').
+    A measured '0' stays 0.0; None is NEVER rendered as zero -- the
+    null!=0 law at the scalar level."""
+    if isinstance(v, bool):
+        return None
+    if isinstance(v, (int, float)):
+        return float(v)
+    if isinstance(v, str):
+        try:
+            return float(v.strip())
+        except ValueError:
+            return None
+    return None
+
+
+def _ms(v) -> str:
+    """Milliseconds -> '441ms' / '16.8s'. No data -> em dash."""
+    n = _fnum(v)
+    if n is None:
+        return "\u2014"
+    return f"{n / 1000:.1f}s" if n >= 1000 else f"{n:.0f}ms"
+
+
+def cmd_now(args) -> None:
+    """ONE screen -- the whole hive AND this box, every number sourced.
+
+    The gap the 2026-12-03 inventory found: answering "how is everything?"
+    took up + stats + top + honey + health -- five commands, 100+ lines.
+    (hivv now [--json])"""
+    json_mode = bool(getattr(args, "json_output", False))
+    stats = health = honey = None
+    honey_state = None
+    errs = []
+
+    # the hive -- cached 10s, never throws by contract (but a gateway that
+    # is not ours can still answer non-200, so check both)
+    try:
+        code, p = http("GET", "/api/hivv/stats", timeout=6)
+        if code == 200 and isinstance(p, dict) and p.get("ok"):
+            stats = p
+        else:
+            errs.append(f"/api/hivv/stats (HTTP {code})")
+    except Exception as e:
+        errs.append(f"/api/hivv/stats ({type(e).__name__})")
+
+    # hub health -- only if stats answered: same hub, a dead one would just
+    # burn the timeout again (blackholed box: 6s+4s worst, not 6+4+4)
+    if stats is not None:
+        try:
+            code, h = http("GET", "/api/health", timeout=4)
+            if code == 200 and isinstance(h, dict):
+                health = h
+            else:
+                errs.append(f"/api/health (HTTP {code})")
+        except Exception as e:
+            errs.append(f"/api/health ({type(e).__name__})")
+
+    # this box -- local state, no door
+    st = read_state() or {}
+    nid = st.get("node_id")
+    pid = read_pid()
+    alive = bool(pid and _pid_alive_fallback(pid))
+    hb = st.get("last_heartbeat") or 0
+    age = (int(time.time()) - hb) if hb else None
+    if age is not None and age < 0:
+        age = 0                      # two machines, two clocks: never -1s
+
+    # this bee's honey (best effort -- 404 means "the hive just met you")
+    if stats is not None and nid:
+        try:
+            code, hp = http("GET", f"/api/hive/honey/{nid}", timeout=4)
+            if code == 200 and isinstance(hp, dict):
+                honey, honey_state = hp, "ok"
+            elif code == 404:
+                honey_state = "none"
+            else:
+                honey_state = "unavailable"
+                errs.append(f"/api/hive/honey/{nid} (HTTP {code})")
+        except Exception as e:
+            honey_state = "unavailable"
+            errs.append(f"/api/hive/honey/{nid} ({type(e).__name__})")
+
+    pending = _approvals_load()
+
+    if stats is None and health is None:
+        # honest refusal -- name the doors that died, keep the local half
+        if json_mode:
+            print(json.dumps({"ok": False, "unavailable": errs,
+                              "box": {"node_id": nid, "agent_alive": alive,
+                                      "pid": pid if alive else None}},
+                             indent=2))
+        die("now needs the hub: " + " \u00b7 ".join(errs))
+        return
+
+    if json_mode:
+        out = {"ok": True, "sources": [], "unavailable": errs}
+        if stats is not None:
+            out["hive"] = stats
+            out["sources"].append("/api/hivv/stats")
+        if health is not None:
+            out["health"] = health
+            out["sources"].append("/api/health")
+        out["box"] = {"node_id": nid, "agent_alive": alive,
+                      "pid": pid if alive else None,
+                      "heartbeat_age_s": age}
+        out["sources"].append("local state")
+        if honey is not None:
+            out["you"] = honey
+        if honey_state is not None:
+            out["you_state"] = honey_state
+        out["approvals_pending"] = len(pending)
+        print(json.dumps(out, indent=2))
+        return
+
+    srcs = []
+    print(f"\n\033[1mhivv now\033[0m \u2014 {time.strftime('%Y-%m-%d %H:%M')}\n")
+
+    if stats is not None:
+        srcs.append("/api/hivv/stats")
+        bees = stats.get("bees") or {}
+        models = stats.get("models") or {}
+        perf = stats.get("performance") or {}
+        honeyb = stats.get("honey") or {}
+        gw = stats.get("gateway") or {}
+        on, reg = _fnum(bees.get("online")), _fnum(bees.get("registered"))
+        mt, pa = _fnum(models.get("total")), _fnum(gw.get("providers_active"))
+        hive_bits = []
+        if on is not None and reg is not None:
+            hive_bits.append(f"{int(on)}/{int(reg)} bees online")
+        if mt is not None:
+            hive_bits.append(f"{int(mt)} models")
+        if pa is not None:
+            hive_bits.append(f"{int(pa)} providers")
+        if hive_bits:
+            print("  \033[1mHIVE\033[0m      " + " \u00b7 ".join(hive_bits))
+
+        rt, tt = _fnum(perf.get("requests_today")), _fnum(perf.get("tokens_today"))
+        sr, cost = _fnum(perf.get("success_rate")), _fnum(perf.get("cost_today"))
+        today = []
+        if rt is not None:
+            today.append(f"{int(rt):,} requests")
+        if tt is not None:
+            today.append(f"{int(tt):,} tokens")
+        if sr is not None:
+            today.append(f"{sr:.0f}% success")
+        elif rt == 0:
+            today.append("no traffic yet")
+        if cost is not None:
+            today.append("$" + f"{cost:.2f}")
+        if today:
+            print("  \033[1mTODAY\033[0m     " + " \u00b7 ".join(today))
+
+        ht = _fnum(honeyb.get("total"))
+        if ht is not None:
+            hb_bits = [f"{int(ht):,} total"]
+            if honeyb.get("leader"):
+                lb = str(honeyb["leader"])
+                if honeyb.get("leader_rank"):
+                    lb += f" ({honeyb['leader_rank']})"
+                hb_bits.append("leader " + lb)
+            print("  \033[1mHONEY\033[0m     " + " \u00b7 ".join(hb_bits))
+
+    if health is not None:
+        srcs.append("/api/health")
+        hstat = str(health.get("status") or "?")
+        mark = "\033[32m" if hstat == "healthy" else "\033[33m"
+        gw = (stats or {}).get("gateway") or {}
+        hub_bits = [f"{mark}{hstat}\033[0m"]
+        up = _fnum(gw.get("uptime_seconds"))
+        if up is not None:
+            hub_bits.append("up " + _span(up))
+        db = gw.get("database") or health.get("database")
+        if db:
+            hub_bits.append(f"db {db}")
+        print("  \033[1mHUB\033[0m       " + " \u00b7 ".join(hub_bits))
+
+    srcs.append("local state")
+    if alive:
+        agent = f"agent running (pid {pid}"
+        agent += f", hb {_span(age)} ago)" if age is not None else ")"
+    else:
+        agent = "agent \033[33mNOT running\033[0m \u2014 hivv start"
+    # label first: a backslash INSIDE an f-string expression is a
+    # SyntaxError before 3.12 (the em dash lives in the expression here).
+    box_label = nid or "(no node id \u2014 hivv start)"
+    print(f"  \033[1mTHIS BOX\033[0m {box_label} \u00b7 {agent}")
+
+    if honey is not None:
+        srcs.append(f"/api/hive/honey/{nid}")
+        you = []
+        pos = _fnum(honey.get("position"))
+        if pos is not None:
+            you.append(f"#{int(pos)}")
+        hk = _fnum(honey.get("honey"))
+        if hk is not None:
+            you.append(f"{int(hk):,} honey")
+        if honey.get("rank"):
+            you.append(str(honey["rank"]))
+        sd = _fnum(honey.get("streak_days"))
+        if sd is not None:
+            you.append(f"{int(sd)}d streak")
+        if you:
+            print("  \033[1mYOU\033[0m       " + " \u00b7 ".join(you))
+    elif honey_state == "none":
+        print("  \033[1mYOU\033[0m       the hive just met you \u2014 honey starts within a minute")
+
+    if pending:
+        caps = ", ".join(sorted({(p.get("capability") or "?") for p in pending}))
+        print(f"  \033[33m!\033[0m        {len(pending)} approval(s) await a human \u2014 {caps}")
+
+    print("\n  \033[2msource: " + " \u00b7 ".join(srcs) + "\033[0m")
+    if errs:
+        print("  \033[2mmissing: " + " \u00b7 ".join(errs) + "\033[0m")
+    print()
+
+
+def cmd_brain(args) -> None:
+    """What IS this box's AI -- the models it runs, how fast they REALLY go,
+    the mind's IQ, and what it has been asked.
+
+    Digests only: the provenance ledger never stores a prompt, and this
+    command never asks for one. (hivv brain [--json])"""
+    json_mode = bool(getattr(args, "json_output", False))
+    st = read_state() or {}
+    nid = st.get("node_id")
+    name = _display_name()
+    mine = {str(nid or ""), str(name or "")} - {""}
+    errs = []
+
+    # 1. local AI -- direct probe of THIS box (the honest answer to "what
+    #    is my AI", not what the heartbeat last claimed)
+    local = []
+    try:
+        local = _detect_local_ai() or []
+    except Exception as e:
+        errs.append(f"local probe ({type(e).__name__})")
+
+    # 2. measured speed -- ONE reader shared with the node card
+    perf_rows = None
+    try:
+        code, p = http("GET", "/api/hive/perf", timeout=6)
+        if code == 200 and isinstance(p, dict):
+            perf_rows = _measured_perf(p.get("samples"), mine)
+        else:
+            errs.append(f"/api/hive/perf (HTTP {code})")
+    except Exception as e:
+        errs.append(f"/api/hive/perf ({type(e).__name__})")
+
+    # 3. mind -- the exam this brain last took (local state, no door)
+    exam = st.get("exam") if isinstance(st.get("exam"), dict) else None
+
+    # 4. what it SERVED -- counts only, operator view, digests by law
+    asked = None
+    asked_note = None
+    if nid:
+        try:
+            code, p = http("GET", "/api/provenance/stats?days=1", timeout=8)
+            if code == 200 and isinstance(p, dict):
+                rows = ((p.get("data") or {}).get("by_node")) or []
+                asked = next((r for r in rows
+                              if str(r.get("node_id")) == str(nid)), None)
+                if asked is None:
+                    asked = {"node_id": nid, "requests": "0"}
+            elif code in (401, 403):
+                asked_note = "operator view \u2014 export HIVV_CONTROL_TOKEN=<hub token>"
+            else:
+                errs.append(f"/api/provenance/stats (HTTP {code})")
+        except Exception as e:
+            errs.append(f"/api/provenance/stats ({type(e).__name__})")
+
+    if json_mode:
+        out = {"ok": True, "box": {"node_id": nid, "name": name},
+               "local_ai": local, "measured": perf_rows,
+               "exam": exam, "sources": [], "unavailable": errs}
+        if asked is not None:
+            out["served_today"] = asked
+        if asked_note:
+            out["served_note"] = asked_note
+        if local:
+            out["sources"].append("local probe")
+        if perf_rows is not None:
+            out["sources"].append("/api/hive/perf")
+        out["sources"].append("local state")
+        if asked is not None or asked_note:
+            out["sources"].append("/api/provenance/stats")
+        print(json.dumps(out, indent=2))
+        return
+
+    print(f"\n\033[1mhivv brain\033[0m \u2014 {name}"
+          + (f" ({nid})" if nid else "") + "\n")
+
+    if local:
+        print(f"  \033[1mLOCAL AI\033[0m {len(local)} model(s) answering on this box")
+        for m in local:
+            prov = str(m.get("provider") or "?")
+            port = m.get("port")
+            if port and ":" not in prov:
+                prov = f"{prov}:{port}"
+            mdl = str(m.get("model") or "?")
+            bits = [mdl]
+            ctx = _fnum(m.get("ctx_slot"))
+            if ctx and ctx > 0:       # 0 = unknown: never publish a guess
+                slots = _fnum(m.get("slots"))
+                s = f"ctx {int(ctx)}"
+                if slots and slots > 1:
+                    s += f" ({int(slots)} slots)"
+                bits.append(s)
+            if m.get("locked"):
+                bits.append("\033[33mlocked\033[0m (api-key required)")
+            print(f"    {prov:<18}" + " \u00b7 ".join(bits))
+    else:
+        print("  \033[1mLOCAL AI\033[0m none answering \u2014 hivv llm setup")
+
+    if perf_rows:
+        print("  \033[1mMEASURED\033[0m (EWMA, successes only)")
+        for r in perf_rows[:2]:
+            bits = [f"{r['_tps']:.1f} tok/s"]
+            if isinstance(r.get("_ttfb"), (int, float)) and r["_ttfb"]:
+                bits.append(f"{float(r['_ttfb']) / 1000:.2f}s first token")
+            bits.append(str(r.get("model") or "?").split("/")[-1].replace(".gguf", "")[:34])
+            if isinstance(r.get("_n"), (int, float)):
+                bits.append(f"n={int(r['_n'])}")
+            print("    " + " \u00b7 ".join(bits))
+    elif perf_rows is not None:
+        print("  \033[1mMEASURED\033[0m no measurements yet for this bee")
+
+    if exam:
+        iq, sc = _fnum(exam.get("iq")), _fnum(exam.get("score"))
+        mind = []
+        if iq is not None:
+            mind.append(f"IQ {int(iq)}")
+        if sc is not None:
+            mind.append(f"score {int(sc)}/100")
+        ts = _fnum(exam.get("ts"))
+        if ts:
+            mind.append("last exam " + time.strftime("%m-%d", time.localtime(ts)))
+        if mind:
+            print("  \033[1mMIND\033[0m       " + " \u00b7 ".join(mind)
+                  + "  (hivv iq --show)")
+    else:
+        print("  \033[1mMIND\033[0m       no exam yet \u2014 hivv iq")
+
+    if asked is not None:
+        srv = []
+        rq = _fnum(asked.get("requests"))
+        if rq is not None:
+            srv.append(f"{int(rq):,} request(s) today")
+        tin = _fnum(asked.get("input_tokens"))
+        if tin is not None:
+            srv.append(f"{int(tin):,} tokens in")
+        tout = _fnum(asked.get("tokens"))
+        if tout is not None:
+            srv.append(f"{int(tout):,} out")
+        if srv:
+            print("  \033[1mSERVED\033[0m     " + " \u00b7 ".join(srv))
+            print("    \u00b7 digests only \u2014 prompts are never stored")
+    elif asked_note:
+        print(f"  \033[1mSERVED\033[0m     {asked_note}")
+
+    srcs = []
+    if local:
+        srcs.append("local probe")
+    if perf_rows is not None:
+        srcs.append("/api/hive/perf")
+    srcs.append("local state")
+    if asked is not None or asked_note:
+        srcs.append("/api/provenance/stats")
+    print("\n  \033[2msource: " + " \u00b7 ".join(srcs) + "\033[0m")
+    if errs:
+        print("  \033[2mmissing: " + " \u00b7 ".join(errs) + "\033[0m")
+    print()
+
+
+def cmd_wow(args) -> None:
+    """Five surprising facts about your hive -- COMPUTED from live doors.
+
+    Deterministic: a fixed candidate order, the first five that have data;
+    a dead door takes its candidates with it and never a fabricated one.
+    (hivv wow [--json])"""
+    json_mode = bool(getattr(args, "json_output", False))
+    stats = perf_payload = lb = guard = prov = None
+    errs = []
+
+    def grab(path, timeout=6):
+        try:
+            code, p = http("GET", path, timeout=timeout)
+            if code == 200 and isinstance(p, dict):
+                return p
+            errs.append(f"{path} (HTTP {code})")
+        except Exception as e:
+            errs.append(f"{path} ({type(e).__name__})")
+        return None
+
+    stats = grab("/api/hivv/stats")
+    # same hub: if the first door died, the rest would only burn timeouts
+    if stats is not None:
+        perf_payload = grab("/api/hive/perf")
+        lb = grab("/api/hive/leaderboard?window=all&limit=12")
+        guard = grab("/api/guard/overview?view=public")
+        prov = grab("/api/provenance/stats?days=1", timeout=8)
+
+    facts = []
+
+    def add(text, source):
+        if text:
+            facts.append({"fact": text, "source": source})
+
+    if stats is not None:
+        perf = stats.get("performance") or {}
+        tt = _fnum(perf.get("tokens_today"))
+        if tt and tt >= 1000:
+            # a page of prose is ~400 tokens -- the assumption is IN the line
+            add(f"the hive wrote {tt:,.0f} tokens today \u2014 about "
+                f"{tt / 400:,.0f} pages of prose", "/api/hivv/stats")
+        honeyb = stats.get("honey") or {}
+        ht = _fnum(honeyb.get("total"))
+        if ht and ht >= 500_000:      # _RANKS queen-bee threshold
+            add(f"{int(ht):,} honey banked \u2014 {ht / 500_000:.1f}\u00d7 "
+                "a queen-bee's threshold", "/api/hivv/stats")
+        cap = stats.get("capacity") or {}
+        cpus, mem = _fnum(cap.get("total_cpus")), _fnum(cap.get("total_memory_gb"))
+        if cpus and mem:
+            add(f"{int(cpus)} CPUs and {mem:.1f} GB of RAM answer as ONE hive",
+                "/api/hivv/stats")
+
+    if perf_payload is not None:
+        rows = _measured_perf(perf_payload.get("samples"), None)
+        if len(rows) >= 2 and rows[-1]["_tps"] > 0:
+            fast, slow = rows[0], rows[-1]
+            fn = str(fast.get("node_id") or fast.get("node") or "?")
+            sn = str(slow.get("node_id") or slow.get("node") or "?")
+            if fn != sn:
+                add(f"{fn} is {fast['_tps'] / slow['_tps']:.0f}\u00d7 faster than "
+                    f"{sn} ({fast['_tps']:.0f} vs {slow['_tps']:.0f} tok/s)",
+                    "/api/hive/perf")
+
+    if guard is not None:
+        bits = []
+        for k in ("excellent", "good", "shaky", "suspect"):
+            v = _fnum((guard.get("bands") or {}).get(k))
+            if v is not None:
+                bits.append(f"{int(v)} {k}")
+        if bits:
+            add("trust across the hive: " + " \u00b7 ".join(bits),
+                "/api/guard/overview?view=public")
+
+    if lb is not None:
+        best = None
+        for x in (lb.get("bees") or []):
+            if not isinstance(x, dict):
+                continue
+            sd = _fnum(x.get("streak_days"))
+            if sd is not None and (best is None or sd > best[0]):
+                best = (sd, str(x.get("node_id") or "?"))
+        if best and best[0] >= 2:
+            add(f"{best[1]} has not gone offline in {int(best[0])} days straight",
+                "/api/hive/leaderboard")
+
+    if prov is not None:
+        ov = ((prov.get("data") or {}).get("overall")) or {}
+        p50, p95 = _fnum(ov.get("p50_duration_ms")), _fnum(ov.get("p95_duration_ms"))
+        if p50 and p95 and p95 > p50:
+            add(f"half your replies land in {_ms(p50)} \u2014 the slowest 5% take "
+                f"{_ms(p95)} ({p95 / p50:.0f}\u00d7 apart)", "/api/provenance/stats")
+
+    if not facts:
+        if json_mode:
+            print(json.dumps({"ok": False, "facts": [],
+                              "unavailable": errs}, indent=2))
+        die("wow found nothing to report: "
+            + (" \u00b7 ".join(errs) if errs else "every door answered, nothing surprising"))
+        return
+
+    picked = facts[:5]
+    if json_mode:
+        # sources rides alongside the per-fact source: the footer law is
+        # the same on every one of the seven, so a client never has to
+        # special-case wow to find out which doors answered.
+        print(json.dumps({"ok": True, "facts": picked,
+                          "computed": len(facts),
+                          "sources": sorted({f["source"] for f in picked}),
+                          "unavailable": errs},
+                         indent=2))
+        return
+
+    print(f"\n\033[1mhivv wow\033[0m \u2014 {len(picked)} thing(s) you didn't "
+          "know about your hive\n")
+    for i, f in enumerate(picked, 1):
+        print(f"  {i}. {f['fact']}")
+        print(f"     \033[2msource: {f['source']}\033[0m")
+    if errs:
+        print("\n  \033[2mnot available: " + " \u00b7 ".join(errs) + "\033[0m")
+    print(f"\n  \033[2mmore: {APP} story \u00b7 {APP} trivia \u00b7 {APP} cost\033[0m")
+    print()
+
+
+def cmd_cost(args) -> None:
+    """What the hive actually spent -- the provenance ledger, never a guess.
+
+    Every bee here donates, so a MEASURED $0.00 is the truth; a door that
+    died prints "no data", never $0.00 (the null!=0 law, in dollars).
+    (hivv cost [--days N] [--json])"""
+    json_mode = bool(getattr(args, "json_output", False))
+    days = max(1, min(365, int(getattr(args, "days", 7) or 7)))
+
+    def fetch(d):
+        try:
+            code, p = http("GET", f"/api/provenance/stats?days={d}", timeout=10)
+            if code == 200 and isinstance(p, dict):
+                return ((p.get("data") or {}).get("overall")) or {}, None
+            return None, f"/api/provenance/stats?days={d} (HTTP {code})"
+        except Exception as e:
+            return None, f"/api/provenance/stats?days={d} ({type(e).__name__})"
+
+    today, e1 = fetch(1)
+    week, e2 = fetch(days)
+    errs = [e for e in (e1, e2) if e]
+
+    if today is None and week is None:
+        if json_mode:
+            print(json.dumps({"ok": False, "unavailable": errs}, indent=2))
+        die("cost needs the ledger: " + " \u00b7 ".join(errs))
+        return
+
+    # per-bee split from the longer window (the honest attribution)
+    split = []
+    try:
+        code, p = http("GET", f"/api/provenance/stats?days={days}", timeout=10)
+        if code == 200 and isinstance(p, dict):
+            split = [r for r in ((p.get("data") or {}).get("by_node") or [])
+                     if isinstance(r, dict)]
+    except Exception:
+        split = []
+
+    def money(v):
+        n = _fnum(v)
+        return None if n is None else "$" + f"{n:.4f}"
+
+    if json_mode:
+        out = {"ok": True, "days": days,
+               "today": {"cost_usd": _fnum((today or {}).get("cost_usd")),
+                         "resource_cost_usd": _fnum((today or {}).get("resource_cost_usd")),
+                         "requests": _fnum((today or {}).get("requests"))},
+               "window": {"cost_usd": _fnum((week or {}).get("cost_usd")),
+                          "requests": _fnum((week or {}).get("requests"))},
+               "by_node": [{"node_id": r.get("node_id"),
+                            "cost_usd": _fnum(r.get("cost_usd")),
+                            "requests": _fnum(r.get("requests"))} for r in split],
+               "sources": ["/api/provenance/stats"], "unavailable": errs}
+        print(json.dumps(out, indent=2))
+        return
+
+    print(f"\n\033[1mhivv cost\033[0m \u2014 last {days} day(s), from the ledger\n")
+    tc = money((today or {}).get("cost_usd"))
+    tr = _fnum((today or {}).get("requests"))
+    if today is not None:
+        bits = []
+        if tc is not None:
+            bits.append(tc)
+        if tr is not None:
+            bits.append(f"{int(tr):,} requests")
+        rc = money((today or {}).get("resource_cost_usd"))
+        if rc is not None and rc != "$0.0000":
+            bits.append("resource " + rc)
+        if bits:
+            print("  \033[1mTODAY\033[0m    " + " \u00b7 ".join(bits))
+    wc = money((week or {}).get("cost_usd"))
+    wr = _fnum((week or {}).get("requests"))
+    if week is not None:
+        bits = []
+        if wc is not None:
+            bits.append(wc)
+        if wr is not None:
+            bits.append(f"{int(wr):,} requests")
+        if bits:
+            print(f"  \033[1m{days} DAYS\033[0m  " + " \u00b7 ".join(bits))
+
+    if split:
+        rows = sorted(split, key=lambda r: _fnum(r.get("cost_usd")) or 0,
+                      reverse=True)
+        print("  \033[1mBY BEE\033[0m   " + " \u00b7 ".join(
+            f"{r.get('node_id', '?')} {money(r.get('cost_usd')) or '$0.0000'}"
+            for r in rows[:5]))
+
+    # the honest note: donated compute RECORDS zero, it is not "unknown"
+    if today is not None and _fnum((today or {}).get("cost_usd")) == 0:
+        print("  \u00b7 every bee here donates \u2014 a measured zero, not a gap")
+
+    print("\n  \033[2msource: /api/provenance/stats (operator view)\033[0m")
+    if errs:
+        print("  \033[2mmissing: " + " \u00b7 ".join(errs) + "\033[0m")
+    print()
+
+
+def cmd_story(args) -> None:
+    """The hive's last day as a NARRATIVE -- computed from the timeline.
+
+    Every sentence is arithmetic over /api/hive/timeline: the busy hour,
+    the quiet hour, the total, and the trend between halves. --compare
+    fetches twice the window and puts the two halves side by side.
+    (hivv story [--hours N] [--compare] [--json])"""
+    json_mode = bool(getattr(args, "json_output", False))
+    hours = max(2, min(24 * 14, int(getattr(args, "hours", 24) or 24)))
+    compare = bool(getattr(args, "compare", False))
+    fetch_h = hours * 2 if compare else hours
+
+    try:
+        code, p = http("GET", f"/api/hive/timeline?hours={fetch_h}", timeout=12)
+        if code != 200 or not isinstance(p, dict):
+            if json_mode:
+                print(json.dumps({"ok": False,
+                                  "unavailable": [f"/api/hive/timeline (HTTP {code})"]},
+                                 indent=2))
+            die(f"story needs the timeline: /api/hive/timeline (HTTP {code})")
+            return
+    except Exception as e:
+        if json_mode:
+            print(json.dumps({"ok": False,
+                              "unavailable": [f"/api/hive/timeline ({type(e).__name__})"]},
+                             indent=2))
+        die(f"story needs the timeline: /api/hive/timeline ({type(e).__name__})")
+        return
+
+    tl = [r for r in (p.get("timeline") or []) if isinstance(r, dict)]
+    if not tl:
+        if json_mode:
+            print(json.dumps({"ok": True, "buckets": 0, "note": "no data yet"},
+                             indent=2))
+        print("\n  \u00b7 the timeline is empty \u2014 nothing has been served yet\n")
+        return
+
+    def agg(rows):
+        req = sum(_fnum(r.get("requests")) or 0 for r in rows)
+        tok = sum(_fnum(r.get("tokens")) or 0 for r in rows)
+        ok = sum(_fnum(r.get("ok")) or 0 for r in rows)
+        return {"requests": int(req), "tokens": int(tok), "ok": int(ok)}
+
+    def busiest(rows):
+        best = None
+        for r in rows:
+            rq = _fnum(r.get("requests")) or 0
+            if best is None or rq > best[0]:
+                best = (rq, str(r.get("t") or "?"))
+        return best
+
+    whole = agg(tl)
+    busy = busiest(tl)
+    quiet = min((_fnum(r.get("requests")) or 0, str(r.get("t") or "?"))
+                for r in tl)
+
+    def hhmm(iso):
+        # '2026-12-03T22:09:00.000Z' -> '22:09' (the door's own bucket stamp)
+        s = str(iso)
+        return s[11:16] if len(s) >= 16 else s
+
+    if json_mode:
+        out = {"ok": True, "window_hours": fetch_h, "buckets": len(tl),
+               "totals": whole,
+               "busiest": {"t": busy[1], "requests": busy[0]} if busy else None,
+               "quietest": {"t": quiet[1], "requests": quiet[0]},
+               "sources": ["/api/hive/timeline"]}
+        if compare and len(tl) >= 4:
+            mid = len(tl) // 2
+            out["compare"] = {"first_half": agg(tl[:mid]),
+                              "second_half": agg(tl[mid:])}
+        print(json.dumps(out, indent=2))
+        return
+
+    unit = str(p.get("unit") or "hour")
+    print(f"\n\033[1mhivv story\033[0m \u2014 the last {fetch_h} {unit}(s)\n")
+    print(f"  the hive answered \033[1m{whole['requests']:,}\033[0m requests "
+          f"and wrote \033[1m{whole['tokens']:,}\033[0m tokens")
+    if whole["requests"] > 0:
+        rate = 100.0 * whole["ok"] / whole["requests"]
+        print(f"  {rate:.1f}% landed clean ({whole['ok']:,} of "
+              f"{whole['requests']:,})")
+    if busy and busy[0] > 0:
+        print(f"  busiest: {hhmm(busy[1])} \u2014 {int(busy[0])} requests in one "
+              f"{unit}")
+    if quiet[0] == 0:
+        print(f"  quietest: {hhmm(quiet[1])} \u2014 silence")
+    else:
+        print(f"  quietest: {hhmm(quiet[1])} \u2014 {int(quiet[0])} request(s)")
+
+    if compare and len(tl) >= 4:
+        mid = len(tl) // 2
+        a, b = agg(tl[:mid]), agg(tl[mid:])
+        if a["requests"] > 0:
+            delta = 100.0 * (b["requests"] - a["requests"]) / a["requests"]
+            arrow = "\u25b2" if delta > 5 else ("\u25bc" if delta < -5 else "\u25ac")
+            verb = "hotter" if delta > 5 else ("cooler" if delta < -5 else "flat")
+            print(f"  compare: second half {arrow} {abs(delta):.0f}% {verb} "
+                  f"({a['requests']:,} \u2192 {b['requests']:,})")
+        else:
+            print(f"  compare: first half silent ({a['requests']:,}), "
+                  f"second half {b['requests']:,}")
+
+    print("\n  \033[2msource: /api/hive/timeline\033[0m")
+    print(f"  \033[2mmore: {APP} now \u00b7 {APP} wow \u00b7 {APP} trivia\033[0m")
+    print()
+
+
+# The fortune is picked by DAY OF YEAR, not at random: same line for
+# everyone today, different tomorrow. Labeled as such -- a fortune that
+# pretended to be divined from your data would be a lie with a smile.
+_FORTUNES = [
+    "A bee that shares its waggle dance finds the flower twice.",
+    "The hive that measures, does not guess.",
+    "Honey is just patience, counted.",
+    "Every queen was once a larva who kept showing up.",
+    "The fastest bee is the one that rests between flights.",
+    "A stored token today is a saved minute tomorrow.",
+    "Trust is a streak that survived its worst day.",
+    "The waggle says: try the other flower.",
+    "Draw the map by walking it.",
+    "Soft words, hard numbers.",
+    "The swarm is smarter when every bee can be wrong.",
+    "Repair the comb before the honey spoils.",
+    "A quiet hive is not an idle hive.",
+    "Let the drone fly, but vote with the workers.",
+    "The flower opens for the bee that returns.",
+    "Measure twice, sting once.",
+    "The comb grows hexagonal because hexagons waste nothing.",
+    "Even a stopped bee tells the right time twice a day.",
+    "The night shift stores tomorrow's sweetness.",
+    "Waggle first, ask the hive later.",
+    "The bee that logs its flight never flies blind.",
+    "Pollen sticks to the bee that keeps moving.",
+    "A hive full of questions is a hive full of honey.",
+    "The queen does not command; she coordinates.",
+    "Patience is the nectar of difficult days.",
+    "The swarm survives by leaving room for the next bee.",
+    "Check the frames before you blame the weather.",
+    "The shortest path is often the one you dance about.",
+    "Sweetness compounds when it is shared.",
+    "The hive remembers every flower it visited.",
+]
+
+
+def cmd_mood(args) -> None:
+    """The hive's MOOD and today's fortune -- derived, never divined.
+
+    Mood is arithmetic over real doors (success rate, bees online, trust
+    bands, your streak); the fortune is picked by day-of-year so it is
+    honest about being a rotating line, not a reading of your soul.
+    (hivv mood [--json])"""
+    json_mode = bool(getattr(args, "json_output", False))
+    stats = guard = honey = None
+    errs = []
+
+    def grab(path, timeout=6):
+        try:
+            code, p = http("GET", path, timeout=timeout)
+            if code == 200 and isinstance(p, dict):
+                return p
+            errs.append(f"{path} (HTTP {code})")
+        except Exception as e:
+            errs.append(f"{path} ({type(e).__name__})")
+        return None
+
+    stats = grab("/api/hivv/stats")
+    if stats is not None:
+        guard = grab("/api/guard/overview?view=public")
+        nid = (read_state() or {}).get("node_id")
+        if nid:
+            h = grab(f"/api/hive/honey/{nid}", timeout=4)
+            if h is not None:
+                honey = h
+
+    # ---- the mood rules: deterministic, each with its reason -------------
+    mood = None
+    reasons = []
+    if stats is not None:
+        perf = stats.get("performance") or {}
+        sr = _fnum(perf.get("success_rate"))
+        bees = stats.get("bees") or {}
+        on, reg = _fnum(bees.get("online")), _fnum(bees.get("registered"))
+        if on is not None and reg and on == 0:
+            mood = "sleeping"
+            reasons.append("no bee is answering")
+        elif sr is not None and sr < 95:
+            mood = "stormy"
+            reasons.append(f"only {sr:.1f}% of requests landed")
+        elif sr is not None and on is not None and reg and on >= reg / 2:
+            mood = "glowing"
+            reasons.append(f"{sr:.0f}% success, {int(on)}/{int(reg)} bees up")
+        elif sr is not None:
+            mood = "steady"
+            reasons.append(f"{sr:.0f}% success, {int(on or 0)} bees up")
+    if guard is not None:
+        bands = guard.get("bands") or {}
+        suspect = _fnum(bands.get("suspect")) or 0
+        shaky = _fnum(bands.get("shaky")) or 0
+        if suspect > 0 and mood not in (None, "stormy"):
+            mood = "watchful"
+            reasons.append(f"{int(suspect)} bee(s) under suspicion")
+        elif shaky > 0 and mood == "glowing":
+            mood = "steady"
+            reasons.append(f"{int(shaky)} bee(s) shaky")
+    if honey is not None:
+        sd = _fnum(honey.get("streak_days"))
+        if sd and sd >= 7:
+            reasons.append(f"your streak: {int(sd)} days unbroken")
+    if mood is None:
+        mood = "unknown"
+        reasons.append("the doors did not answer")
+
+    day = int(time.strftime("%j"))          # day of year: deterministic
+    fortune = _FORTUNES[day % len(_FORTUNES)]
+
+    # faces chosen by codepoint, not by vibes: steady needed a CALM face
+    # and the first pick (1f42d) is a mouse -- caught by running it live.
+    face = {"glowing": "\U0001f60a", "steady": "\U0001f60c",
+            "watchful": "\U0001f440", "stormy": "\u26c8",
+            "sleeping": "\U0001f634", "unknown": "\U0001f914"}.get(mood, "")
+
+    if json_mode:
+        print(json.dumps({"ok": True, "mood": mood, "reasons": reasons,
+                          "fortune": fortune, "fortune_day": day,
+                          "sources": [s for s in (
+                              "/api/hivv/stats" if stats is not None else None,
+                              "/api/guard/overview" if guard is not None else None,
+                              "/api/hive/honey" if honey is not None else None,
+                              "local state") if s],
+                          "unavailable": errs}, indent=2))
+        return
+
+    print(f"\n\033[1mhivv mood\033[0m\n")
+    print(f"  {face} \033[1m{mood}\033[0m \u2014 " + "; ".join(reasons))
+    print(f"  \U0001f4dd today's fortune: \u201c{fortune}\u201d")
+    print(f"     \033[2mrotates once a day, same for everyone \u00b7 day {day}\033[0m")
+    srcs = [s for s in (
+        "/api/hivv/stats" if stats is not None else None,
+        "/api/guard/overview?view=public" if guard is not None else None,
+        f"/api/hive/honey/{(read_state() or {}).get('node_id')}" if honey is not None else None,
+        "local state") if s]
+    print("\n  \033[2msource: " + " \u00b7 ".join(srcs) + "\033[0m")
+    if errs:
+        print("  \033[2mmissing: " + " \u00b7 ".join(errs) + "\033[0m")
+    print()
+
+
+def cmd_trivia(args) -> None:
+    """Fun leaderboards -- real rankings, silly labels, sourced numbers.
+
+    Every row is a max/min over a real door (leaderboard, perf, timeline):
+    the longest streak, the fastest brain, the biggest honey pile, the
+    night owl hour. No estimates, no random, no vibes without a source.
+    (hivv trivia [--json])"""
+    json_mode = bool(getattr(args, "json_output", False))
+    lb = perf_payload = timeline = None
+    errs = []
+
+    def grab(path, timeout=6):
+        try:
+            code, p = http("GET", path, timeout=timeout)
+            if code == 200 and isinstance(p, dict):
+                return p
+            errs.append(f"{path} (HTTP {code})")
+        except Exception as e:
+            errs.append(f"{path} ({type(e).__name__})")
+        return None
+
+    lb = grab("/api/hive/leaderboard?window=all&limit=12")
+    if lb is not None:
+        perf_payload = grab("/api/hive/perf")
+        timeline = grab("/api/hive/timeline?hours=48", timeout=10)
+
+    rows = []
+
+    def add(label, who, value, source):
+        if who is not None and value is not None:
+            rows.append({"label": label, "who": who, "value": value,
+                         "source": source})
+
+    if lb is not None:
+        bees = [b for b in (lb.get("bees") or []) if isinstance(b, dict)]
+        if bees:
+            top = max(bees, key=lambda b: _fnum(b.get("honey")) or 0)
+            hv = _fnum(top.get("honey"))
+            if hv:
+                add("biggest honey pile", str(top.get("node_id") or "?"),
+                    f"{int(hv):,}", "/api/hive/leaderboard")
+            stk = [b for b in bees if (_fnum(b.get("streak_days")) or 0) >= 1]
+            if stk:
+                s = max(stk, key=lambda b: _fnum(b.get("streak_days")) or 0)
+                sd = _fnum(s.get("streak_days"))
+                if sd:
+                    add("longest streak", str(s.get("node_id") or "?"),
+                        f"{int(sd)} days", "/api/hive/leaderboard")
+            jobs = [b for b in bees if (_fnum(b.get("jobs_completed")) or 0) >= 1]
+            if jobs:
+                j = max(jobs, key=lambda b: _fnum(b.get("jobs_completed")) or 0)
+                jc = _fnum(j.get("jobs_completed"))
+                if jc:
+                    add("hardest worker", str(j.get("node_id") or "?"),
+                        f"{int(jc)} jobs", "/api/hive/leaderboard")
+
+    if perf_payload is not None:
+        rows_p = _measured_perf(perf_payload.get("samples"), None)
+        if rows_p:
+            f = rows_p[0]
+            who = str(f.get("node_id") or f.get("node") or "?")
+            add("fastest brain", who, f"{f['_tps']:.0f} tok/s", "/api/hive/perf")
+
+    if timeline is not None:
+        tl = [r for r in (timeline.get("timeline") or []) if isinstance(r, dict)]
+        # night owl: which UTC hour carries the most requests across the window
+        by_hour = {}
+        for r in tl:
+            s = str(r.get("t") or "")
+            if len(s) >= 13:
+                h = s[11:13]
+                by_hour[h] = by_hour.get(h, 0) + (_fnum(r.get("requests")) or 0)
+        if by_hour:
+            h, n = max(by_hour.items(), key=lambda kv: kv[1])
+            if n > 0:
+                add("night owl hour", f"{h}:00 UTC", f"{int(n)} requests",
+                    "/api/hive/timeline")
+
+    if not rows:
+        if json_mode:
+            print(json.dumps({"ok": False, "rows": [],
+                              "unavailable": errs}, indent=2))
+        die("trivia needs the hive: "
+            + (" \u00b7 ".join(errs) if errs else "no rankings in the data yet"))
+        return
+
+    if json_mode:
+        print(json.dumps({"ok": True, "rows": rows,
+                          "sources": sorted({r["source"] for r in rows}),
+                          "unavailable": errs}, indent=2))
+        return
+
+    print(f"\n\033[1mhivv trivia\033[0m \u2014 the fun leaderboards\n")
+    icons = {"biggest honey pile": "\U0001f36f", "longest streak": "\U0001f51a",
+             "hardest worker": "\U0001f41d", "fastest brain": "\u26a1",
+             "night owl hour": "\U0001f319"}
+    for r in rows:
+        ic = icons.get(r["label"], "\u2022")
+        print(f"  {ic} {r['label']:<19} \033[1m{r['who']}\033[0m \u2014 {r['value']}")
+    print("\n  \033[2msource: " + " \u00b7 ".join(
+        sorted({r["source"] for r in rows})) + "\033[0m")
+    if errs:
+        print("  \033[2mmissing: " + " \u00b7 ".join(errs) + "\033[0m")
+    print(f"  \033[2mmore: {APP} honey --board \u00b7 {APP} wow\033[0m")
+    print()
 
 
 def _argparse_command_index() -> dict:
@@ -34507,6 +35497,23 @@ def build_parser() -> argparse.ArgumentParser:
     sp_hn.add_argument("node", nargs="?", help="another bee's name (default: you)")
     sp_hn.add_argument("--board", action="store_true", help="show the leaderboard instead")
     sp_hn.add_argument("--window", choices=["week", "month", "all"], default=None, help="leaderboard window")
+    sp_nw = sub.add_parser("now", help="ONE screen: the whole hive + this box, every number sourced")
+    sp_nw.add_argument("--json", dest="json_output", action="store_true", help="raw blocks + sources + unavailable")
+    sp_br = sub.add_parser("brain", help="what IS this box's AI: models · real speed · IQ · what it served (digests only)")
+    sp_br.add_argument("--json", dest="json_output", action="store_true", help="raw blocks + sources")
+    sp_ww = sub.add_parser("wow", help="5 surprising facts about your hive — computed, each with its source")
+    sp_ww.add_argument("--json", dest="json_output", action="store_true", help="facts + sources as data")
+    sp_ct = sub.add_parser("cost", help="what the hive actually spent — the ledger, never a guess")
+    sp_ct.add_argument("--days", type=int, default=7, help="window in days (default 7)")
+    sp_ct.add_argument("--json", dest="json_output", action="store_true", help="numbers as data")
+    sp_st = sub.add_parser("story", help="the hive's last day as a narrative, computed from the timeline")
+    sp_st.add_argument("--hours", type=int, default=24, help="window in hours (default 24)")
+    sp_st.add_argument("--compare", action="store_true", help="put the two halves side by side")
+    sp_st.add_argument("--json", dest="json_output", action="store_true", help="totals + buckets as data")
+    sp_md = sub.add_parser("mood", help="the hive's mood + today's fortune (derived, never divined)")
+    sp_md.add_argument("--json", dest="json_output", action="store_true", help="mood + reasons as data")
+    sp_tr = sub.add_parser("trivia", help="fun leaderboards — real rankings, silly labels, sourced numbers")
+    sp_tr.add_argument("--json", dest="json_output", action="store_true", help="rows as data")
     sub.add_parser("tips", help="show tip analytics — which tips are shown most and drive the most action")
     sp_hm = sub.add_parser("hive-mind", help="ask 2-6 different models at once + bee-judge synthesis 🧠")
     sp_hm.add_argument("question", nargs="*", help="the question for the hive-mind")
@@ -38664,6 +39671,13 @@ COMMANDS = _resolve_cmds({
     "help":            "cmd_help",
     "feedback":        "cmd_help",   # the obvious alias for `hivv help list`
     "up":              "cmd_up",
+    "now":             "cmd_now",
+    "brain":           "cmd_brain",
+    "wow":             "cmd_wow",
+    "cost":            "cmd_cost",
+    "story":           "cmd_story",
+    "mood":            "cmd_mood",
+    "trivia":          "cmd_trivia",
     "speed":           "cmd_speed",
     "eval":            "cmd_eval",
     "eval run":        "cmd_eval_run",
@@ -39277,6 +40291,15 @@ hub = {HUB}   version = {VERSION}
   stats              show per-node stats and cluster totals
   debug              full debug info: hub, agent, local AI, network
 
+\033[1mKnow your hive & your AI (one word each):\033[0m
+  now              ONE screen: the whole hive + this box, every number sourced
+  brain            what IS this box's AI: models · real speed · IQ · what it served
+  wow              5 surprising facts about your hive — computed, each with its source
+  cost [--days N]  what the hive actually spent — the ledger, never a guess
+  story [--hours N]  the hive's last day as a narrative (add --compare)
+  mood             the hive's mood + today's fortune (derived, never divined)
+  trivia           fun leaderboards — real rankings, silly labels, sourced numbers
+
 \033[1mLogs · requests · speed tests:\033[0m
   details            every "show me" command in one menu (or: details <bee>)
   logs [N] [-f]      tail this box's agent log (last N lines; -f to follow)
@@ -39424,6 +40447,15 @@ def _help_search(query: str) -> bool:
     # ...plus the commands dispatch rewrites before argparse sees them
     entries.extend((name, htext, [], "", []) for name, htext in DISPATCH_ONLY_HELP)
     rows = []
+    # A FLAG query ("--model") promises the commands that CARRY that flag.
+    # Without this tier the match is found in the generic haystack, so a
+    # help text merely SAYING "model" ranks equally — and alphabetical order
+    # inside the tier then decides: adding one command whose help mentions
+    # "models" pushed llm install/pull out of the top-8 window and failed
+    # the test that documents the promise (2026-12-04, CI on PR #132).
+    # Flag carriers get the name-substring tier; prose stays at 3; queries
+    # that are not flags take exactly the old path.
+    is_flag_query = q.strip().startswith("--")
     for name, htext, flags, extra, subs in entries:
         hay = " ".join([name, htext,
                         " ".join(f["flag"] + " " + (f.get("help") or "") for f in flags),
@@ -39436,7 +40468,9 @@ def _help_search(query: str) -> bool:
         elif ql in name.lower():
             score = 2
         elif ql in hay:
-            score = 3
+            carries = is_flag_query and any(
+                ql in (f.get("flag") or "").lower() for f in flags)
+            score = 2 if carries else 3
         else:
             close = difflib.SequenceMatcher(None, ql, name.lower()).ratio()
             if close < 0.55:

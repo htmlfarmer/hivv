@@ -2,7 +2,7 @@
 
 > **Generated** by scripts/gen_data_catalog.py - the measured table is
 > not hand-edited. Regenerate after adding a table.
-> Measured: **2026-12-04 09:23 UTC**
+> Measured: **2026-12-04 09:36 UTC**
 
 ## Why this file exists
 
@@ -21,11 +21,11 @@ DATABASE. **Read the data, not the schema**: a gap described as
 
 | table | rows | span | what it holds | trains | privacy |
 |---|---:|---|---|---|---|
-| usage_logs | 57,847 | 2026-09-06 to 2026-12-04 | the long ledger: model, tokens, cost, latency, status, feature, peer_hive, tokens_per_sec, endpoint | NN-4 output-length, NN-15 feature discovery, cost/capacity models | no prompts; ip + user-agent retained |
-| hivv_request_provenance | 6,852 | 2026-11-17 to 2026-12-04 | per-request: which bee answered, ttfb, duration, tokens, transport, route_mode, geo, policy receipt - raw prompts never stored, only sha256 digests and byte/token counts | HIVV-NET labels, NN-4, PULSE v1 task-duration, routing | digests only; private half in hivv_review_registry |
-| hivv_honey_events | 274,434 | 2026-09-25 to 2026-12-04 | one event per minute a bee is online, plus job / tokens_served / proposal_merged | HIVV-PULSE presence (v0: persistence still wins) | node-level, no user content |
-| hivv_incidents | 617 | 2026-09-21 to 2026-12-04 | LABELLED outcomes: type, severity, state, node, evidence, detected_at, resolved_at | NN-6 anomaly, GUARD trust, any supervised failure predictor | node-level evidence |
-| hivv_upgrade_reviews | 962 | 2026-11-14 to 2026-12-04 | human and model votes on whether an upgrade is safe (verdict, votes, static_findings, attempts) | a quality/safety judge - the richest feedback table we have | findings, no user content |
+| usage_logs | 57,848 | 2026-09-06 to 2026-12-04 | the long ledger: model, tokens, cost, latency, status, feature, peer_hive, tokens_per_sec, endpoint | NN-4 output-length, NN-15 feature discovery, cost/capacity models | no prompts; ip + user-agent retained |
+| hivv_request_provenance | 6,853 | 2026-11-17 to 2026-12-04 | per-request: which bee answered, ttfb, duration, tokens, transport, route_mode, geo, policy receipt - raw prompts never stored, only sha256 digests and byte/token counts | HIVV-NET labels, NN-4, PULSE v1 task-duration, routing | digests only; private half in hivv_review_registry |
+| hivv_honey_events | 274,476 | 2026-09-25 to 2026-12-04 | one event per minute a bee is online, plus job / tokens_served / proposal_merged | HIVV-PULSE presence (v0: persistence still wins) | node-level, no user content |
+| hivv_incidents | 618 | 2026-09-21 to 2026-12-04 | LABELLED outcomes: type, severity, state, node, evidence, detected_at, resolved_at | NN-6 anomaly, GUARD trust, any supervised failure predictor | node-level evidence |
+| hivv_upgrade_reviews | 966 | 2026-11-14 to 2026-12-04 | human and model votes on whether an upgrade is safe (verdict, votes, static_findings, attempts) | a quality/safety judge - the richest feedback table we have | findings, no user content |
 | hivv_audit | 7,664 | 2026-09-27 to 2026-12-04 | hash-chained policy decisions: capability, tier, verdict, rule, risk | NN-3 injection/policy learning, grant prediction | args summarised, never raw |
 | hivv_grants | 3,352 | - | approval lifecycle: pending/approved/denied/used/expired, scope, decided_by | NN-2 tool selection, approval-workflow prediction | args_summary only |
 | hivv_telemetry_counters | 376 | - | metric x labels, exact percentiles, 18-class error taxonomy | capacity and demand forecasting, anomaly baselines | LABEL_ALLOW is the privacy boundary |
@@ -47,24 +47,24 @@ DATABASE. **Read the data, not the schema**: a gap described as
 | hivv_mem_relations | 0 / not live | - | declared relations between memories (related/supports/contradicts/...) | graph structure - kinds only | kinds ok, never paired with bodies |
 | hivv_mem_feedback | 0 / not live | - | retrieval usefulness (query as sha256 digest only) | learning-to-rank labels | digests and booleans ok, RAW QUERIES NEVER |
 | hivv_mem_scopes | 0 / not live | - | project/community scope registry (key, label, creator) | none - labels are user text | keys and kinds ok, LABELS NEVER |
-| hivv_guard_signals | 333 | - | GUARD detector output, hub-observed vs node-claimed provenance | trust calibration | evidence class recorded per signal |
+| hivv_guard_signals | 334 | - | GUARD detector output, hub-observed vs node-claimed provenance | trust calibration | evidence class recorded per signal |
 
 ### Biggest sources, ranked
 
 | table | rows |
 |---|---:|
-| hivv_honey_events | 274,434 |
-| usage_logs | 57,847 |
+| hivv_honey_events | 274,476 |
+| usage_logs | 57,848 |
 | anonymous_sessions | 51,972 |
-| hivv_graph_edges | 12,847 |
-| system_load_history | 10,731 |
+| hivv_graph_edges | 12,853 |
+| system_load_history | 10,975 |
 | hivv_audit | 7,664 |
-| hivv_request_provenance | 6,852 |
+| hivv_request_provenance | 6,853 |
 | hivv_bridge_attempts | 4,303 |
-| hivv_pulse_samples | 4,097 |
-| hivv_observatory_events | 3,529 |
+| hivv_pulse_samples | 4,100 |
+| hivv_observatory_events | 3,563 |
 | hivv_grants | 3,352 |
-| hivv_guard_edges | 985 |
+| hivv_guard_edges | 986 |
 
 ## GATHERING GAPS - start recording these before they are needed
 

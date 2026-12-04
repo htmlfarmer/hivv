@@ -739,6 +739,7 @@
    "tests/test_git_verbs.py",
    "tests/test_gui_e2e.py",
    "tests/test_gui_setup.py",
+   "tests/test_hive_insight.py",
    "tests/test_hivv_keys.py",
    "tests/test_hivv_pulse.py",
    "tests/test_hw_fingerprint.py",
@@ -1526,6 +1527,9 @@
   "tests/test_gui_setup.py": [
    "public_html/hivv-cli.py",
    "public_html/hivv-gui-setup.py"
+  ],
+  "tests/test_hive_insight.py": [
+   "public_html/hivv-cli.py"
   ],
   "tests/test_hivv_key_share.py": [
    "api",
