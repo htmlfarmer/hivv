@@ -31457,15 +31457,38 @@ def _setup_auto_probe() -> dict:
     }
 
 
-def _setup_auto(yes: bool = False, probe: dict | None = None, do=None) -> list:
+def _setup_auto(yes: bool = False, probe: dict | None = None, do=None,
+                 check=None) -> list:
     """Run the safe steps, decide the consent ones. Returns step records:
     {id, kind: safe|consent, state: ok|fixed|needs-you|error, note, cmd}.
 
-    `probe` and `do` are injectable so the tests exercise the DECISIONS
-    without touching this machine's services.
+    `probe`, `do` and `check` are injectable so the tests exercise the
+    DECISIONS without touching this machine's services.
+
+    `check` matters most: an action is never trusted on its own report, it
+    is RE-PROBED afterwards. Without the seam, a recorder that performs no
+    real action would be judged by the state of whatever machine the tests
+    happen to run on — which is how this passed on a box with an active
+    firewall and failed on a runner where both were off.
     """
     p = probe if probe is not None else _setup_auto_probe()
     out: list = []
+
+    def _verify(name):
+        """Did the action actually take? None = could not tell."""
+        if check is not None:
+            return check(name)
+        try:
+            if name == "firewall":
+                return _firewall_active()
+            if name == "tools":
+                return _tools_running()
+            if name == "agent":
+                pid = read_pid()
+                return bool(pid and pid_alive(pid))
+        except Exception:
+            return None
+        return None
 
     def _add(sid, kind, state, note, cmd=""):
         out.append({"id": sid, "kind": kind, "state": state,
@@ -31508,7 +31531,7 @@ def _setup_auto(yes: bool = False, probe: dict | None = None, do=None) -> list:
     else:
         _run("agent", cmd_start, _ArgNamespace(what="agent"))
         # verify rather than trust the start
-        live = bool(read_pid() and pid_alive(read_pid()))
+        live = _verify("agent")
         if live:
             _add("agent", "safe", "fixed", "started — it now heartbeats to the hub")
         else:
@@ -31595,29 +31618,30 @@ def _setup_auto(yes: bool = False, probe: dict | None = None, do=None) -> list:
             step["note"] = "opted in"
         elif sid == "tools":
             _run("tools", cmd_tools, _ArgNamespace(action="on"))
-            step["state"] = "fixed" if _tools_running() else step["state"]
-            step["note"] = ("local tool server started" if _tools_running()
+            up = _verify("tools")
+            step["state"] = "fixed" if up else step["state"]
+            step["note"] = ("local tool server started" if up
                             else "could not start the tool server")
         elif sid == "firewall":
             # Additive by construction (no default-deny, never "ufw enable"),
             # which is exactly why it is safe to run here once asked.
             _run("firewall", cmd_firewall,
                  _ArgNamespace(apply=True, mode="lan"))
-            now = _firewall_active()
+            now = _verify("firewall")
             step["state"] = "fixed" if now else "needs-you"
             step["note"] = ("host firewall applied for LAN" if now
                             else "could not apply — run it yourself")
     return out
 
 
-def cmd_setup_auto(args, *, probe=None, do=None) -> None:
+def cmd_setup_auto(args, *, probe=None, do=None, check=None) -> None:
     """hivv setup auto [--yes] — set this box up, and say what is left.
 
-    probe/do are injectable so the printer can be exercised without running a
-    single action against the machine the tests are on.
+    probe/do/check are injectable so the printer can be exercised without
+    running a single action against the machine the tests are on.
     """
     yes = bool(getattr(args, "yes", False))
-    steps = _setup_auto(yes=yes, probe=probe, do=do)
+    steps = _setup_auto(yes=yes, probe=probe, do=do, check=check)
     as_json = bool(getattr(args, "json_output", False))
     if as_json:
         print(json.dumps({"yes": yes, "steps": steps}, indent=2, default=str))

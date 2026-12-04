@@ -154,7 +154,8 @@ class TestConsentIsNeverAuto:
 
     def test_yes_runs_the_pending_consent_steps(self):
         ran, do = recorder()
-        steps = hivv._setup_auto(yes=True, probe=dict(self.NEEDS), do=do)
+        steps = hivv._setup_auto(yes=True, probe=dict(self.NEEDS), do=do,
+                                 check=lambda name: True)
         for sid in hivv._SETUP_CONSENT_IDS:
             if sid == "llm-install":      # only when there is no LLM at all
                 assert sid in ran
@@ -162,6 +163,35 @@ class TestConsentIsNeverAuto:
                 assert sid in ran, sid
         assert all(s["state"] == "fixed" for s in steps
                    if s["kind"] == "consent"), steps
+
+    def test_verification_is_injected_not_taken_from_the_machine(self):
+        """THE BUG THIS SEAM FIXES. An action is re-probed after it runs
+        (never trusted on its own report) — but a recorder performs no real
+        action, so the re-probe judged WHATEVER MACHINE THE TESTS RAN ON.
+        It passed on a box with an active firewall + tool server and failed
+        on a CI runner where both were off: a test that only passes in one
+        configuration is a test waiting to block a deploy."""
+        fixed = hivv._setup_auto(yes=True, probe=dict(self.NEEDS),
+                                 do=lambda *a, **k: None,
+                                 check=lambda name: True)
+        assert all(s["state"] == "fixed" for s in fixed
+                   if s["kind"] == "consent"), fixed
+
+        refused = hivv._setup_auto(yes=True, probe=dict(self.NEEDS),
+                                   do=lambda *a, **k: None,
+                                   check=lambda name: False)
+        still = [s["id"] for s in refused
+                 if s["kind"] == "consent" and s["state"] == "needs-you"]
+        assert "firewall" in still and "tools" in still, still
+
+    def test_the_consent_loop_reaches_the_seam_not_the_machine(self):
+        """No direct re-probe inside _setup_auto — or the injection above
+        stops working and the machine's state leaks back in."""
+        body = SRC.split("def _setup_auto(")[1].split("def cmd_setup_auto")[0]
+        assert "_verify(" in body
+        assert "now = _firewall_active()" not in body
+        assert "if _tools_running()" not in body
+        assert 'live = _verify("agent")' in body
 
     def test_the_consent_set_is_exactly_the_four_decisions(self):
         assert set(hivv._SETUP_CONSENT_IDS) == {
