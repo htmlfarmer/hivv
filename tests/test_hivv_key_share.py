@@ -400,6 +400,32 @@ class TestTheOwnersKeyComesFirst(unittest.TestCase):
                          "privacy 'hive' forbids the cloud even for the owner's own key")
 
 
+class TestTheChatPath(unittest.TestCase):
+    """A BASE url is not a CHAT url."""
+
+    def test_a_base_url_gets_the_chat_path(self):
+        out = _node("""
+          const {resolveChatEndpoint} = require('./lib/providers');
+          const base = (over) => Object.assign({
+            providerName: 'minimax', keyEndpoint: null, providerDefault: null,
+            pool: null, model: 'x', format: 'openai'}, over || {});
+          console.log(JSON.stringify({
+            keyBase: resolveChatEndpoint(base({keyEndpoint: 'https://api.minimax.io/v1'})),
+            providerBase: resolveChatEndpoint(base({providerDefault: 'https://token-plan-sgp.xiaomimimo.com/v1'})),
+            full: resolveChatEndpoint(base({keyEndpoint: 'https://api.minimax.io/v1/chat/completions'})),
+            anthropic: resolveChatEndpoint(base({providerName: 'anthropic',
+              providerDefault: 'https://api.anthropic.com', format: 'anthropic'})),
+            none: resolveChatEndpoint(base({})),
+          }));
+        """)
+        self.assertEqual(out["keyBase"], "https://api.minimax.io/v1/chat/completions")
+        self.assertEqual(out["providerBase"],
+                         "https://token-plan-sgp.xiaomimimo.com/v1/chat/completions")
+        self.assertEqual(out["full"], "https://api.minimax.io/v1/chat/completions")
+        self.assertEqual(out["anthropic"], "https://api.anthropic.com/v1/messages")
+        self.assertIsNone(out["none"], "no url is still no url — never a guess")
+
+
 class TestProviderDefaults(unittest.TestCase):
     """PROVIDER_DEFAULTS is a literal — a duplicate key is invisible at runtime."""
 
