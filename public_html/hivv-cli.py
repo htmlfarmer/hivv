@@ -14878,7 +14878,15 @@ def cmd_nodes(args) -> None:
         status = n.get("status", "?")
         models = len(n.get("local_models", []))
         hb = n.get("last_heartbeat", 0)
-        hb_age = n.get("heartbeat_age_s") or (int(time.time()) - (hb / 1000) if hb else -1)
+        # A MEASURED 0 (heartbeated this second) is DATA, not absence: the
+        # old `or` read it as missing and re-derived a NEGATIVE age from
+        # int() truncation, so the freshest bee on the roster said "never".
+        # The two machines' clocks also disagree by a fraction — clamp
+        # instead of lying, and keep "never" for the genuinely absent.
+        _age = n.get("heartbeat_age_s")
+        if _age is None:
+            _age = max(0.0, int(time.time()) - (hb / 1000)) if hb else -1
+        hb_age = _age
         if hb_age < 0:
             hb_str = "never"
         elif hb_age < 90:
@@ -15197,7 +15205,12 @@ def cmd_node(args) -> None:
     name = " ".join(toks)
     if not name:
         die("usage: hivv node <name>  (e.g. hivv node yalla)")
-    code, p = http("GET", "/api/control/nodes")
+    # The SAME offline ladder `hivv nodes` uses — hub → local gateway → disk
+    # snapshot — so a card we CAN print beats a card we refuse to print
+    # because the hub blinked (2026-12-03: "finish up the details"). A TOTAL
+    # failure still dies with the original message; every extra door below
+    # is best-effort, so a fallback card has fewer sections, never a trace.
+    code, p, _source = _fetch_nodes()
     if code != 200 or not isinstance(p, dict):
         die(f"failed to fetch nodes: {p}")
     nodes = p.get("nodes", [])
@@ -15222,9 +15235,9 @@ def cmd_node(args) -> None:
     # Cryptographic identity + measured trust (identity layer Phases 1+5) —
     # BEST-EFFORT: an older hub without these endpoints, or a dead one, must
     # never break `hivv node` (the core fields print regardless).
+    _nid = match.get("id", "")
     ident = trust_blk = None
     try:
-        _nid = match.get("id", "")
         _ic, _ip = http("GET", f"/api/identity/{_nid}")
         if _ic == 200 and isinstance(_ip, dict):
             ident = _ip
@@ -15234,20 +15247,114 @@ def cmd_node(args) -> None:
     except Exception:
         ident = trust_blk = None
 
+    # What this bee HAS DONE and how fast it really answers — the hive-side
+    # facts (asked 2026-12-03: "its nice to have more details"). THE SAME
+    # LAW as identity/trust above: BEST-EFFORT, so an older hub or a dead
+    # door never breaks the card — and a number we never measured is
+    # OMITTED, never printed as 0 (null ≠ 0; a measured 0 still prints 0).
+    honey = perf_rows = recent_rows = None
+    recent_note = None
+    try:
+        _hc, _hp = http("GET", f"/api/hive/honey/{_nid}", timeout=6)
+        if _hc == 200 and isinstance(_hp, dict):
+            honey = _hp
+    except Exception:
+        honey = None
+    try:
+        _pc, _pp = http("GET", "/api/hive/perf", timeout=6)
+        if _pc == 200 and isinstance(_pp, dict):
+            # TWO row shapes exist: the DB ledger (node_id · ewma_tps ·
+            # ok_count) and the in-process memory rows a local-first gateway
+            # serves (node · tps · ok). Match BOTH spellings of this bee —
+            # perf keys rows by the NAME the bee reports — and skip a row
+            # with ZERO successes: its 0 tok/s is every attempt FAILING, not
+            # a measurement of zero (khoji 2026-12-03: ok 0 / err 25 —
+            # printing "0.0 tok/s" there would have been a lie). Resolved
+            # values ride alongside the raw row as _tps/_ttfb/_n so the
+            # printer and --json read ONE shape.
+            _mine = {str(_nid), str(match.get("name") or "")}
+            perf_rows = []
+            for s in (_pp.get("samples") or []):
+                if not isinstance(s, dict):
+                    continue
+                if str(s.get("node_id") or s.get("node") or "") not in _mine:
+                    continue
+                _tps = s.get("ewma_tps")
+                if _tps is None:
+                    _tps = s.get("tps")
+                if isinstance(_tps, bool) or not isinstance(_tps, (int, float)):
+                    continue
+                _ok = s.get("ok_count")
+                if _ok is None:
+                    _ok = s.get("ok")
+                if isinstance(_ok, (int, float)) and _ok <= 0:
+                    continue           # never succeeded → not a measurement
+                _ttfb = s.get("ewma_ttfb_ms")
+                if _ttfb is None:
+                    _ttfb = s.get("ttfb_ms")
+                _n = _ok if isinstance(_ok, (int, float)) else s.get("samples")
+                s = dict(s)
+                s["_tps"], s["_ttfb"], s["_n"] = float(_tps), _ttfb, _n
+                perf_rows.append(s)
+            perf_rows.sort(key=lambda s: s["_tps"], reverse=True)
+    except Exception:
+        perf_rows = None
+    try:
+        _rc, _rp = http("GET", f"/api/provenance/requests?node={_nid}&limit=5",
+                        timeout=8)
+        if _rc == 200 and isinstance(_rp, dict):
+            recent_rows = [r for r in ((_rp.get("data") or {}).get("rows") or [])
+                           if isinstance(r, dict)]
+            _prov_numbers(recent_rows)   # '15217' is a number, not a dash
+        elif _rc in (401, 403):
+            # operator view — hand over the FIX, never crash, never fake rows
+            recent_note = ("operator view — run this on the hub, or export "
+                           "HIVV_CONTROL_TOKEN=<hub token>")
+    except Exception:
+        recent_rows = None
+
     if getattr(args, "json_output", False):
+        if isinstance(p, dict) and p.get("_fallback"):
+            # A snapshot card must SAY it is a snapshot — a consumer cannot
+            # tell live facts from hour-old ones otherwise (null ≠ live).
+            match["_fallback"] = p["_fallback"]
         if ident:
             match["identity"] = ident
         if trust_blk:
             match["trust"] = trust_blk
+        if honey is not None:
+            match["honey"] = honey
+        if perf_rows is not None:
+            match["speed"] = perf_rows
+        if recent_rows is not None:
+            # [] means the door ANSWERED with no rows (measured-empty); an
+            # absent key means we could not ask at all (403 / offline).
+            # Two different truths — kept apart, the null ≠ 0 law in JSON.
+            match["recent_requests"] = recent_rows
+        if recent_note:
+            match["recent_requests_note"] = recent_note
         print(json.dumps(match, indent=2))
         return
 
     # Human-readable output
     n = match
     hb = n.get("last_heartbeat", 0)
-    hb_age = int(time.time()) - (hb / 1000) if hb else -1
+    # Prefer the hub's OWN age (computed with the hub's clock), and never
+    # render a fresh heartbeat as "never": int() truncation turns an age of
+    # −0.4s negative, and the two machines do not share a clock. A measured
+    # 0 is data — only an ABSENT heartbeat earns "never" (the 56-years bug).
+    _age = n.get("heartbeat_age_s")
+    if _age is None:
+        _age = max(0.0, int(time.time()) - (hb / 1000)) if hb else -1
+    hb_age = _age
     hb_str = f"{int(hb_age)}s ago" if hb_age >= 0 else "never"
     models = n.get("local_models", [])
+
+    # Say WHY a section may be missing when this card came from a fallback
+    # view — an absent honey line must never be mistaken for "no honey".
+    for _bl in _offline_banner(p):
+        for _wl in _wrap_text(_bl, _term_width() - 2):
+            print(f"  \033[33m{_wl}\033[0m")
 
     print(f"\n\033[1m{n.get('name', n.get('id', '?'))}\033[0m ({n.get('id', '?')})")
     lan_ip = n.get('lan_ip') or n.get('ip', '?')
@@ -15364,10 +15471,62 @@ def cmd_node(args) -> None:
     elif models:
         print(f"\n  \033[2m· no LLM issues detected\033[0m")
 
+    # The hive-side facts: what this bee has EARNED and how fast it really
+    # answers — the measured EWMA the bee itself cannot inflate.
+    if honey is not None or perf_rows:
+        print(f"\n\033[1mhive\033[0m")
+        if honey:
+            _h = honey.get("honey")
+            _hs = f"{int(_h):,}" if isinstance(_h, (int, float)) else "\u2014"
+            _bits = []
+            if honey.get("rank"):
+                _bits.append(str(honey.get("rank")))
+            if isinstance(honey.get("streak_days"), (int, float)):
+                _bits.append(f"streak {int(honey.get('streak_days'))}d")
+            if isinstance(honey.get("position"), (int, float)):
+                _bits.append(f"#{int(honey.get('position'))} of the hive")
+            _joined = " · ".join(_bits)
+            _suffix = f" · {_joined}" if _joined else ""
+            print(f"  honey       {_hs}{_suffix}")
+        for _s in (perf_rows or [])[:2]:
+            # Reads the RESOLVED keys the block above wrote — the raw field
+            # differs per shape (ewma_tps vs tps) and reading it here would
+            # render a memory row as a measured 0.0 tok/s.
+            _tps = float(_s.get("_tps") or 0)
+            _sb = [f"{_tps:.1f} tok/s"]
+            _ttfb = _s.get("_ttfb")
+            if isinstance(_ttfb, (int, float)) and _ttfb:
+                _sb.append(f"{float(_ttfb) / 1000:.2f}s first token")
+            _sb.append(str(_s.get("model") or "?").split("/")[-1]
+                       .replace(".gguf", "")[:34])
+            if isinstance(_s.get("_n"), (int, float)):
+                _sb.append(f"n={int(_s.get('_n'))}")   # successes, not attempts
+            _line = " · ".join(_sb)
+            print(f"  speed       {_line}")
+
     loc = n.get("location", {})
     if loc:
         print(f"\n\033[1mlocation\033[0m")
         print(f"  {loc.get('city', '?')}, {loc.get('region', '?')}, {loc.get('country', '?')}")
+
+    # The last few requests this bee SERVED — the drill-down the chooser
+    # promises. Operator view, so on a normal box it is the fix, not a crash.
+    if recent_rows:
+        print(f"\n\033[1mrecent requests\033[0m ({len(recent_rows)})")
+        for r in recent_rows:
+            _when = str(r.get("created_at") or "")[11:19] or "?"
+            _mdl = (str(r.get("model") or "?").split("/")[-1]
+                    .replace(".gguf", "")[:30])
+            _d = r.get("duration_ms")
+            _ds = f"{float(_d) / 1000:.1f}s" if isinstance(_d, (int, float)) else "\u2014"
+            _t = r.get("tokens_per_sec")
+            _ts = f"{float(_t):.1f}" if isinstance(_t, (int, float)) else "\u2014"
+            _err = "  \033[31m\u2717\033[0m" if str(r.get("status") or "") == "error" else ""
+            print(f"  {_when}  {_mdl:<30} {_ds:>7} {_ts:>7} tok/s{_err}")
+        print(f"  \033[2mfull ledger: {APP} history \u00b7 per-bee: {APP} speeds\033[0m")
+    elif recent_note:
+        print(f"\n\033[1mrecent requests\033[0m")
+        print(f"  \033[2m\u00b7 {recent_note}\033[0m")
     print()
 
 def _node_llm_ports(match: dict) -> list[int]:
@@ -19444,6 +19603,34 @@ def cmd_security(args) -> None:
     print()
 
 
+def _prov_numbers(rows: list) -> list:
+    """Coerce the provenance timing columns ONCE, at the door.
+
+    Postgres bigint/numeric ride the wire as STRINGS (node-pg's default):
+    `duration_ms: '15217'`, `tokens_per_sec: '0.66'`. Every
+    `isinstance(v, (int, float))` check then answered "not a number" and
+    printed an em-dash — live on 2026-12-03, `hivv history` showed — for
+    BOTH columns on every row while the numbers sat in the payload.
+    `hivv speeds` had already learned this the hard way (its rollups did
+    `sum(['1', '2'])` and crashed); this is that fix, SHARED, so the next
+    command reading these rows does not re-derive it.
+
+    Coerce, never guess: a string that parses becomes a number, anything
+    else becomes None (no data), a real 0 stays 0 (measured zero), and
+    numbers are left exactly as they arrived."""
+    for r in rows:
+        if not isinstance(r, dict):
+            continue
+        for k in ("duration_ms", "ttfb_ms", "tokens_per_sec"):
+            v = r.get(k)
+            if isinstance(v, str):
+                try:
+                    r[k] = float(v.strip())
+                except ValueError:
+                    r[k] = None
+    return rows
+
+
 def cmd_history(args) -> None:
     """hivv history — recent hive activity: every recorded request (duration,
     tok/s, who answered) + this brain's local iq/exam events.
@@ -19458,6 +19645,7 @@ def cmd_history(args) -> None:
     if code != 200 or not isinstance(p, dict):
         die(f"history unavailable: {p}")
     rows = [r for r in ((p.get("data") or {}).get("rows") or []) if isinstance(r, dict)]
+    _prov_numbers(rows)   # '15217' is a number, not a dash — see the helper
     if getattr(args, "json_output", False):
         print(json.dumps(rows, indent=2))
         return
@@ -22312,15 +22500,13 @@ def cmd_speeds(args) -> None:
         except (TypeError, ValueError):
             return None
 
-    # Numeric columns sometimes arrive as STRINGS (pg numeric → JSON), and
-    # `sum(['1', '2'])` raised TypeError — `hivv speeds` crashed on its own
-    # data in three places (summary, by-user, by-bee rollups). Normalise
-    # ONCE here so every consumer gets numbers; coercing at each read site
-    # missed the rollup and the crash came back.
-    for _r in rows:
-        for _k in ("duration_ms", "ttfb_ms", "tokens_per_sec"):
-            if _k in _r:
-                _r[_k] = _f(_r[_k])
+    # Normalise ONCE, at the door — `_prov_numbers` carries the WHY (pg
+    # numeric → JSON strings; `sum(['1', '2'])` crashed these rollups in
+    # three places, and coercing at each read site missed the rollup and the
+    # crash came back). One implementation now serves history, the node card
+    # and this ledger, so the next reader of provenance rows cannot re-derive
+    # it — the lesson of this very block.
+    _prov_numbers(rows)
 
     durs = sorted(d for d in (r.get("duration_ms") for r in rows) if d is not None)
     # non-stream rows record ttfb == duration BY DEFINITION — excluding them
@@ -23661,7 +23847,13 @@ def cmd_top(args) -> None:
         models = len(n.get("local_models", []))
         tasks = n.get("metrics", {}).get("active_jobs", 0)
         hb = n.get("last_heartbeat", 0)
-        hb_age = int(_t.time()) - (hb / 1000) if hb else -1
+        # Same law as nodes/node: a measured 0 is data (clamp), only an
+        # ABSENT heartbeat is "?" — int() truncation made a fresh heartbeat
+        # render as a negative age here too.
+        _age = n.get("heartbeat_age_s")
+        if _age is None:
+            _age = max(0.0, int(_t.time()) - (hb / 1000)) if hb else -1
+        hb_age = _age
         hb_str = f"{int(hb_age)}s" if hb_age >= 0 else "?"
 
         print(f"  {name:<16} {cpu:>5.0f}%  {mem:>5.0f}%  {gpu_str:<12} {models:<7} {tasks:<7} {hb_str}")
