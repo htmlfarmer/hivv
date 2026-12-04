@@ -69,6 +69,94 @@ from pathlib import Path
 # ── configuration ──────────────────────────────────────────────────────
 APP       = "hivv"
 HUB       = os.environ.get("HIVV_HUB",  "https://hivv.org")
+
+# ── private (company) installs — C2, HIVV_PRIVATE_PLAN ────────────────────
+# A company install's env lives in a FILE (the installers write
+# /etc/hivv/hivv.env or $HIVV_DATA_DIR/hivv.env), not in this process's
+# environment — so detection reads the files. BOTH contracts count
+# (HIVV_PRIVATE=1 or HIVV_EDITION=company — the D9 alias: one policy, two
+# spellings). When private, HUB is rewritten to the LOCAL gateway: every
+# hub-facing call now lands on this box's own kept-or-404'd doors, so
+# nothing reaches hivv.org even on a path that forgets the refusal below
+# (the belt); the refusal in main() is the braces.
+def _load_private_install_env() -> dict:
+    from pathlib import Path
+    candidates = []
+    dd = os.environ.get("HIVV_DATA_DIR")
+    if dd:
+        candidates.append(os.path.join(dd, "hivv.env"))
+    candidates.append(str(Path.home() / ".local" / "share" / "hivv" / "hivv.env"))
+    candidates.append("/etc/hivv/hivv.env")
+    candidates.append(str(Path.home() / ".config" / "hivv" / "hivv.env"))
+    for p in candidates:
+        try:
+            with open(p, "r", encoding="utf-8", errors="replace") as fh:
+                txt = fh.read()
+        except OSError:
+            continue
+        env = {}
+        for line in txt.splitlines():
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, _, v = line.partition("=")
+            env[k.strip()] = v.strip().strip('"').strip("'")
+        is_private = env.get("HIVV_PRIVATE", "").lower() in ("1", "true", "yes", "on")
+        if is_private or env.get("HIVV_EDITION", "").lower() == "company":
+            return env
+    return {}
+
+
+_PRIVATE_INSTALL_ENV = _load_private_install_env()
+if _PRIVATE_INSTALL_ENV:
+    _priv_port = (_PRIVATE_INSTALL_ENV.get("HIVV_PORT")
+                  or _PRIVATE_INSTALL_ENV.get("PORT") or "3011")
+    HUB = f"http://127.0.0.1:{_priv_port}"
+    # The file IS the contract: export its HIVV_* keys (an explicit shell
+    # value wins) so every reader — privacy-mode.current() and therefore
+    # "hivv company status" — sees the SAME truth the gateway runs under.
+    # Without this the status command reported edition=global on a company
+    # install, because the file never reached os.environ.
+    for _k, _v in _PRIVATE_INSTALL_ENV.items():
+        if _k.startswith("HIVV_") and _k not in os.environ:
+            os.environ[_k] = _v
+
+# Commands whose PURPOSE is hive membership/coordination: on a private
+# install they cannot work, and must say so instead of surfacing a raw
+# 404 from a dropped door. Deliberately NOT refused: chat/ask (with HUB
+# local they talk to THIS box — the point of a company gateway),
+# node/details (offline roster), company/health/doctor (local). upgrade
+# is already an alias of update before dispatch sees it.
+_HIVE_ONLY_COMMANDS = {
+    "start", "restart",   # fork the agent: register + heartbeat with the hub
+    "volunteer",          # relay volunteering — jobs from strangers
+    "nodes",              # the roster table (singular node/details stay: offline)
+    "support",            # posts diagnostics to the hub
+    "update",             # pulls the CLI from hivv.org — R5: manual updates only
+    "hive-mind",          # fan-out across bees via the hub
+    "honey", "feed", "whatsup", "share",   # hive ledger / social
+    "rate", "iq",         # the public brain board
+}
+
+
+def _refuse_if_private(what: str) -> None:
+    """C2: print the private-install reason and exit 3 (no-op when not private).
+
+    Shared by main()'s dispatch refusal and the install-tailscale branch —
+    the install alias block runs BEFORE dispatch, so a check placed only in
+    main() would miss "install tailscale" (found live: it ran to completion).
+    """
+    if not _PRIVATE_INSTALL_ENV:
+        return
+    print(f"  X disabled — this is a private install: {APP} {what} contacts")
+    print("    the public hive, and a company instance never does.")
+    if what == "update":
+        print("    updates are manual here: replace the files from your mirror.")
+    elif what in ("start", "restart"):
+        print("    this install runs the gateway as a service — no agent, no heartbeat.")
+    else:
+        print(f"    see what this install DOES do: {APP} company status")
+    sys.exit(3)
 HUB_NAME  = "HIVV.org"
 # HIVV_CLI_VERSION: 0.3.0 — used by /api/version to sync CLI + API versions
 # Bumped WITH the release tag (v0.3.0 binaries must report 0.3.0; the first
@@ -1747,11 +1835,29 @@ def cmd_identity(args) -> None:
 
 
 # ── HTTP helper ────────────────────────────────────────────────────────
+# How long the "the hub rejected our headers" flag is honoured. Without a
+# shelf life it is PERMANENT: one 401 (from a hub that no longer accepts our
+# credential, or from a /v1 call whose bearer is not a users.api_key) silences
+# every request for ever. Found live on 2026-12-03: the flag was set on
+# 2026-11-14 and the CLI had been talking to the hub with NO auth for three
+# weeks — so a personal key bound to the user could not be bound at all.
+AUTH_REJECTED_TTL_S = 3600
+
+
 def _auth_rejected() -> bool:
-    """Has this hub already told us it doesn't want Authorization headers?
-    Cached in state so we don't re-send auth headers every request after a 401."""
+    """Has this hub RECENTLY told us it doesn't want Authorization headers?
+
+    Cached in state so we don't re-send auth headers every request after a
+    401 — but the cache EXPIRES (AUTH_REJECTED_TTL_S), because a stale flag
+    is a permanent silence and a permanent silence is a lie about who we are."""
     try:
-        return bool((read_state() or {}).get("auth_rejected"))
+        st = read_state() or {}
+        if not st.get("auth_rejected"):
+            return False
+        at = st.get("auth_rejected_at") or 0
+        if not at or (time.time() - at) > AUTH_REJECTED_TTL_S:
+            return False
+        return True
     except Exception:
         return False
 
@@ -1814,13 +1920,22 @@ def http(method: str, path: str, *, body=None, token: str | None = None,
         headers["content-type"] = "application/json"
 
     # auto-load token if caller didn't pass one
-    if token is None:
+    #
+    # WHETHER IT WAS AUTO-LOADED MATTERS. The auto-degrade flag records that
+    # the hub rejected OUR headers, and its job is to stop re-sending the
+    # AUTO-LOADED credential on every later request. An EXPLICIT token is the
+    # caller's deliberate choice — it is sent regardless of the flag, and its
+    # SUCCESS clears the flag (a working credential proves the hub accepts
+    # auth again). Without this, one stale 401 silenced every later request,
+    # including the ones carrying a token the caller asked for by name.
+    auto_token = token is None
+    if auto_token:
         try:
             token = _get_or_create_auth_token()
         except OSError:
             token = None
 
-    use_auth = bool(token) and not _auth_rejected() and sign
+    use_auth = bool(token) and (not auto_token or not _auth_rejected()) and sign
     if use_auth:
         headers["authorization"] = f"Bearer {token}"
         headers.update(_signed_headers(method, path, data, token))
@@ -1860,6 +1975,10 @@ def http(method: str, path: str, *, body=None, token: str | None = None,
             headers.pop(h, None)
         log("hub rejected Authorization headers — falling back to legacy mode")
         code, payload = _do()
+    elif use_auth and not auto_token and code not in (401, 403):
+        # An EXPLICIT token WORKED — the hub accepts auth again, so the stale
+        # flag goes away instead of silencing the next request.
+        _mark_auth_rejected(False)
 
     if with_headers:
         return code, payload, dict(_hdrs)
@@ -12315,6 +12434,112 @@ TYPEmoji = {
     "bug": "🐛", "praise": "🌟", "other": "💬",
 }
 
+def _feedback_operator(args) -> None:
+    """The operator's half of the feedback queue.
+
+    hivv submit writes a row into hivv_feedback and used to STOP there:
+    nothing read the queue, so thirty reports sat at status='open' for three
+    weeks because the only thing that could move a row was a human
+    remembering to PATCH it. These doors are how the queue gets worked now.
+
+    Operator only: loopback on the hub box, or HIVV_CONTROL_TOKEN anywhere.
+    """
+    B, R = '\033[1m', '\033[0m'
+    G, Y, X, C = '\033[32m', '\033[33m', '\033[31m', '\033[36m'
+
+    if getattr(args, 'reply_id', None):
+        fid = int(args.reply_id)
+        body = {}
+        note = getattr(args, 'note', None)
+        status = getattr(args, 'status', None)
+        if note:
+            body['review_notes'] = note
+        if status:
+            body['status'] = status
+        if not body:
+            die('nothing to say: hivv feedback --reply %d --note "what changed"' % fid)
+        code, resp = http('PATCH', '/api/feedback/%d' % fid, body=body, timeout=15)
+        if code == 200:
+            fb = (resp or {}).get('feedback') or {}
+            print('%s\u2713 answered%s  #%s  status: %s' % (G, R, fid, fb.get('status', '?')))
+            if fb.get('review_notes'):
+                print('  %s\u21b3 reply:%s %s' % (C, R, str(fb['review_notes'])[:200]))
+        else:
+            die('could not answer #%d (HTTP %s): %s' % (fid, code, str(resp)[:200]))
+        return
+
+    if getattr(args, 'triage', False):
+        code, resp = http('POST', '/api/feedback/triage/run', body={}, timeout=120)
+        if code != 200:
+            die('could not run a triage pass (HTTP %s): %s' % (code, str(resp)[:200]))
+        out = resp if isinstance(resp, dict) else {}
+        print('%s\U0001f50e triage pass%s \u2014 reason: %s' % (B, R, out.get('reason', '?')))
+        if out.get('skipped'):
+            print('  %sskipped:%s %s' % (Y, R, out['skipped']))
+        print('  swept: %s   unanswered: %s' % (out.get('swept', 0), out.get('skipped', 0)))
+        for row in (out.get('rows') or []):
+            print('    #%-5s %-16s %s' % (row.get('id'), row.get('action'),
+                                        row.get('cls') or row.get('reason') or ''))
+        return
+
+    if getattr(args, 'stats', False):
+        code, resp = http('GET', '/api/feedback/triage', timeout=15)
+        if code != 200:
+            die('could not read the watcher receipt (HTTP %s): %s' % (code, str(resp)[:200]))
+        st = resp if isinstance(resp, dict) else {}
+        print('%s\U0001f50e the feedback watcher%s' % (B, R))
+        print('  enabled: %s   interval: %ss   board: %s models' % (
+            st.get('enabled'), st.get('interval_s'), st.get('board_size')))
+        print('  database: %s   model available: %s' % (st.get('database'), st.get('router')))
+        print('  waiting for the hive: %s' % st.get('waiting'))
+        last = st.get('last_sweep') or {}
+        if last:
+            print('  last sweep: %s  swept: %s  skipped: %s' % (
+                last.get('at'), last.get('swept'), last.get('skipped')))
+        else:
+            print('  %slast sweep: none yet%s' % (Y, R))
+        return
+
+    # --all: the queue
+    path = '/api/feedback/queue?limit=%d' % int(getattr(args, 'limit', 0) or 50)
+    q = getattr(args, 'q', None)
+    if q:
+        path += '&q=' + urllib.parse.quote(str(q))
+    code, resp = http('GET', path, timeout=15)
+    if code == 403:
+        die('the queue is operator-only: run it on the hub box, or export HIVV_CONTROL_TOKEN')
+    if code != 200:
+        die('could not read the queue (HTTP %s): %s' % (code, str(resp)[:200]))
+    data = resp if isinstance(resp, dict) else {}
+    items = data.get('items') or []
+    print('%s\U0001f4e5 feedback queue%s \u2014 %s shown, %s waiting for the hive' % (
+        B, R, len(items), data.get('waiting', '?')))
+    summ = data.get('summary') or {}
+    by_status = summ.get('by_status') or {}
+    if by_status:
+        print('  ' + '  '.join('%s=%s' % (k, v) for k, v in sorted(by_status.items())))
+    print()
+    for fb in items:
+        t = fb.get('type', '?')
+        stt = fb.get('status', '?')
+        label = TYPE_LABELS.get(t, t)
+        emoji = TYPEmoji.get(t, '\U0001f4ac')
+        subject = str(fb.get('subject') or '')[:56]
+        mark = X if stt == 'open' else G
+        print('  %s%-4s%s %s%-11s%s %s%-11s%s %s' % (
+            mark, fb.get('id'), R, emoji, label, R, stt, R, subject))
+        tri = fb.get('triage') or {}
+        if tri.get('cls'):
+            print('        %striage:%s %s \u00b7 %s%s' % (
+                C, R, tri.get('cls'), tri.get('severity') or '',
+                (' \u00b7 ' + str(tri.get('at'))[:16]) if tri.get('at') else ''))
+        note = str(fb.get('review_notes') or '').strip()
+        if note:
+            print('        %s\u21b3 reply:%s %s' % (C, R, note[:160]))
+    print()
+    print('  answer one:  hivv feedback --reply <id> --note "what changed"')
+    print('  run the hive: hivv feedback --triage')
+
 def cmd_help(args) -> None:
     """Submit or list help requests, suggestions, complaints, and bugs.
 
@@ -12327,6 +12552,13 @@ def cmd_help(args) -> None:
     otherwise, so every document built from it sent readers to a command that
     printed the wrong thing. The list door is `hivv help list`.
     """
+    # The operator's half lives on the SAME command the submitters use:
+    # `hivv feedback` is the obvious name, so the doors that WORK
+    # WITH the queue belong there too.
+    if (getattr(args, "all", False) or getattr(args, "reply_id", None)
+            or getattr(args, "triage", False) or getattr(args, "stats", False)):
+        return _feedback_operator(args)
+
     action = getattr(args, "action", "list")
 
     if action == "list":
@@ -14878,7 +15110,15 @@ def cmd_nodes(args) -> None:
         status = n.get("status", "?")
         models = len(n.get("local_models", []))
         hb = n.get("last_heartbeat", 0)
-        hb_age = n.get("heartbeat_age_s") or (int(time.time()) - (hb / 1000) if hb else -1)
+        # A MEASURED 0 (heartbeated this second) is DATA, not absence: the
+        # old `or` read it as missing and re-derived a NEGATIVE age from
+        # int() truncation, so the freshest bee on the roster said "never".
+        # The two machines' clocks also disagree by a fraction — clamp
+        # instead of lying, and keep "never" for the genuinely absent.
+        _age = n.get("heartbeat_age_s")
+        if _age is None:
+            _age = max(0.0, int(time.time()) - (hb / 1000)) if hb else -1
+        hb_age = _age
         if hb_age < 0:
             hb_str = "never"
         elif hb_age < 90:
@@ -15197,7 +15437,12 @@ def cmd_node(args) -> None:
     name = " ".join(toks)
     if not name:
         die("usage: hivv node <name>  (e.g. hivv node yalla)")
-    code, p = http("GET", "/api/control/nodes")
+    # The SAME offline ladder `hivv nodes` uses — hub → local gateway → disk
+    # snapshot — so a card we CAN print beats a card we refuse to print
+    # because the hub blinked (2026-12-03: "finish up the details"). A TOTAL
+    # failure still dies with the original message; every extra door below
+    # is best-effort, so a fallback card has fewer sections, never a trace.
+    code, p, _source = _fetch_nodes()
     if code != 200 or not isinstance(p, dict):
         die(f"failed to fetch nodes: {p}")
     nodes = p.get("nodes", [])
@@ -15222,9 +15467,9 @@ def cmd_node(args) -> None:
     # Cryptographic identity + measured trust (identity layer Phases 1+5) —
     # BEST-EFFORT: an older hub without these endpoints, or a dead one, must
     # never break `hivv node` (the core fields print regardless).
+    _nid = match.get("id", "")
     ident = trust_blk = None
     try:
-        _nid = match.get("id", "")
         _ic, _ip = http("GET", f"/api/identity/{_nid}")
         if _ic == 200 and isinstance(_ip, dict):
             ident = _ip
@@ -15234,20 +15479,84 @@ def cmd_node(args) -> None:
     except Exception:
         ident = trust_blk = None
 
+    # What this bee HAS DONE and how fast it really answers — the hive-side
+    # facts (asked 2026-12-03: "its nice to have more details"). THE SAME
+    # LAW as identity/trust above: BEST-EFFORT, so an older hub or a dead
+    # door never breaks the card — and a number we never measured is
+    # OMITTED, never printed as 0 (null ≠ 0; a measured 0 still prints 0).
+    honey = perf_rows = recent_rows = None
+    recent_note = None
+    try:
+        _hc, _hp = http("GET", f"/api/hive/honey/{_nid}", timeout=6)
+        if _hc == 200 and isinstance(_hp, dict):
+            honey = _hp
+    except Exception:
+        honey = None
+    try:
+        _pc, _pp = http("GET", "/api/hive/perf", timeout=6)
+        if _pc == 200 and isinstance(_pp, dict):
+            # ONE reader for every surface (card · brain · wow) — see
+            # _measured_perf for both row shapes and the zero-success law.
+            _mine = {str(_nid), str(match.get("name") or "")}
+            perf_rows = _measured_perf(_pp.get("samples"), _mine)
+    except Exception:
+        perf_rows = None
+    try:
+        _rc, _rp = http("GET", f"/api/provenance/requests?node={_nid}&limit=5",
+                        timeout=8)
+        if _rc == 200 and isinstance(_rp, dict):
+            recent_rows = [r for r in ((_rp.get("data") or {}).get("rows") or [])
+                           if isinstance(r, dict)]
+            _prov_numbers(recent_rows)   # '15217' is a number, not a dash
+        elif _rc in (401, 403):
+            # operator view — hand over the FIX, never crash, never fake rows
+            recent_note = ("operator view — run this on the hub, or export "
+                           "HIVV_CONTROL_TOKEN=<hub token>")
+    except Exception:
+        recent_rows = None
+
     if getattr(args, "json_output", False):
+        if isinstance(p, dict) and p.get("_fallback"):
+            # A snapshot card must SAY it is a snapshot — a consumer cannot
+            # tell live facts from hour-old ones otherwise (null ≠ live).
+            match["_fallback"] = p["_fallback"]
         if ident:
             match["identity"] = ident
         if trust_blk:
             match["trust"] = trust_blk
+        if honey is not None:
+            match["honey"] = honey
+        if perf_rows is not None:
+            match["speed"] = perf_rows
+        if recent_rows is not None:
+            # [] means the door ANSWERED with no rows (measured-empty); an
+            # absent key means we could not ask at all (403 / offline).
+            # Two different truths — kept apart, the null ≠ 0 law in JSON.
+            match["recent_requests"] = recent_rows
+        if recent_note:
+            match["recent_requests_note"] = recent_note
         print(json.dumps(match, indent=2))
         return
 
     # Human-readable output
     n = match
     hb = n.get("last_heartbeat", 0)
-    hb_age = int(time.time()) - (hb / 1000) if hb else -1
+    # Prefer the hub's OWN age (computed with the hub's clock), and never
+    # render a fresh heartbeat as "never": int() truncation turns an age of
+    # −0.4s negative, and the two machines do not share a clock. A measured
+    # 0 is data — only an ABSENT heartbeat earns "never" (the 56-years bug).
+    _age = n.get("heartbeat_age_s")
+    if _age is None:
+        _age = max(0.0, int(time.time()) - (hb / 1000)) if hb else -1
+    hb_age = _age
     hb_str = f"{int(hb_age)}s ago" if hb_age >= 0 else "never"
     models = n.get("local_models", [])
+
+    # Say WHY a section may be missing when this card came from a fallback
+    # view — an absent honey line must never be mistaken for "no honey".
+    for _bl in _offline_banner(p):
+        for _wl in _wrap_text(_bl, _term_width() - 2):
+            print(f"  \033[33m{_wl}\033[0m")
 
     print(f"\n\033[1m{n.get('name', n.get('id', '?'))}\033[0m ({n.get('id', '?')})")
     lan_ip = n.get('lan_ip') or n.get('ip', '?')
@@ -15364,10 +15673,62 @@ def cmd_node(args) -> None:
     elif models:
         print(f"\n  \033[2m· no LLM issues detected\033[0m")
 
+    # The hive-side facts: what this bee has EARNED and how fast it really
+    # answers — the measured EWMA the bee itself cannot inflate.
+    if honey is not None or perf_rows:
+        print(f"\n\033[1mhive\033[0m")
+        if honey:
+            _h = honey.get("honey")
+            _hs = f"{int(_h):,}" if isinstance(_h, (int, float)) else "\u2014"
+            _bits = []
+            if honey.get("rank"):
+                _bits.append(str(honey.get("rank")))
+            if isinstance(honey.get("streak_days"), (int, float)):
+                _bits.append(f"streak {int(honey.get('streak_days'))}d")
+            if isinstance(honey.get("position"), (int, float)):
+                _bits.append(f"#{int(honey.get('position'))} of the hive")
+            _joined = " · ".join(_bits)
+            _suffix = f" · {_joined}" if _joined else ""
+            print(f"  honey       {_hs}{_suffix}")
+        for _s in (perf_rows or [])[:2]:
+            # Reads the RESOLVED keys the block above wrote — the raw field
+            # differs per shape (ewma_tps vs tps) and reading it here would
+            # render a memory row as a measured 0.0 tok/s.
+            _tps = float(_s.get("_tps") or 0)
+            _sb = [f"{_tps:.1f} tok/s"]
+            _ttfb = _s.get("_ttfb")
+            if isinstance(_ttfb, (int, float)) and _ttfb:
+                _sb.append(f"{float(_ttfb) / 1000:.2f}s first token")
+            _sb.append(str(_s.get("model") or "?").split("/")[-1]
+                       .replace(".gguf", "")[:34])
+            if isinstance(_s.get("_n"), (int, float)):
+                _sb.append(f"n={int(_s.get('_n'))}")   # successes, not attempts
+            _line = " · ".join(_sb)
+            print(f"  speed       {_line}")
+
     loc = n.get("location", {})
     if loc:
         print(f"\n\033[1mlocation\033[0m")
         print(f"  {loc.get('city', '?')}, {loc.get('region', '?')}, {loc.get('country', '?')}")
+
+    # The last few requests this bee SERVED — the drill-down the chooser
+    # promises. Operator view, so on a normal box it is the fix, not a crash.
+    if recent_rows:
+        print(f"\n\033[1mrecent requests\033[0m ({len(recent_rows)})")
+        for r in recent_rows:
+            _when = str(r.get("created_at") or "")[11:19] or "?"
+            _mdl = (str(r.get("model") or "?").split("/")[-1]
+                    .replace(".gguf", "")[:30])
+            _d = r.get("duration_ms")
+            _ds = f"{float(_d) / 1000:.1f}s" if isinstance(_d, (int, float)) else "\u2014"
+            _t = r.get("tokens_per_sec")
+            _ts = f"{float(_t):.1f}" if isinstance(_t, (int, float)) else "\u2014"
+            _err = "  \033[31m\u2717\033[0m" if str(r.get("status") or "") == "error" else ""
+            print(f"  {_when}  {_mdl:<30} {_ds:>7} {_ts:>7} tok/s{_err}")
+        print(f"  \033[2mfull ledger: {APP} history \u00b7 per-bee: {APP} speeds\033[0m")
+    elif recent_note:
+        print(f"\n\033[1mrecent requests\033[0m")
+        print(f"  \033[2m\u00b7 {recent_note}\033[0m")
     print()
 
 def _node_llm_ports(match: dict) -> list[int]:
@@ -16120,6 +16481,1306 @@ def cmd_add(args) -> None:
             if p.get("code") == "IDENTITY_REQUIRED" and p.get("hint"):
                 print(f"    \033[2m{p['hint']}\033[0m")
         print()
+
+# ══════════════════════════════════════════════════════════════════════════
+# HIVV KEYS — the operator's OWN API keys, on THIS box
+# ══════════════════════════════════════════════════════════════════════════
+#
+# `hivv add` DONATES a key to the hive. `hivv keys` manages the keys that
+# stay HERE: a local 0600 file under $STATE_DIR/keys, a provider the router
+# can reach, and a share the hive may spend on it.
+#
+# THE LAWS
+#   K1  A KEY NEVER REACHES THE TERMINAL BY ACCIDENT. Every verb prints a
+#       FINGERPRINT (first 4 + last 4). The one exception is `keys export`,
+#       which exists precisely to print a key — so it asks first, and says
+#       where the value will land (the shell history).
+#   K2  A KEY FILE LIVES UNDER $STATE_DIR, MODE 0600, IN A 0700 DIRECTORY.
+#       Never inside a git checkout, never beside the CLI — a checkout is a
+#       thing people commit, and a key in it is a key in the world.
+#   K3  A KEY THAT DOES NOT WORK IS NOT STORED. `add` PROVES it first (the
+#       model's list, or one 1-token completion) and refuses to keep a key
+#       the provider rejected.
+#   K4  THE HUB IS NOT THE OWNER OF THE FILE. A hub that refuses to bind
+#       (401 IDENTITY_REQUIRED) leaves the LOCAL setup intact — the key is
+#       saved; only the binding did not happen.
+#   K5  THE SHARE IS A CEILING, NOT A HOLE — a percentage of the owner's OWN
+#       measured daily tokens, optionally capped by an absolute number.
+
+# The hub's provider ids (api/lib/key-donation.js KNOWN_PROVIDERS) plus the
+# free-pool registry (api/lib/free-pools.js). The hub's 400 is the
+# authority; this list is the friendly first door.
+_KEY_PROVIDERS = {
+    "openai", "anthropic", "google", "groq", "mistral", "deepseek",
+    "openrouter", "together", "qwen", "fireworks", "perplexity",
+    "ollama", "llamacpp", "lmstudio", "localai", "vllm", "textgen",
+    "custom",
+    # MINIMAX + XIAOMI MIMO — routable AND donatable.
+    "minimax", "mimo", "xiaomi",
+    # the free/trial pools
+    "nvidia", "huggingface", "github_models", "cerebras", "cloudflare",
+    "cohere", "pollinations", "siliconflow", "runcrate", "sambanova",
+    "novita", "chutes", "deepinfra", "nebius", "baseten", "replicate",
+    "scaleway", "upstage", "ai21", "zhipu", "stepfun", "moonshot",
+    "vercel", "portkey", "ovh",
+}
+
+# hostname → hub provider id. A URL is the hint; the provider id is what
+# gets registered. A sub-domain matches its parent (api.minimax.io is
+# minimax.io), so a regional endpoint still lands on the right provider.
+_KEY_PROVIDER_HOSTS = {
+    "api.minimax.io":                "minimax",
+    "minimax.io":                    "minimax",
+    "token-plan-sgp.xiaomimimo.com": "mimo",
+    "xiaomimimo.com":                "mimo",
+    "api.openai.com":                "openai",
+    "openai.com":                    "openai",
+    "api.anthropic.com":             "anthropic",
+    "anthropic.com":                 "anthropic",
+    "generativelanguage.googleapis.com": "google",
+    "api.groq.com":                  "groq",
+    "groq.com":                      "groq",
+    "api.deepseek.com":              "deepseek",
+    "deepseek.com":                  "deepseek",
+    "openrouter.ai":                 "openrouter",
+    "api.mistral.ai":                "mistral",
+    "mistral.ai":                    "mistral",
+    "dashscope.aliyuncs.com":        "qwen",
+    "open.bigmodel.cn":              "zhipu",
+    "api.stepfun.com":               "stepfun",
+    "stepfun.com":                   "stepfun",
+    "api.moonshot.cn":               "moonshot",
+    "moonshot.cn":                   "moonshot",
+}
+
+# The default endpoint + dialect + model of a provider, for `keys add
+# minimax` (a NAME instead of a URL). These mirror api/lib/providers.js
+# PROVIDER_DEFAULTS — the hub's own table — so the two cannot disagree
+# about where a provider lives. The two providers whose wire shape is NOT
+# the OpenAI one (cloudflare, cohere) are deliberately absent: a URL is
+# the only honest way to name those.
+_KEY_PROVIDER_DEFAULTS = {
+    "openai":     ("https://api.openai.com/v1", "openai", "gpt-4o"),
+    "anthropic":  ("https://api.anthropic.com", "anthropic", "claude-sonnet-4-20250514"),
+    "google":     ("https://generativelanguage.googleapis.com/v1beta", "openai", "gemini-flash-lite-latest"),
+    "minimax":    ("https://api.minimax.io/v1", "openai", "MiniMax-M3.1-Flash"),
+    "mimo":       ("https://token-plan-sgp.xiaomimimo.com/v1", "openai", "mimo-v2.6-pro"),
+    "mistral":    ("https://api.mistral.ai/v1", "openai", "mistral-medium-latest"),
+    "groq":       ("https://api.groq.com/openai/v1", "openai", "llama-3.3-70b-versatile"),
+    "deepseek":   ("https://api.deepseek.com/v1", "openai", "deepseek-chat"),
+    "openrouter": ("https://openrouter.ai/api/v1", "openai", "openrouter/auto"),
+    "together":   ("https://api.together.xyz/v1", "openai", "meta-llama/Llama-3.3-70B-Instruct-Turbo"),
+    "fireworks":  ("https://api.fireworks.ai/inference/v1", "openai", "accounts/fireworks/models/llama-v3p3-70b-instruct"),
+    "perplexity": ("https://api.perplexity.ai", "openai", "sonar"),
+    "qwen":       ("https://dashscope.aliyuncs.com/compatible-mode/v1", "openai", "qwen-max"),
+    "zhipu":      ("https://open.bigmodel.cn/api/paas/v4", "openai", "glm-4-flash"),
+    "stepfun":    ("https://api.stepfun.com/v1", "openai", "step-3.5-flash"),
+    "moonshot":   ("https://api.moonshot.cn/v1", "openai", "kimi-k2-0905-preview"),
+    # the free/trial pools
+    "nvidia":     ("https://integrate.api.nvidia.com/v1", "openai", "nvidia/nemotron-3.5-super-vl-120b-a12b"),
+    "huggingface": ("https://router.huggingface.co/v1", "openai", "deepseek-ai/DeepSeek-V4.1-Flash-1017"),
+    "github_models": ("https://models.github.ai/inference", "openai", "openai/gpt-4.1"),
+    "cerebras":   ("https://api.cerebras.ai/v1", "openai", "llama-3.3-70b"),
+    "pollinations": ("https://text.pollinations.ai/openai", "openai", "openai-fast"),
+    "siliconflow": ("https://api.siliconflow.cn/v1", "openai", "Qwen/Qwen3-8B"),
+    "sambanova":  ("https://api.sambanova.ai/v1", "openai", "GLM-5.3"),
+    "novita":     ("https://api.novita.ai/v3/openai", "openai", "deepseek/deepseek-v4.1-flash-1017"),
+    "chutes":     ("https://llm.chutes.ai/v1", "openai", "Qwen/Qwen3-235B-A22B"),
+    "deepinfra":  ("https://api.deepinfra.com/v1/openai", "openai", "meta-llama/Llama-3.3-70B-Instruct"),
+    "nebius":     ("https://api.studio.nebius.ai/v1", "openai", "meta-llama/Llama-3.3-70B-Instruct"),
+    "baseten":    ("https://inference.baseten.co/v1", "openai", "Qwen/Qwen3-32B"),
+    "replicate":  ("https://api.replicate.com/v1", "openai", "meta/meta-llama-3-70b-instruct"),
+    "scaleway":   ("https://api.scaleway.com/v1", "openai", "meta-llama/Llama-3.1-70b-instruct"),
+    "upstage":    ("https://api.upstage.ai/v1", "openai", "solar-pro"),
+    "ai21":       ("https://api.ai21.com/studio/v1", "openai", "jamba-mini"),
+    "vercel":     ("https://ai-gateway.vercel.sh/v1", "openai", "openai/gpt-4o-mini"),
+    "portkey":    ("https://api.portkey.ai/v1", "openai", "gpt-4o-mini"),
+    "ovh":        ("https://oai.endpoints.kepler.ai.cloud.ovh.net/v1", "openai", "meta-llama/Llama-3.3-70B-Instruct"),
+    "runcrate":   ("https://api.runcrate.ai/v1", "openai", "Qwen/Qwen3.5-27B"),
+}
+
+_KEY_VERBS = ("list", "status", "add", "remove", "share", "privacy",
+                "probe", "export", "rotate-hivv")
+
+
+def _key_tty() -> bool:
+    """True when there is a human on the other end of stdin."""
+    try:
+        return bool(sys.stdin and sys.stdin.isatty())
+    except Exception:
+        return False
+
+
+def _key_host(url: str) -> str:
+    """The hostname of a URL (or of a bare host) — lowercase, no port."""
+    u = str(url or "").strip()
+    if not u:
+        return ""
+    if "://" not in u:
+        u = "https://" + u
+    try:
+        host = urllib.parse.urlsplit(u).hostname or ""
+    except ValueError:
+        return ""
+    return host.lower()
+
+
+def _key_is_url(target: str) -> bool:
+    """True when the thing typed is a URL, not a provider NAME.
+
+    "minimax" is a name; "api.minimax.io" and "http://127.0.0.1:8080/v1"
+    are URLs. Without this, a bare provider name would be read as the
+    hostname "minimax" and the operator would be asked to name a provider
+    they had already named.
+    """
+    t = str(target or "").strip()
+    if not t:
+        return False
+    if "://" in t:
+        return True
+    head = t.split("/")[0]
+    return "." in head or ":" in head
+
+
+def _key_provider_for_host(host: str) -> str:
+    """The hub provider id for a hostname — "" when we do not know it."""
+    h = str(host or "").strip().lower()
+    if not h:
+        return ""
+    if h in _KEY_PROVIDER_HOSTS:
+        return _KEY_PROVIDER_HOSTS[h]
+    # a sub-domain of a known host (api.minimax.io, sgp.xiaomimimo.com, …)
+    for known, pid in _KEY_PROVIDER_HOSTS.items():
+        if h.endswith("." + known):
+            return pid
+    return ""
+
+
+def _key_provider_for_url(url: str) -> str:
+    """The hub provider id for a URL — "" when we do not know it."""
+    return _key_provider_for_host(_key_host(url))
+
+
+def _key_endpoint_for(url: str) -> tuple:
+    """(base, dialect) for a provider URL.
+
+    openai:    {base}/chat/completions   — Authorization: Bearer <key>
+    anthropic: {base}/v1/messages         — x-api-key + anthropic-version
+
+    A path ending in /anthropic selects the Anthropic dialect. An OpenAI
+    base without a version gets /v1 — but a base that ALREADY names one
+    (…/v1, …/v1beta, …/openai/v1) is left alone: appending /v1 to /v1beta
+    would ask for a path that does not exist.
+    """
+    u = str(url or "").strip().rstrip("/")
+    if not u:
+        return "", "openai"
+    if "://" not in u:
+        u = "https://" + u
+    try:
+        parts = urllib.parse.urlsplit(u)
+    except ValueError:
+        return "", "openai"
+    path = parts.path.rstrip("/")
+    dialect = "openai"
+    if path.endswith("/anthropic"):
+        dialect = "anthropic"
+        path = path[: -len("/anthropic")]
+    base = urllib.parse.urlunsplit((parts.scheme, parts.netloc, path, "", ""))
+    if dialect == "openai":
+        last = path.rsplit("/", 1)[-1]
+        if not re.match(r"^v\d", last or ""):
+            base = base + "/v1"
+    return base, dialect
+
+
+def _key_chat_url(base: str, dialect: str) -> str:
+    """Where a completion goes for this dialect."""
+    if dialect == "anthropic":
+        return base.rstrip("/") + "/v1/messages"
+    return base.rstrip("/") + "/chat/completions"
+
+
+def _key_models_url(base: str, dialect: str) -> str:
+    """Where the model's list lives for this dialect."""
+    if dialect == "anthropic":
+        return base.rstrip("/") + "/v1/models"
+    return base.rstrip("/") + "/models"
+
+
+def _key_auth_headers(api_key: str, dialect: str) -> dict:
+    """The auth headers of this dialect — the key rides nothing else."""
+    if dialect == "anthropic":
+        return {"x-api-key": api_key, "anthropic-version": "2023-06-01"}
+    return {"Authorization": f"Bearer {api_key}"}
+
+
+def _key_fingerprint(api_key: str) -> str:
+    """A fingerprint for a key — first 4 + last 4. NEVER the middle.
+
+    A key shorter than 12 characters has no printable middle worth hiding,
+    so it prints as **** — four characters of a short secret is most of it.
+    """
+    k = str(api_key or "")
+    if len(k) < 12:
+        return "****"
+    return f"{k[:4]}…{k[-4:]}"
+
+
+def _key_redact(text: str, api_key: str) -> str:
+    """A provider's answer with the key taken out of it."""
+    s = str(text or "")
+    if api_key:
+        s = s.replace(api_key, "<redacted>")
+    return s
+
+
+def _key_env_names(provider: str) -> list:
+    """The environment variables a key may already live in."""
+    p = re.sub(r"[^A-Za-z0-9]+", "_", str(provider or "").strip().lower()).strip("_").upper()
+    if not p:
+        return []
+    return [f"HIVV_{p}_KEY", f"{p}_API_KEY"]
+
+
+def _key_slug(name: str) -> str:
+    """A safe filename — anything outside [A-Za-z0-9._-] becomes _."""
+    slug = re.sub(r"[^A-Za-z0-9._-]", "_", str(name or "").strip())
+    return slug or "key"
+
+
+def _key_store_dir() -> Path:
+    """Where the operator's keys live — under STATE_DIR, never in a checkout."""
+    return Path(STATE_DIR) / "keys"
+
+
+def _key_hub_token() -> str | None:
+    """The user's OWN hub token, when there is one.
+
+    A personal key binds to the caller's VERIFIED scopes. The bee's node
+    secret proves ONE of them (node:<id>); a Bearer users.api_key proves
+    another (user:<id>). They are the same PERSON, and the hub binds a key to
+    EVERY scope the caller proved — so sending the api key as the bearer
+    (while the node secret rides along in the headers) makes the key reachable
+    from BOTH: the browser session, the bee, and the API key OpenCode carries.
+
+    WITHOUT it the key binds to the bee alone, and OpenCode's user:<id>
+    scope cannot spend it — the key would work in the CLI and nowhere else.
+
+    Never printed, never written to a repo: read from the environment or from
+    the 0600 file beside the other keys.
+    """
+    for candidate in (os.environ.get("HIVV_API_KEY"),):
+        if candidate and len(candidate.strip()) >= 16:
+            return candidate.strip()
+    try:
+        f = _key_store_dir() / "hivv.key"
+        if f.exists():
+            tok = f.read_text(encoding="utf-8").strip()
+            if len(tok) >= 16:
+                return tok
+    except OSError:
+        pass
+    return None
+
+
+def _key_path(name: str) -> Path:
+    """The file one key lives in."""
+    return _key_store_dir() / (f"{_key_slug(name)}.json")
+
+
+def _key_write(rec: dict) -> Path:
+    """Write one key file — 0600, in a 0700 directory, under STATE_DIR."""
+    d = _key_store_dir()
+    try:
+        d.mkdir(parents=True, exist_ok=True, mode=0o700)
+        os.chmod(d, 0o700)
+    except OSError as e:
+        die(f"cannot create the key directory {d}: {e}")
+    body = {k: v for k, v in rec.items() if not str(k).startswith("_")}
+    path = _key_path(body.get("name") or "key")
+    tmp = path.with_name(path.name + ".tmp")
+    try:
+        fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(body, indent=2) + "\n")
+        os.replace(str(tmp), str(path))
+        os.chmod(path, 0o600)
+    except OSError as e:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        die(f"cannot write {path}: {e}")
+    return path
+
+
+def _key_read_file(path) -> dict | None:
+    """Read one key file. A missing or malformed file is None — never a crash."""
+    try:
+        raw = Path(path).read_text(encoding="utf-8", errors="replace")
+    except (OSError, ValueError):
+        return None
+    try:
+        data = json.loads(raw)
+    except (json.JSONDecodeError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _key_load(name: str) -> dict:
+    """The key record for a name — or a clean failure (no traceback)."""
+    path = _key_path(name)
+    if not path.exists():
+        die(f"no key named {name!r} — {APP} keys list to see the ones you have")
+    rec = _key_read_file(path)
+    if not rec:
+        die(f"the key file for {name!r} is unreadable or malformed: {path}\n"
+            f"  it is a local file — move it aside and add the key again")
+    rec.setdefault("name", _key_slug(name))
+    rec["_path"] = str(path)
+    return rec
+
+
+def _key_list() -> list:
+    """Every key file on this box — a malformed one is skipped, not fatal."""
+    d = _key_store_dir()
+    out = []
+    try:
+        files = sorted(d.glob("*.json"))
+    except OSError:
+        return out
+    for f in files:
+        rec = _key_read_file(f)
+        if not rec:
+            continue
+        rec.setdefault("name", f.stem)
+        rec["_path"] = str(f)
+        out.append(rec)
+    return out
+
+
+def _key_share_pct(value) -> int | None:
+    """A share percentage — a whole number 0..100. None when it is not one."""
+    if value is None:
+        return None
+    s = str(value).strip()
+    if not s:
+        return None
+    try:
+        pct = int(s)
+    except ValueError:
+        # the hub parses with parseInt — "12.7" is 12 there too
+        try:
+            pct = int(float(s))
+        except (TypeError, ValueError):
+            return None
+    if pct < 0 or pct > 100:
+        return None
+    return pct
+
+
+def _key_ask(prompt: str, default: str = "") -> str:
+    """One question — the default on an empty answer, EOF-safe."""
+    try:
+        hint = f" [{default}]" if default else ""
+        ans = input(f"  {prompt}{hint}: ").strip()
+    except (EOFError, KeyboardInterrupt):
+        print()
+        return default
+    return ans or default
+
+
+def _key_request(url: str, api_key: str, dialect: str, *, method: str = "GET",
+                 body=None, timeout: float = 25.0) -> tuple:
+    """One request to the PROVIDER (never to hivv.org) → (status, body, ms)."""
+    headers = {"accept": "application/json", "user-agent": f"{APP}/{VERSION}"}
+    headers.update(_key_auth_headers(api_key, dialect))
+    data = None
+    if body is not None:
+        data = json.dumps(body).encode()
+        headers["content-type"] = "application/json"
+    started = time.time()
+    req = urllib.request.Request(url, data=data, method=method, headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            raw = r.read().decode("utf-8", errors="replace")
+            return r.status, raw, int((time.time() - started) * 1000)
+    except urllib.error.HTTPError as e:
+        raw = e.read().decode("utf-8", errors="replace") if e.fp else ""
+        return e.code, raw, int((time.time() - started) * 1000)
+    except Exception as e:
+        return 0, f"network error: {e}", int((time.time() - started) * 1000)
+
+
+def _key_models(base: str, api_key: str, dialect: str) -> tuple:
+    """The provider's model ids — ([], status, body) when it will not say."""
+    status, raw, _ms = _key_request(_key_models_url(base, dialect), api_key, dialect)
+    if status != 200:
+        return [], status, raw
+    try:
+        data = json.loads(raw)
+    except (json.JSONDecodeError, ValueError):
+        return [], status, raw
+    if not isinstance(data, dict):
+        return [], status, raw
+    items = data.get("data")
+    if not isinstance(items, list):
+        items = data.get("models")
+    if not isinstance(items, list):
+        return [], status, raw
+    ids = []
+    for it in items:
+        mid = None
+        if isinstance(it, dict):
+            mid = it.get("id") or it.get("name")
+        elif isinstance(it, str):
+            mid = it
+        if mid:
+            ids.append(str(mid))
+    return ids, status, raw
+
+
+def _key_answer(raw: str) -> str:
+    """The text of a provider's answer — both dialects, one reader."""
+    try:
+        data = json.loads(raw)
+    except (json.JSONDecodeError, ValueError):
+        return ""
+    if not isinstance(data, dict):
+        return ""
+    choices = data.get("choices")
+    if isinstance(choices, list) and choices and isinstance(choices[0], dict):
+        msg = choices[0].get("message") or {}
+        if isinstance(msg, dict):
+            content = msg.get("content")
+            if isinstance(content, list):
+                parts = []
+                for c in content:
+                    if isinstance(c, dict) and c.get("text"):
+                        parts.append(str(c["text"]))
+                return "".join(parts)
+            if content:
+                return str(content)
+    # the Anthropic dialect
+    blocks = data.get("content")
+    if isinstance(blocks, list):
+        return "".join(str(b.get("text", "")) for b in blocks if isinstance(b, dict))
+    return ""
+
+
+def _key_usage(raw: str) -> dict:
+    """The token usage a provider reported — {} when it reported none."""
+    try:
+        data = json.loads(raw)
+    except (json.JSONDecodeError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    usage = data.get("usage")
+    return usage if isinstance(usage, dict) else {}
+
+
+def _key_default_model(provider: str) -> str:
+    """The provider's default model — "" when we do not know one."""
+    row = _KEY_PROVIDER_DEFAULTS.get(str(provider or "").strip().lower())
+    return row[2] if row else ""
+
+
+_KEYS_HELP = f"""\033[1m{APP} keys\033[0m — YOUR own API keys, on this box
+
+  {APP} keys list                      every key here (never the key itself)
+  {APP} keys add <url|provider>        the magic: give it a URL, it works it out
+  {APP} keys remove <name>             forget one (and deactivate it on the hub)
+  {APP} keys share <name> [pct]        how much of YOUR tokens the hive may spend (0-100)
+  {APP} keys privacy <name> <private|shared>
+  {APP} keys probe <name>              test it DIRECT — never touches hivv.org
+  {APP} keys export <name>             the env vars to paste (prints the key — it asks first)
+
+  flags: --key KEY  --name NAME  --private  --shared  --share N  --share-max N
+         --model M  --yes  --json
+
+  a key file lives in $STATE_DIR/keys, mode 0600, in a 0700 directory.
+  it never goes into a git checkout, and it never reaches this terminal
+  unless you ask for it with `export`."""
+
+
+def cmd_keys(args) -> None:
+    """hivv keys <verb> — the operator's OWN API keys, on THIS box.
+
+    list | status <name> | add <url|provider> | remove <name> | share <name> [pct]
+    | privacy <name> <private|shared> | probe <name> | export <name>
+    | rotate-hivv
+
+    Every verb prints a FINGERPRINT, never the key. `export` is the one
+    exception, and it asks first.
+    """
+    action = str(getattr(args, "action", None) or "list").strip().lower()
+    if action in ("list", "ls"):
+        return cmd_keys_list(args)
+    if action in ("status", "stat", "usage"):
+        return cmd_keys_status(args)
+    if action in ("rotate-hivv", "rotate_hivv", "api-key", "apikey"):
+        return cmd_keys_rotate_hivv(args)
+    if action == "add":
+        return cmd_keys_add(args)
+    if action in ("remove", "rm", "delete", "forget"):
+        return cmd_keys_remove(args)
+    if action == "share":
+        return cmd_keys_share(args)
+    if action == "privacy":
+        return cmd_keys_privacy(args)
+    if action == "probe":
+        return cmd_keys_probe(args)
+    if action == "export":
+        return cmd_keys_export(args)
+    if action in ("help", "-h", "--help"):
+        print(_KEYS_HELP)
+        return
+    die(f"unknown keys action {action!r} — try: {APP} keys "
+        f"{' | '.join(_KEY_VERBS)}")
+
+
+
+def _key_effective_model(rec: dict) -> str:
+    """The model this key will ACTUALLY send.
+
+    '*' means the provider's default — and that is a DIFFERENT model per
+    provider (MiniMax-M3.1-Flash, mimo-v2.6-pro, …). It is the one thing an
+    operator wants to know before their money is spent, so it is resolved
+    rather than shown as a wildcard.
+    """
+    pinned = str(rec.get("model") or "").strip()
+    if pinned and pinned != "*":
+        return pinned
+    provider = str(rec.get("provider") or "").strip().lower()
+    row = _KEY_PROVIDER_DEFAULTS.get(provider)
+    if row and len(row) > 2 and row[2]:
+        return str(row[2])
+    return "provider default"
+
+
+def cmd_keys_status(args) -> None:
+    """hivv keys status <name> — THE LIVE NUMBERS for one key.
+
+    The share is a CEILING; a ceiling nobody can see is a guess. This reads
+    the hub's live window (the same one the share is measured against) and
+    prints, in plain words:
+
+      · YOUR tokens today          (the base the share is a percentage OF)
+      · the hive's tokens today     (what the hive actually spent)
+      · the ceiling                 (share_pct% of yours, or the cap)
+      · what is left                (the room the hive still has)
+
+    Every number is labelled with where it came from, and a dead door says
+    so rather than showing a zero.
+    """
+    name = str(getattr(args, "name", None) or "").strip()
+    if not name:
+        die(f"which key? — {APP} keys list to see them")
+    rec = _key_load(name)
+    as_json = bool(getattr(args, "json_output", False))
+
+    provider = str(rec.get("provider") or "?")
+    model = _key_effective_model(rec)
+    privacy = str(rec.get("privacy") or "private")
+    share_pct = rec.get("share_pct")
+    share_max = rec.get("share_max_tokens_per_day")
+    usage_token = rec.get("usage_token") or ""
+
+    window = None
+    door_error = None
+    totals = {}
+    if usage_token:
+        _tk = _key_hub_token()
+        code, resp = http("GET", f"/api/keys/usage?token={usage_token}",
+                          timeout=20, token=_tk)
+        if code == 200 and isinstance(resp, dict):
+            keyinfo = resp.get("key") or {}
+            window = keyinfo.get("window") or {}
+            totals = keyinfo.get("totals") or {}
+        else:
+            door_error = (code, resp.get('error') if isinstance(resp, dict) else resp)
+
+    owner_tokens = (window or {}).get("ownerTokens")
+    shared_tokens = (window or {}).get("sharedTokens")
+    tokens_today = (window or {}).get("tokensToday")
+
+    # THE CEILING — the same arithmetic the hub enforces (lib/key-share.js):
+    # min(share_pct% of the owner's measured tokens, the absolute cap).
+    ceiling = None
+    left = None
+    if isinstance(owner_tokens, int) and isinstance(share_pct, int) and share_pct > 0:
+        ratio_cap = -(-owner_tokens * share_pct // 100)   # ceil
+        ceiling = ratio_cap if share_max is None else min(ratio_cap, int(share_max))
+        used = shared_tokens if isinstance(shared_tokens, int) else 0
+        left = max(0, ceiling - used)
+
+    if as_json:
+        print(json.dumps({
+            "name": name,
+            "provider": provider,
+            "model": model,
+            "privacy": privacy,
+            "share_pct": share_pct,
+            "share_max_tokens_per_day": share_max,
+            # THE HUB'S OWN NAMES — the CLI's json mirrors the door's json,
+            # so a reader can compare them without translating.
+            "ownerTokens": owner_tokens,
+            "sharedTokens": shared_tokens,
+            "todayTokens": tokens_today,
+            "ceiling": ceiling,
+            "left": left,
+            "hub_key_id": rec.get("hub_key_id"),
+            "source": "/api/keys/usage (the hub live window)",
+            "unavailable": door_error,
+        }, indent=2))
+        return
+
+    print(f"\033[1m{APP} keys status {name}\033[0m — {provider} · {model} · {privacy}")
+    print(f"  \033[2mshare: {share_pct if share_pct is not None else 0}% of your daily tokens"
+          + (f", never more than {share_max}/day" if share_max is not None else "")
+          + "\033[0m")
+    if door_error:
+        print(f"  \033[33m!\033[0m the hub window door did not answer "
+              f"(HTTP {door_error[0]}: {door_error[1]}) — no numbers, no guesses")
+        return
+    if window is None:
+        print("  \033[2mthe hub has no window for this key yet — it has not been "
+              "used since the last restart\033[0m")
+        return
+
+    def _n(v):
+        return "—" if v is None else f"{v:,}"
+
+    print(f"  your tokens today     {_n(owner_tokens):>12}")
+    print(f"  the hive's today       {_n(shared_tokens):>12}")
+    print(f"  the ceiling            {_n(ceiling):>12}")
+    print(f"  what is left           {_n(left):>12}")
+    if ceiling is None:
+        print("  \033[2mthe share is a percentage of a MEASUREMENT — with no spend "
+              "yours today there is nothing to share (2% of nothing is nothing)\033[0m")
+    print("  \033[2msource: /api/keys/usage — the hub live window, reset on restart\033[0m")
+
+
+def cmd_keys_rotate_hivv(args) -> None:
+    """hivv keys rotate-hivv — mint a NEW hivv api key and write the file.
+
+    The key OpenCode carries lives in $STATE_DIR/keys/hivv.key. If you mint
+    a new one somewhere else, OpenCode keeps sending the OLD one and fails
+    quietly. This does both halves: it mints the key at the hub and rewrites
+    the file the tools read — atomically, at 0600.
+
+    The old key stops working the moment the new one lands.
+    """
+    as_json = bool(getattr(args, "json_output", False))
+    _tk = _key_hub_token()
+    if not _tk:
+        die("no hivv api key on this box yet — log in on hivv.org, or copy one "
+            f"into {_key_store_dir()}/hivv.key")
+
+    code, resp = http("POST", "/api/auth/api-key", body={}, timeout=30, token=_tk)
+    if code != 200 or not isinstance(resp, dict) or not resp.get("api_key"):
+        err = resp.get('error') if isinstance(resp, dict) else resp
+        die(f"the hub did not mint a key (HTTP {code}: {err})")
+
+    fresh = str(resp["api_key"])
+    path = _key_store_dir() / "hivv.key"
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        os.chmod(path.parent, 0o700)
+        tmp = path.with_name(path.name + ".tmp")
+        fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(fresh)
+        os.replace(str(tmp), str(path))
+        os.chmod(str(path), 0o600)
+    except OSError as e:
+        die(f"the key was minted but the file could not be written: {e}\n"
+            f"  \033[2mwrite it yourself: {path}\033[0m")
+
+    if as_json:
+        print(json.dumps({"ok": True, "path": str(path),
+                          "prefix": fresh[:8], "rotated": True}, indent=2))
+        return
+    print("  \033[32m✓\033[0m a NEW hivv api key is live; the old one stopped working")
+    print(f"  \033[2mwritten to {path} (0600) — OpenCode and the CLI read it from there\033[0m")
+    print("  \033[2mif OpenCode is running, RESTART ITS SERVICE — it read the old key"
+
+          " once, at load: opencode service restart\033[0m")
+
+
+def cmd_keys_list(args) -> None:
+
+    """hivv keys list — every key on THIS box (the key is never printed)."""
+    recs = _key_list()
+    as_json = bool(getattr(args, "json_output", False))
+    if as_json:
+        print(json.dumps({
+            "dir": str(_key_store_dir()),
+            "keys": [{
+                "name": r.get("name"),
+                "provider": r.get("provider"),
+                "endpoint": r.get("api_endpoint"),
+                "format": r.get("format"),
+                "privacy": r.get("privacy"),
+                "model": r.get("model"),
+                "share_pct": r.get("share_pct"),
+                "share_max_tokens_per_day": r.get("share_max_tokens_per_day"),
+                "models": r.get("models") or [],
+                "hub_key_id": r.get("hub_key_id"),
+                "fingerprint": _key_fingerprint(r.get("api_key")),
+                "path": r.get("_path"),
+            } for r in recs],
+        }, indent=2))
+        return
+    d = _key_store_dir()
+    if not recs:
+        print(f"\033[1m{APP} keys\033[0m — none yet")
+        print(f"  directory: {d}")
+        print(f"  \033[2madd one: {APP} keys add https://api.minimax.io/v1\033[0m")
+        return
+    print(f"\033[1m{APP} keys\033[0m — {len(recs)} on this box")
+    print(f"  {'NAME':<16}{'PROVIDER':<12}{'PRIVACY':<9}{'SHARE':<7}{'HUB':<7}{'MODEL':<24}{'KEY':<15}MODELS")
+    for r in recs:
+        models = r.get("models") or []
+        shown = ", ".join(str(m) for m in models[:2])
+        if len(models) > 2:
+            shown += f" (+{len(models) - 2})"
+        if not shown:
+            shown = "-"
+        privacy = str(r.get("privacy") or "private")
+        share = r.get("share_pct")
+        share = f"{share}%" if share is not None else "-"
+        hub = "yes" if r.get("hub_key_id") else "no"
+        # THE MODEL THIS KEY WILL ACTUALLY USE. '*' means "the provider's
+        # default" — which is a DIFFERENT model per provider, and the one
+        # thing an operator wants to know before their money is spent.
+        model = _key_effective_model(r)
+        print(f"  {str(r.get('name',''))[:15]:<16}"
+              f"{str(r.get('provider',''))[:11]:<12}"
+              f"{privacy[:8]:<9}{share:<7}{hub:<7}"
+              f"{model[:23]:<24}"
+              f"{_key_fingerprint(r.get('api_key')):<15}{shown}")
+    print()
+    for r in recs:
+        print(f"  \033[2m{r.get('name')}: {r.get('_path')}\033[0m")
+    print(f"  \033[2mthe directory: {d}\033[0m")
+    print(f"  \033[2mthese keys live on THIS machine only — nothing here was\033[0m")
+    print(f"  \033[2msent anywhere, and nothing here will print one by accident.\033[0m")
+
+
+def cmd_keys_add(args) -> None:
+    """hivv keys add <url|provider> — give it a URL, it works out the rest."""
+    target = str(getattr(args, "name", None) or "").strip()
+    if not target:
+        die(f"what should we add? a URL or a provider name — e.g. "
+            f"{APP} keys add https://token-plan-sgp.xiaomimimo.com/v1")
+
+    # ── 1 · the provider ─────────────────────────────────────────────
+    host = _key_host(target)
+    is_url = _key_is_url(target)
+    provider = _key_provider_for_url(target) if is_url else ""
+    if not provider and not is_url:
+        # a bare provider NAME ("minimax")
+        provider = target.lower()
+    if not provider:
+        # an unknown hostname → the operator names it, and the answer is
+        # remembered for the rest of this flow. Without a terminal there is
+        # nobody to ask, so it becomes what the spec says: custom.
+        provider = ""
+        if _key_tty():
+            provider = _key_ask(
+                f"which provider is {host}? (blank = custom)", "custom").strip().lower()
+        provider = provider or "custom"
+    if provider not in _KEY_PROVIDERS:
+        die(f"unknown provider {provider!r} — the hub knows: "
+            f"{', '.join(sorted(_KEY_PROVIDERS))}")
+    print(f"  provider: \033[1m{provider}\033[0m")
+
+    # ── 2 · the wire format ──────────────────────────────────────────
+    if is_url:
+        base, dialect = _key_endpoint_for(target)
+        if not base:
+            die(f"{target!r} is not a URL I can talk to")
+    else:
+        row = _KEY_PROVIDER_DEFAULTS.get(provider)
+        base = row[0] if row else ""
+        dialect = row[1] if row else "openai"
+        if not base:
+            die(f"the CLI does not know where {provider} lives — give the URL "
+                f"instead: {APP} keys add https://<{provider}-host>/v1")
+    # The one place the URL rule bends: api.anthropic.com speaks the
+    # Anthropic dialect, and the OpenAI one cannot work there at all. The
+    # URL's own shape still wins everywhere else.
+    if provider == "anthropic" and dialect != "anthropic":
+        dialect = "anthropic"
+        base = base.rstrip("/")
+        if base.endswith("/v1"):
+            base = base[:-3]
+    print(f"  endpoint: {base}  (\033[2m{dialect} dialect\033[0m)")
+
+    # ── 3 · the key ──────────────────────────────────────────────────
+    api_key = str(getattr(args, "key", None) or "").strip()
+    if not api_key:
+        for env in _key_env_names(provider):
+            val = str(os.environ.get(env) or "").strip()
+            if val:
+                api_key = val
+                print(f"  \033[2musing the {env} environment variable — "
+                      f"it never leaves this box\033[0m")
+                break
+    if not api_key:
+        if not _key_tty():
+            die(f"no key for {provider} — pass --key, or set "
+                f"{' or '.join(_key_env_names(provider))}")
+        try:
+            api_key = getpass.getpass(f"  API key for {provider}: ").strip()
+        except (EOFError, KeyboardInterrupt):
+            die("no key given")
+    if not api_key:
+        die(f"no key for {provider} — pass --key, or set "
+            f"{' or '.join(_key_env_names(provider))}")
+
+    # ── 4 · prove it works BEFORE storing anything ───────────────────
+    models, mstatus, _mraw = _key_models(base, api_key, dialect)
+    if models:
+        print(f"  \033[32m✓\033[0m the key works — {len(models)} model(s)")
+        for m in models[:12]:
+            print(f"      \033[2m{m}\033[0m")
+        if len(models) > 12:
+            print(f"      \033[2m… and {len(models) - 12} more\033[0m")
+    else:
+        # /models would not say → prove the key with ONE 1-token completion
+        probe_model = str(getattr(args, "model", None) or "") or _key_default_model(provider)
+        body = {"messages": [{"role": "user", "content": "hi"}], "max_tokens": 1}
+        if probe_model:
+            body["model"] = probe_model
+        status, raw, _ms = _key_request(
+            _key_chat_url(base, dialect), api_key, dialect,
+            method="POST", body=body, timeout=45)
+        if status == 0:
+            die(f"could not reach {base} — {raw}")
+        if status in (401, 403):
+            die(f"the provider refused the key (HTTP {status}) — nothing was stored\n"
+                f"  {_key_redact(raw, api_key)[:300]}")
+        if 200 <= status < 300:
+            print(f"  \033[32m✓\033[0m the key works (HTTP {status}) — "
+                  f"this provider has no model list (its /models answered {mstatus})")
+        else:
+            die(f"the provider answered HTTP {status} — nothing was stored\n"
+                f"  {_key_redact(raw, api_key)[:300]}")
+
+    # ── 5 · the privacy ───────────────────────────────────────────────
+    if getattr(args, "private", False):
+        privacy = "private"
+    elif getattr(args, "shared", False):
+        privacy = "shared"
+    elif _key_tty():
+        privacy = _key_ask(
+            "private (only you) or shared (the whole hive)?", "private").lower()
+        if privacy not in ("private", "shared"):
+            privacy = "private"
+    else:
+        privacy = "private"
+    print(f"  privacy: \033[1m{privacy}\033[0m")
+
+    # ── 6 · the share ────────────────────────────────────────────────
+    raw_share = getattr(args, "share_pct", None)
+    share_pct = _key_share_pct(raw_share)
+    if share_pct is None and raw_share is not None:
+        die(f"the share must be a whole number between 0 and 100 — got {raw_share!r}")
+    if share_pct is None:
+        ans = _key_ask("what % of your daily tokens may the hive spend?", "0") \
+            if _key_tty() else "0"
+        share_pct = _key_share_pct(ans)
+        if share_pct is None:
+            die(f"the share must be a whole number between 0 and 100 — got {ans!r}")
+    share_max = None
+    raw_max = getattr(args, "share_max", None)
+    if raw_max is not None:
+        try:
+            share_max = int(str(raw_max).strip())
+        except ValueError:
+            die(f"--share-max must be a whole number of tokens per day — got {raw_max!r}")
+        if share_max < 0:
+            die("--share-max must be 0 or more")
+    print(f"  share:   \033[1m{share_pct}%\033[0m of YOUR daily tokens"
+          + (f" (never more than {share_max}/day)" if share_max is not None else ""))
+
+    # ── 7 · store it LOCALLY and SAFELY ──────────────────────────────
+    name = str(getattr(args, "key_name", None) or "").strip()
+    if not name:
+        name = provider
+        if _key_tty():
+            ans = _key_ask("name it", provider)
+            if ans:
+                name = ans
+    rec = {
+        "name": _key_slug(name),
+        "provider": provider,
+        "api_key": api_key,
+        "api_endpoint": base,
+        "format": dialect,
+        "model": str(getattr(args, "model", None) or "") or None,
+        "privacy": privacy,
+        "share_pct": share_pct,
+        "share_max_tokens_per_day": share_max,
+        "models": models[:60],
+        "added_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "hub_key_id": None,
+    }
+
+    # ── --replace: retire the OLD row FIRST ─────────────────────────────
+    # Rotating a key is routine. Without this, `hivv keys add` leaves the
+    # previous row ACTIVE on the hub — two live keys, one of them spending
+    # money nobody asked it to. The old row is retired BEFORE the new one is
+    # registered, so there is never a moment with two live rows.
+    if getattr(args, "replace", False):
+        # BY NAME, not by id: the local file knows ONE id, but the hive may
+        # hold another it never learned about (an interrupted rotation, a
+        # second box, a hand-made row). Retiring only the one we know leaves
+        # TWO live keys - and only one of them is ever retired. The by-name
+        # door retires them ALL, and only the caller's own rows.
+        _tk = _key_hub_token()
+        code, resp = http("PATCH", "/api/keys/state",
+                          body={"key_name": rec["name"], "provider": rec.get("provider"),
+                                "is_active": False}, timeout=30, token=_tk)
+        if code == 200 and isinstance(resp, dict) and resp.get("success"):
+            retired = resp.get("retired") or []
+            print(f"  \033[32m✓\033[0m the old key was retired on the hub"
+
+                  + (f" (row(s) {', '.join(str(i) for i in retired)})" if retired else ""))
+        elif code == 404:
+            print(f"  \033[2mthere was no live row of that name to retire\033[0m")
+        else:
+            err = resp.get('error') if isinstance(resp, dict) else resp
+            print(f"  \033[33m!\033[0m the OLD key was NOT retired (HTTP {code}: {err})")
+            print(f"    \033[2mretire it yourself: {APP} keys remove {rec.get('name')}\033[0m")
+
+    path = _key_write(rec)
+    print(f"  \033[32m✓\033[0m saved locally: {path} \033[2m(mode 0600)\033[0m")
+
+    # ── 8 · register it with the hub ─────────────────────────────────
+    registered = False
+    hub_id = None
+    usage_token = None
+    hub_body = {
+        "provider": provider,
+        "api_key": api_key,
+        "endpoint": base,
+        "name": rec["name"],
+        "model": rec["model"] or "*",
+        "personal": privacy == "private",
+        "share_pct": share_pct,
+    }
+    if share_max is not None:
+        hub_body["share_max_tokens_per_day"] = share_max
+    # Present the user's OWN api key as the bearer (the node secret rides
+    # along in the headers), so the hub binds the key to BOTH identities.
+    _tk = _key_hub_token()
+    code, resp = http("POST", "/api/keys/donate", body=hub_body, timeout=40, token=_tk)
+    if code == 0:
+        print(f"  \033[33m!\033[0m the hub did not answer ({str(resp)[:120]}) — "
+              f"the key is saved on THIS box")
+    elif code in (200, 201) and isinstance(resp, dict) and resp.get("success"):
+        registered = True
+        usage_token = resp.get("usage_token")
+        hub_id = (resp.get("id") or resp.get("key_id")
+                  or (resp.get("key") or {}).get("id"))
+        rec["hub_key_id"] = hub_id
+        rec["usage_token"] = usage_token
+        _key_write(rec)
+        print(f"  \033[32m✓\033[0m registered on the hub"
+              + (f" (key id {hub_id})" if hub_id else ""))
+        if resp.get("share_note"):
+            print(f"    \033[2m{resp['share_note']}\033[0m")
+        if usage_token:
+            usage_url = resp.get("usage_url") or ("/api/keys/usage?token=" + usage_token)
+            print(f"    \033[2myour spend window: {usage_url}\033[0m")
+    elif code == 401 and isinstance(resp, dict) and resp.get("code") == "IDENTITY_REQUIRED":
+        print(f"  \033[33m!\033[0m the key is saved LOCALLY, but the hub refused to bind it")
+        hint = resp.get("hint") or "the hub needs a verified identity"
+        print(f"    \033[2m{hint}\033[0m")
+        print(f"    \033[2mfix: log in on hivv.org, or run `{APP} start` so the hub can "
+              f"prove which bee you are — then add the key again\033[0m")
+    elif code == 400:
+        known = []
+        if isinstance(resp, dict):
+            known = resp.get("known") or resp.get("providers") or []
+        err = resp.get("error") if isinstance(resp, dict) else str(resp)
+        print(f"  \033[33m!\033[0m the hub refused the key — the key is saved LOCALLY")
+        print(f"    \033[2m{err}\033[0m")
+        if known:
+            print(f"    \033[2mknown providers: {', '.join(sorted(str(k) for k in known))}\033[0m")
+    else:
+        err = resp.get("error") if isinstance(resp, dict) else resp
+        print(f"  \033[33m!\033[0m the hub refused the key (HTTP {code}) — "
+              f"the key is saved LOCALLY")
+        print(f"    \033[2m{err}\033[0m")
+
+    # ── 9 · prove it end to end, THROUGH THE HUB ─────────────────────
+    if registered and privacy == "private":
+        _key_verify_through_hub(rec)
+
+    # ── the summary ──────────────────────────────────────────────────
+    found = ", ".join(str(m) for m in models[:4]) if models else "(the provider has no model list)"
+    if len(models) > 4:
+        found += f" (+{len(models) - 4} more)"
+    print()
+    print(f"  \033[1m{rec['name']}\033[0m  ·  {provider}  ·  {base}")
+    print(f"    privacy: {privacy}   share: {share_pct}%   models: {found}")
+    print(f"    file:    {path}")
+    print(f"    next:    {APP} keys probe {rec['name']}")
+    print(f"             {APP} keys share {rec['name']} 2")
+
+
+def _key_verify_through_hub(rec: dict) -> None:
+    """ONE real completion THROUGH THE HUB — which provider answered?
+
+    This is the receipt that matters: the key is not "added", it is
+    ROUTABLE. The hub's X-Hivv-Answered-By header names the winner.
+    """
+    body = {"model": "auto", "stream": False, "max_tokens": 24,
+            "messages": [{"role": "user", "content": "reply with the single word: ok"}]}
+    # The /v1 surface authenticates a Bearer users.api_key. The CLI's
+    # per-install token is NOT one — sending it earns a 401 and arms the
+    # auto-degrade flag. When the operator HAS a user api key, that is the
+    # credential this surface wants, and it is also the identity whose
+    # personal key the hub should reach for.
+    _tk = _key_hub_token()
+    code, resp, hdrs = http("POST", "/v1/chat/completions", body=body,
+                            timeout=60, with_headers=True, token=_tk)
+    hdrs = hdrs or {}
+    if code == 0:
+        print(f"  \033[33m!\033[0m the hub did not answer ({str(resp)[:120]}) — "
+              f"the key is saved, but the route was not proven")
+        print(f"    \033[2mcheck it directly: {APP} keys probe {rec.get('name')}\033[0m")
+        return
+    who = hdrs.get("X-Hivv-Answered-By") or hdrs.get("x-hivv-answered-by") or ""
+    if code != 200:
+        print(f"  \033[33m!\033[0m the hub answered HTTP {code} — the key is saved, "
+              f"but that request did not use it")
+        print(f"    \033[2mcheck it directly: {APP} keys probe {rec.get('name')}\033[0m")
+        return
+    print(f"  \033[32m✓\033[0m the hub routed it: \033[1m{who or 'a bee'}\033[0m")
+
+
+def _key_hub_id(args, rec: dict):
+    """The hub's key id for this key — the file's, or the operator's.
+
+    The donation door does not always hand the id back, and the share and
+    deactivate doors both need it. So the operator may supply it (the id
+    is on the hub's key page) and it is then remembered in the file.
+    """
+    given = getattr(args, "hub_id", None)
+    if given not in (None, ""):
+        try:
+            return int(str(given).strip())
+        except ValueError:
+            die(f"--hub-id must be the hub's numeric key id — got {given!r}")
+    hid = rec.get("hub_key_id")
+    if hid in (None, ""):
+        return None
+    try:
+        return int(hid)
+    except (TypeError, ValueError):
+        return None
+
+
+def cmd_keys_remove(args) -> None:
+    """hivv keys remove <name> — forget one here, and deactivate it there."""
+    name = str(getattr(args, "name", None) or "").strip()
+    if not name:
+        die(f"which key? — {APP} keys list to see them")
+    rec = _key_load(name)
+    path = Path(rec["_path"])
+    hub_id = _key_hub_id(args, rec)
+    try:
+        path.unlink()
+    except OSError as e:
+        die(f"cannot remove {path}: {e}")
+    print(f"  \033[32m✓\033[0m forgotten on this box: {path}")
+    if hub_id:
+        # The STATE door, not the old session-only one: the CLI holds the
+        # OWNER's api key, never a browser session, and one identity means
+        # one set of rights.
+        _tk = _key_hub_token()
+        # BY NAME: every live row of that name goes, not just the one the
+        # local file happened to record.
+        code, resp = http("PATCH", "/api/keys/state",
+                          body={"key_name": rec.get("name"), "is_active": False},
+                          timeout=30, token=_tk)
+        if code == 200 and isinstance(resp, dict) and resp.get("success"):
+            print(f"  \033[32m✓\033[0m deactivated on the hub (key id {hub_id})")
+        else:
+            err = resp.get("error") if isinstance(resp, dict) else resp
+            print(f"  \033[33m!\033[0m the hub copy was NOT deactivated "
+                  f"(HTTP {code}: {err})")
+            print(f"    \033[2mthe hub's key page can do it — key id {hub_id}\033[0m")
+    else:
+        print(f"  \033[2mthis key was never registered on the hub — nothing to undo "
+              f"there\033[0m")
+
+
+def cmd_keys_share(args) -> None:
+    """hivv keys share <name> [pct] — how much of YOUR tokens the hive may spend."""
+    name = str(getattr(args, "name", None) or "").strip()
+    if not name:
+        die(f"which key? — {APP} keys list to see them")
+    raw = getattr(args, "value", None)
+    if raw is None:
+        raw = getattr(args, "share_pct", None)
+    if raw is None:
+        raw = _key_ask("what % of your daily tokens may the hive spend?", "0") \
+            if _key_tty() else "0"
+    pct = _key_share_pct(raw)
+    if pct is None:
+        die(f"the share must be a whole number between 0 and 100 — got {raw!r}")
+    rec = _key_load(name)
+    rec["share_pct"] = pct
+    hub_id = _key_hub_id(args, rec)
+    if hub_id:
+        rec["hub_key_id"] = hub_id
+    path = _key_write(rec)
+    print(f"  \033[32m✓\033[0m {rec['name']}: the hive may spend {pct}% of your "
+          f"daily tokens")
+    print(f"    \033[2msaved: {path}\033[0m")
+    if not hub_id:
+        print(f"  \033[2mthis key is not registered on the hub, so there is nothing to "
+              f"change there — the share above is the local one\033[0m")
+        return
+    body = {"share_pct": pct}
+    if rec.get("share_max_tokens_per_day") is not None:
+        body["share_max_tokens_per_day"] = rec["share_max_tokens_per_day"]
+    # The OWNER changes the share — so the call must carry the OWNER's
+    # identity (their api key), not the per-install token the /v1 surface
+    # does not accept. Without it the hub answers "not your key".
+    _tk = _key_hub_token()
+    code, resp = http("PATCH", f"/api/keys/{hub_id}/share", body=body, timeout=30, token=_tk)
+    if code == 200 and isinstance(resp, dict) and resp.get("success"):
+        note = resp.get("note") or f"{pct}%"
+        print(f"  \033[32m✓\033[0m the hub agrees: {note}")
+        return
+    if code == 403 and isinstance(resp, dict) and resp.get("code") == "NOT_OWNER":
+        print(f"  \033[33m!\033[0m the hub says that key is not yours — "
+              f"the share was NOT changed there")
+        print(f"    \033[2mit is still {pct}% on this box\033[0m")
+        return
+    err = resp.get("error") if isinstance(resp, dict) else resp
+    print(f"  \033[33m!\033[0m the hub did not take the share (HTTP {code}: {err}) — "
+          f"the share was NOT changed there")
+    print(f"    \033[2mit is still {pct}% on this box\033[0m")
+
+
+def cmd_keys_privacy(args) -> None:
+    """hivv keys privacy <name> <private|shared> — who may spend it."""
+    name = str(getattr(args, "name", None) or "").strip()
+    if not name:
+        die(f"which key? — {APP} keys list to see them")
+    value = str(getattr(args, "value", None) or "").strip().lower()
+    if value not in ("private", "shared"):
+        die(f"privacy must be private or shared — got {value!r}")
+    rec = _key_load(name)
+    rec["privacy"] = value
+    path = _key_write(rec)
+    print(f"  \033[32m✓\033[0m {rec['name']} is now {value} (this box)")
+    print(f"    \033[2msaved: {path}\033[0m")
+    if rec.get("hub_key_id"):
+        print(f"  \033[33m!\033[0m the hub copy was NOT changed — a private key is BOUND "
+              f"when it is registered")
+        print(f"    \033[2mto make the hub agree: remove it there and add it again "
+              f"({APP} keys remove {rec['name']} · {APP} keys add <url> --{value})\033[0m")
+    else:
+        print(f"  \033[2mnot registered on the hub — nothing to change there\033[0m")
+
+
+def cmd_keys_probe(args) -> None:
+    """hivv keys probe <name> — test the key DIRECT. It never touches hivv.org."""
+    name = str(getattr(args, "name", None) or "").strip()
+    if not name:
+        die(f"which key? — {APP} keys list to see them")
+    rec = _key_load(name)
+    base = str(rec.get("api_endpoint") or "")
+    dialect = str(rec.get("format") or "openai")
+    api_key = str(rec.get("api_key") or "")
+    if not base or not api_key:
+        die(f"the key file for {name!r} has no endpoint or no key — add it again")
+    as_json = bool(getattr(args, "json_output", False))
+
+    models, status, _raw = _key_models(base, api_key, dialect)
+    model = str(rec.get("model") or "") or (_key_default_model(rec.get("provider")) or "")
+    if models and not model:
+        model = str(models[0])
+
+    body = {"messages": [{"role": "user", "content": "Reply with the single word: ok"}],
+            "max_tokens": 24}
+    if model:
+        body["model"] = model
+    cstatus, craw, ms = _key_request(_key_chat_url(base, dialect), api_key, dialect,
+                                      method="POST", body=body, timeout=60)
+    answer = _key_answer(craw)
+    usage = _key_usage(craw)
+    if as_json:
+        print(json.dumps({
+            "name": rec.get("name"), "provider": rec.get("provider"),
+            "endpoint": base, "format": dialect,
+            "models": models, "models_status": status,
+            "completion_status": cstatus, "latency_ms": ms,
+            "model": model, "answer": answer[:120], "usage": usage,
+            "error": None if cstatus == 200 else _key_redact(craw, api_key)[:400],
+        }, indent=2))
+        return
+    print(f"\033[1m{rec.get('name')}\033[0m  ·  {rec.get('provider')}  ·  {base}")
+    if models:
+        listed = ", ".join(str(m) for m in models[:8])
+        print(f"  models: {len(models)} — \033[2m{listed}\033[0m")
+    else:
+        print(f"  models: \033[2mnone (the provider answered HTTP {status})\033[0m")
+    print(f"  completion: HTTP {cstatus} in {ms}ms"
+          + (f"  ·  model {model}" if model else ""))
+    if cstatus == 200:
+        print(f"  answer: \033[1m{answer[:120]}\033[0m")
+        if usage:
+            print(f"  usage:  {usage}")
+    else:
+        print(f"  \033[31m✗\033[0m {_key_redact(craw, api_key)[:300]}")
+    print(f"  \033[2mthis was the DIRECT path — hivv.org was not involved\033[0m")
+
+
+def cmd_keys_export(args) -> None:
+    """hivv keys export <name> — the env vars to paste. This ONE prints the key."""
+    name = str(getattr(args, "name", None) or "").strip()
+    if not name:
+        die(f"which key? — {APP} keys list to see them")
+    rec = _key_load(name)
+    provider = str(rec.get("provider") or "custom")
+    p = re.sub(r"[^A-Za-z0-9]+", "_", provider.strip().lower()).strip("_").upper() or "CUSTOM"
+    base = str(rec.get("api_endpoint") or "")
+    api_key = str(rec.get("api_key") or "")
+    if not api_key:
+        die(f"the key file for {name!r} has no key — add it again")
+    if not bool(getattr(args, "yes", False)):
+        print(f"  \033[33m!\033[0m this prints the KEY for {rec.get('name')} in plain text.")
+        print(f"    \033[2mit lands in your shell history — and in anything that "
+              f"records it\033[0m")
+        if not _key_tty():
+            die(f"not a terminal — re-run with --yes if that is what you want")
+        try:
+            okans = input(f"  print it anyway? [y/N] ").strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            okans = ""
+        if okans not in ("y", "yes"):
+            print(f"  \033[2mnothing printed\033[0m")
+            return
+    print(f"# {rec.get('name')} — {provider} · {base}")
+    print(f"export HIVV_{p}_API_KEY=\"{api_key}\"   "
+          f"# <- THIS PRINTS THE KEY, because you asked for it")
+    print(f"export {p}_BASE_URL=\"{base}\"")
+    print(f"export HIVV_{p}_BASE_URL=\"{base}\"")
+    print(f"\033[2m# paste it into the shell you want it in — and clear your history "
+          f"afterwards (history -c)\033[0m")
+
 
 def cmd_prefs(args) -> None:
     """hivv prefs [show|set MODE|privacy P|self BEE...|clear] — YOUR routing defaults.
@@ -19444,6 +21105,74 @@ def cmd_security(args) -> None:
     print()
 
 
+def _prov_numbers(rows: list) -> list:
+    """Coerce the provenance timing columns ONCE, at the door.
+
+    Postgres bigint/numeric ride the wire as STRINGS (node-pg's default):
+    `duration_ms: '15217'`, `tokens_per_sec: '0.66'`. Every
+    `isinstance(v, (int, float))` check then answered "not a number" and
+    printed an em-dash — live on 2026-12-03, `hivv history` showed — for
+    BOTH columns on every row while the numbers sat in the payload.
+    `hivv speeds` had already learned this the hard way (its rollups did
+    `sum(['1', '2'])` and crashed); this is that fix, SHARED, so the next
+    command reading these rows does not re-derive it.
+
+    Coerce, never guess: a string that parses becomes a number, anything
+    else becomes None (no data), a real 0 stays 0 (measured zero), and
+    numbers are left exactly as they arrived."""
+    for r in rows:
+        if not isinstance(r, dict):
+            continue
+        for k in ("duration_ms", "ttfb_ms", "tokens_per_sec"):
+            v = r.get(k)
+            if isinstance(v, str):
+                try:
+                    r[k] = float(v.strip())
+                except ValueError:
+                    r[k] = None
+    return rows
+
+
+def _measured_perf(samples, mine) -> list:
+    """The ONE perf-row reader — node card · brain · wow all call this.
+
+    TWO row shapes exist: the DB ledger (node_id · ewma_tps · ok_count)
+    and the in-process memory rows a local-first gateway serves (node ·
+    tps · ok). Match BOTH spellings of the bee — perf keys rows by the
+    NAME the bee reports — and skip a row with ZERO successes: its 0 tok/s
+    is every attempt FAILING, not a measurement of zero (khoji 2026-12-03:
+    ok 0 / err 25 — printing "0.0 tok/s" there would have been a lie).
+    Resolved values ride alongside the raw row as _tps/_ttfb/_n so every
+    printer and --json read ONE shape. `mine` is the set of spellings that
+    belong to the bee (empty set → no rows; pass None for ALL bees).
+    """
+    rows = []
+    for s in samples or []:
+        if not isinstance(s, dict):
+            continue
+        if mine is not None and str(s.get("node_id") or s.get("node") or "") not in mine:
+            continue
+        _tps = s.get("ewma_tps")
+        if _tps is None:
+            _tps = s.get("tps")
+        if isinstance(_tps, bool) or not isinstance(_tps, (int, float)):
+            continue
+        _ok = s.get("ok_count")
+        if _ok is None:
+            _ok = s.get("ok")
+        if isinstance(_ok, (int, float)) and _ok <= 0:
+            continue           # never succeeded → not a measurement
+        _ttfb = s.get("ewma_ttfb_ms")
+        if _ttfb is None:
+            _ttfb = s.get("ttfb_ms")
+        _n = _ok if isinstance(_ok, (int, float)) else s.get("samples")
+        s = dict(s)
+        s["_tps"], s["_ttfb"], s["_n"] = float(_tps), _ttfb, _n
+        rows.append(s)
+    rows.sort(key=lambda r: r["_tps"], reverse=True)
+    return rows
+
+
 def cmd_history(args) -> None:
     """hivv history — recent hive activity: every recorded request (duration,
     tok/s, who answered) + this brain's local iq/exam events.
@@ -19458,6 +21187,7 @@ def cmd_history(args) -> None:
     if code != 200 or not isinstance(p, dict):
         die(f"history unavailable: {p}")
     rows = [r for r in ((p.get("data") or {}).get("rows") or []) if isinstance(r, dict)]
+    _prov_numbers(rows)   # '15217' is a number, not a dash — see the helper
     if getattr(args, "json_output", False):
         print(json.dumps(rows, indent=2))
         return
@@ -21779,6 +23509,986 @@ def cmd_up(args) -> None:
     _celebrate_rank_up()
 
 
+# -- the big picture: now . brain . wow ---------------------------------------
+#
+# The inventory (2026-12-03) ran SIXTEEN "tell me about the hive" commands
+# against the live gateway. Every one DUMPS rows; none SYNTHESISES. Three
+# questions had no single word: "how is everything RIGHT NOW?" (five
+# commands + 100 lines before this), "what IS my AI?", and "tell me
+# something I didn't know". Laws kept by all three: every printed number
+# names its source, a dead door takes its line with it (never a fabricated
+# 0), and wow COMPUTES -- it never invents.
+
+
+def _span(secs) -> str:
+    """Seconds -> '12s' / '49m' / '3d4h'. No data -> em dash, never 0."""
+    if not isinstance(secs, (int, float)) or secs < 0:
+        return "\u2014"
+    s = int(secs)
+    if s < 60:
+        return f"{s}s"
+    if s < 3600:
+        return f"{s // 60}m"
+    h, rem = divmod(s, 3600)
+    m = rem // 60
+    if s < 86400:
+        return f"{h}h{m}m" if m else f"{h}h"
+    d, h2 = divmod(h, 24)
+    return f"{d}d{h2}h" if h2 else f"{d}d"
+
+
+def _fnum(v):
+    """Scalar coercion: a numeric string -> float, else None (= no data).
+
+    Provenance and stats send pg numerics as JSON strings ('15217').
+    A measured '0' stays 0.0; None is NEVER rendered as zero -- the
+    null!=0 law at the scalar level."""
+    if isinstance(v, bool):
+        return None
+    if isinstance(v, (int, float)):
+        return float(v)
+    if isinstance(v, str):
+        try:
+            return float(v.strip())
+        except ValueError:
+            return None
+    return None
+
+
+def _ms(v) -> str:
+    """Milliseconds -> '441ms' / '16.8s'. No data -> em dash."""
+    n = _fnum(v)
+    if n is None:
+        return "\u2014"
+    return f"{n / 1000:.1f}s" if n >= 1000 else f"{n:.0f}ms"
+
+
+def cmd_now(args) -> None:
+    """ONE screen -- the whole hive AND this box, every number sourced.
+
+    The gap the 2026-12-03 inventory found: answering "how is everything?"
+    took up + stats + top + honey + health -- five commands, 100+ lines.
+    (hivv now [--json])"""
+    json_mode = bool(getattr(args, "json_output", False))
+    stats = health = honey = None
+    honey_state = None
+    errs = []
+
+    # the hive -- cached 10s, never throws by contract (but a gateway that
+    # is not ours can still answer non-200, so check both)
+    try:
+        code, p = http("GET", "/api/hivv/stats", timeout=6)
+        if code == 200 and isinstance(p, dict) and p.get("ok"):
+            stats = p
+        else:
+            errs.append(f"/api/hivv/stats (HTTP {code})")
+    except Exception as e:
+        errs.append(f"/api/hivv/stats ({type(e).__name__})")
+
+    # hub health -- only if stats answered: same hub, a dead one would just
+    # burn the timeout again (blackholed box: 6s+4s worst, not 6+4+4)
+    if stats is not None:
+        try:
+            code, h = http("GET", "/api/health", timeout=4)
+            if code == 200 and isinstance(h, dict):
+                health = h
+            else:
+                errs.append(f"/api/health (HTTP {code})")
+        except Exception as e:
+            errs.append(f"/api/health ({type(e).__name__})")
+
+    # this box -- local state, no door
+    st = read_state() or {}
+    nid = st.get("node_id")
+    pid = read_pid()
+    alive = bool(pid and _pid_alive_fallback(pid))
+    hb = st.get("last_heartbeat") or 0
+    age = (int(time.time()) - hb) if hb else None
+    if age is not None and age < 0:
+        age = 0                      # two machines, two clocks: never -1s
+
+    # this bee's honey (best effort -- 404 means "the hive just met you")
+    if stats is not None and nid:
+        try:
+            code, hp = http("GET", f"/api/hive/honey/{nid}", timeout=4)
+            if code == 200 and isinstance(hp, dict):
+                honey, honey_state = hp, "ok"
+            elif code == 404:
+                honey_state = "none"
+            else:
+                honey_state = "unavailable"
+                errs.append(f"/api/hive/honey/{nid} (HTTP {code})")
+        except Exception as e:
+            honey_state = "unavailable"
+            errs.append(f"/api/hive/honey/{nid} ({type(e).__name__})")
+
+    pending = _approvals_load()
+
+    if stats is None and health is None:
+        # honest refusal -- name the doors that died, keep the local half
+        if json_mode:
+            print(json.dumps({"ok": False, "unavailable": errs,
+                              "box": {"node_id": nid, "agent_alive": alive,
+                                      "pid": pid if alive else None}},
+                             indent=2))
+        die("now needs the hub: " + " \u00b7 ".join(errs))
+        return
+
+    if json_mode:
+        out = {"ok": True, "sources": [], "unavailable": errs}
+        if stats is not None:
+            out["hive"] = stats
+            out["sources"].append("/api/hivv/stats")
+        if health is not None:
+            out["health"] = health
+            out["sources"].append("/api/health")
+        out["box"] = {"node_id": nid, "agent_alive": alive,
+                      "pid": pid if alive else None,
+                      "heartbeat_age_s": age}
+        out["sources"].append("local state")
+        if honey is not None:
+            out["you"] = honey
+        if honey_state is not None:
+            out["you_state"] = honey_state
+        out["approvals_pending"] = len(pending)
+        print(json.dumps(out, indent=2))
+        return
+
+    srcs = []
+    print(f"\n\033[1mhivv now\033[0m \u2014 {time.strftime('%Y-%m-%d %H:%M')}\n")
+
+    if stats is not None:
+        srcs.append("/api/hivv/stats")
+        bees = stats.get("bees") or {}
+        models = stats.get("models") or {}
+        perf = stats.get("performance") or {}
+        honeyb = stats.get("honey") or {}
+        gw = stats.get("gateway") or {}
+        on, reg = _fnum(bees.get("online")), _fnum(bees.get("registered"))
+        mt, pa = _fnum(models.get("total")), _fnum(gw.get("providers_active"))
+        hive_bits = []
+        if on is not None and reg is not None:
+            hive_bits.append(f"{int(on)}/{int(reg)} bees online")
+        if mt is not None:
+            hive_bits.append(f"{int(mt)} models")
+        if pa is not None:
+            hive_bits.append(f"{int(pa)} providers")
+        if hive_bits:
+            print("  \033[1mHIVE\033[0m      " + " \u00b7 ".join(hive_bits))
+
+        rt, tt = _fnum(perf.get("requests_today")), _fnum(perf.get("tokens_today"))
+        sr, cost = _fnum(perf.get("success_rate")), _fnum(perf.get("cost_today"))
+        today = []
+        if rt is not None:
+            today.append(f"{int(rt):,} requests")
+        if tt is not None:
+            today.append(f"{int(tt):,} tokens")
+        if sr is not None:
+            today.append(f"{sr:.0f}% success")
+        elif rt == 0:
+            today.append("no traffic yet")
+        if cost is not None:
+            today.append("$" + f"{cost:.2f}")
+        if today:
+            print("  \033[1mTODAY\033[0m     " + " \u00b7 ".join(today))
+
+        ht = _fnum(honeyb.get("total"))
+        if ht is not None:
+            hb_bits = [f"{int(ht):,} total"]
+            if honeyb.get("leader"):
+                lb = str(honeyb["leader"])
+                if honeyb.get("leader_rank"):
+                    lb += f" ({honeyb['leader_rank']})"
+                hb_bits.append("leader " + lb)
+            print("  \033[1mHONEY\033[0m     " + " \u00b7 ".join(hb_bits))
+
+    if health is not None:
+        srcs.append("/api/health")
+        hstat = str(health.get("status") or "?")
+        mark = "\033[32m" if hstat == "healthy" else "\033[33m"
+        gw = (stats or {}).get("gateway") or {}
+        hub_bits = [f"{mark}{hstat}\033[0m"]
+        up = _fnum(gw.get("uptime_seconds"))
+        if up is not None:
+            hub_bits.append("up " + _span(up))
+        db = gw.get("database") or health.get("database")
+        if db:
+            hub_bits.append(f"db {db}")
+        print("  \033[1mHUB\033[0m       " + " \u00b7 ".join(hub_bits))
+
+    srcs.append("local state")
+    if alive:
+        agent = f"agent running (pid {pid}"
+        agent += f", hb {_span(age)} ago)" if age is not None else ")"
+    else:
+        agent = "agent \033[33mNOT running\033[0m \u2014 hivv start"
+    # label first: a backslash INSIDE an f-string expression is a
+    # SyntaxError before 3.12 (the em dash lives in the expression here).
+    box_label = nid or "(no node id \u2014 hivv start)"
+    print(f"  \033[1mTHIS BOX\033[0m {box_label} \u00b7 {agent}")
+
+    if honey is not None:
+        srcs.append(f"/api/hive/honey/{nid}")
+        you = []
+        pos = _fnum(honey.get("position"))
+        if pos is not None:
+            you.append(f"#{int(pos)}")
+        hk = _fnum(honey.get("honey"))
+        if hk is not None:
+            you.append(f"{int(hk):,} honey")
+        if honey.get("rank"):
+            you.append(str(honey["rank"]))
+        sd = _fnum(honey.get("streak_days"))
+        if sd is not None:
+            you.append(f"{int(sd)}d streak")
+        if you:
+            print("  \033[1mYOU\033[0m       " + " \u00b7 ".join(you))
+    elif honey_state == "none":
+        print("  \033[1mYOU\033[0m       the hive just met you \u2014 honey starts within a minute")
+
+    if pending:
+        caps = ", ".join(sorted({(p.get("capability") or "?") for p in pending}))
+        print(f"  \033[33m!\033[0m        {len(pending)} approval(s) await a human \u2014 {caps}")
+
+    print("\n  \033[2msource: " + " \u00b7 ".join(srcs) + "\033[0m")
+    if errs:
+        print("  \033[2mmissing: " + " \u00b7 ".join(errs) + "\033[0m")
+    print()
+
+
+def cmd_brain(args) -> None:
+    """What IS this box's AI -- the models it runs, how fast they REALLY go,
+    the mind's IQ, and what it has been asked.
+
+    Digests only: the provenance ledger never stores a prompt, and this
+    command never asks for one. (hivv brain [--json])"""
+    json_mode = bool(getattr(args, "json_output", False))
+    st = read_state() or {}
+    nid = st.get("node_id")
+    name = _display_name()
+    mine = {str(nid or ""), str(name or "")} - {""}
+    errs = []
+
+    # 1. local AI -- direct probe of THIS box (the honest answer to "what
+    #    is my AI", not what the heartbeat last claimed)
+    local = []
+    try:
+        local = _detect_local_ai() or []
+    except Exception as e:
+        errs.append(f"local probe ({type(e).__name__})")
+
+    # 2. measured speed -- ONE reader shared with the node card
+    perf_rows = None
+    try:
+        code, p = http("GET", "/api/hive/perf", timeout=6)
+        if code == 200 and isinstance(p, dict):
+            perf_rows = _measured_perf(p.get("samples"), mine)
+        else:
+            errs.append(f"/api/hive/perf (HTTP {code})")
+    except Exception as e:
+        errs.append(f"/api/hive/perf ({type(e).__name__})")
+
+    # 3. mind -- the exam this brain last took (local state, no door)
+    exam = st.get("exam") if isinstance(st.get("exam"), dict) else None
+
+    # 4. what it SERVED -- counts only, operator view, digests by law
+    asked = None
+    asked_note = None
+    if nid:
+        try:
+            code, p = http("GET", "/api/provenance/stats?days=1", timeout=8)
+            if code == 200 and isinstance(p, dict):
+                rows = ((p.get("data") or {}).get("by_node")) or []
+                asked = next((r for r in rows
+                              if str(r.get("node_id")) == str(nid)), None)
+                if asked is None:
+                    asked = {"node_id": nid, "requests": "0"}
+            elif code in (401, 403):
+                asked_note = "operator view \u2014 export HIVV_CONTROL_TOKEN=<hub token>"
+            else:
+                errs.append(f"/api/provenance/stats (HTTP {code})")
+        except Exception as e:
+            errs.append(f"/api/provenance/stats ({type(e).__name__})")
+
+    if json_mode:
+        out = {"ok": True, "box": {"node_id": nid, "name": name},
+               "local_ai": local, "measured": perf_rows,
+               "exam": exam, "sources": [], "unavailable": errs}
+        if asked is not None:
+            out["served_today"] = asked
+        if asked_note:
+            out["served_note"] = asked_note
+        if local:
+            out["sources"].append("local probe")
+        if perf_rows is not None:
+            out["sources"].append("/api/hive/perf")
+        out["sources"].append("local state")
+        if asked is not None or asked_note:
+            out["sources"].append("/api/provenance/stats")
+        print(json.dumps(out, indent=2))
+        return
+
+    print(f"\n\033[1mhivv brain\033[0m \u2014 {name}"
+          + (f" ({nid})" if nid else "") + "\n")
+
+    if local:
+        print(f"  \033[1mLOCAL AI\033[0m {len(local)} model(s) answering on this box")
+        for m in local:
+            prov = str(m.get("provider") or "?")
+            port = m.get("port")
+            if port and ":" not in prov:
+                prov = f"{prov}:{port}"
+            mdl = str(m.get("model") or "?")
+            bits = [mdl]
+            ctx = _fnum(m.get("ctx_slot"))
+            if ctx and ctx > 0:       # 0 = unknown: never publish a guess
+                slots = _fnum(m.get("slots"))
+                s = f"ctx {int(ctx)}"
+                if slots and slots > 1:
+                    s += f" ({int(slots)} slots)"
+                bits.append(s)
+            if m.get("locked"):
+                bits.append("\033[33mlocked\033[0m (api-key required)")
+            print(f"    {prov:<18}" + " \u00b7 ".join(bits))
+    else:
+        print("  \033[1mLOCAL AI\033[0m none answering \u2014 hivv llm setup")
+
+    if perf_rows:
+        print("  \033[1mMEASURED\033[0m (EWMA, successes only)")
+        for r in perf_rows[:2]:
+            bits = [f"{r['_tps']:.1f} tok/s"]
+            if isinstance(r.get("_ttfb"), (int, float)) and r["_ttfb"]:
+                bits.append(f"{float(r['_ttfb']) / 1000:.2f}s first token")
+            bits.append(str(r.get("model") or "?").split("/")[-1].replace(".gguf", "")[:34])
+            if isinstance(r.get("_n"), (int, float)):
+                bits.append(f"n={int(r['_n'])}")
+            print("    " + " \u00b7 ".join(bits))
+    elif perf_rows is not None:
+        print("  \033[1mMEASURED\033[0m no measurements yet for this bee")
+
+    if exam:
+        iq, sc = _fnum(exam.get("iq")), _fnum(exam.get("score"))
+        mind = []
+        if iq is not None:
+            mind.append(f"IQ {int(iq)}")
+        if sc is not None:
+            mind.append(f"score {int(sc)}/100")
+        ts = _fnum(exam.get("ts"))
+        if ts:
+            mind.append("last exam " + time.strftime("%m-%d", time.localtime(ts)))
+        if mind:
+            print("  \033[1mMIND\033[0m       " + " \u00b7 ".join(mind)
+                  + "  (hivv iq --show)")
+    else:
+        print("  \033[1mMIND\033[0m       no exam yet \u2014 hivv iq")
+
+    if asked is not None:
+        srv = []
+        rq = _fnum(asked.get("requests"))
+        if rq is not None:
+            srv.append(f"{int(rq):,} request(s) today")
+        tin = _fnum(asked.get("input_tokens"))
+        if tin is not None:
+            srv.append(f"{int(tin):,} tokens in")
+        tout = _fnum(asked.get("tokens"))
+        if tout is not None:
+            srv.append(f"{int(tout):,} out")
+        if srv:
+            print("  \033[1mSERVED\033[0m     " + " \u00b7 ".join(srv))
+            print("    \u00b7 digests only \u2014 prompts are never stored")
+    elif asked_note:
+        print(f"  \033[1mSERVED\033[0m     {asked_note}")
+
+    srcs = []
+    if local:
+        srcs.append("local probe")
+    if perf_rows is not None:
+        srcs.append("/api/hive/perf")
+    srcs.append("local state")
+    if asked is not None or asked_note:
+        srcs.append("/api/provenance/stats")
+    print("\n  \033[2msource: " + " \u00b7 ".join(srcs) + "\033[0m")
+    if errs:
+        print("  \033[2mmissing: " + " \u00b7 ".join(errs) + "\033[0m")
+    print()
+
+
+def cmd_wow(args) -> None:
+    """Five surprising facts about your hive -- COMPUTED from live doors.
+
+    Deterministic: a fixed candidate order, the first five that have data;
+    a dead door takes its candidates with it and never a fabricated one.
+    (hivv wow [--json])"""
+    json_mode = bool(getattr(args, "json_output", False))
+    stats = perf_payload = lb = guard = prov = None
+    errs = []
+
+    def grab(path, timeout=6):
+        try:
+            code, p = http("GET", path, timeout=timeout)
+            if code == 200 and isinstance(p, dict):
+                return p
+            errs.append(f"{path} (HTTP {code})")
+        except Exception as e:
+            errs.append(f"{path} ({type(e).__name__})")
+        return None
+
+    stats = grab("/api/hivv/stats")
+    # same hub: if the first door died, the rest would only burn timeouts
+    if stats is not None:
+        perf_payload = grab("/api/hive/perf")
+        lb = grab("/api/hive/leaderboard?window=all&limit=12")
+        guard = grab("/api/guard/overview?view=public")
+        prov = grab("/api/provenance/stats?days=1", timeout=8)
+
+    facts = []
+
+    def add(text, source):
+        if text:
+            facts.append({"fact": text, "source": source})
+
+    if stats is not None:
+        perf = stats.get("performance") or {}
+        tt = _fnum(perf.get("tokens_today"))
+        if tt and tt >= 1000:
+            # a page of prose is ~400 tokens -- the assumption is IN the line
+            add(f"the hive wrote {tt:,.0f} tokens today \u2014 about "
+                f"{tt / 400:,.0f} pages of prose", "/api/hivv/stats")
+        honeyb = stats.get("honey") or {}
+        ht = _fnum(honeyb.get("total"))
+        if ht and ht >= 500_000:      # _RANKS queen-bee threshold
+            add(f"{int(ht):,} honey banked \u2014 {ht / 500_000:.1f}\u00d7 "
+                "a queen-bee's threshold", "/api/hivv/stats")
+        cap = stats.get("capacity") or {}
+        cpus, mem = _fnum(cap.get("total_cpus")), _fnum(cap.get("total_memory_gb"))
+        if cpus and mem:
+            add(f"{int(cpus)} CPUs and {mem:.1f} GB of RAM answer as ONE hive",
+                "/api/hivv/stats")
+
+    if perf_payload is not None:
+        rows = _measured_perf(perf_payload.get("samples"), None)
+        if len(rows) >= 2 and rows[-1]["_tps"] > 0:
+            fast, slow = rows[0], rows[-1]
+            fn = str(fast.get("node_id") or fast.get("node") or "?")
+            sn = str(slow.get("node_id") or slow.get("node") or "?")
+            if fn != sn:
+                add(f"{fn} is {fast['_tps'] / slow['_tps']:.0f}\u00d7 faster than "
+                    f"{sn} ({fast['_tps']:.0f} vs {slow['_tps']:.0f} tok/s)",
+                    "/api/hive/perf")
+
+    if guard is not None:
+        bits = []
+        for k in ("excellent", "good", "shaky", "suspect"):
+            v = _fnum((guard.get("bands") or {}).get(k))
+            if v is not None:
+                bits.append(f"{int(v)} {k}")
+        if bits:
+            add("trust across the hive: " + " \u00b7 ".join(bits),
+                "/api/guard/overview?view=public")
+
+    if lb is not None:
+        best = None
+        for x in (lb.get("bees") or []):
+            if not isinstance(x, dict):
+                continue
+            sd = _fnum(x.get("streak_days"))
+            if sd is not None and (best is None or sd > best[0]):
+                best = (sd, str(x.get("node_id") or "?"))
+        if best and best[0] >= 2:
+            add(f"{best[1]} has not gone offline in {int(best[0])} days straight",
+                "/api/hive/leaderboard")
+
+    if prov is not None:
+        ov = ((prov.get("data") or {}).get("overall")) or {}
+        p50, p95 = _fnum(ov.get("p50_duration_ms")), _fnum(ov.get("p95_duration_ms"))
+        if p50 and p95 and p95 > p50:
+            add(f"half your replies land in {_ms(p50)} \u2014 the slowest 5% take "
+                f"{_ms(p95)} ({p95 / p50:.0f}\u00d7 apart)", "/api/provenance/stats")
+
+    if not facts:
+        if json_mode:
+            print(json.dumps({"ok": False, "facts": [],
+                              "unavailable": errs}, indent=2))
+        die("wow found nothing to report: "
+            + (" \u00b7 ".join(errs) if errs else "every door answered, nothing surprising"))
+        return
+
+    picked = facts[:5]
+    if json_mode:
+        # sources rides alongside the per-fact source: the footer law is
+        # the same on every one of the seven, so a client never has to
+        # special-case wow to find out which doors answered.
+        print(json.dumps({"ok": True, "facts": picked,
+                          "computed": len(facts),
+                          "sources": sorted({f["source"] for f in picked}),
+                          "unavailable": errs},
+                         indent=2))
+        return
+
+    print(f"\n\033[1mhivv wow\033[0m \u2014 {len(picked)} thing(s) you didn't "
+          "know about your hive\n")
+    for i, f in enumerate(picked, 1):
+        print(f"  {i}. {f['fact']}")
+        print(f"     \033[2msource: {f['source']}\033[0m")
+    if errs:
+        print("\n  \033[2mnot available: " + " \u00b7 ".join(errs) + "\033[0m")
+    print(f"\n  \033[2mmore: {APP} story \u00b7 {APP} trivia \u00b7 {APP} cost\033[0m")
+    print()
+
+
+def cmd_cost(args) -> None:
+    """What the hive actually spent -- the provenance ledger, never a guess.
+
+    Every bee here donates, so a MEASURED $0.00 is the truth; a door that
+    died prints "no data", never $0.00 (the null!=0 law, in dollars).
+    (hivv cost [--days N] [--json])"""
+    json_mode = bool(getattr(args, "json_output", False))
+    days = max(1, min(365, int(getattr(args, "days", 7) or 7)))
+
+    def fetch(d):
+        try:
+            code, p = http("GET", f"/api/provenance/stats?days={d}", timeout=10)
+            if code == 200 and isinstance(p, dict):
+                return ((p.get("data") or {}).get("overall")) or {}, None
+            return None, f"/api/provenance/stats?days={d} (HTTP {code})"
+        except Exception as e:
+            return None, f"/api/provenance/stats?days={d} ({type(e).__name__})"
+
+    today, e1 = fetch(1)
+    week, e2 = fetch(days)
+    errs = [e for e in (e1, e2) if e]
+
+    if today is None and week is None:
+        if json_mode:
+            print(json.dumps({"ok": False, "unavailable": errs}, indent=2))
+        die("cost needs the ledger: " + " \u00b7 ".join(errs))
+        return
+
+    # per-bee split from the longer window (the honest attribution)
+    split = []
+    try:
+        code, p = http("GET", f"/api/provenance/stats?days={days}", timeout=10)
+        if code == 200 and isinstance(p, dict):
+            split = [r for r in ((p.get("data") or {}).get("by_node") or [])
+                     if isinstance(r, dict)]
+    except Exception:
+        split = []
+
+    def money(v):
+        n = _fnum(v)
+        return None if n is None else "$" + f"{n:.4f}"
+
+    if json_mode:
+        out = {"ok": True, "days": days,
+               "today": {"cost_usd": _fnum((today or {}).get("cost_usd")),
+                         "resource_cost_usd": _fnum((today or {}).get("resource_cost_usd")),
+                         "requests": _fnum((today or {}).get("requests"))},
+               "window": {"cost_usd": _fnum((week or {}).get("cost_usd")),
+                          "requests": _fnum((week or {}).get("requests"))},
+               "by_node": [{"node_id": r.get("node_id"),
+                            "cost_usd": _fnum(r.get("cost_usd")),
+                            "requests": _fnum(r.get("requests"))} for r in split],
+               "sources": ["/api/provenance/stats"], "unavailable": errs}
+        print(json.dumps(out, indent=2))
+        return
+
+    print(f"\n\033[1mhivv cost\033[0m \u2014 last {days} day(s), from the ledger\n")
+    tc = money((today or {}).get("cost_usd"))
+    tr = _fnum((today or {}).get("requests"))
+    if today is not None:
+        bits = []
+        if tc is not None:
+            bits.append(tc)
+        if tr is not None:
+            bits.append(f"{int(tr):,} requests")
+        rc = money((today or {}).get("resource_cost_usd"))
+        if rc is not None and rc != "$0.0000":
+            bits.append("resource " + rc)
+        if bits:
+            print("  \033[1mTODAY\033[0m    " + " \u00b7 ".join(bits))
+    wc = money((week or {}).get("cost_usd"))
+    wr = _fnum((week or {}).get("requests"))
+    if week is not None:
+        bits = []
+        if wc is not None:
+            bits.append(wc)
+        if wr is not None:
+            bits.append(f"{int(wr):,} requests")
+        if bits:
+            print(f"  \033[1m{days} DAYS\033[0m  " + " \u00b7 ".join(bits))
+
+    if split:
+        rows = sorted(split, key=lambda r: _fnum(r.get("cost_usd")) or 0,
+                      reverse=True)
+        print("  \033[1mBY BEE\033[0m   " + " \u00b7 ".join(
+            f"{r.get('node_id', '?')} {money(r.get('cost_usd')) or '$0.0000'}"
+            for r in rows[:5]))
+
+    # the honest note: donated compute RECORDS zero, it is not "unknown"
+    if today is not None and _fnum((today or {}).get("cost_usd")) == 0:
+        print("  \u00b7 every bee here donates \u2014 a measured zero, not a gap")
+
+    print("\n  \033[2msource: /api/provenance/stats (operator view)\033[0m")
+    if errs:
+        print("  \033[2mmissing: " + " \u00b7 ".join(errs) + "\033[0m")
+    print()
+
+
+def cmd_story(args) -> None:
+    """The hive's last day as a NARRATIVE -- computed from the timeline.
+
+    Every sentence is arithmetic over /api/hive/timeline: the busy hour,
+    the quiet hour, the total, and the trend between halves. --compare
+    fetches twice the window and puts the two halves side by side.
+    (hivv story [--hours N] [--compare] [--json])"""
+    json_mode = bool(getattr(args, "json_output", False))
+    hours = max(2, min(24 * 14, int(getattr(args, "hours", 24) or 24)))
+    compare = bool(getattr(args, "compare", False))
+    fetch_h = hours * 2 if compare else hours
+
+    try:
+        code, p = http("GET", f"/api/hive/timeline?hours={fetch_h}", timeout=12)
+        if code != 200 or not isinstance(p, dict):
+            if json_mode:
+                print(json.dumps({"ok": False,
+                                  "unavailable": [f"/api/hive/timeline (HTTP {code})"]},
+                                 indent=2))
+            die(f"story needs the timeline: /api/hive/timeline (HTTP {code})")
+            return
+    except Exception as e:
+        if json_mode:
+            print(json.dumps({"ok": False,
+                              "unavailable": [f"/api/hive/timeline ({type(e).__name__})"]},
+                             indent=2))
+        die(f"story needs the timeline: /api/hive/timeline ({type(e).__name__})")
+        return
+
+    tl = [r for r in (p.get("timeline") or []) if isinstance(r, dict)]
+    if not tl:
+        if json_mode:
+            print(json.dumps({"ok": True, "buckets": 0, "note": "no data yet"},
+                             indent=2))
+        print("\n  \u00b7 the timeline is empty \u2014 nothing has been served yet\n")
+        return
+
+    def agg(rows):
+        req = sum(_fnum(r.get("requests")) or 0 for r in rows)
+        tok = sum(_fnum(r.get("tokens")) or 0 for r in rows)
+        ok = sum(_fnum(r.get("ok")) or 0 for r in rows)
+        return {"requests": int(req), "tokens": int(tok), "ok": int(ok)}
+
+    def busiest(rows):
+        best = None
+        for r in rows:
+            rq = _fnum(r.get("requests")) or 0
+            if best is None or rq > best[0]:
+                best = (rq, str(r.get("t") or "?"))
+        return best
+
+    whole = agg(tl)
+    busy = busiest(tl)
+    quiet = min((_fnum(r.get("requests")) or 0, str(r.get("t") or "?"))
+                for r in tl)
+
+    def hhmm(iso):
+        # '2026-12-03T22:09:00.000Z' -> '22:09' (the door's own bucket stamp)
+        s = str(iso)
+        return s[11:16] if len(s) >= 16 else s
+
+    if json_mode:
+        out = {"ok": True, "window_hours": fetch_h, "buckets": len(tl),
+               "totals": whole,
+               "busiest": {"t": busy[1], "requests": busy[0]} if busy else None,
+               "quietest": {"t": quiet[1], "requests": quiet[0]},
+               "sources": ["/api/hive/timeline"]}
+        if compare and len(tl) >= 4:
+            mid = len(tl) // 2
+            out["compare"] = {"first_half": agg(tl[:mid]),
+                              "second_half": agg(tl[mid:])}
+        print(json.dumps(out, indent=2))
+        return
+
+    unit = str(p.get("unit") or "hour")
+    print(f"\n\033[1mhivv story\033[0m \u2014 the last {fetch_h} {unit}(s)\n")
+    print(f"  the hive answered \033[1m{whole['requests']:,}\033[0m requests "
+          f"and wrote \033[1m{whole['tokens']:,}\033[0m tokens")
+    if whole["requests"] > 0:
+        rate = 100.0 * whole["ok"] / whole["requests"]
+        print(f"  {rate:.1f}% landed clean ({whole['ok']:,} of "
+              f"{whole['requests']:,})")
+    if busy and busy[0] > 0:
+        print(f"  busiest: {hhmm(busy[1])} \u2014 {int(busy[0])} requests in one "
+              f"{unit}")
+    if quiet[0] == 0:
+        print(f"  quietest: {hhmm(quiet[1])} \u2014 silence")
+    else:
+        print(f"  quietest: {hhmm(quiet[1])} \u2014 {int(quiet[0])} request(s)")
+
+    if compare and len(tl) >= 4:
+        mid = len(tl) // 2
+        a, b = agg(tl[:mid]), agg(tl[mid:])
+        if a["requests"] > 0:
+            delta = 100.0 * (b["requests"] - a["requests"]) / a["requests"]
+            arrow = "\u25b2" if delta > 5 else ("\u25bc" if delta < -5 else "\u25ac")
+            verb = "hotter" if delta > 5 else ("cooler" if delta < -5 else "flat")
+            print(f"  compare: second half {arrow} {abs(delta):.0f}% {verb} "
+                  f"({a['requests']:,} \u2192 {b['requests']:,})")
+        else:
+            print(f"  compare: first half silent ({a['requests']:,}), "
+                  f"second half {b['requests']:,}")
+
+    print("\n  \033[2msource: /api/hive/timeline\033[0m")
+    print(f"  \033[2mmore: {APP} now \u00b7 {APP} wow \u00b7 {APP} trivia\033[0m")
+    print()
+
+
+# The fortune is picked by DAY OF YEAR, not at random: same line for
+# everyone today, different tomorrow. Labeled as such -- a fortune that
+# pretended to be divined from your data would be a lie with a smile.
+_FORTUNES = [
+    "A bee that shares its waggle dance finds the flower twice.",
+    "The hive that measures, does not guess.",
+    "Honey is just patience, counted.",
+    "Every queen was once a larva who kept showing up.",
+    "The fastest bee is the one that rests between flights.",
+    "A stored token today is a saved minute tomorrow.",
+    "Trust is a streak that survived its worst day.",
+    "The waggle says: try the other flower.",
+    "Draw the map by walking it.",
+    "Soft words, hard numbers.",
+    "The swarm is smarter when every bee can be wrong.",
+    "Repair the comb before the honey spoils.",
+    "A quiet hive is not an idle hive.",
+    "Let the drone fly, but vote with the workers.",
+    "The flower opens for the bee that returns.",
+    "Measure twice, sting once.",
+    "The comb grows hexagonal because hexagons waste nothing.",
+    "Even a stopped bee tells the right time twice a day.",
+    "The night shift stores tomorrow's sweetness.",
+    "Waggle first, ask the hive later.",
+    "The bee that logs its flight never flies blind.",
+    "Pollen sticks to the bee that keeps moving.",
+    "A hive full of questions is a hive full of honey.",
+    "The queen does not command; she coordinates.",
+    "Patience is the nectar of difficult days.",
+    "The swarm survives by leaving room for the next bee.",
+    "Check the frames before you blame the weather.",
+    "The shortest path is often the one you dance about.",
+    "Sweetness compounds when it is shared.",
+    "The hive remembers every flower it visited.",
+]
+
+
+def cmd_mood(args) -> None:
+    """The hive's MOOD and today's fortune -- derived, never divined.
+
+    Mood is arithmetic over real doors (success rate, bees online, trust
+    bands, your streak); the fortune is picked by day-of-year so it is
+    honest about being a rotating line, not a reading of your soul.
+    (hivv mood [--json])"""
+    json_mode = bool(getattr(args, "json_output", False))
+    stats = guard = honey = None
+    errs = []
+
+    def grab(path, timeout=6):
+        try:
+            code, p = http("GET", path, timeout=timeout)
+            if code == 200 and isinstance(p, dict):
+                return p
+            errs.append(f"{path} (HTTP {code})")
+        except Exception as e:
+            errs.append(f"{path} ({type(e).__name__})")
+        return None
+
+    stats = grab("/api/hivv/stats")
+    if stats is not None:
+        guard = grab("/api/guard/overview?view=public")
+        nid = (read_state() or {}).get("node_id")
+        if nid:
+            h = grab(f"/api/hive/honey/{nid}", timeout=4)
+            if h is not None:
+                honey = h
+
+    # ---- the mood rules: deterministic, each with its reason -------------
+    mood = None
+    reasons = []
+    if stats is not None:
+        perf = stats.get("performance") or {}
+        sr = _fnum(perf.get("success_rate"))
+        bees = stats.get("bees") or {}
+        on, reg = _fnum(bees.get("online")), _fnum(bees.get("registered"))
+        if on is not None and reg and on == 0:
+            mood = "sleeping"
+            reasons.append("no bee is answering")
+        elif sr is not None and sr < 95:
+            mood = "stormy"
+            reasons.append(f"only {sr:.1f}% of requests landed")
+        elif sr is not None and on is not None and reg and on >= reg / 2:
+            mood = "glowing"
+            reasons.append(f"{sr:.0f}% success, {int(on)}/{int(reg)} bees up")
+        elif sr is not None:
+            mood = "steady"
+            reasons.append(f"{sr:.0f}% success, {int(on or 0)} bees up")
+    if guard is not None:
+        bands = guard.get("bands") or {}
+        suspect = _fnum(bands.get("suspect")) or 0
+        shaky = _fnum(bands.get("shaky")) or 0
+        if suspect > 0 and mood not in (None, "stormy"):
+            mood = "watchful"
+            reasons.append(f"{int(suspect)} bee(s) under suspicion")
+        elif shaky > 0 and mood == "glowing":
+            mood = "steady"
+            reasons.append(f"{int(shaky)} bee(s) shaky")
+    if honey is not None:
+        sd = _fnum(honey.get("streak_days"))
+        if sd and sd >= 7:
+            reasons.append(f"your streak: {int(sd)} days unbroken")
+    if mood is None:
+        mood = "unknown"
+        reasons.append("the doors did not answer")
+
+    day = int(time.strftime("%j"))          # day of year: deterministic
+    fortune = _FORTUNES[day % len(_FORTUNES)]
+
+    # faces chosen by codepoint, not by vibes: steady needed a CALM face
+    # and the first pick (1f42d) is a mouse -- caught by running it live.
+    face = {"glowing": "\U0001f60a", "steady": "\U0001f60c",
+            "watchful": "\U0001f440", "stormy": "\u26c8",
+            "sleeping": "\U0001f634", "unknown": "\U0001f914"}.get(mood, "")
+
+    if json_mode:
+        print(json.dumps({"ok": True, "mood": mood, "reasons": reasons,
+                          "fortune": fortune, "fortune_day": day,
+                          "sources": [s for s in (
+                              "/api/hivv/stats" if stats is not None else None,
+                              "/api/guard/overview" if guard is not None else None,
+                              "/api/hive/honey" if honey is not None else None,
+                              "local state") if s],
+                          "unavailable": errs}, indent=2))
+        return
+
+    print(f"\n\033[1mhivv mood\033[0m\n")
+    print(f"  {face} \033[1m{mood}\033[0m \u2014 " + "; ".join(reasons))
+    print(f"  \U0001f4dd today's fortune: \u201c{fortune}\u201d")
+    print(f"     \033[2mrotates once a day, same for everyone \u00b7 day {day}\033[0m")
+    srcs = [s for s in (
+        "/api/hivv/stats" if stats is not None else None,
+        "/api/guard/overview?view=public" if guard is not None else None,
+        f"/api/hive/honey/{(read_state() or {}).get('node_id')}" if honey is not None else None,
+        "local state") if s]
+    print("\n  \033[2msource: " + " \u00b7 ".join(srcs) + "\033[0m")
+    if errs:
+        print("  \033[2mmissing: " + " \u00b7 ".join(errs) + "\033[0m")
+    print()
+
+
+def cmd_trivia(args) -> None:
+    """Fun leaderboards -- real rankings, silly labels, sourced numbers.
+
+    Every row is a max/min over a real door (leaderboard, perf, timeline):
+    the longest streak, the fastest brain, the biggest honey pile, the
+    night owl hour. No estimates, no random, no vibes without a source.
+    (hivv trivia [--json])"""
+    json_mode = bool(getattr(args, "json_output", False))
+    lb = perf_payload = timeline = None
+    errs = []
+
+    def grab(path, timeout=6):
+        try:
+            code, p = http("GET", path, timeout=timeout)
+            if code == 200 and isinstance(p, dict):
+                return p
+            errs.append(f"{path} (HTTP {code})")
+        except Exception as e:
+            errs.append(f"{path} ({type(e).__name__})")
+        return None
+
+    lb = grab("/api/hive/leaderboard?window=all&limit=12")
+    if lb is not None:
+        perf_payload = grab("/api/hive/perf")
+        timeline = grab("/api/hive/timeline?hours=48", timeout=10)
+
+    rows = []
+
+    def add(label, who, value, source):
+        if who is not None and value is not None:
+            rows.append({"label": label, "who": who, "value": value,
+                         "source": source})
+
+    if lb is not None:
+        bees = [b for b in (lb.get("bees") or []) if isinstance(b, dict)]
+        if bees:
+            top = max(bees, key=lambda b: _fnum(b.get("honey")) or 0)
+            hv = _fnum(top.get("honey"))
+            if hv:
+                add("biggest honey pile", str(top.get("node_id") or "?"),
+                    f"{int(hv):,}", "/api/hive/leaderboard")
+            stk = [b for b in bees if (_fnum(b.get("streak_days")) or 0) >= 1]
+            if stk:
+                s = max(stk, key=lambda b: _fnum(b.get("streak_days")) or 0)
+                sd = _fnum(s.get("streak_days"))
+                if sd:
+                    add("longest streak", str(s.get("node_id") or "?"),
+                        f"{int(sd)} days", "/api/hive/leaderboard")
+            jobs = [b for b in bees if (_fnum(b.get("jobs_completed")) or 0) >= 1]
+            if jobs:
+                j = max(jobs, key=lambda b: _fnum(b.get("jobs_completed")) or 0)
+                jc = _fnum(j.get("jobs_completed"))
+                if jc:
+                    add("hardest worker", str(j.get("node_id") or "?"),
+                        f"{int(jc)} jobs", "/api/hive/leaderboard")
+
+    if perf_payload is not None:
+        rows_p = _measured_perf(perf_payload.get("samples"), None)
+        if rows_p:
+            f = rows_p[0]
+            who = str(f.get("node_id") or f.get("node") or "?")
+            add("fastest brain", who, f"{f['_tps']:.0f} tok/s", "/api/hive/perf")
+
+    if timeline is not None:
+        tl = [r for r in (timeline.get("timeline") or []) if isinstance(r, dict)]
+        # night owl: which UTC hour carries the most requests across the window
+        by_hour = {}
+        for r in tl:
+            s = str(r.get("t") or "")
+            if len(s) >= 13:
+                h = s[11:13]
+                by_hour[h] = by_hour.get(h, 0) + (_fnum(r.get("requests")) or 0)
+        if by_hour:
+            h, n = max(by_hour.items(), key=lambda kv: kv[1])
+            if n > 0:
+                add("night owl hour", f"{h}:00 UTC", f"{int(n)} requests",
+                    "/api/hive/timeline")
+
+    if not rows:
+        if json_mode:
+            print(json.dumps({"ok": False, "rows": [],
+                              "unavailable": errs}, indent=2))
+        die("trivia needs the hive: "
+            + (" \u00b7 ".join(errs) if errs else "no rankings in the data yet"))
+        return
+
+    if json_mode:
+        print(json.dumps({"ok": True, "rows": rows,
+                          "sources": sorted({r["source"] for r in rows}),
+                          "unavailable": errs}, indent=2))
+        return
+
+    print(f"\n\033[1mhivv trivia\033[0m \u2014 the fun leaderboards\n")
+    icons = {"biggest honey pile": "\U0001f36f", "longest streak": "\U0001f51a",
+             "hardest worker": "\U0001f41d", "fastest brain": "\u26a1",
+             "night owl hour": "\U0001f319"}
+    for r in rows:
+        ic = icons.get(r["label"], "\u2022")
+        print(f"  {ic} {r['label']:<19} \033[1m{r['who']}\033[0m \u2014 {r['value']}")
+    print("\n  \033[2msource: " + " \u00b7 ".join(
+        sorted({r["source"] for r in rows})) + "\033[0m")
+    if errs:
+        print("  \033[2mmissing: " + " \u00b7 ".join(errs) + "\033[0m")
+    print(f"  \033[2mmore: {APP} honey --board \u00b7 {APP} wow\033[0m")
+    print()
+
+
 def _argparse_command_index() -> dict:
     """Walk the REAL parser — every command, its flags, positionals, help.
     Introspection instead of a hand-written list → the index CANNOT drift
@@ -22195,9 +24905,15 @@ def cmd_verify(args) -> None:
     if has_pytest:
         print("  running: python3 -m pytest tests/ -q")
         print()
+        # 3600, not 900: the suite crossed ~1800s on 2026-12-03 (2700+ checks
+        # after the Company Private and mesh work), so a 15-minute cap made
+        # "hivv verify" TIME OUT on a perfectly green tree — and every ship and
+        # deploy that drives it failed while the suite itself still passed. A
+        # verification command that cannot finish is worse than none: it reads
+        # as "your changes broke it".
         r = subprocess.run([sys.executable, "-m", "pytest", "tests/", "-q"],
                            cwd=str(repo), capture_output=True, text=True,
-                           timeout=900, env=child_env)
+                           timeout=3600, env=child_env)
         print(r.stdout or "")
         if r.stderr.strip():
             print(r.stderr)
@@ -22209,7 +24925,7 @@ def cmd_verify(args) -> None:
         r = subprocess.run([sys.executable, "-m", "unittest", "discover",
                             "-s", "tests", "-p", "test_*.py", "-q"],
                            cwd=str(repo), capture_output=True, text=True,
-                           timeout=900, env=child_env)
+                           timeout=3600, env=child_env)
         print(r.stdout or "")
         if r.stderr.strip():
             print(r.stderr)
@@ -22312,15 +25028,13 @@ def cmd_speeds(args) -> None:
         except (TypeError, ValueError):
             return None
 
-    # Numeric columns sometimes arrive as STRINGS (pg numeric → JSON), and
-    # `sum(['1', '2'])` raised TypeError — `hivv speeds` crashed on its own
-    # data in three places (summary, by-user, by-bee rollups). Normalise
-    # ONCE here so every consumer gets numbers; coercing at each read site
-    # missed the rollup and the crash came back.
-    for _r in rows:
-        for _k in ("duration_ms", "ttfb_ms", "tokens_per_sec"):
-            if _k in _r:
-                _r[_k] = _f(_r[_k])
+    # Normalise ONCE, at the door — `_prov_numbers` carries the WHY (pg
+    # numeric → JSON strings; `sum(['1', '2'])` crashed these rollups in
+    # three places, and coercing at each read site missed the rollup and the
+    # crash came back). One implementation now serves history, the node card
+    # and this ledger, so the next reader of provenance rows cannot re-derive
+    # it — the lesson of this very block.
+    _prov_numbers(rows)
 
     durs = sorted(d for d in (r.get("duration_ms") for r in rows) if d is not None)
     # non-stream rows record ttfb == duration BY DEFINITION — excluding them
@@ -23661,7 +26375,13 @@ def cmd_top(args) -> None:
         models = len(n.get("local_models", []))
         tasks = n.get("metrics", {}).get("active_jobs", 0)
         hb = n.get("last_heartbeat", 0)
-        hb_age = int(_t.time()) - (hb / 1000) if hb else -1
+        # Same law as nodes/node: a measured 0 is data (clamp), only an
+        # ABSENT heartbeat is "?" — int() truncation made a fresh heartbeat
+        # render as a negative age here too.
+        _age = n.get("heartbeat_age_s")
+        if _age is None:
+            _age = max(0.0, int(_t.time()) - (hb / 1000)) if hb else -1
+        hb_age = _age
         hb_str = f"{int(hb_age)}s" if hb_age >= 0 else "?"
 
         print(f"  {name:<16} {cpu:>5.0f}%  {mem:>5.0f}%  {gpu_str:<12} {models:<7} {tasks:<7} {hb_str}")
@@ -31152,8 +33872,9 @@ def cmd_opencode(args) -> None:
 
 
 def cmd_setup(args) -> None:
-    """hivv setup [--write [PATH]] [--global] [--json] — detect OpenCode,
-    VS Code and local LLMs, and print (or write) the canonical hivv config.
+    """hivv setup [auto] [--write [PATH]] [--global] [--json] [--yes] — detect
+    OpenCode, VS Code and local LLMs, and print (or write) the canonical hivv
+    config. "setup auto" sets the box up instead of reporting on it.
 
     ALSO: the GUI-tool matrix.
       --profile local|hybrid|hive|cloud   which backend the tools should use
@@ -31162,6 +33883,22 @@ def cmd_setup(args) -> None:
       --gui                             write the GUI tool configs too
       --dry-run                          show what would be written
     """
+    # NOTE the dest is "plan", NOT "action": _normalize_bool_args() rewrites
+    # any STRING attribute named in _BOOL_ARG_NAMES (which includes "action")
+    # through _bool_arg() — and "auto" is in _TRUE_WORDS, so a positional
+    # called "action" arrived here as the literal "yes" and "hivv setup auto"
+    # died with "unknown setup action 'yes'". The typed word is unchanged.
+    plan = (getattr(args, "plan", None) or "").strip().lower()
+    if plan == "auto":
+        return cmd_setup_auto(args)
+    if plan == "keys":
+        # `hivv setup keys` is `hivv keys` — the same flow, one word
+        # shorter. (main() rewrites `setup keys …` into `keys …` so the
+        # SUB-VERBS parse; this branch is the same flow for a direct
+        # caller, and the fallback when the rewrite does not apply.)
+        return cmd_keys(args)
+    if plan:
+        die(f"unknown setup {plan!r} — try: {APP} setup auto · {APP} setup keys")
     det = _setup_detect()
     as_json = bool(getattr(args, "json_output", False))
     write_arg = getattr(args, "write", None)     # None = no --write, "" = default path
@@ -31389,6 +34126,284 @@ def cmd_setup(args) -> None:
             print(f"  {Y}·{R} P2P off ({dial_info.get('error') or 'opted out'}) — "
                   f"requests relay through {HUB_NAME}")
     print()
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# hivv setup auto — the one command that tries to set everything up
+# ══════════════════════════════════════════════════════════════════════════
+#
+# WHY: the pieces existed but were scattered across five commands (the setup
+# script, "llm setup", "setup --write", "doctor --fix", "start") plus a static
+# "welcome" that explains them and does nothing. A new box needed a human to
+# know the ORDER.
+#
+# THE LAW — the same one "hivv set auto" keeps: a detector may choose for the
+# MACHINE, never for the PERSON. So the steps are split by what they are:
+#
+#   safe     idempotent, needs no consent — auto runs these
+#            (repair a bind, start a service you already installed, write a
+#             config that does not exist yet, verify what is already there)
+#   consent  a decision the repo insists stays yours — auto NAMES them and
+#            prints the command; "--yes" runs them, having printed them
+#            (installing a multi-GB model, opening ports, sharing compute)
+#
+# Nothing here ever sudo-installs anything: dependency installation belongs to
+# setup.sh, which is interactive and OS-aware (tests/test_setup_scripts.py).
+
+_SETUP_CONSENT_IDS = ("llm-install", "firewall", "volunteer", "tools")
+
+
+def _setup_auto_probe() -> dict:
+    """Everything "setup auto" needs to know, changing NOTHING.
+
+    Built on _setup_detect() so this command and the normal setup report can
+    never disagree about what is installed.
+    """
+    det = _setup_detect()
+    return {
+        "python3": bool(shutil.which("python3")),
+        "downloader": bool(shutil.which("curl") or shutil.which("wget")),
+        "agent_running": bool((det.get("agent") or {}).get("running")),
+        # NOT det["local_llm"]: _setup_detect() probes only 8080/11434/1234,
+        # while this box's llama lives on 8090 (ashy) — so the normal setup
+        # report under-counts it. Use the SAME discovery the heartbeat and
+        # "hivv nodes" use (8080-8082, 8090, 1234 + ollama) so this command
+        # can never disagree with the roster about what is answering.
+        "local_llm": list(_detect_local_ai() or []),
+        "llm_runtimes": list(det.get("llm_runtimes") or []),
+        "opencode": bool((det.get("opencode") or {}).get("installed")),
+        "opencode_path": (det.get("opencode") or {}).get("path"),
+        "opencode_cfg": Path.home() / ".config" / "opencode" / "opencode.jsonc",
+        "volunteer": bool(_volunteer_load().get("share_cpu")),
+        "tools_up": bool(_tools_running()),
+        # True/False/None — None means "no firewall tooling here", which is a
+        # different truth from "off" and must not be reported as a gap.
+        "firewall": _firewall_active(),
+        "hub_reachable": bool(det.get("hub_reachable")),
+    }
+
+
+def _setup_auto(yes: bool = False, probe: dict | None = None, do=None,
+                 check=None) -> list:
+    """Run the safe steps, decide the consent ones. Returns step records:
+    {id, kind: safe|consent, state: ok|fixed|needs-you|error, note, cmd}.
+
+    `probe`, `do` and `check` are injectable so the tests exercise the
+    DECISIONS without touching this machine's services.
+
+    `check` matters most: an action is never trusted on its own report, it
+    is RE-PROBED afterwards. Without the seam, a recorder that performs no
+    real action would be judged by the state of whatever machine the tests
+    happen to run on — which is how this passed on a box with an active
+    firewall and failed on a runner where both were off.
+    """
+    p = probe if probe is not None else _setup_auto_probe()
+    out: list = []
+
+    def _verify(name):
+        """Did the action actually take? None = could not tell."""
+        if check is not None:
+            return check(name)
+        try:
+            if name == "firewall":
+                return _firewall_active()
+            if name == "tools":
+                return _tools_running()
+            if name == "agent":
+                pid = read_pid()
+                return bool(pid and pid_alive(pid))
+        except Exception:
+            return None
+        return None
+
+    def _add(sid, kind, state, note, cmd=""):
+        out.append({"id": sid, "kind": kind, "state": state,
+                    "note": note, "cmd": cmd})
+
+    def _run(sid, fn, *a, **kw):
+        """Perform one safe action. Returns its result, or None on failure."""
+        if do is not None:
+            return do(sid, *a, **kw)
+        try:
+            return fn(*a, **kw)
+        except SystemExit:
+            return None
+        except Exception as e:
+            _add(sid, "safe", "error", f"{type(e).__name__}: {e}"[:120])
+            return None
+
+    # ── 1. dependencies: REPORT, never install (setup.sh owns that) ────────
+    missing = [n for n, ok in (("python3", p.get("python3")),
+                               ("curl-or-wget", p.get("downloader"))) if not ok]
+    if missing:
+        _add("deps", "safe", "needs-you",
+             "missing: " + ", ".join(missing),
+             "bash setup.sh")
+    else:
+        _add("deps", "safe", "ok", "python3 + a downloader are present")
+
+    # ── 2. repair a loopback LLM bind (the ishq/khoji failure) ────────────
+    fixed = _run("bind", _fix_llm_bind)
+    if isinstance(fixed, list) and fixed:
+        _add("bind", "safe", "fixed", "; ".join(str(m) for m in fixed)[:160])
+    elif fixed is None and do is None:
+        pass                              # the error record was already added
+    else:
+        _add("bind", "safe", "ok", "no loopback LLM binds to repair")
+
+    # ── 3. the agent: start it if it is not running ───────────────────────
+    if p.get("agent_running"):
+        _add("agent", "safe", "ok", "already running")
+    else:
+        _run("agent", cmd_start, _ArgNamespace(what="agent"))
+        # verify rather than trust the start
+        live = _verify("agent")
+        if live:
+            _add("agent", "safe", "fixed", "started — it now heartbeats to the hub")
+        else:
+            _add("agent", "safe", "error", "start did not leave a live agent",
+                 f"{APP} start")
+
+    # ── 4. OpenCode config: write it ONLY when absent ─────────────────────
+    cfg_path = p.get("opencode_cfg")
+    if not p.get("opencode"):
+        _add("opencode", "safe", "ok", "not installed — nothing to configure")
+    elif isinstance(cfg_path, Path) and cfg_path.exists():
+        _add("opencode", "safe", "ok", f"already configured ({cfg_path})")
+    else:
+        _run("opencode", _setup_write_config,
+             Path.home() / ".config" / "opencode" / "opencode.jsonc",
+             _opencode_config_for(HUB))
+        wrote = isinstance(cfg_path, Path) and cfg_path.exists()
+        if wrote:
+            _add("opencode", "safe", "fixed",
+                 f"wrote {cfg_path} (backups are kept if one existed)")
+        else:
+            _add("opencode", "safe", "error", "could not write the config",
+                 f"{APP} setup --write --global")
+
+    # ── 5. an EXISTING local LLM: verify it, start it if it is installed ──
+    answering = list(p.get("local_llm") or [])
+    if answering:
+        # One entry per MODEL, not per server (ollama lists each pulled model),
+        # so count the models but print the de-duplicated PORTS.
+        ports = sorted({int(m.get("port") or 0) for m in answering
+                        if isinstance(m, dict) and m.get("port")})
+        _add("llm", "safe", "ok",
+             f"{len(answering)} local model(s) answering on "
+             f"{', '.join(':' + str(x) for x in ports)}")
+    elif p.get("llm_runtimes"):
+        _run("llm", cmd_start, _ArgNamespace(what="llm"))
+        _add("llm", "safe", "fixed", "installed but not answering — started it",
+             f"{APP} llm status")
+    else:
+        # No LLM at all: installing one is a multi-GB download → consent.
+        _add("llm-install", "consent", "needs-you",
+             "no local LLM (a multi-GB download, so it stays your call)",
+             f"{APP} llm setup")
+
+    # ── 6. consent steps: NAMED, never run without --yes ──────────────────
+    fw = p.get("firewall")
+    if fw is False:
+        _add("firewall", "consent", "needs-you",
+             "no host firewall is filtering your LLM ports",
+             f"{APP} firewall --apply --mode lan")
+    elif fw is True:
+        _add("firewall", "consent", "ok", "a host firewall is already active")
+    else:
+        _add("firewall", "consent", "ok",
+             "no firewall tooling detected on this OS (nothing to apply)")
+    if not p.get("volunteer"):
+        _add("volunteer", "consent", "needs-you",
+             "not sharing spare compute yet", f"{APP} volunteer on")
+    else:
+        _add("volunteer", "consent", "ok", "already a volunteer")
+    if not p.get("tools_up"):
+        _add("tools", "consent", "needs-you",
+             "local tool server is off (peers cannot borrow it)",
+             f"{APP} tools on")
+    else:
+        _add("tools", "consent", "ok", "local tool server is up")
+
+    if not yes:
+        return out
+
+    # ── 7. --yes: RUN the consent steps, having printed them above ────────
+    for step in [s for s in out if s["kind"] == "consent"
+                 and s["state"] == "needs-you"]:
+        sid = step["id"]
+        if sid == "llm-install":
+            _run("llm-install", cmd_llm_setup,
+                 _ArgNamespace(model=None, port=None, host=None, ctx=None,
+                               yes=True, fg=False, multi=False))
+            step["state"] = "fixed"
+            step["note"] = "ran: hivv llm setup --yes (a long download)"
+        elif sid == "volunteer":
+            _run("volunteer", _set_apply, "volunteer", "on")
+            step["state"] = "fixed"
+            step["note"] = "opted in"
+        elif sid == "tools":
+            _run("tools", cmd_tools, _ArgNamespace(action="on"))
+            up = _verify("tools")
+            step["state"] = "fixed" if up else step["state"]
+            step["note"] = ("local tool server started" if up
+                            else "could not start the tool server")
+        elif sid == "firewall":
+            # Additive by construction (no default-deny, never "ufw enable"),
+            # which is exactly why it is safe to run here once asked.
+            _run("firewall", cmd_firewall,
+                 _ArgNamespace(apply=True, mode="lan"))
+            now = _verify("firewall")
+            step["state"] = "fixed" if now else "needs-you"
+            step["note"] = ("host firewall applied for LAN" if now
+                            else "could not apply — run it yourself")
+    return out
+
+
+def cmd_setup_auto(args, *, probe=None, do=None, check=None) -> None:
+    """hivv setup auto [--yes] — set this box up, and say what is left.
+
+    probe/do/check are injectable so the printer can be exercised without
+    running a single action against the machine the tests are on.
+    """
+    yes = bool(getattr(args, "yes", False))
+    steps = _setup_auto(yes=yes, probe=probe, do=do, check=check)
+    as_json = bool(getattr(args, "json_output", False))
+    if as_json:
+        print(json.dumps({"yes": yes, "steps": steps}, indent=2, default=str))
+        return
+
+    print(f"\n\033[1m{APP} setup auto\033[0m"
+          f"{'  (--yes)' if yes else ''} — this box, checked"
+          f"{' and fixed' if yes else ''}\n")
+    marks = {"ok": "\033[32m✓\033[0m", "fixed": "\033[32m✓\033[0m",
+             "needs-you": "\033[33m!\033[0m", "error": "\033[31m✗\033[0m"}
+    safe = [s for s in steps if s["kind"] == "safe"]
+    consent = [s for s in steps if s["kind"] == "consent"]
+
+    if safe:
+        print(f"  \033[1mthis box\033[0m  (auto — safe, idempotent)")
+        for s in safe:
+            print(f"    {marks.get(s['state'], '·')} {s['id']:<10} {s['note']}")
+            if s["cmd"] and s["state"] in ("needs-you", "error"):
+                print(f"      → {s['cmd']}")
+    pending = [s for s in consent if s["state"] == "needs-you"]
+    done_c = [s for s in consent if s["state"] != "needs-you"]
+    if done_c:
+        print(f"\n  \033[1malready decided\033[0m")
+        for s in done_c:
+            print(f"    {marks.get(s['state'], '·')} {s['id']:<10} {s['note']}")
+    if pending:
+        print(f"\n  \033[1myour call\033[0m  (consent — a detector may choose for"
+              f" the machine, never for you)")
+        for s in pending:
+            print(f"    {marks.get(s['state'], '·')} {s['id']:<10} {s['note']}")
+            print(f"      → {s['cmd']}")
+        if not yes:
+            print(f"\n  run them all:  \033[1m{APP} setup auto --yes\033[0m")
+    if not pending:
+        print(f"\n  \033[32m✓ nothing left — this box is set up\033[0m")
+    print(f"  \033[2mreport only: {APP} setup · full doctor: {APP} doctor\033[0m\n")
 
 
 def cmd_code(args) -> None:
@@ -32485,6 +35500,38 @@ def build_parser() -> argparse.ArgumentParser:
     sp_a2.add_argument("--name", help="friendly name")
     sp_a2.add_argument("--personal", action="store_true",
                        help="keep this key YOURS — only your requests can spend it")
+    # hivv keys — the operator's OWN keys, on this box. One verb, several
+    # sub-verbs, all reached through cmd_keys (the "free" pattern).
+    sp_k = sub.add_parser("keys", help="your OWN API keys on this box (list | add | remove | share | privacy | probe | export)")
+    sp_k.add_argument("action", nargs="?", default="list",
+                      help="list (default) | add | remove | share | privacy | probe | export")
+    sp_k.add_argument("name", nargs="?", default=None,
+                      help="the key's name — for add: the url or provider to register")
+    sp_k.add_argument("value", nargs="?", default=None,
+                      help="share: the percentage (0-100) · privacy: private|shared")
+    sp_k.add_argument("--key", default=None,
+                      help="the API key itself (skips the prompt — for automation)")
+    sp_k.add_argument("--name", dest="key_name", default=None,
+                      help="the name to store it under (default: the provider)")
+    sp_k.add_argument("--private", action="store_true",
+                      help="keep it YOURS — only your requests spend it")
+    sp_k.add_argument("--shared", action="store_true",
+                      help="share it with the whole hive")
+    sp_k.add_argument("--share", dest="share_pct", default=None, metavar="N",
+                      help="%% of YOUR daily tokens the hive may spend (0-100, default 0)")
+    sp_k.add_argument("--share-max", dest="share_max", default=None, metavar="N",
+                      help="an absolute ceiling: tokens/day the hive may spend on it")
+    sp_k.add_argument("--model", default=None,
+                      help="pin one model for this key")
+    sp_k.add_argument("--replace", action="store_true",
+                      help="with add: retire the previous key of the same name instead of leaving it live (rotation)")
+    sp_k.add_argument("--hub-id", dest="hub_id", default=None, metavar="ID",
+                      help="the hub's key id for this key — for when the hub "
+                           "did not hand one back with it")
+    sp_k.add_argument("--yes", "-y", action="store_true",
+                      help="skip the confirmations (export prints the key)")
+    sp_k.add_argument("--json", dest="json_output", action="store_true",
+                      help="output raw JSON")
     sp_p = sub.add_parser("prefs", help="YOUR routing defaults — mode, privacy, self bees (defaults only; explicit flags win)")
     sp_p.add_argument("action", nargs="?", help="show (default) | set | privacy | self | clear")
     sp_p.add_argument("values", nargs="*",
@@ -32669,6 +35716,23 @@ def build_parser() -> argparse.ArgumentParser:
     sp_hn.add_argument("node", nargs="?", help="another bee's name (default: you)")
     sp_hn.add_argument("--board", action="store_true", help="show the leaderboard instead")
     sp_hn.add_argument("--window", choices=["week", "month", "all"], default=None, help="leaderboard window")
+    sp_nw = sub.add_parser("now", help="ONE screen: the whole hive + this box, every number sourced")
+    sp_nw.add_argument("--json", dest="json_output", action="store_true", help="raw blocks + sources + unavailable")
+    sp_br = sub.add_parser("brain", help="what IS this box's AI: models · real speed · IQ · what it served (digests only)")
+    sp_br.add_argument("--json", dest="json_output", action="store_true", help="raw blocks + sources")
+    sp_ww = sub.add_parser("wow", help="5 surprising facts about your hive — computed, each with its source")
+    sp_ww.add_argument("--json", dest="json_output", action="store_true", help="facts + sources as data")
+    sp_ct = sub.add_parser("cost", help="what the hive actually spent — the ledger, never a guess")
+    sp_ct.add_argument("--days", type=int, default=7, help="window in days (default 7)")
+    sp_ct.add_argument("--json", dest="json_output", action="store_true", help="numbers as data")
+    sp_st = sub.add_parser("story", help="the hive's last day as a narrative, computed from the timeline")
+    sp_st.add_argument("--hours", type=int, default=24, help="window in hours (default 24)")
+    sp_st.add_argument("--compare", action="store_true", help="put the two halves side by side")
+    sp_st.add_argument("--json", dest="json_output", action="store_true", help="totals + buckets as data")
+    sp_md = sub.add_parser("mood", help="the hive's mood + today's fortune (derived, never divined)")
+    sp_md.add_argument("--json", dest="json_output", action="store_true", help="mood + reasons as data")
+    sp_tr = sub.add_parser("trivia", help="fun leaderboards — real rankings, silly labels, sourced numbers")
+    sp_tr.add_argument("--json", dest="json_output", action="store_true", help="rows as data")
     sub.add_parser("tips", help="show tip analytics — which tips are shown most and drive the most action")
     sp_hm = sub.add_parser("hive-mind", help="ask 2-6 different models at once + bee-judge synthesis 🧠")
     sp_hm.add_argument("question", nargs="*", help="the question for the hive-mind")
@@ -32695,6 +35759,23 @@ def build_parser() -> argparse.ArgumentParser:
                        choices=["suggestion", "complaint", "help_request", "bug", "praise", "other"],
                        help="type: suggestion, complaint, help_request, bug, praise, other")
     sp_fb.add_argument("message", nargs=argparse.REMAINDER, help="your message")
+    # The operator's doors. The queue was invisible to everyone for three
+    # weeks because the only door was "your own reports" — these are the
+    # doors that work WITH the queue.
+    sp_fb.add_argument("--all", action="store_true",
+                       help="the operator's queue: every report, not just yours")
+    sp_fb.add_argument("--reply", dest="reply_id", default=None,
+                       help="answer a report by id (operator)")
+    sp_fb.add_argument("--note", default=None,
+                       help="the reply text (with --reply)")
+    sp_fb.add_argument("--status", default=None,
+                       choices=["open", "reviewed", "in_progress", "resolved", "dismissed"],
+                       help="the new status (with --reply)")
+    sp_fb.add_argument("--triage", action="store_true",
+                       help="run one triage pass now (operator)")
+    sp_fb.add_argument("--stats", action="store_true",
+                       help="the watcher's receipt: what it did, how many are waiting")
+    sp_fb.add_argument("--q", default=None, help="search the queue (operator)")
 
     sp_h = sub.add_parser("help",  help="submit help requests, suggestions, complaints, and bugs — or list what you've submitted")
     sp_h.add_argument("action", nargs="?", default="list",
@@ -32811,7 +35892,15 @@ def build_parser() -> argparse.ArgumentParser:
     sp_ex.add_argument("--timeout", type=int, default=None, help="max run time in ms (1000–30000, default 10000)")
 
     # one-shot setup: OpenCode + VS Code + local LLM wired to hivv
-    sp_su = sub.add_parser("setup", help="configure OpenCode + VS Code + local LLM with hivv")
+    sp_su = sub.add_parser("setup", help="configure OpenCode + VS Code + local LLM with hivv (or: setup auto — set this box up)")
+    # dest is "plan", not "action" — see the note in cmd_setup: the central
+    # bool normalizer owns the name "action" and "auto" is a true-word.
+    sp_su.add_argument("plan", nargs="?", default=None,
+                       help="auto = repair + start + verify the safe things, "
+                            "then list what still needs YOUR call")
+    sp_su.add_argument("--yes", "-y", action="store_true",
+                       help="with auto: also run the CONSENT steps (llm install, "
+                            "firewall, volunteer, tools) — they are always printed first")
     sp_su.add_argument("--write", nargs="?", default=None, const="", metavar="PATH",
                        help="write/merge the canonical opencode config "
                             "(default ./opencode.jsonc; use --global for ~/.config/opencode/)")
@@ -34617,13 +37706,19 @@ def _ship_run_tests(staged: list, tier: int, root: str) -> int:
 
     if not run_py and not run_js:
         print("  no mapped tests — full suite (safe default) …")
-        return subprocess.run(full, cwd=root, timeout=1800).returncode
+        # was 1800; the full suite itself now runs ~1800s, leaving zero
+        # headroom, so the safe default was the thing most likely to time out.
+        return subprocess.run(full, cwd=root, timeout=3600).returncode
 
     rc = 0
     if run_py:
         print(f"  pytest: {len(run_py)} file(s)")
+        # 3600, not 900: the mapped set for a code change is 80+ files and
+        # runs to ~1800s now, so a 15-minute cap made ship ABORT with a
+        # green tree ("nothing was committed or pushed") — a gate that fails
+        # on success is worse than no gate.
         r = subprocess.run([sys.executable, "-m", "pytest", *run_py,
-                            "-q", "--tb=line"], cwd=root, timeout=900)
+                            "-q", "--tb=line"], cwd=root, timeout=3600)
         rc = r.returncode or rc
     if run_js:
         print(f"  node: {len(run_js)} file(s)")
@@ -36776,6 +39871,7 @@ COMMANDS = _resolve_cmds({
     "add":             "cmd_add",
     "prefs":           "cmd_prefs",
     "add-ai":          "cmd_add",
+    "keys":            "cmd_keys",
     "stats":           "cmd_stats",
     "incidents":       "cmd_incidents",
     "guard":           "cmd_guard",
@@ -36794,6 +39890,13 @@ COMMANDS = _resolve_cmds({
     "help":            "cmd_help",
     "feedback":        "cmd_help",   # the obvious alias for `hivv help list`
     "up":              "cmd_up",
+    "now":             "cmd_now",
+    "brain":           "cmd_brain",
+    "wow":             "cmd_wow",
+    "cost":            "cmd_cost",
+    "story":           "cmd_story",
+    "mood":            "cmd_mood",
+    "trivia":          "cmd_trivia",
     "speed":           "cmd_speed",
     "eval":            "cmd_eval",
     "eval run":        "cmd_eval_run",
@@ -37052,6 +40155,15 @@ def main(argv: list[str]) -> None:
     if cmd_name == "capability":
         cmd_name = "cap"
         argv[0] = "cap"
+    # `hivv setup keys` is `hivv keys` — the same flow, one word shorter.
+    # The REWRITE (not a parser branch) is what lets the sub-verbs parse:
+    # `hivv setup keys add <url>` has to reach the keys parser, and the
+    # setup parser has no room for them — its own `plan` is one word, and
+    # a REMAINDER there would swallow `--yes` and `--write` (argparse
+    # gives a REMAINDER every option string that follows it).
+    if cmd_name == "setup" and len(argv) > 1 and argv[1] == "keys":
+        argv = ["keys"] + list(argv[2:])
+        cmd_name = "keys"
     # `install llm` used to fall through to the smart-default and get SENT TO
     # THE MODEL as a chat message ("install llm"). Route it to the one-shot
     # installer instead — same trap family as `upgrade`/`capability` above.
@@ -37078,6 +40190,7 @@ def main(argv: list[str]) -> None:
             argv = ["llm", "install"] + ([] if wants_help else ["--auto"]) + rest
             cmd_name = "llm install"
         elif len(argv) > 1 and argv[1] in ("tailscale", "vpn"):
+            _refuse_if_private("install tailscale")  # C2: this branch runs before dispatch
             # Tailscale, three tiers (2026-11-27). tailscale.com own
             # installer cases only on ID= from /etc/os-release and exits 1
             # on anything it does not know - ID=boss (BOSS GNU/Linux, a
@@ -37142,6 +40255,21 @@ def main(argv: list[str]) -> None:
             and _cached_bee(cmd_name)):
         argv = ["node"] + argv
         cmd_name = "node"
+
+    # ── C2: a private install refuses hive-contacting commands ──────────
+    # HUB was rewritten to the LOCAL gateway at import time (the belt: no
+    # code path can reach hivv.org), so this refusal is the braces:
+    # membership commands print a clear reason instead of a raw 404 from a
+    # dropped door. Deliberately NOT refused — chat/ask (with HUB local
+    # they talk to THIS box: the point of a company gateway), node/details
+    # (offline roster), company/health/doctor (local). Placement matters:
+    # AFTER every alias rewrite (upgrade -> proposal -> khoji...) so the
+    # refusal sees the resolved name, and BEFORE dispatch.
+    if cmd_name in _HIVE_ONLY_COMMANDS:
+        _refuse_if_private(cmd_name)
+    if (cmd_name == "install" and len(argv) > 1
+            and argv[1] in ("tailscale", "vpn")):
+        _refuse_if_private("install tailscale")
 
     # Smart default: if argv[0] doesn't match a known subcommand and isn't a flag,
     # treat the whole argv as a chat message to hivv.org. So:
@@ -37354,6 +40482,8 @@ hub = {HUB}   version = {VERSION}
   logs [N] [-f]      tail ~/.local/share/hivv/agent.log (last N lines; -f to follow)
   free               host memory + swap + disk + per-process RSS
                     (or: hivv free list - the free AI pools)
+  keys               YOUR OWN API keys on this box (list | add | remove | share |
+                    privacy | probe | export) — or: hivv setup keys, the same flow
   pct [--watch=N]    live CPU%/MEM% line (refreshes every N seconds)
   info               hub URL, version, install paths, hub_health
   update             pull the latest hivv-cli.py + run health checks
@@ -37380,6 +40510,15 @@ hub = {HUB}   version = {VERSION}
   stats              show per-node stats and cluster totals
   debug              full debug info: hub, agent, local AI, network
 
+\033[1mKnow your hive & your AI (one word each):\033[0m
+  now              ONE screen: the whole hive + this box, every number sourced
+  brain            what IS this box's AI: models · real speed · IQ · what it served
+  wow              5 surprising facts about your hive — computed, each with its source
+  cost [--days N]  what the hive actually spent — the ledger, never a guess
+  story [--hours N]  the hive's last day as a narrative (add --compare)
+  mood             the hive's mood + today's fortune (derived, never divined)
+  trivia           fun leaderboards — real rankings, silly labels, sourced numbers
+
 \033[1mLogs · requests · speed tests:\033[0m
   details            every "show me" command in one menu (or: details <bee>)
   logs [N] [-f]      tail this box's agent log (last N lines; -f to follow)
@@ -37403,6 +40542,8 @@ hub = {HUB}   version = {VERSION}
    whoami             GET /api/control/health (cheap liveness check)
    doctor             full health report (install + hub + agent + network + security)
    setup              configure OpenCode + VS Code + local LLM with hivv
+   setup auto         SET this box up: repair + start + verify the safe things,
+                      then list what still needs YOUR call (--yes runs those)
    code TASK --repo U ask a coder bee to do a task in a git repo (--wait to watch)
 
 \033[1mBuilding on HIVV (partner API):\033[0m
@@ -37525,6 +40666,15 @@ def _help_search(query: str) -> bool:
     # ...plus the commands dispatch rewrites before argparse sees them
     entries.extend((name, htext, [], "", []) for name, htext in DISPATCH_ONLY_HELP)
     rows = []
+    # A FLAG query ("--model") promises the commands that CARRY that flag.
+    # Without this tier the match is found in the generic haystack, so a
+    # help text merely SAYING "model" ranks equally — and alphabetical order
+    # inside the tier then decides: adding one command whose help mentions
+    # "models" pushed llm install/pull out of the top-8 window and failed
+    # the test that documents the promise (2026-12-04, CI on PR #132).
+    # Flag carriers get the name-substring tier; prose stays at 3; queries
+    # that are not flags take exactly the old path.
+    is_flag_query = q.strip().startswith("--")
     for name, htext, flags, extra, subs in entries:
         hay = " ".join([name, htext,
                         " ".join(f["flag"] + " " + (f.get("help") or "") for f in flags),
@@ -37537,7 +40687,9 @@ def _help_search(query: str) -> bool:
         elif ql in name.lower():
             score = 2
         elif ql in hay:
-            score = 3
+            carries = is_flag_query and any(
+                ql in (f.get("flag") or "").lower() for f in flags)
+            score = 2 if carries else 3
         else:
             close = difflib.SequenceMatcher(None, ql, name.lower()).ratio()
             if close < 0.55:
@@ -37589,7 +40741,7 @@ def _print_sub_help(cmd: str) -> None:
         "salah":     "prayer times for this region + attendance streak + moon (alias: sala)\n  usage: hivv salah [--node BEE] [--lat X --lon Y] [--json]\n  times shown in THIS machine's local clock · attendance = your heartbeats inside the window",
         "watch":     "the watchdog — restart a stuck local service, never in a loop\n  usage: hivv watch [status|on|off|run|reset]\n  watches: tools · llama · agent(report-only)\n  restarts only what you turned ON; 2 failed probes then a restart,\n  growing backoff, and a hard budget → QUARANTINE (a human looks)",
         "fallback":  "the escape hatch — where to get the CLI if hivv.org is down\n  usage: hivv fallback [--json]\n  prints the GitHub copy of every entry point + how to verify a download\n  works with NO network at all",
-        "feedback":  "list or send feedback — bugs, suggestions, complaints\n  usage: hivv feedback [list|submit] [type] [message]\n  alias: hivv help list · hivv help submit <type> <msg>\n  an MCP client calls the same thing as the tool `feedback`",
+        "feedback":  "list or send feedback — bugs, suggestions, complaints\n  usage: hivv feedback [list|submit] [type] [message]\n  alias: hivv help list · hivv help submit <type> <msg>\n  an MCP client calls the same thing as the tool `feedback`\n  operator: hivv feedback --all (the queue) · --triage (run a pass) · --stats (the watcher receipt) · --reply <id> --note \"…\"",
         "help":      "submit or list feedback (this command) — BARE hivv help prints root help\n  usage: hivv help list | hivv help submit <type> <msg>\n  easier spelling: hivv feedback",
         "fallback":  "the escape hatch — where to get the CLI if hivv.org is down\n  usage: hivv fallback [--json]\n  prints the GitHub copy of every entry point (install · rescue · update ·\n  help) + how to verify a download. Works with NO network at all.\n  The automatic update path never contacts GitHub (the flood law).",
         "health":    "GET /api/health",
@@ -37657,10 +40809,11 @@ def _print_sub_help(cmd: str) -> None:
         "tools":     "the toolkit: local tool server + the whole hive catalog\n  usage: hivv tools [list|status|on|off|share|test]\n  test = the diagnostic: checks the catalog, the local server, real tool\n         calls both ways, policy posture, SSRF — then asks a MODEL",
         "watch":     "the watchdog — restart a stuck local service, never in a loop\n  usage: hivv watch [status|on|off|run|reset]\n  watches: tools · llama · agent(report-only) · restarts only what you turned ON\n  loop-breaker: 2 failed probes → restart, growing backoff, then a hard\n         restart budget → QUARANTINE (a human must look, not a loop)",
         "add":      "add any AI key/endpoint to the network — DONATED (hive-shared) or PERSONAL (only you)\n  usage: hivv add <provider> <key> [--endpoint URL] [--name N] [--personal]\n  WITHOUT --personal the key is a donation: every bee on hivv.org can spend\n  it (capped: req/hour + tokens/day, shown on success). WITH --personal only\n  YOUR requests can spend it — needs a login on hivv.org or a registered bee.\n  providers: openai anthropic google groq mistral ollama llamacpp custom",
+        "keys":     "YOUR own API keys, on THIS box (never printed by accident)\n  usage: hivv keys list | add <url|provider> | remove <name> |\n                share <name> [pct] | privacy <name> <private|shared> |\n                probe <name> | export <name>\n  alias: hivv setup keys — the same flow, one word shorter\n  add takes a URL and works out the provider, the dialect and the key:\n  a key file lives in $STATE_DIR/keys, mode 0600, in a 0700 directory —\n  never in a git checkout. the key is PROVED before it is stored.\n  export is the ONE verb that prints a key: it asks first, and warns that\n  the value lands in your shell history.\n  share is a CEILING: a percentage of YOUR OWN measured daily tokens.",
         "add-ai":   "alias for add — same flags, same honesty\n  usage: hivv add-ai <provider> <key> [--endpoint URL] [--personal]",
         "prefs":    "YOUR routing defaults — filled in only when a request doesn't say (K3/K4)\n  usage: hivv prefs [show|set MODE|privacy P|self BEE...|clear]\n  set fast        default route mode for YOUR chats\n  privacy self    ONLY your own bees (+ hub local) may answer you\n  self <bee>      claim a bee for self-routing (replaces your list) · self off releases\n  clear           wipe everything you've set\n  an explicit --mode on a chat always wins over a pref",
         "volunteer": "relay jobs (cross-NAT compute) — ON by default since 2026-11-18\n  usage: hivv volunteer [on|off|status]   ·  opt out: hivv volunteer off",
-        "setup":     "configure OpenCode + VS Code + local LLM with hivv\n  flags: --write [PATH]  write/merge ./opencode.jsonc (default)\n         --global        with --write: use ~/.config/opencode/opencode.jsonc\n         --json          detection dict + config as JSON\n         --profile P    local | hybrid | hive | cloud (default hybrid)\n         --backend M    pin one specific local model\n         --tools IDS    only these tool ids, comma-separated\n         --gui          also write the GUI tool configs\n         --dry-run      show what would be written, write nothing",
+        "setup":     "configure OpenCode + VS Code + local LLM with hivv\n  setup auto      SET this box up: repair + start + verify the safe things,\n                  then list what still needs YOUR call (--yes runs those too)\n  flags: --write [PATH]  write/merge ./opencode.jsonc (default)\n         --global        with --write: use ~/.config/opencode/opencode.jsonc\n         --json          detection dict + config as JSON\n         --profile P    local | hybrid | hive | cloud (default hybrid)\n         --backend M    pin one specific local model\n         --tools IDS    only these tool ids, comma-separated\n         --gui          also write the GUI tool configs\n         --dry-run      show what would be written, write nothing",
         "capabilities": "what can this HIVV instance do? (capability discovery)\n  shows the OpenAI surface, route modes, deterministic tools, hive tools, MCP\n  flag: --json   machine-readable",
         "problems":  "what is breaking globally? (live error log + open incidents)\n  flag: --window N   look-back seconds (default 3600)\n  flag: --json\n  alias: errors",
         "guard":     "HIVV-GUARD — trust & anomaly intelligence (trust ≠ authorization)\n  usage: hivv guard [status | node <bee> | signals [--kind K] [--node N] [--state S] | dismiss <id>]\n  honey = contribution · guard = belief · policy = the only door\n  a high trust score never grants a permission — reputation ≠ security",

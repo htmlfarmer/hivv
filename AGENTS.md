@@ -1887,6 +1887,17 @@ pm2 logs hivv-ai-gateway --lines 20 | grep -i "discover\|register"
 - LLM ports should be LAN-only or Tailscale VPN (use `hivv firewall`)
 - CSRF protection on all state-changing endpoints
 - Rate limiting: 60 req/min per IP
+- **Every NEW outbound call goes through `egress-guard` + `private-mode.isPrivate()`**
+  (D3, 2026-12-04): a private/company install must make **zero** non-loopback
+  connections, so any code that opens a socket or fetches a URL must (1) route
+  it through `api/lib/egress-guard.js` (`checkHost()` before dialing —
+  `server.js` already calls `install()` to patch the globals) and (2) short-
+  circuit on `api/lib/private-mode.js` `isPrivate()` when the destination is
+  not loopback. Enforcement exists (P1/P2); this rule keeps it from eroding
+  one PR at a time. A direct `fetch`/`axios`/`urlopen` added without both
+  checks is a privacy bug even if it "only phones home for updates" — the
+  update path is exactly where the first leak would land. When in doubt,
+  gate it: private → loopback-only, everything else → `egress-guard`.
 
 ## CLI Commands (hivv-cli.py)
 
@@ -1904,7 +1915,7 @@ pm2 logs hivv-ai-gateway --lines 20 | grep -i "discover\|register"
 ### Network & Cluster
 - `hivv nodes` — table view of all registered nodes (VERSION column flags bees behind the hub CLI; ends with a models-by-bee section)
 - `hivv models [--bees]` — model catalog (FC/CTX/speed) + which bee runs which local model; `--bees` = only the by-bee view
-- `hivv node <name>` — details about a specific node; aliases `details`, `bee`, and the bare `hivv <name>` (exact roster match, cache-first — no network, never chats)
+- `hivv node <name>` — details about a specific node; aliases `details`, `bee`, and the bare `hivv <name>` (exact roster match, cache-first — no network, never chats). The card carries hardware · models · identity · trust · **honey** · **measured speed** · **last5 requests**, is best-effort per section (an older hub omits a line, never a traceback), prints from the offline roster snapshot with a banner when the hub is unreachable, and reads the hub's own `heartbeat_age_s` — a measured 0 renders `0s ago`, only an ABSENT heartbeat renders `never`
 - `hivv details` — with no bee: the MENU of every "show me" view (logs · tasks · history · speeds · speed · benchmark · reach · stats · debug)
 - `hivv tasks [--worker W --state S --kind K --limit N]` — the live task queue (`GET /api/telemetry/tasks`, public; in-memory window, cleared on restart)
 - `hivv ask <name> <msg>` — chat with ONE bee (direct → hub relay fallback); aliases `talk`, `node-chat`
@@ -1972,6 +1983,17 @@ pm2 logs hivv-ai-gateway --lines 20 | grep -i "discover\|register"
 - `hivv llm install [--docker]` — print install commands for detected OS
 - `hivv llm pull <model>` — ollama pull <model>
 - `hivv llm serve [model] [--port]` — serve a model in the foreground
+
+### Know your hive & your AI (the synthesis seven, 2026-12-03)
+Every number is sourced on screen and in `--json` (`sources` + `unavailable`); a dead door omits its line or the command refuses **naming the door** (never a traceback, never a fabricated 0); all seven are deterministic — no `random` anywhere.
+- `hivv now [--json]` — ONE screen: the whole hive + this box (HIVE · TODAY · HONEY · HUB · THIS BOX · YOU · pending approvals), every block footnoted with its door
+- `hivv brain [--json]` — what IS this box's AI: direct local-AI probe (model · real ctx window · slots) + measured EWMA speed (shared `_measured_perf` reader, successes only) + IQ from the exam + what it served (**digests/counts only — prompts are never stored**); 403 → prints the `HIVV_CONTROL_TOKEN` fix
+- `hivv wow [--json]` — 5 surprising facts COMPUTED from live doors (tokens→pages, honey vs queen threshold, CPUs-as-one-hive, trust bands, longest streak, p50-vs-p95 spread), each labelled with its source; a dead door takes only its own candidates
+- `hivv cost [--days N] [--json]` — the provenance ledger in dollars; a measured $0.00 is labelled *"a measured zero, not a gap"* (donated compute), a dead ledger refuses rather than inventing a figure
+- `hivv story [--hours N] [--compare] [--json]` — the timeline as narrative (answered · landed clean · busiest/quietest hour); `--compare` splits the window in halves and reports the delta
+- `hivv mood [--json]` — mood DERIVED from real doors (glowing/steady/watchful/stormy/sleeping/unknown, each with its reason) + a fortune picked by day-of-year that admits *"rotates once a day, same for everyone"*
+- `hivv trivia [--json]` — fun leaderboards from real rankings: biggest honey pile · longest streak · hardest worker · fastest brain · night owl hour
+- Tests: `tests/test_hive_insight.py` (49 — source footer on every command · dead-door refusal matrix · prompt-leak canary · zero-success exclusions · determinism · helper laws)
 
 ### Fun / Social
 - `hivv iq [--show|--board|--no-judge]` — intelligence + personality index for this brain: calibrated exam battery (deterministic math/logic + philosophy judged by OTHER bees), personality probes recorded locally, IQ-style index (v1 mapping, recalibrates against the hive), history tracked in state → heartbeat `exam_summary` → **public brain board at `GET /api/hive/iq`** (IQ · score · AI avg · human votes)

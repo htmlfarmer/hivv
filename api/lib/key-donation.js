@@ -37,6 +37,13 @@ const KNOWN_PROVIDERS = new Set([
     'openrouter', 'together', 'qwen', 'fireworks', 'perplexity',
     'ollama', 'llamacpp', 'lmstudio', 'localai', 'vllm', 'textgen',
     'custom',
+    // MINIMAX + XIAOMI MIMO. Both were routable (PROVIDER_DEFAULTS, the
+    // ai_providers rows, CLOUD_PROVIDERS) but NOT donatable — the allow-list
+    // below was the free-pool registry plus a fixed list that named neither.
+    // So `POST /api/keys/donate {provider:'mimo'}` answered 400 'unknown
+    // provider' for a provider the router would happily have routed to.
+    // A provider that cannot be given a key is a provider that cannot work.
+    'minimax', 'mimo', 'xiaomi',
     // HIVV FREE POOLS - the registry IS the allow-list for the free and
     // trial tiers (api/lib/free-pools.js). One list, so a pool cannot be
     // routable but undonatable, or donatable but unroutable.
@@ -107,7 +114,8 @@ function noteDonorKey(fingerprint) {
  */
 async function validateDonation(req, { provider, api_key, endpoint, name, model,
                                         max_requests_per_hour, max_tokens_per_day,
-                                        max_tokens_per_month, model_deny },
+                                        max_tokens_per_month, model_deny,
+                                        share_pct, share_max_tokens_per_day },
                                 opts = {}) {
     const personal = !!opts.personal;
     // ── provider ─────────────────────────────────────────────────────
@@ -214,6 +222,28 @@ async function validateDonation(req, { provider, api_key, endpoint, name, model,
         ? explicit
         : (personal ? null : v));
 
+    // ── the SHARE ───────────────────────────────────────────────────
+    // How much of the owner's key the hive may spend. Validated HERE, at the
+    // door, so a garbage value can never reach the router's selection path.
+    //   share_pct                 0-100 (integer)
+    //   share_max_tokens_per_day  >= 0 (integer) or null
+    const rawPct = share_pct;
+    let pct = 0;
+    if (rawPct !== undefined && rawPct !== null && rawPct !== '') {
+        pct = parseInt(rawPct, 10);
+        if (!Number.isFinite(pct) || pct < 0 || pct > 100) {
+            return { ok: false, status: 400, error: 'share_pct must be an integer between 0 and 100' };
+        }
+    }
+    const rawMax = share_max_tokens_per_day;
+    let shareMax = null;
+    if (rawMax !== undefined && rawMax !== null && rawMax !== '') {
+        shareMax = parseInt(rawMax, 10);
+        if (!Number.isFinite(shareMax) || shareMax < 0) {
+            return { ok: false, status: 400, error: 'share_max_tokens_per_day must be a positive integer' };
+        }
+    }
+
     return {
         ok: true,
         plan: {
@@ -222,6 +252,8 @@ async function validateDonation(req, { provider, api_key, endpoint, name, model,
             endpoint: ep || null,
             name: String(name || `${p}-donated`).slice(0, 100),
             model: model || '*',
+            share_pct: pct,
+            share_max_tokens_per_day: shareMax,
             max_requests_per_hour: wantDefaultCap(DEFAULT_MAX_REQUESTS_PER_HOUR, rpm),
             max_tokens_per_day: wantDefaultCap(DEFAULT_MAX_TOKENS_PER_DAY, tpd),
             // S7: the month cap is OPT-IN for both kinds — there is no
@@ -278,7 +310,15 @@ function _keyWindow(keyId) {
     const now = Date.now();
     let w = keyWindows.get(keyId);
     if (!w) {
-        w = { hour: [], day: _dayKey(now), dayTokens: 0, month: _monthKey(now), monthTokens: 0 };
+        w = {
+            hour: [], day: _dayKey(now), dayTokens: 0,
+            month: _monthKey(now), monthTokens: 0,
+            // THE SHARE SPLIT (055). dayTokens is the key's TOTAL spend today;
+            // these two are the parts of it — the OWNER's own traffic and the
+            // HIVE's traffic on the owner's key. The share law (lib/key-share.js)
+            // compares them, so it needs them apart.
+            ownerDayTokens: 0, sharedDayTokens: 0,
+        };
         keyWindows.set(keyId, w);
     }
     // Rolling hour: drop timestamps older than 60 minutes.
@@ -288,6 +328,8 @@ function _keyWindow(keyId) {
     if (w.day !== dk) {
         w.day = dk;
         w.dayTokens = 0;
+        w.ownerDayTokens = 0;
+        w.sharedDayTokens = 0;
     }
     // S7 — the monthly budget rolls with the UTC month, same shape as the day.
     const mk = _monthKey(now);
@@ -329,14 +371,21 @@ function noteKeyRequest(keyId) {
     }
 }
 
-/** Count tokens against the key's daily budget (when the provider reports usage). */
-function noteKeyTokens(keyId, tokens) {
+/**
+ * Count tokens against the key's daily budget (when the provider reports usage).
+ *
+ * `shared` says WHO spent them: false = the owner talking to their own key,
+ * true = the hive talking to it through the owner's share. The split is what
+ * makes '2% of my daily tokens' measurable rather than decorative.
+ */
+function noteKeyTokens(keyId, tokens, { shared = false } = {}) {
     if (keyId == null) {return;}
     const t = Number(tokens);
     if (!Number.isFinite(t) || t <= 0) {return;}
     const w = _keyWindow(keyId);
     w.dayTokens += t;
     w.monthTokens += t;   // S7 — the monthly budget counts the same spend
+    if (shared) { w.sharedDayTokens += t; } else { w.ownerDayTokens += t; }
 }
 
 /** Test/ops helper: read the live window for a key (null when unseen). */
@@ -345,10 +394,20 @@ function keyWindowSnapshot(keyId) {
     return w ? {
         requestsLastHour: w.hour.length,
         tokensToday: w.dayTokens,
+        // The OWNER's own spend and the HIVE's spend on the owner's key,
+        // counted apart — that split is what makes '2% of my daily tokens'
+        // measurable rather than decorative (lib/key-share.js).
+        ownerTokens: w.ownerDayTokens,
+        sharedTokens: w.sharedDayTokens,
         day: w.day,
         tokensThisMonth: w.monthTokens,   // S7
         month: w.month,
     } : null;
+}
+
+/** The LIVE window object (the share law reads the split out of it). */
+function keyWindowOf(keyId) {
+    return keyWindows.get(keyId) || null;
 }
 
 /** Test helper: forget every window (never used by the router). */
@@ -371,6 +430,7 @@ module.exports = {
     noteKeyRequest,
     noteKeyTokens,
     keyWindowSnapshot,
+    keyWindowOf,
     newUsageToken,
     isUsageToken,
     keyDeniedModel,

@@ -2,6 +2,8 @@
 // Manages all distributed nodes, load balancing, circuit breakers, rate limits, cost tracking
 
 const crypto = require('crypto');
+// P5: node health probes ask before they dial (cycle-safe).
+const egressPolicy = require('./egress-policy');
 // K1.4: node lifecycle → the canonical event store (fire-and-forget, ids
 // from the edge context — see obs-emit.js).
 const { emitObs } = require('./obs-emit');
@@ -887,6 +889,13 @@ class Orchestrator {
   async latencyAffectedSelect(candidates) {
     // Sort by average recent latency (prefer fastest nodes)
     const withLatency = await Promise.all(candidates.map(async n => {
+      // P5: a node outside company space is never probed from a private
+      // install (an IP literal is classified without DNS) — score it as
+      // unreachable, exactly like the catch below, without dialing.
+      if (!(await egressPolicy.canAttempt(`http://${n.ip}:8899/health`,
+          { purpose: 'node-latency' })).attempt) {
+        return { node: n, latency_ms: 9999 };
+      }
       try {
         const t0 = Date.now();
         await fetch(`http://${n.ip}:8899/health`, { signal: AbortSignal.timeout(1000) });

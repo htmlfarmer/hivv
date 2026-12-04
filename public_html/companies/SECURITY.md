@@ -1,0 +1,141 @@
+# Security architecture — HIVV Company Private
+
+This documents **what has been built and tested**, and **what has not**. Where
+a control is configuration-only rather than probe-verified, it says so.
+
+## Threat model (what we defend against)
+
+| Goal | Adversary |
+|---|---|
+| Company data leaving company infrastructure | misconfiguration, a bug, a dependency that phones home |
+| A request silently handed to an external AI | a routing fallback, an exhausted local pool |
+| A public endpoint becoming a backdoor into the instance | an unauthenticated route, a spoofed identity |
+| Accidental exposure to the LAN | a default bind of `0.0.0.0` |
+| Secrets in source or history | a committed key, a leaked log line |
+
+**Out of scope (stated plainly):** a compromised kernel, a compromised
+*administrator*, and a malicious model provider the company deliberately
+configured. Physical access to the box defeats most of this.
+
+## The layers
+
+```
+LAYER 1 — application policy (always on)
+  api/lib/privacy-mode.js    the contract — editions, modes, mesh, fail-closed
+  api/lib/egress-policy.js   classify → allow/deny, DNS-proof
+  api/lib/egress-guard.js    patches http/https/fetch/net/dns BEFORE any
+                             module can open a socket (installed at server.js:6)
+  api/lib/router.js          _clampPrivacy + LOCAL_ONLY_VIOLATION, relay gate
+
+LAYER 2 — operating-system egress block (RECOMMENDED, not automated)
+  nftables/iptables · systemd IPAddressDeny
+```
+
+**Layer 1 alone is not a guarantee.** A compromised dependency inside the
+gateway process can attempt egress our policy never sees. Apply Layer 2 for
+real isolation — see §"OS-level egress".
+
+## Controls
+
+### 1. Fail-closed configuration
+
+An unknown edition, an unknown privacy mode, or a contradictory combination is
+a **startup error**, never a warning:
+
+- `company` + `open` · `global` + `strict`
+- `strict` + `HIVV_HIVE_JOIN=1` / `HIVV_CLOUD_MODE=enabled` / `HIVV_TELEMETRY=enabled`
+- `private-mesh` with an **empty** `HIVV_ALLOWED_PEERS`
+- `private-mesh` + `HIVV_HIVE_JOIN=1` (a mesh is not the hive)
+
+Strict is **sticky**: no individual env var can widen it.
+
+### 2. No silent fallback
+
+If no approved local model answers, the request goes **nowhere**:
+
+```json
+{ "code": "LOCAL_ONLY_VIOLATION", "status": 503,
+  "error": "…HIVV will not fall back to an external AI." }
+```
+
+### 3. Egress, deny by default
+
+| Class | Strict |
+|---|---|
+| Loopback · RFC1918 · Tailscale | **ALLOW** |
+| Administrator allowlist | **ALLOW** |
+| Public hive · peers · cloud AI · external telemetry | **DENY** |
+| Cloud metadata `169.254.169.254` | **DENY** (never company space) |
+| Anything else public | **DENY** |
+
+A hostname is resolved and **every** address must be company space — an
+allowlisted *name* pointing at a public IP is still refused.
+
+### 4. Bind
+
+Default `127.0.0.1`. The posture reports the **effective** bind (the value
+`listen()` actually took), so `/api/health` and `/api/privacy/status` can
+never disagree — pinned by a test comparing both against the socket.
+
+### 5. Secrets
+
+Generated at install, written to `/etc/hivv/hivv.env` (`0600`, this user
+only) and exported to USER scope. Never committed. `scripts/scan_secrets.py`
+gates every push — working set **and** git history.
+
+### 6. Authentication
+
+Bearer token on private data routes; liveness and posture doors are exempt
+(`/api/health`, `/api/privacy/*`, `/api/company/*`) because they report
+configuration, never data. The installer does **not** mint a token — it is
+set when the administrator first authenticates.
+
+### 7. Verification
+
+`hivv company verify-privacy` probes the **running** gateway — it never trusts
+the config file. Lines are marked **VERIFIED** (probed) or **CONFIGURED**
+(written), and the outbound probe to `api.openai.com` must actually fail.
+
+## OS-level egress (recommended, not automated)
+
+```ini
+# systemd unit
+[Service]
+IPAddressDeny=any
+IPAddressAllow=localhost
+IPAddressAllow=10.0.0.0/8
+IPAddressAllow=172.16.0.0/12
+IPAddressAllow=192.168.0.0/16
+IPAddressAllow=100.64.0.0/10
+```
+
+Verify it, don't assume it:
+
+```bash
+curl -sS --max-time 4 https://api.openai.com/v1/models && echo LEAK || echo blocked
+```
+
+The installer performs exactly this probe and only prints
+`External access: BLOCKED` when it fails.
+
+## Known limitations — stated honestly
+
+1. **Application policy is not a sandbox.** A compromised dependency inside
+   the process can attempt egress Layer 1 may not catch. Use Layer 2.
+2. **The allowlist is administrator-controlled.** An allowlisted hostname is
+   trusted by name. Review it like a firewall rule.
+3. **A non-loopback bind needs TLS + authentication in front of it.** `--bind`
+   widens the listener; it does not add transport security.
+4. **`--no-db` does not persist a company's records.** Accounts, usage, audit
+   history and node registrations need PostgreSQL.
+5. **Transport encryption is not confidential compute.** A worker that must see
+   plaintext to run inference **can read it**. For genuinely confidential
+   processing you need a TEE — see `ARCHITECTURE.md` and the mesh plan.
+6. **No third-party audit has been performed.** This documents a control, not
+   a certification.
+
+## Reporting
+
+`hivv bug "what you saw"` · `hivv request "what you want"` ·
+`hivv flag <target> "abuse"`. Replies come back through
+`hivv feedback`.

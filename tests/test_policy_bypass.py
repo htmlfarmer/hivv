@@ -98,8 +98,14 @@ ALLOWLIST = {
         "tip shown/click counters — event validated against a closed set",
     "api/routes/telemetry-routes.js|POST /observe":
         "bees push their own metrics — Prometheus-name validated, counters only",
-    "api/server.js|POST /api/problems/submit":
-        "public problem intake — validated INSERT into problems, no spend",
+    # api/server.js|POST /api/problems/submit — DROPPED 2026-12-04: the
+    # door no longer writes its own table. Commit 89bf466 forwards it into
+    # feedbackLedger.submit (rate-limited per principal, audited via
+    # hivv_feedback_events), and the route now calls getVisitorId — whose
+    # body carries the signedCookies marker — so the scanner reads it as
+    # covered. The test failed on the stale entry the moment that landed
+    # (main was red from #124's merge until this line); re-add it with a
+    # reason ONLY if the scanner starts flagging the route again.
     # cryptographic verification doors: accept/reject IS the work
     "api/routes/identity-routes.js|POST /verify":
         "signature verification — read-only",

@@ -40,6 +40,31 @@ not a bottleneck: if hivv.org disappears tomorrow, your machine keeps working.
 
 Full guide: [`docs/INSTALL.md`](docs/INSTALL.md).
 
+### Two paths — pick ONE
+
+There are two distinct products in this repository, and they have opposite
+goals. Using the wrong installer is the classic mistake:
+
+| | **🌍 Public hive** | **🏢 Private company** |
+|---|---|---|
+| What it is | a node in the global distributed network | an independent instance **your company owns** |
+| Installer | `curl -sSL https://hivv.org/install-hivv.sh \| bash` | `curl -fsSL https://hivv.org/companies/install-hivv.sh \| bash` |
+| Talks to hivv.org? | **yes** — registers, heartbeats, shares compute | **never** — loopback-bound, egress deny-by-default |
+| Your data | participates in the hive | never leaves company infrastructure |
+| Guide | [`docs/INSTALL.md`](docs/INSTALL.md) | [`hivv.org/companies`](https://hivv.org/companies/) · [`AGENTS.md`](https://hivv.org/companies/AGENTS.md) for AI agents |
+
+**Company (private) — the one command:**
+
+```bash
+curl -fsSL https://hivv.org/companies/install-hivv.sh | bash
+```
+
+> **A company must use the `companies/` installer.** The public one
+> registers your machine with hivv.org — the exact behaviour a private
+> install exists to prevent. Machine-readable details:
+> [`.well-known/hivv-company.json`](public_html/.well-known/hivv-company.json) ·
+> [`companies/quickstart.json`](public_html/companies/quickstart.json).
+
 ### 1. Clone it (full control, local-first)
 
 ```bash

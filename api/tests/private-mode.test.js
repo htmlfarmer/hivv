@@ -229,3 +229,29 @@ test('local-mode isLocalOnly unchanged for ordinary configs (regression)', () =>
     assert.equal(b.local.isLocalOnly(), true);
     b.restore();
 });
+
+
+test('egressAllowlist reads $HIVV_DATA_DIR/privacy.json too (A0.11)', () => {
+    const fs = require('fs');
+    const os = require('os');
+    const path = require('path');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hivv-pm-allow-'));
+    try {
+        fs.writeFileSync(path.join(dir, 'privacy.json'),
+            JSON.stringify({ allow: ['VLLM.corp.local', ' ', 'files.internal/'] }));
+        const t = fresh({ HIVV_DATA_DIR: dir, HIVV_EGRESS_ALLOW: ' env.corp ' });
+        const list = t.mod.egressAllowlist();
+        assert.deepEqual([...list].sort(),
+            ['env.corp', 'files.internal', 'vllm.corp.local'],
+            'env half + file half, one normalization');
+        t.restore();
+
+        // malformed file → env half survives, never throws
+        fs.writeFileSync(path.join(dir, 'privacy.json'), '{{{');
+        const m = fresh({ HIVV_DATA_DIR: dir, HIVV_EGRESS_ALLOW: 'env.corp' });
+        assert.deepEqual([...m.mod.egressAllowlist()], ['env.corp']);
+        m.restore();
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});

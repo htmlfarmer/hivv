@@ -143,10 +143,18 @@ jobs:
     # A HANGING job is worse than a failing one: it gives no signal and
     # burns GitHub's default 6 hours. The suite runs ~40 test files in
     # parallel against one gateway, and a file waiting on a contended port
-    # waits forever (node's default --test-timeout is 0). 25 minutes: the
-    # offline suite measured ~18min on the slowest leg (macos), and K5.2
-    # added the LIVE suites (which used to skip) on top.
-    timeout-minutes: 25
+    # waits forever (node's default --test-timeout is 0). So this stays
+    # BOUNDED — but the bound has to track the suite, and 20 no longer did.
+    #
+    # Measured 2026-12-04: the full gate is 2952 tests and takes 1249s
+    # (20.8 min) on a quiet box, so the job was being cancelled AT the cap
+    # rather than failing — and it only showed up once an EARLIER red test
+    # stopped short-circuiting the run (removing a fast failure let the
+    # suite finish, and finishing took longer than the limit). A cancelled
+    # job reports as a failure with no test output at all, which is the
+    # least diagnosable way to be red. 30 keeps the hang guard with ~45%
+    # headroom; raise it again the same way, with a measurement.
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

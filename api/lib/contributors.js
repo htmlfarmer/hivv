@@ -23,6 +23,8 @@
 //     take the contributors page down.
 
 const https = require('https');
+// P5: ask the policy before dialing GitHub (cycle-safe).
+const egressPolicy = require('./egress-policy');
 
 const REPO = process.env.HIVV_REPO || 'htmlfarmer/hivv';
 const API = 'https://api.github.com';
@@ -33,7 +35,13 @@ const TIMEOUT_MS = Number(process.env.HIVV_CONTRIB_TIMEOUT_MS || 8000);
 let _cache = null;        // { ts, data }
 let _inflight = null;     // in-flight promise (no thundering herd)
 
-function _get(path) {
+async function _get(path) {
+  // P5: a private install never even TRIES GitHub — destination-aware, so
+  // an operator who allowlisted api.github.com still gets its stats.
+  const pre = await egressPolicy.canAttempt(API, { purpose: 'contributors' });
+  if (!pre.attempt) {
+    return { ok: false, status: 'blocked', error: 'private install — GitHub unreachable' };
+  }
   return new Promise((resolve) => {
     const req = https.request(`${API}/repos/${REPO}${path}`, {
       method: 'GET',

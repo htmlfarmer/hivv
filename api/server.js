@@ -704,6 +704,43 @@ function _nodeFromReceipt(receipt) {
 //   node:<id>     x-hivv-node + x-node-secret, timing-safe, enrolled bees only
 // Returns an ARRAY, strongest first: a key bound while logged out keeps
 // working after login, because both scopes are presented at selection time.
+// The Bearer token that the /v1 surface authenticates: `users.api_key`.
+// ONE lookup, two callers — the chat handler (which owns the peer-hive
+// branch) and keyScopesOf (which owns key binding).
+async function _bearerUserId(req) {
+    try {
+        const raw = String(req.headers['authorization'] || '');
+        if (!raw.toLowerCase().startsWith('bearer ')) {return null;}
+        const token = raw.slice(7).trim();
+        if (!token || token.startsWith('hive:')) {return null;}
+        if (!pool) {return null;}
+        const kr = await pool.query('SELECT id FROM users WHERE api_key = $1 LIMIT 1', [token]);
+        return kr.rows.length ? kr.rows[0].id : null;
+    } catch (_e) { return null; }
+}
+
+// Does this row belong to this caller?
+//
+// ONE definition, used by every key-mutating door: the share door and the
+// state door (activate / deactivate / re-pin a model). The row must be bound
+// to one of the caller's VERIFIED scopes, or to the caller's user_id. A row
+// with NO owner (a donation) belongs to nobody — it is already hive-wide, and
+// nobody may claim it.
+function _ownsKeyRow(row, scopes) {
+    if (!row) {return false;}
+    const mine = (scopes || []).map(String);
+    const principal = row.principal ? String(row.principal) : null;
+    if (principal) {
+        // A key may name SEVERAL owners, comma-separated ('user:5,node:abc').
+        for (const part of principal.split(',')) {
+            const t = part.trim();
+            if (t && mine.includes(t)) {return true;}
+        }
+    }
+    if (row.user_id != null && mine.includes(`user:${row.user_id}`)) {return true;}
+    return false;
+}
+
 async function keyScopesOf(req, knownUserId = null) {
     const scopes = [];
     if (knownUserId) {
@@ -713,6 +750,13 @@ async function keyScopesOf(req, knownUserId = null) {
             const session = await getSession(req);
             if (session && session.userId) {scopes.push(`user:${session.userId}`);}
         } catch (_e) { /* no session */ }
+        // THE BEARER TOKEN IS A SCOPE TOO. `Authorization: Bearer
+        // <users.api_key>` is the SAME identity the /v1 surface authenticates,
+        // so it must be able to bind a personal key — otherwise the API key
+        // OpenCode carries could chat on a personal key but never MANAGE one,
+        // while a browser session could. One identity, one set of rights.
+        const bearerId = await _bearerUserId(req);
+        if (bearerId != null) {scopes.push(`user:${bearerId}`);}
     }
     const signed = req.signedCookies && req.signedCookies.hivv_visitor;
     if (signed) {scopes.push(`visitor:${signed}`);}
@@ -1844,6 +1888,104 @@ async function getAnonymousVisitCount(visitorId) {
     }
 }
 
+// ── THE USER'S API KEY ───────────────────────────────────────────────────
+// GET  /api/auth/api-key   — does one exist? (prefix + when, NEVER the key)
+// POST /api/auth/api-key   — mint (or rotate) one. The key is returned ONCE.
+//
+// WHY THIS DOOR EXISTS: `users.api_key` is the credential the /v1 surface
+// authenticates (server.js:2634) and the one OpenCode carries as
+// HIVV_API_KEY — but NOTHING could ever mint one. The column existed, every
+// reader worked, and there was no writer. A user could log in on the web and
+// still not get a token for their own API key.
+//
+// The key is a bearer credential, so it is shown ONCE and never again — the
+// GET door reports only the prefix, the same way a card shows its last four.
+app.get('/api/auth/api-key', async (req, res) => {
+    try {
+        // EITHER a session OR the Bearer api key itself — the CLI holds the
+        // key, not a cookie, and "one identity, one set of rights" means the
+        // same question gets the same answer on both doors.
+        const session = await getSession(req);
+        const userId = session?.userId || await _bearerUserId(req);
+        if (!userId) {
+            return res.status(401).json({
+                error: 'a verified identity is needed',
+                code: 'IDENTITY_REQUIRED',
+                hint: 'log in on hivv.org, or send Authorization: Bearer <your api key>',
+            });
+        }
+        const r = await pool.query(
+            'SELECT api_key, created_at FROM users WHERE id = $1', [userId]);
+        const key = r.rows[0] && r.rows[0].api_key;
+        res.json({
+            ok: true,
+            exists: !!key,
+            // The prefix is enough to recognise it and useless without the rest.
+            prefix: key ? String(key).slice(0, 8) : null,
+            created_at: r.rows[0] ? r.rows[0].created_at : null,
+            note: 'the full key is shown once, at mint time — it is never returned again',
+        });
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
+app.post('/api/auth/api-key', csrfValidate, async (req, res) => {
+    try {
+        // EITHER a session (with CSRF) OR the Bearer api key itself.
+        //
+        // The Bearer path is possession-based rotation — the same model every
+        // API key uses: holding the key proves you are the owner, and
+        // rotating kills the old one immediately. That is what makes a LEAKED
+        // key survivable, and what lets the CLI mint one without a browser.
+        const session = await getSession(req);
+        const userId = session?.userId || await _bearerUserId(req);
+        if (!userId) {
+            return res.status(401).json({
+                error: 'a verified identity is needed',
+                code: 'IDENTITY_REQUIRED',
+                hint: 'log in on hivv.org, or send Authorization: Bearer <your api key>',
+            });
+        }
+        // 48 hex chars — same shape as the session token, and the same shape
+        // the bearer lookup expects. Regenerating REPLACES the old key: a
+        // leaked key can be killed by rotating it, and the old one stops
+        // working immediately.
+        const raw = crypto.randomBytes(24).toString('hex');
+        const r = await pool.query(
+            'UPDATE users SET api_key = $1 WHERE id = $2 RETURNING api_key',
+            [raw, userId]);
+        res.json({
+            ok: true,
+            api_key: r.rows[0].api_key,
+            note: 'copy it now — it is never shown again. rotate it any time with POST /api/auth/api-key',
+        });
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
+// ── REVOKE the api key ─────────────────────────────────────────────────────
+// DELETE /api/auth/api-key — the key stops working at once. The other half
+// of rotation: rotation mints a new one, revocation says "no more".
+app.delete('/api/auth/api-key', csrfValidate, async (req, res) => {
+    try {
+        const session = await getSession(req);
+        const userId = session?.userId || await _bearerUserId(req);
+        if (!userId) {
+            return res.status(401).json({
+                error: 'a verified identity is needed',
+                code: 'IDENTITY_REQUIRED',
+                hint: 'log in on hivv.org, or send Authorization: Bearer <your api key>',
+            });
+        }
+        await pool.query('UPDATE users SET api_key = NULL WHERE id = $1', [userId]);
+        res.json({ ok: true, note: 'the api key is revoked — it no longer authenticates anything' });
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
 app.post('/api/auth/logout', async (req, res) => {
     const token = req.signedCookies?.hivv_session || req.headers['x-session-token'];
     if (token) {
@@ -2289,6 +2431,230 @@ app.post('/api/keys', requireAuth, csrfValidate, async (req, res) => {
     }
 });
 
+// ── THE SHARE — change how much of YOUR key the hive may spend ──────────
+// PATCH /api/keys/:id/share { share_pct, share_max_tokens_per_day? }
+//
+// Auth: the key's OWNER. A session (with CSRF) OR a Bearer users.api_key.
+// The Bearer path needs no CSRF (a browser cannot set an Authorization
+// header cross-origin, and csrfValidate passes when there is no session).
+//
+// Only the OWNER may change the share — the same rule that decides who may
+// SPEND the key. A share is not a way to widen someone else's key.
+app.patch('/api/keys/:id/share', async (req, res) => {
+    const { id } = req.params;
+    const { share_pct, share_max_tokens_per_day } = req.body || {};
+
+    const scopes = await keyScopesOf(req);
+    if (!scopes.length) {
+        return res.status(401).json({
+            error: 'a share needs a verified identity',
+            code: 'IDENTITY_REQUIRED',
+            hint: 'log in on hivv.org, or send Authorization: Bearer <your api key>',
+        });
+    }
+
+    // Validate BEFORE touching the row — a garbage share must not land.
+    const pct = share_pct === undefined || share_pct === null || share_pct === ''
+        ? 0 : parseInt(share_pct, 10);
+    if (!Number.isFinite(pct) || pct < 0 || pct > 100) {
+        return res.status(400).json({ error: 'share_pct must be an integer between 0 and 100' });
+    }
+    let shareMax = null;
+    if (share_max_tokens_per_day !== undefined && share_max_tokens_per_day !== null
+            && share_max_tokens_per_day !== '') {
+        shareMax = parseInt(share_max_tokens_per_day, 10);
+        if (!Number.isFinite(shareMax) || shareMax < 0) {
+            return res.status(400).json({ error: 'share_max_tokens_per_day must be a positive integer' });
+        }
+    }
+
+    try {
+        // OWNERSHIP: the row must be bound to one of the caller's scopes (or to
+        // the caller's user_id). A row with NO owner (a donation) has no
+        // owner to share it — it is already hive-wide.
+        const found = await pool.query(
+            'SELECT id, principal, user_id, key_name, share_pct, share_max_tokens_per_day FROM ai_keys WHERE id = $1',
+            [id]
+        );
+        if (!found.rows.length) {return res.status(404).json({ error: 'Key not found' });}
+        const row = found.rows[0];
+        const owns = _ownsKeyRow(row, scopes);
+        if (!owns) {
+            return res.status(403).json({ error: 'not your key', code: 'NOT_OWNER' });
+        }
+
+        const upd = await pool.query(
+            `UPDATE ai_keys SET share_pct = $1, share_max_tokens_per_day = $2 WHERE id = $3 RETURNING id, share_pct, share_max_tokens_per_day`,
+            [pct, shareMax, id]
+        );
+        await router.loadKeys();
+        res.json({
+            success: true,
+            id: upd.rows[0].id,
+            name: row.key_name,
+            share_pct: upd.rows[0].share_pct,
+            share_max_tokens_per_day: upd.rows[0].share_max_tokens_per_day,
+            note: pct > 0
+                ? `the hive may spend up to ${pct}% of your daily tokens on this key`
+                : 'the hive no longer touches this key',
+        });
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
+// ── THE STATE DOOR — activate / deactivate / re-pin a model ────────────────
+// PATCH /api/keys/:id/state { is_active?: bool, model?: string }
+//
+// Why a NEW door and not the old PUT: the old one is session + CSRF, and the
+// CLI cannot hold a session — it holds the OWNER's api key. Same auth shape
+// as the share door (keyScopesOf + the ownership helper), so "one identity,
+// one set of rights" holds.
+//
+// This is what makes KEY ROTATION honest: `hivv keys add --replace` retires
+// the old row through here instead of leaving it active and spending money.
+app.patch('/api/keys/:id/state', async (req, res) => {
+    const { id } = req.params;
+    const { is_active, model } = req.body || {};
+
+    const scopes = await keyScopesOf(req);
+    if (!scopes.length) {
+        return res.status(401).json({
+            error: 'a key needs a verified identity',
+            code: 'IDENTITY_REQUIRED',
+            hint: 'log in on hivv.org, or send Authorization: Bearer <your api key>',
+        });
+    }
+
+    if (is_active === undefined && model === undefined) {
+        return res.status(400).json({ error: 'send is_active and/or model' });
+    }
+    if (is_active !== undefined && typeof is_active !== 'boolean') {
+        return res.status(400).json({ error: 'is_active must be true or false' });
+    }
+    let newModel = null;
+    if (model !== undefined && model !== null && model !== '') {
+        newModel = String(model).slice(0, 100);
+        if (!/^[A-Za-z0-9._:\/-]+$/.test(newModel)) {
+            return res.status(400).json({ error: 'that model name is not a model name' });
+        }
+    }
+
+    try {
+        const found = await pool.query(
+            'SELECT id, principal, user_id, key_name, model, is_active FROM ai_keys WHERE id = $1',
+            [id]
+        );
+        if (!found.rows.length) {return res.status(404).json({ error: 'Key not found' });}
+        const row = found.rows[0];
+        if (!_ownsKeyRow(row, scopes)) {
+            return res.status(403).json({ error: 'not your key', code: 'NOT_OWNER' });
+        }
+
+        const upd = await pool.query(
+            `UPDATE ai_keys
+                SET is_active = COALESCE($1, is_active),
+                    model = COALESCE($2, model)
+              WHERE id = $3
+              RETURNING id, key_name, model, is_active`,
+            [is_active === undefined ? null : is_active, newModel, id]
+        );
+        await router.loadKeys();
+        res.json({
+            success: true,
+            id: upd.rows[0].id,
+            name: upd.rows[0].key_name,
+            model: upd.rows[0].model,
+            is_active: upd.rows[0].is_active,
+            note: upd.rows[0].is_active
+                ? 'the key is live'
+                : 'the key is retired — it can spend nothing',
+        });
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
+// ── THE STATE DOOR, BY NAME — retire EVERY row of this name ────────────────
+// PATCH /api/keys/state { key_name, provider?, is_active?, model? }
+//
+// The by-id door retires ONE row. Rotation needs the opposite: when a key
+// is replaced, EVERY live row of that name must go — the local file knows
+// one id, but the hive may hold another that the file never learned about
+// (an interrupted rotation, a second box, a hand-made row). Leaving one
+// behind means TWO live keys, and only one of them is ever retired.
+//
+// So this door takes the NAME and retires them ALL — and only the caller's
+// own rows (a donation belongs to nobody and is nobody's to retire).
+app.patch('/api/keys/state', async (req, res) => {
+    const { key_name, provider, is_active, model } = req.body || {};
+    if (!key_name) {
+        return res.status(400).json({ error: 'key_name is required' });
+    }
+    if (is_active === undefined && model === undefined) {
+        return res.status(400).json({ error: 'send is_active and/or model' });
+    }
+    if (is_active !== undefined && typeof is_active !== 'boolean') {
+        return res.status(400).json({ error: 'is_active must be true or false' });
+    }
+    let newModel = null;
+    if (model !== undefined && model !== null && model !== '') {
+        newModel = String(model).slice(0, 100);
+        if (!/^[A-Za-z0-9._:\/-]+$/.test(newModel)) {
+            return res.status(400).json({ error: 'that model name is not a model name' });
+        }
+    }
+
+    const scopes = await keyScopesOf(req);
+    if (!scopes.length) {
+        return res.status(401).json({
+            error: 'a key needs a verified identity',
+            code: 'IDENTITY_REQUIRED',
+            hint: 'log in on hivv.org, or send Authorization: Bearer <your api key>',
+        });
+    }
+
+    try {
+        // THE OWNER'S ROWS OF THIS NAME. The ownership helper decides, so a
+        // donation (no owner) can never be retired by name.
+        const found = await pool.query(
+            'SELECT k.id, k.principal, k.user_id, k.key_name, k.model, k.is_active, p.name AS provider '
+            + 'FROM ai_keys k JOIN ai_providers p ON p.id = k.provider_id '
+            + 'WHERE k.key_name = $1 AND k.is_active = TRUE'
+            + (provider ? ' AND p.name = $2' : ''),
+            [key_name, provider].filter((x) => x !== undefined && x !== null).slice(0, provider ? 2 : 1));
+        const mine = found.rows.filter((row) => _ownsKeyRow(row, scopes));
+        if (!mine.length) {
+            return res.status(404).json({
+                error: 'no active key of yours has that name',
+                code: 'NOT_FOUND',
+            });
+        }
+        const ids = mine.map((r) => r.id);
+        const upd = await pool.query(
+            `UPDATE ai_keys
+                SET is_active = COALESCE($1, is_active),
+                    model = COALESCE($2, model)
+              WHERE id = ANY($3::int[])
+              RETURNING id, key_name, model, is_active`,
+            [is_active === undefined ? null : is_active, newModel, ids]);
+        await router.loadKeys();
+        res.json({
+            success: true,
+            ids: upd.rows.map((r) => r.id),
+            retired: upd.rows.filter((r) => !r.is_active).map((r) => r.id),
+            name: upd.rows[0].key_name,
+            model: upd.rows[0].model,
+            is_active: upd.rows[0].is_active,
+            note: upd.rows[0].is_active
+                ? 'the key is live'
+                : `retired ${upd.rows.filter((r) => !r.is_active).length} row(s) of this name`,
+        });
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
 app.put('/api/keys/:id', requireAuth, csrfValidate, async (req, res) => {
     const { id } = req.params;
     const { key_name, api_endpoint, model, priority, weight, max_requests_per_hour, max_tokens_per_day, is_active, is_shared, notes } = req.body;
@@ -2656,6 +3022,11 @@ app.post('/v1/chat/completions', async (req, res) => {
     const osOpts = {
         // THE DATA CLASS - the retention gate reads this (see dataClassOf).
         data_class: dataClassOf(req),
+        // THE CONVERSATION - so the router can keep ONE AI per conversation
+        // (lib/conversation-affinity.js). Optional: without it the router
+        // fingerprints the first user message instead.
+        conversation_id: req.body && (req.body.conversation_id || req.body.conversationId
+            || (req.body.metadata && req.body.metadata.conversation_id)) || null,
         principal: peerHive ? `hive:${peerHive}` : (userId ? `user:${userId}` : visitorId),
         capability: capability || 'reasoning',
         route: route || {},
@@ -3264,6 +3635,11 @@ app.post(['/api/chat', '/v1/chat/stream'], async (req, res) => {
     const osOpts = {
         // THE DATA CLASS - the retention gate reads this (see dataClassOf).
         data_class: dataClassOf(req),
+        // THE CONVERSATION - so the router can keep ONE AI per conversation
+        // (lib/conversation-affinity.js). Optional: without it the router
+        // fingerprints the first user message instead.
+        conversation_id: req.body && (req.body.conversation_id || req.body.conversationId
+            || (req.body.metadata && req.body.metadata.conversation_id)) || null,
         principal: userId ? `user:${userId}` : getVisitorId(req, res),
         capability: capability || 'reasoning',
         route: route || {},
@@ -3772,8 +4148,12 @@ const MODEL_CATALOG = [
     { id: "step-2-mini", provider: "stepfun", name: "Step 2 Mini", fc: true, ctx: 32768, size: "free tier", speed_tps: "varies", desc: "free stepfun - reasoning, coding, tools, json" },
     { id: "kimi-k2-0905-preview", provider: "moonshot", name: "Kimi K2", fc: true, ctx: 262144, size: "free tier", speed_tps: "varies", desc: "free moonshot - reasoning, coding, tools, json" },
     { id: "kimi-latest", provider: "moonshot", name: "Kimi (latest)", fc: true, ctx: 262144, size: "free tier", speed_tps: "varies", desc: "free moonshot - reasoning, coding, tools, json" },
+    { id: "MiniMax-M3.1-Flash", provider: "minimax", name: "MiniMax M3.1 Flash", fc: true, ctx: 1048576, size: "free tier", speed_tps: "varies", desc: "free minimax - reasoning, coding, tools, json" },
     { id: "MiniMax-M3", provider: "minimax", name: "MiniMax M3", fc: true, ctx: 1048576, size: "free tier", speed_tps: "varies", desc: "free minimax - reasoning, coding, tools, json" },
     { id: "MiniMax-M2.7", provider: "minimax", name: "MiniMax M2.7", fc: true, ctx: 1048576, size: "free tier", speed_tps: "varies", desc: "free minimax - reasoning, coding, tools, json" },
+    { id: "mimo-v2.6-pro", provider: "mimo", name: "MiMo v2.6 Pro", fc: true, ctx: 1048576, size: "token plan", speed_tps: "varies", desc: "xiaomi mimo - reasoning, coding, tools, json" },
+    { id: "mimo-v2.6-flash", provider: "mimo", name: "MiMo v2.6 Flash", fc: true, ctx: 1048576, size: "token plan", speed_tps: "varies", desc: "xiaomi mimo - fast reasoning, coding, tools, json" },
+    { id: "mimo-v2.6-pro-ultraspeed", provider: "mimo", name: "MiMo v2.6 Pro UltraSpeed", fc: true, ctx: 1048576, size: "token plan", speed_tps: "varies", desc: "xiaomi mimo - reasoning, coding, tools, json" },
     { id: "openai/gpt-4o-mini", provider: "vercel", name: "GPT-4o mini", fc: true, ctx: 128000, size: "free tier", speed_tps: "varies", desc: "free vercel - reasoning, coding, tools, json" },
     { id: "anthropic/claude-3-5-haiku", provider: "vercel", name: "Claude 3.5 Haiku", fc: true, ctx: 200000, size: "free tier", speed_tps: "varies", desc: "free vercel - reasoning, vision, coding, tools" },
     { id: "gpt-4o-mini", provider: "portkey", name: "GPT-4o mini", fc: true, ctx: 128000, size: "free tier", speed_tps: "varies", desc: "free portkey - reasoning, coding, tools, json" },
@@ -4182,6 +4562,10 @@ app.post('/api/keys/donate', async (req, res) => {
     const { provider, api_key, endpoint, name, model, personal,
             max_requests_per_hour, max_tokens_per_day,
             max_tokens_per_month, model_deny } = req.body || {};
+    // THE SHARE (055) — how much of the owner's key the hive may spend.
+    // A SEPARATE destructure, so the line above stays exactly as the S7
+    // feature left it: its shape is pinned by tests/test_key_spend_controls.py.
+    const { share_pct, share_max_tokens_per_day } = req.body || {};
 
     if (!provider || !api_key) {
         return res.status(400).json({
@@ -4206,8 +4590,9 @@ app.post('/api/keys/donate', async (req, res) => {
 
         // THE GUARD-RAILS — live as of K2 (this endpoint used to skip all of it).
         const v = await keyDonation.validateDonation(req,
-            { provider, api_key, endpoint, name, model, max_requests_per_hour,
-              max_tokens_per_day, max_tokens_per_month, model_deny },
+            { provider, api_key, endpoint, name, model,
+              share_pct, share_max_tokens_per_day,
+              max_requests_per_hour, max_tokens_per_day, max_tokens_per_month, model_deny },
             { personal: isPersonal });
         if (!v.ok) {
             return res.status(v.status).json({ error: v.error, ...(v.detail ? { detail: v.detail } : {}) });
@@ -4237,13 +4622,21 @@ app.post('/api/keys/donate', async (req, res) => {
         }
         const prov = providerRow.rows[0];
 
-        // THE KEY. Personal → bound (principal = strongest verified scope,
-        // user_id when that scope is a user, no donation caps — only the
+        // THE KEY. Personal → bound (principal = the caller's VERIFIED scopes,
+        // user_id when one of them is a user, no donation caps — only the
         // owner can reach it, so throttling them protects nobody). Donation
         // → unbound (user_id NULL = hive-wide, exactly as before) WITH caps.
-        const boundPrincipal = isPersonal ? scopes[0] : null;
-        const boundUserId = (isPersonal && scopes[0].startsWith('user:'))
-            ? parseInt(scopes[0].slice(5), 10) : null;
+        //
+        // EVERY verified scope, not just the first: a person who proves
+        // themselves twice (a session AND the bee's node secret, or a session
+        // AND their API key) is ONE person, and their key should answer on
+        // every surface they own. Only VERIFIED scopes are ever listed, and
+        // the list is comma-separated so the router's ownership gate can
+        // check them one by one (lib/key-share.js).
+        const boundPrincipal = isPersonal ? scopes.join(',') : null;
+        const userScope = scopes.find(sc => sc.startsWith('user:'));
+        const boundUserId = (isPersonal && userScope)
+            ? parseInt(userScope.slice(5), 10) : null;
         const keyName = plan.name;
         const encryptedKey = encryptKey(plan.api_key);
         // S7 — every key gets a usage_token (48 hex, unguessable): the
@@ -4256,11 +4649,14 @@ app.post('/api/keys/donate', async (req, res) => {
                 (provider_id, user_id, key_value, key_name, api_endpoint, model,
                  priority, is_active, is_shared, principal,
                  max_requests_per_hour, max_tokens_per_day,
+                 share_pct, share_max_tokens_per_day,
                  max_tokens_per_month, model_deny, usage_token)
-             VALUES ($1, $2, $3, $4, $5, $6, 10, TRUE, FALSE, $7, $8, $9, $10, $11, $12)
+             VALUES ($1, $2, $3, $4, $5, $6, 10, TRUE, FALSE, $7, $8, $9, $10, $11,
+                     $12, $13, $14)
              RETURNING id`,
             [prov.id, boundUserId, encryptedKey, keyName, plan.endpoint, plan.model,
              boundPrincipal, plan.max_requests_per_hour, plan.max_tokens_per_day,
+             plan.share_pct, plan.share_max_tokens_per_day,
              plan.max_tokens_per_month, plan.model_deny.join(',') || null, usageToken]
         );
 
@@ -4294,14 +4690,29 @@ app.post('/api/keys/donate', async (req, res) => {
 
         res.json({
             success: true,
+            // THE KEY'S OWN ID. The CLI needs it to change the share, to
+            // retire the key, and to rotate it — and without it every one of
+            // those said "this key is not yours" on the owner's own key.
+            id: inserted.rows[0].id,
+            key_id: inserted.rows[0].id,
+            // S7 — THE DONOR'S HANDLE, right at the top: it is the one field
+            // the donor is told to keep, and it is the only handle on their
+            // own spend window.
+            usage_token: usageToken,
+            usage_url: `/api/keys/usage?token=${usageToken}`,
             personal: isPersonal,
             provider: plan.provider,
             name: keyName,
             endpoint: plan.endpoint || prov.default_endpoint,
             bound_to: boundPrincipal,
-            // S7 — the handle + the caps, all visible at donate time
-            usage_token: usageToken,
-            usage_url: `/api/keys/usage?token=${usageToken}`,
+            // THE SHARE — the hive's slice of this key, stated plainly.
+            share_pct: plan.share_pct,
+            share_max_tokens_per_day: plan.share_max_tokens_per_day,
+            share_note: plan.share_pct > 0
+                ? 'the hive may spend up to ' + plan.share_pct + '% of YOUR daily tokens on this key' +
+                  (plan.share_max_tokens_per_day != null
+                      ? ' (never more than ' + plan.share_max_tokens_per_day + ' tokens/day)' : '')
+                : 'the hive never touches this key',
             ...(plan.max_requests_per_hour != null
                 ? { max_requests_per_hour: plan.max_requests_per_hour } : {}),
             ...(plan.max_tokens_per_day != null
@@ -4443,21 +4854,32 @@ app.get('/api/activity/problem/:id', async (req, res) => {
     }
 });
 
+// POST /api/problems/submit — FORWARDED into the ONE queue.
+//
+// This door wrote its own table (`problems`), which nobody read: eight
+// rows, last touched in August, and a response that said `queued: false` —
+// it was never queued anywhere. Two tables meant two truths and the truth
+// was in neither. Now it files a report like every other door does, and
+// keeps its old response shape so the old form still works.
 app.post('/api/problems/submit', async (req, res) => {
     const { title, description, priority } = req.body;
     if (!title || !description) {
         return res.status(400).json({ error: 'Title and description required' });
     }
-    try {
-        const result = await pool.query(`
-            INSERT INTO problems (title, description, priority, status, created_at)
-            VALUES ($1, $2, $3, 'open', NOW())
-            RETURNING id
-        `, [title, description, priority || 0]);
-        res.json({ success: true, problem_id: result.rows[0].id, queued: false, message: 'Problem submitted' });
-    } catch (err) {
-        res.status(500).json({ error: err.message });
+    const out = await feedbackLedger.submit({
+        visitor_id: getVisitorId(req, res),
+        type: 'bug',
+        subject: String(title).slice(0, 300),
+        message: String(description),
+        evidence: (priority !== undefined && priority !== null) ? 'priority: ' + priority : null,
+        via: 'problems-form',
+    });
+    if (!out.ok) {
+        if (out.rate_limited) return res.status(429).json({ error: out.error, code: 'RATE_LIMITED' });
+        return res.status(500).json({ error: out.error });
     }
+    res.json({ success: true, problem_id: out.id, feedback_id: out.id,
+               queued: true, message: 'Problem submitted — the hive reads this queue.' });
 });
 
 const HIVVRouter = require('./lib/routes/hivv-routes');
@@ -4523,6 +4945,15 @@ const pulseStore = require('./lib/pulse-store'); // HIVV-PULSE: durable capacity
 const HoneyRoutes = require('./routes/honey-routes');
 const RelayRoutes = require('./routes/relay-routes');
 const GuardRoutes = require('./routes/guard-routes');
+// THE FEEDBACK WATCHER — the half that was missing. `hivv submit` wrote a
+// row into hivv_feedback and nothing ever read it: 30 reports sat at
+// status='open' for three weeks because the only thing that could move a row
+// was a human remembering to PATCH it. This owns the sweep (dedupe → AI
+// board → a reply written back to the submitter) and the operator's view of
+// the whole ledger.
+const feedbackTriage = require('./lib/feedback-triage');
+// THE LEDGER — one write path for every report (CLI · MCP · chat · browser).
+const feedbackLedger = require('./lib/feedback');
 
 router.setPerf(perfLib);
 router.setRelay(relayLib);
@@ -4562,6 +4993,9 @@ app.use('/api/lyrz', LyRzRoutes);
 
  honeyLib.start(orch, pool);
 guardLib.start(orch, pool);   // HIVV-GUARD: trust & anomaly intelligence (HIVV_GUARD_PLAN.md)
+feedbackTriage.inject({ pool, router });
+feedbackLedger.inject({ pool });
+feedbackTriage.start();       // THE FEEDBACK WATCHER: the queue finally has a reader.
 pulseStore.start(orch, pool); // HIVV-PULSE: 5-min capacity samples + daily storage rows (plan §P1)
 systemMetrics.start(pool);    // this box: one CPU/GPU row a minute → /api/system/history (system.html charts)
 perfLib.start(pool);
@@ -5592,39 +6026,37 @@ app.post('/api/feedback', async (req, res) => {
   if (!message || !message.trim()) {
     return res.status(400).json({ error: 'message is required' });
   }
-  const validTypes = ['suggestion', 'complaint', 'help_request', 'bug', 'praise', 'other'];
-  const feedbackType = validTypes.includes(type) ? type : 'other';
-  const validSev = ['low', 'medium', 'high', 'critical'];
-  const sev = validSev.includes(severity) ? severity : null;
   let nodeId = null;
   try {
     const statePath = path.join(os.homedir(), '.config/hivv/state.json');
     const stateData = JSON.parse(require('fs').readFileSync(statePath, 'utf8'));
     nodeId = stateData.node_id || null;
   } catch(_){}
-  try {
-    const result = await pool.query(
-      `INSERT INTO hivv_feedback (visitor_id, user_id, node_id, type, subject, message, metadata)
-       VALUES ($1, $2, $3, $4, $5, $6, $7)
-       RETURNING id, type, subject, message, status, created_at`,
-      [visitorId, session?.userId || null, nodeId,
-       feedbackType, subject || null, message.trim(),
-       // `target` is the node/user/content being flagged; `evidence` is any
-       // bounded supporting detail (ids, timestamps, log lines). Both are
-       // stored in metadata so the feedback row itself stays unchanged for
-       // older consumers.
-       JSON.stringify({
-         hostname: os.hostname(),
-         ...(target ? { target: String(target).slice(0, 200) } : {}),
-         ...(evidence ? { evidence: String(evidence).slice(0, 4000) } : {}),
-         ...(sev ? { severity: sev } : {}),
-       })]
-    );
-    res.json({ ok: true, feedback: result.rows[0] });
-  } catch(e) {
-    console.error('[FEEDBACK] insert error:', e.message);
-    res.status(500).json({ error: 'could not save feedback' });
+  // ONE write path (api/lib/feedback.js): the CLI, the MCP tool, the chat
+  // toolkit and this door all file through the same ledger — so the queue
+  // has ONE set of rules (bounds, rate limit, audit trail) instead of four
+  // doors that each grew their own.
+  const out = await feedbackLedger.submit({
+    visitor_id: visitorId,
+    user_id: session?.userId || null,
+    node_id: nodeId,
+    type,
+    subject,
+    message: message.trim(),
+    target,
+    evidence,
+    severity,
+    via: 'http',
+  });
+  if (!out.ok) {
+    if (out.rate_limited) return res.status(429).json({ error: out.error, code: 'RATE_LIMITED' });
+    console.error('[FEEDBACK] insert error:', out.error);
+    return res.status(500).json({ error: 'could not save feedback' });
   }
+  res.json({ ok: true, feedback: {
+    id: out.id, type: out.type, subject: out.subject,
+    message: String(message).trim(), status: out.status, created_at: out.created_at,
+  } });
 });
 
 // GET /api/feedback — list feedback submitted by this visitor/user
@@ -5653,6 +6085,74 @@ app.get('/api/feedback', async (req, res) => {
     console.error('[FEEDBACK] list error:', e.message);
     res.status(500).json({ error: 'could not retrieve feedback' });
   }
+});
+
+// GET /api/feedback/access — PUBLIC, and it says ONE thing: may this
+// caller see the queue? It reveals nothing about the reports themselves.
+//
+// The console law: a browser must never fire a request that can only 401.
+// So the page asks THIS first, and only asks the queue when the answer is
+// yes. One extra round trip buys a console that stays clean.
+app.get('/api/feedback/access', async (req, res) => {
+  const allowed = await _canModerateFeedback(req);
+  res.set('Cache-Control', 'private, max-age=5');
+  res.json({ ok: true, admin: allowed });
+});
+
+// GET /api/feedback/queue — the operator's view of the WHOLE ledger.
+//
+// The visitor door above only ever showed a caller their own rows, so the
+// queue was invisible to EVERYONE — humans included. Thirty reports sat at
+// status='open' and the only way to see them was SQL. This is that view:
+// the whole queue, the counts by status and type, and how many are still
+// waiting for the hive to look at them.
+//
+// Read-only, so the admin SESSION is enough. The sweep trigger below is
+// stricter (loopback or control token only) because it spends model calls.
+app.get('/api/feedback/queue', async (req, res) => {
+  if (!(await _canModerateFeedback(req))) {
+    return res.status(403).json({ error: 'admin access required to see the queue',
+                                  code: 'ADMIN_REQUIRED' });
+  }
+  const q = await feedbackTriage.queue({
+    status: req.query.status || null,
+    type: req.query.type || null,
+    q: req.query.q || null,
+    limit: req.query.limit || 50,
+    offset: req.query.offset || 0,
+  });
+  if (!q.ok) return res.status(500).json({ error: q.reason });
+  res.json(q);
+});
+
+// GET /api/feedback/triage — the WATCHER's receipt: what it did, when, and
+// what is still waiting. An operator must be able to see whether "the AI's
+// are monitoring" is TRUE or merely believed.
+app.get('/api/feedback/triage', async (req, res) => {
+  if (!(await _canModerateFeedback(req))) {
+    return res.status(403).json({ error: 'admin access required', code: 'ADMIN_REQUIRED' });
+  }
+  const st = feedbackTriage.state();
+  let waiting = null;
+  if (st.database) {
+    const q = await feedbackTriage.queue({ limit: 1 });
+    waiting = q.ok ? q.waiting : null;
+  }
+  res.json({ ...st, waiting });
+});
+
+// POST /api/feedback/triage/run — run ONE pass now (the operator's hand).
+//
+// STRICTER than the read doors on purpose: this spends model calls, so it
+// takes loopback or the control token and NOT an admin session — a page in
+// an admin's browser must not be able to make the hive spend.
+app.post('/api/feedback/triage/run', async (req, res) => {
+  if (!isAdminRequest(req)) {
+    return res.status(403).json({ error: 'control token or loopback required',
+                                  code: 'ADMIN_REQUIRED' });
+  }
+  const out = await feedbackTriage.sweep({ reason: 'operator' });
+  res.json(out);
 });
 
 // ── The reply loop ──────────────────────────────────────────────────────────
@@ -5765,6 +6265,14 @@ app.delete('/api/feedback/:id', async (req, res) => {
         const r = await pool.query(
             'DELETE FROM hivv_feedback WHERE id = $1 RETURNING id', [id]);
         if (!r.rows.length) return res.status(404).json({ error: 'no such report' });
+        // The trail. A report can still be removed (spam, a test row) — but
+        // the EVENT survives, so "what happened to report 412?" has an
+        // answer. Before this, ~550 ids had vanished with nothing left
+        // behind them.
+        await feedbackLedger.recordEvent({
+            feedback_id: id, event: 'deleted', actor: 'operator',
+            detail: { reason: String(req.query.reason || '').slice(0, 200) || null },
+        });
         res.json({ ok: true, deleted: id });
     } catch (e) {
         console.error('[FEEDBACK] delete error:', e.message);

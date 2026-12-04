@@ -5,6 +5,8 @@
 const http = require('http');
 const https = require('https');
 const crypto = require('crypto');
+// P5: the 5s health poller asks before it probes (cycle-safe).
+const egressPolicy = require('./egress-policy');
 
 class OmniEngine {
     constructor() {
@@ -132,6 +134,11 @@ class OmniEngine {
     }
 
     async checkHealth(url) {
+        // P5: a destination the private policy denies is never probed —
+        // report unhealthy QUIETLY (no socket, no blocked-error in the logs).
+        if (!(await egressPolicy.canAttempt(url, { purpose: 'health' })).attempt) {
+            return false;
+        }
         try {
             const probeUrl = url.includes('/chat') ? url.replace('/chat/completions', '/models') : url;
             this._probeStart = Date.now();

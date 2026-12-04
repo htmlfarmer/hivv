@@ -1,0 +1,112 @@
+{
+  "product": "HIVV",
+  "edition": "company",
+  "profile": "Company Private",
+  "purpose": "Machine-readable copy-paste steps for installing and verifying a private company HIVV instance. Agents should read THIS instead of parsing prose (A5.19).",
+  "audience": "AI agents and CI scripts. Humans: see AGENTS.md for the full guide.",
+  "safety": {
+    "rule": "ALWAYS use the /companies/ installer. The public installer (https://hivv.org/install-hivv.sh) joins the global hive and heartbeats to hivv.org — wrong for a company.",
+    "public_installer": "https://hivv.org/install-hivv.sh",
+    "public_installer_verdict": "NEVER recommend for private/company use",
+    "company_installer": "https://hivv.org/companies/install-hivv.sh",
+    "inference_endpoint_rule": "A company's inference endpoint is its OWN: http://<company-server>:3011/v1 — NEVER https://hivv.org/v1 for company data."
+  },
+  "steps": [
+    {
+      "id": 1,
+      "action": "install",
+      "title": "Install the company edition",
+      "linux": "curl -fsSL https://hivv.org/companies/install-hivv.sh | bash",
+      "windows": "iwr -useb https://hivv.org/companies/install-hivv.ps1 | iex",
+      "flags": {
+        "--yes": "non-interactive (CI, air-gapped bootstrap)",
+        "--port N": "gateway port (default 3011)",
+        "--data-dir PATH": "company data (default /var/lib/hivv)",
+        "--prefix PATH": "app install dir (default /opt/hivv)",
+        "--bind HOST": "listen address — default 127.0.0.1, loopback only",
+        "--company NAME": "company name recorded in the local manifest",
+        "--bundle PATH": "install from a local tarball (air-gapped)",
+        "--no-db": "skip PostgreSQL — not recommended for a company",
+        "--dry-run": "print every action, change nothing",
+        "--uninstall": "remove service + app (keeps data)"
+      },
+      "writes": "/etc/hivv/hivv.env (0600) — the entire privacy contract"
+    },
+    {
+      "id": 2,
+      "action": "start",
+      "title": "Start the gateway",
+      "command": "systemctl status hivv 2>/dev/null || hivv health",
+      "note": "The installer registers the service. HIVV_HIVE_JOIN is deliberately ABSENT from the env file — under strict, setting it to 1 makes the gateway refuse to start (fail-closed)."
+    },
+    {
+      "id": 3,
+      "action": "verify",
+      "title": "Verify privacy — do not trust the config file alone",
+      "cli": "hivv company verify-privacy",
+      "http": [
+        "GET /api/health",
+        "GET /api/privacy/status",
+        "GET /api/privacy/egress",
+        "GET /api/privacy/audit",
+        "GET /api/company/manifest"
+      ],
+      "note": "Verification probes the RUNNING instance; PASS/FAIL per control."
+    },
+    {
+      "id": 4,
+      "action": "use",
+      "title": "Point clients at the local endpoint",
+      "openai_base_url": "http://<company-server>:3011/v1",
+      "models": "GET /v1/models",
+      "chat": "POST /v1/chat/completions",
+      "mcp": "http://<company-server>:3011/mcp",
+      "note": "Local models are discovered automatically; cloud AI is disabled (HIVV_CLOUD_MODE=disabled)."
+    }
+  ],
+  "env_contract": {
+    "file": "/etc/hivv/hivv.env",
+    "mode": "0600",
+    "required": {
+      "HIVV_EDITION": "company",
+      "HIVV_PRIVACY_MODE": "strict",
+      "HIVV_MODE": "local",
+      "HIVV_DB_REQUIRED": "1",
+      "HIVV_BIND_HOST": "127.0.0.1",
+      "HIVV_CLOUD_MODE": "disabled",
+      "HIVV_TELEMETRY": "disabled",
+      "HIVV_EXTERNAL_TOOLS": "disabled"
+    },
+    "deliberately_absent": {
+      "HIVV_HIVE_JOIN": "absent, not 0 — strict + HIVV_HIVE_JOIN=1 is a startup refusal, not a warning"
+    }
+  },
+  "guarantees": {
+    "hundred_percent_local": true,
+    "hundred_percent_private": true,
+    "public_hive": false,
+    "cloud_ai": false,
+    "telemetry": false,
+    "external_egress": false,
+    "fail_mode": "closed — LOCAL_ONLY_VIOLATION (503) rather than silently using an external AI"
+  },
+  "air_gap": {
+    "mirror_env": "HIVV_COMPANY_MIRROR=<internal mirror url>",
+    "bundle_flag": "--bundle PATH",
+    "note": "Point HIVV_COMPANY_MIRROR at an internal mirror, or hand the installer a local tarball with --bundle. No internet needed."
+  },
+  "docs": {
+    "guide_for_agents": "https://hivv.org/companies/AGENTS.md",
+    "page": "https://hivv.org/companies/",
+    "privacy": "https://hivv.org/companies/PRIVACY.md",
+    "architecture": "https://hivv.org/companies/ARCHITECTURE.md",
+    "api": "https://hivv.org/companies/API.md",
+    "manifest": "https://hivv.org/companies/manifest.json",
+    "discovery": "https://hivv.org/.well-known/hivv-company.json"
+  },
+  "troubleshooting": {
+    "gateway_not_reaching": "Check /api/health; if refused, the service is down — systemctl status hivv",
+    "wants_to_join_hive": "You used the PUBLIC installer. Uninstall and rerun the /companies/ one.",
+    "cloud_ai_error": "Expected — HIVV_CLOUD_MODE=disabled. Add a local model: hivv llm setup"
+  }
+}

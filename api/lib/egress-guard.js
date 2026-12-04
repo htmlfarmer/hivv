@@ -70,7 +70,7 @@ let blockCount = 0;
 
 class EgressBlockedError extends Error {
     constructor(host, reason) {
-        super(`egress blocked: ${host} (${reason}) — not in HIVV_EGRESS_ALLOW`);
+        super(`egress blocked: ${host} (${reason}) — not in HIVV_EGRESS_ALLOW or $HIVV_DATA_DIR/privacy.json`);
         this.name = 'EgressBlockedError';
         this.host = host;
         this.reason = reason;
@@ -107,11 +107,16 @@ function isPrivateIp(ip) {
 
 function allowlistSet() {
     const out = new Set(allowExtra);
-    const raw = String(process.env.HIVV_EGRESS_ALLOW || '');
-    for (const part of raw.split(',')) {
-        const h = part.trim().toLowerCase().replace(/\/+$/, '');
-        if (h) out.add(h);
-    }
+    // ONE parser for the admin allowlist (A0.11): private-mode.egressAllowlist()
+    // reads HIVV_EGRESS_ALLOW AND $HIVV_DATA_DIR/privacy.json — the file
+    // PRIVACY.md documents. The guard used to parse the env var itself, so a
+    // privacy.json host passed the policy layer (privacy-mode.resolve() read
+    // the file) and then THREW here — a config that half-worked. private-mode
+    // opens no sockets (fs/path/os only), so requiring it from the FIRST
+    // require in server.js cannot break the install ordering, and it holds no
+    // module state — every call reads the current env/file fresh, so a revoke
+    // lands at this boundary immediately.
+    for (const h of require('./private-mode').egressAllowlist()) out.add(h);
     return out;
 }
 
