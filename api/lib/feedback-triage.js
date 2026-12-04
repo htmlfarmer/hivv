@@ -106,7 +106,7 @@ function _nowIso() {
 // pickBoard/availableModels/familyOf, so the votes are family-diverse brains
 // and not the same model asked three times.
 const TRIAGE_PROMPT = [
-    'You are the triage desk for the hivv.org project. A user filed this report.',
+    'You triage bug reports for the hivv.org project.',
     '',
     'TYPE: {type}',
     'SUBJECT: {subject}',
@@ -114,19 +114,21 @@ const TRIAGE_PROMPT = [
     'REPORT:',
     '{report}',
     '',
-    'Answer EXACTLY these four lines and nothing else:',
-    'CLASS: one of duplicate | known | code-fix | needs-human | question | noise',
-    'SEVERITY: one of low | medium | high | critical',
-    'WHY: one short sentence',
-    'NEXT: one short sentence — what should happen next',
+    'Choose exactly one label for this report:',
+    'duplicate = the same problem was already reported before',
+    'known = already fixed, or already tracked somewhere',
+    'code-fix = a real defect that needs a code change in this project',
+    'needs-human = it matters, but it needs a person (security, vague, a decision)',
+    'question = it is a question, not a defect',
+    'noise = a test message, or empty of content',
     '',
-    'CLASS means:',
-    '  duplicate   — the same problem was already reported',
-    '  known       — a real problem that is already fixed or already tracked',
-    '  code-fix    — a real defect that needs a code change in this project',
-    '  needs-human — it matters, but it needs a person (security, vague, a decision)',
-    '  question    — it is a question, not a defect',
-    '  noise       — a test message, or empty of content',
+    'How serious is it? one of: low, medium, high, critical',
+    '',
+    'Reply with exactly four lines, in this shape:',
+    'CLASS: <one label from the list above>',
+    'SEVERITY: <low|medium|high|critical>',
+    'WHY: <one short sentence>',
+    'NEXT: <one short sentence>',
 ].join('\n');
 
 // Strict parse. An answer we cannot read is NOT a verdict (law B) — the vote
@@ -254,6 +256,33 @@ async function _oneVote(model, subject) {
     }
 }
 
+// The models the board may ask — and WHY this is not the funnel's
+// availableModels().
+//
+// The funnel's helper reads the orchestrator MODULE, which exports the CLASS,
+// not the live instance — so it always found zero models and its board fell
+// back to a single unpinned call. The ROUTER knows its own targets and the
+// names it can actually dial (a bee's model FILE name is not a route: asking
+// for gemma-4-E2B-it-Q4_K_M.gguf answered 503). So the board asks the router
+// for its endpoints and picks one per model FAMILY — the same rule the
+// proposal board follows, with names that resolve.
+function _availableModels() {
+    const out = [];
+    const chatable = (m) => typeof m === 'string' && !!m
+        && !/embed|rerank|guardrail|vision-only|vision_only/i.test(m);
+    const add = (m) => { if (chatable(m) && !out.includes(m)) out.push(m); };
+    try {
+        if (_router && typeof _router.getAllEndpoints === 'function') {
+            for (const e of _router.getAllEndpoints() || []) {
+                if (!e) continue;
+                if (e.provider && /embed|rerank/i.test(String(e.provider))) continue;
+                add(e.model);            // the NAME the router dials — not e.name
+            }
+        }
+    } catch (_e) { /* the floor (one unpinned call) answers anyway */ }
+    return out;
+}
+
 // The board. Returns the winning class + the severity that came with it, plus
 // the raw votes so the receipt can show WHO looked. No usable verdict →
 // {ok:false}: the caller leaves the report alone.
@@ -261,12 +290,19 @@ async function board(subject) {
     if (!_router || typeof _router.chatCompletion !== 'function') {
         return { ok: false, reason: 'no model available', votes: [], answered: 0 };
     }
-    const models = funnel.pickBoard(funnel.availableModels(), CFG.boardSize);
+    const models = funnel.pickBoard(_availableModels(), CFG.boardSize);
     // FLOOR: an empty model list must not mean an empty board — the router
     // can still pick a route. Same floor as the proposal board.
     const targets = models.length ? models : [null];
     _counters.model_calls += targets.length;
     const votes = await Promise.all(targets.map(m => _oneVote(m, subject)));
+
+    // The pinned board came back with nothing usable. ONE unpinned try: the
+    // router knows which bee is actually healthy, and a model name a bee
+    // REPORTS is not always a name the router can dial.
+    if (!votes.some(v => v.ok)) {
+        votes.push(await _oneVote(null, subject));
+    }
 
     const answered = votes.filter(v => v.ok);
     if (!answered.length) {
@@ -605,7 +641,15 @@ async function sweep({ reason = 'timer' } = {}) {
                             at: _nowIso(), at_ms: Date.now(), actor: 'hivv-feedback-triage',
                             action: 'no-verdict', reason: String(bd.reason || '').slice(0, 160),
                             dedupe_key: key, attempts: attempts + 1,
-                            board: { answered: bd.answered || 0, basis: 'none' } } })]
+                            board: {
+                                answered: bd.answered || 0, basis: 'none',
+                                // WHY the board failed — without the votes a
+                                // stuck report is a mystery.
+                                votes: (bd.votes || []).map(v => ({
+                                    model: v.model, family: v.family, ok: !!v.ok,
+                                    error: v.error || null,
+                                })),
+                            } } })]
                     );
                 } catch (_e) { /* the attempt note is best-effort */ }
                 out.action = 'no-verdict'; out.reason = bd.reason;
