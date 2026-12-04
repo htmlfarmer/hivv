@@ -135,24 +135,11 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
-    services:
-      # K5.2 part two: the LIVE tests were written against gateways WITH a
-      # database — the first-ever CI run with a gateway booted (local mode,
-      # pool=null) failed every DB-backed LIVE test. Same service shape as
-      # migrations.yml; the schema arrives via scripts/check-migrations.sh.
-      postgres:
-        image: postgres:16
-        env:
-          POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: postgres
-          POSTGRES_DB: postgres
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U postgres"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 12
+    # NO job-level services: GitHub service containers need Docker, and the
+    # macOS runner has none (the job died at "docker: command not found").
+    # Postgres starts as a Linux-only STEP below — macOS keeps its
+    # historical offline-only unit run (LIVE coverage is the required
+    # ubuntu leg), and the boot step follows the same OS gate.
     # A HANGING job is worse than a failing one: it gives no signal and
     # burns GitHub's default 6 hours. The suite runs ~40 test files in
     # parallel against one gateway, and a file waiting on a contended port
@@ -184,9 +171,23 @@ jobs:
         # before a single assertion is reached (it did, on every push to
         # main, for 3 straight runs on 2026-11-25).
         run: python -m pip install --quiet pytest pyyaml
+      - name: Postgres for the LIVE suites (Linux only)
+        # A STEP, not a service container (see the note above): ubuntu
+        # runners have Docker, macOS runners have nothing to run it on.
+        if: runner.os == 'Linux'
+        run: |
+          docker run -d --name pg16 \
+            -e POSTGRES_USER=postgres -e POSTGRES_PASSWORD=postgres \
+            -e POSTGRES_DB=postgres -p 5432:5432 postgres:16
+          for i in $(seq 1 30); do
+            docker exec pg16 pg_isready -U postgres >/dev/null 2>&1 && break
+            sleep 1
+          done
+          docker exec pg16 pg_isready -U postgres
       - name: Fresh schema for the LIVE suites
         # The same from-scratch gate migrations.yml runs, kept (--keep) so
         # the gateway below connects to a complete, current schema.
+        if: runner.os == 'Linux'
         env:
           PGHOST: 127.0.0.1
           PGPORT: "5432"
@@ -203,6 +204,10 @@ jobs:
         # Postgres, hive join still off (HIVV_HIVE_JOIN never set here) —
         # and health-gated, so a boot that never comes up FAILS the job
         # instead of quietly restoring the old blind spot.
+        # Linux only: no Docker on the macOS runner means no database, and
+        # a pool=null gateway would fail every DB-backed LIVE test — macOS
+        # keeps skipping them (its historical contract) instead.
+        if: runner.os == 'Linux'
         run: |
           # gateway.log/.pid live OUTSIDE the repo: gen_file_index.py
           # indexes untracked files too (ls-files --others), so a log in

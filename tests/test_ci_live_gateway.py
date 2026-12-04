@@ -57,6 +57,9 @@ def test_the_boot_is_database_backed_and_health_gated():
     WITH a database. The hive stays out (HIVV_HIVE_JOIN never set)."""
     doc = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
     step = _step_named(doc, "Boot a gateway for the LIVE suites")
+    assert step.get("if") == "runner.os == 'Linux'", (
+        "no Docker on macOS = no database = a pool-null gateway would fail "
+        "every DB-backed LIVE test — that leg skips them, as it always did")
     script = step["run"]
     assert "HIVV_DB_PASSWORD=" in script, "pool forms only with a password"
     assert "DB_NAME=hivv_ci" in script, "the schema the step before created"
@@ -66,14 +69,21 @@ def test_the_boot_is_database_backed_and_health_gated():
     assert "api/health" in script
 
 
-def test_postgres_is_a_service_and_the_schema_is_fresh():
-    """The unit job carries its own postgres (same shape as migrations.yml)
-    and applies EVERY migration from scratch before the boot — the K4.2
-    gate reused, not reimplemented."""
+def test_postgres_starts_as_a_linux_only_step_and_schema_is_fresh():
+    """A STEP, not a job-level service: GitHub service containers need
+    Docker and the macOS runner has none (the job died at 'docker:
+    command not found'). Postgres starts on Linux only; macOS keeps its
+    historical offline-only run. The schema arrives via the K4.2 gate,
+    reused not reimplemented."""
     doc = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
-    svc = doc["jobs"]["unit"]["services"]["postgres"]
-    assert svc["image"].startswith("postgres:")
+    assert "services" not in doc["jobs"]["unit"], (
+        "job-level services break the macOS leg — use the docker step")
+    pg = _step_named(doc, "Postgres for the LIVE suites")
+    assert pg.get("if") == "runner.os == 'Linux'"
+    assert "postgres:16" in pg["run"]
+    assert "pg_isready" in pg["run"], "health-wait before the schema"
     step = _step_named(doc, "Fresh schema for the LIVE suites")
+    assert step.get("if") == "runner.os == 'Linux'"
     assert "check-migrations.sh --keep" in step["run"], "reuse the gate"
     assert "HIVV_MIG_DB=hivv_ci" in step["run"]
 
