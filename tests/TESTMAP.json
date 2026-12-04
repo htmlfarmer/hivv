@@ -21,6 +21,7 @@
    "tests/test_pushlog.py"
   ],
   "README.md": [
+   "tests/test_private_docs.py",
    "tests/test_repo_scripts.py",
    "tests/test_ship_event.py"
   ],
@@ -445,7 +446,8 @@
   ],
   "api/routes/a2a-routes.js": [
    "api/tests/interop.test.js",
-   "tests/test_policy_bypass.py"
+   "tests/test_policy_bypass.py",
+   "tests/test_private_docs.py"
   ],
   "api/routes/bridge-routes.js": [
    "tests/test_policy_bypass.py"
@@ -663,7 +665,13 @@
    "tests/test_chat_attachments.py",
    "tests/test_console_noise.py"
   ],
+  "public_html/companies": [
+   "tests/test_private_docs.py"
+  ],
   "public_html/companies/AGENTS.md": [
+   "tests/test_private_docs.py"
+  ],
+  "public_html/companies/README.md": [
    "tests/test_private_docs.py"
   ],
   "public_html/companies/install-hivv.sh": [
@@ -702,6 +710,7 @@
    "tests/test_cli_install.py",
    "tests/test_cli_link.py",
    "tests/test_cli_parser.py",
+   "tests/test_cli_private_refusal.py",
    "tests/test_cli_spinner.py",
    "tests/test_codemem.py",
    "tests/test_contribution.py",
@@ -1341,6 +1350,9 @@
   "tests/test_cli_parser.py": [
    "public_html/hivv-cli.py"
   ],
+  "tests/test_cli_private_refusal.py": [
+   "public_html/hivv-cli.py"
+  ],
   "tests/test_cli_spinner.py": [
    "public_html/hivv-cli.py"
   ],
@@ -1719,10 +1731,15 @@
   ],
   "tests/test_private_docs.py": [
    "AGENTS.md",
+   "README.md",
+   "api/routes/a2a-routes.js",
    "docs/INSTALL.md",
    "public_html",
+   "public_html/companies",
    "public_html/companies/AGENTS.md",
+   "public_html/companies/README.md",
    "public_html/companies/manifest.js",
+   "public_html/companies/quickstart.js",
    "public_html/openapi.yaml"
   ],
   "tests/test_private_routes.py": [
