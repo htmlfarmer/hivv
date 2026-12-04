@@ -571,7 +571,6 @@ Editing one of these has no dedicated test — the full suite is your gate.
 - `public_html/lib/swaggerui/swagger-ui-bundle.js`
 - `public_html/tests/test_llm_tiers.py`
 - `public_html/tests/test_update_rollback.py`
-- `pushlog2.py`
 - `restart.sh`
 - `scripts/bridge-peer-test.sh`
 - `scripts/gen-agent-card.js`
