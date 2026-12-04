@@ -14,7 +14,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `FILE_INDEX.md` | `tests/test_file_index.py` |
 | `OWNERS.md` | `tests/test_board.py` |
 | `PUSHLOG.md` | `tests/test_pushlog.py` |
-| `README.md` | `tests/test_repo_scripts.py`, `tests/test_ship_event.py` |
+| `README.md` | `tests/test_private_docs.py`, `tests/test_repo_scripts.py`, `tests/test_ship_event.py` |
 | `api` | `tests/test_contribution.py`, `tests/test_eval_bench.py`, `tests/test_eval_parity.py`, `tests/test_eval_routes.py`, `tests/test_feedback_triage.py`, `tests/test_free_pools.py`, `tests/test_graph.py`, `tests/test_knowledge_observatory.py`, `tests/test_leaderboard.py`, `tests/test_memory.py`, `tests/test_mind.py`, `tests/test_system_activity.py`, `tests/test_telemetry_tasks_a2a.py`, `tests/test_toolkit.py` |
 | `api/ecosystem.config.js` | `tests/test_location_independence.py` |
 | `api/lib/a2a-client.js` | `api/tests/interop.test.js` |
@@ -117,7 +117,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/migrations/050_hivv_graph_edges.sql` | `tests/test_graph.py` |
 | `api/migrations/053_ai_key_spend_controls.sql` | `tests/test_key_spend_controls.py` |
 | `api/migrations/054_hivv_feedback_ledger.sql` | `tests/test_feedback_triage.py` |
-| `api/routes/a2a-routes.js` | `api/tests/interop.test.js`, `tests/test_policy_bypass.py` |
+| `api/routes/a2a-routes.js` | `api/tests/interop.test.js`, `tests/test_policy_bypass.py`, `tests/test_private_docs.py` |
 | `api/routes/bridge-routes.js` | `tests/test_policy_bypass.py` |
 | `api/routes/code-routes.js` | `api/tests/code-store.test.js`, `tests/test_codemem.py`, `tests/test_policy_bypass.py` |
 | `api/routes/coding-routes.js` | `tests/test_policy_bypass.py` |
@@ -172,7 +172,9 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `public_html/chat/index.html` | `tests/test_chat_attachments.py`, `tests/test_personas.py` |
 | `public_html/chat/styles.css` | `tests/test_chat_attachments.py` |
 | `public_html/command-center.html` | `tests/test_chat_attachments.py`, `tests/test_console_noise.py` |
+| `public_html/companies` | `tests/test_private_docs.py` |
 | `public_html/companies/AGENTS.md` | `tests/test_private_docs.py` |
+| `public_html/companies/README.md` | `tests/test_private_docs.py` |
 | `public_html/control.html` | `tests/test_chat_attachments.py` |
 | `public_html/css/command.css` | `tests/test_console_noise.py` |
 | `public_html/database.html` | `tests/test_database_analysis.py`, `tests/test_database_page.py` |
@@ -407,7 +409,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `tests/test_policy_bypass.py` | `AGENTS.md`, `api/routes/a2a-routes.js`, `api/routes/bridge-routes.js`, `api/routes/code-routes.js`, `api/routes/coding-routes.js`, `api/routes/dial-routes.js`, `api/routes/dog-routes.js`, `api/routes/files-routes.js`, `api/routes/honey-routes.js`, `api/routes/identity-routes.js`, `api/routes/lyrz-routes.js`, `api/routes/match-routes.js`, `api/routes/mcp-routes.js`, `api/routes/music-routes.js`, `api/routes/partner-routes.js`, `api/routes/party-routes.js`, `api/routes/policy-routes.js`, `api/routes/purpose-routes.js`, `api/routes/relay-routes.js`, `api/routes/scan-routes.js`, `api/routes/stt-routes.js`, `api/routes/telemetry-routes.js`, `api/routes/tips-routes.js`, `api/routes/tool-routes.js`, `api/routes/transcriptions-routes.js`, `api/routes/tts-routes.js`, `api/server.js` |
 | `tests/test_portability.py` | `scripts/portability/centre-parity.sh`, `scripts/portability/node-state.sh` |
 | `tests/test_prefs_cli.py` | `public_html/hivv-cli.py` |
-| `tests/test_private_docs.py` | `AGENTS.md`, `docs/INSTALL.md`, `public_html`, `public_html/companies/AGENTS.md`, `public_html/companies/manifest.js`, `public_html/openapi.yaml` |
+| `tests/test_private_docs.py` | `AGENTS.md`, `README.md`, `api/routes/a2a-routes.js`, `docs/INSTALL.md`, `public_html`, `public_html/companies`, `public_html/companies/AGENTS.md`, `public_html/companies/README.md`, `public_html/companies/manifest.js`, `public_html/companies/quickstart.js`, `public_html/openapi.yaml` |
 | `tests/test_private_routes.py` | `api/lib/private-mode.js`, `api/server.js` |
 | `tests/test_propose_cli.py` | `public_html/hivv-cli.py` |
 | `tests/test_propose_funnel_cli.py` | `public_html/hivv-cli.py` |

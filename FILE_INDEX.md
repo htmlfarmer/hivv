@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**804 files** · **765 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**807 files** · **768 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -731,10 +731,13 @@ _the advanced chat UI — shell, theme, app logic (3 files on purpose)_
 - `public_html/companies/API.md` — HIVV Company Private — API reference
 - `public_html/companies/ARCHITECTURE.md` — HIVV Company Private — architecture
 - `public_html/companies/PRIVACY.md` — HIVV Company Private — the privacy architecture
+- `public_html/companies/README.md` — HIVV Company Private — directory index
+- `public_html/companies/checksums.txt` — 250fe859247cfdc3c7db45528455d9196ce1165c6565e1fec5957e8d65452227 AGENTS.md
 - `public_html/companies/index.html` — Private Company HIVV — 100% Local, 100% Private
 - `public_html/companies/install-hivv.ps1` — install-hivv.ps1 — install a PRIVATE, COMPANY-OWNED HIVV on Windows.
 - `public_html/companies/install-hivv.sh` — companies/install-hivv.sh — install a PRIVATE, COMPANY-OWNED HIVV.
 - `public_html/companies/manifest.json` — A 100% local, 100% private HIVV instance owned and operated by one company. Company data never leaves company-controlled infrastructure.
+- `public_html/companies/quickstart.json` — Install the company edition
 
 ## `public_html/css/`
 
