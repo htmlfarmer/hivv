@@ -769,6 +769,101 @@ def test_deploy_lock_is_gitignored():
     assert ".deploy.lock" in text, (
         ".gitignore must cover .deploy.lock or rail 3 masks rail 4")
 
+# ── a deploy must benefit from its own fix (the post-merge re-exec) ────────
+
+def _push_modified_script(base: Path, sentinel: str) -> None:
+    """Move origin ahead with a deploy.sh that prints SENTINEL at the top.
+
+    The change has to be ABOVE the merge point: bash has already read the
+    pre-merge file by then, so a sentinel at the top can only appear if the
+    resumed run really is executing the MERGED script.
+    """
+    text = DEPLOY.read_text(encoding="utf-8")
+    assert "set -euo pipefail" in text, "anchor for the sentinel moved"
+    text = text.replace("set -euo pipefail",
+                        'set -euo pipefail\necho "%s"' % sentinel, 1)
+    commit_file(base, "scripts/deploy.sh", text, "modify the deploy script")
+    git(base, "push", "origin", "main")
+
+
+def test_deploy_reexecs_when_the_merge_replaces_the_script(tmp_path):
+    """A deploy must be able to benefit from its own fix.
+
+    bash reads a script incrementally, so the merge that rewrites
+    scripts/deploy.sh mid-run leaves the REST of that run on the OLD code.
+    Practical cost, measured: adding rail 4 took TWO deploys to take
+    effect, and a broken deploy script could not be hot-fixed at all.
+    """
+    prod, _origin, base = _deploy_fixture(tmp_path)
+    _push_modified_script(base, "__REEXEC_SENTINEL__")
+
+    env, log = _fake_bin(tmp_path, "#!/bin/sh\nexit 0\n", python_gate=True)
+    script = prod / "scripts" / "deploy.sh"
+
+    proc = run([script], prod, env=env, check=False)
+    out = proc.stdout + proc.stderr
+
+    assert proc.returncode == 0, out
+    assert "__REEXEC_SENTINEL__" in out, (
+        "the merged script must actually execute: " + out)
+    assert out.count("__REEXEC_SENTINEL__") == 1, (
+        "exactly ONE re-exec — a loop would print it repeatedly")
+    assert "another deploy is already running" not in out, (
+        "a resumed run INHERITS the lock; acquiring again would refuse "
+        "against its own still-live PID")
+    assert "deploy: OK" in out, out
+
+
+def test_rollback_after_a_reexec_still_reverts_the_merge(tmp_path):
+    """old_sha must ride across the re-exec.
+
+    The resumed run re-enters before the old_sha capture, so if it
+    re-captured there it would get the POST-merge sha — and rollback would
+    "revert" to exactly where it already is, changing nothing and leaving a
+    failed gate's code running under a green-looking rollback message.
+    """
+    prod, _origin, base = _deploy_fixture(tmp_path)
+    before = git(prod, "rev-parse", "HEAD").stdout.strip()
+    _push_modified_script(base, "__REEXEC_SENTINEL__")
+
+    env, log = _fake_bin(tmp_path, "#!/bin/sh\nexit 0\n", python_gate=True)
+    # the gate FAILS, so rollback() runs — and must undo the merge
+    gate = tmp_path / "bin" / "python3"
+    gate.write_text('#!/bin/sh\necho "python3 $*" >> "%s"\nexit 1\n' % log,
+                    encoding="utf-8")
+    gate.chmod(0o755)
+    script = prod / "scripts" / "deploy.sh"
+
+    proc = run([script], prod, env=env, check=False)
+    out = proc.stdout + proc.stderr
+
+    assert proc.returncode != 0, out
+    assert "__REEXEC_SENTINEL__" in out, "the re-exec must have happened"
+    assert f"rolling back to {before}" in out, (
+        "rollback must name the PRE-merge sha: " + out)
+    after = git(prod, "rev-parse", "HEAD").stdout.strip()
+    assert after == before, (
+        f"rollback must undo the merge: {before} -> {after}")
+
+
+def test_a_normal_deploy_does_not_reexec(tmp_path):
+    """The common case: the merge did not touch deploy.sh.
+
+    The re-exec has to be driven by an actual CHANGE, not a habit — every
+    ordinary deploy would otherwise pay a pointless restart of its own
+    argument parsing, rails and fetch.
+    """
+    prod, _origin, _base = _deploy_fixture(tmp_path)
+    env, log = _fake_bin(tmp_path, "#!/bin/sh\nexit 0\n", python_gate=True)
+    script = prod / "scripts" / "deploy.sh"
+
+    proc = run([script], prod, env=env, check=False)
+    out = proc.stdout + proc.stderr
+
+    assert proc.returncode == 0, out
+    assert "re-executing the new version" not in out, out
+    assert "deploy: OK" in out, out
+
 def test_deploy_help_lists_flags():
     # --help exits during argument parsing, before any git/network work
     proc = run([DEPLOY, "--help"], REPO)

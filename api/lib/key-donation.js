@@ -313,7 +313,7 @@ function _keyWindow(keyId) {
         w = {
             hour: [], day: _dayKey(now), dayTokens: 0,
             month: _monthKey(now), monthTokens: 0,
-            // THE SHARE SPLIT (054). dayTokens is the key's TOTAL spend today;
+            // THE SHARE SPLIT (055). dayTokens is the key's TOTAL spend today;
             // these two are the parts of it — the OWNER's own traffic and the
             // HIVE's traffic on the owner's key. The share law (lib/key-share.js)
             // compares them, so it needs them apart.

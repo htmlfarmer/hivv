@@ -121,8 +121,13 @@ class TestVerifyCommand:
         GUARD: this test spawns `hivv verify`, which runs the suite, which
         includes this test. Without the skipif above it would recurse
         forever (it did — the first run hung)."""
+        # "hivv verify" itself runs the whole suite (~1800s as of 2026-12-03),
+        # so this outer cap must sit comfortably above that. 900s made this
+        # test fail on a GREEN tree — the inner run was simply slower than the
+        # cap, which reads as "you broke it" and blocks every ship and deploy.
+        # See the matching comment in cmd_verify.
         r = subprocess.run([sys.executable, str(CLI_PATH), "verify"],
-                           capture_output=True, text=True, timeout=900,
+                           capture_output=True, text=True, timeout=3600,
                            cwd=str(REPO))
         assert r.returncode == 0, r.stdout[-2000:] + r.stderr[-2000:]
         assert "VERIFIED" in r.stdout

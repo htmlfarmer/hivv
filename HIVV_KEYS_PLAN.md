@@ -129,6 +129,6 @@ the provider that served it. `auto` is not a mode: it means *balanced*.
   honours the privacy gate; the affinity reorders; the spend is split
 - `api/server.js` — the share fields on the donation; `PATCH
   /api/keys/:id/share`; `GET`/`POST /api/auth/api-key`; `conversation_id`
-- `api/migrations/054_ai_key_share.sql` — `share_pct`,
+- `api/migrations/055_ai_key_share.sql` — `share_pct`,
   `share_max_tokens_per_day`
 - `public_html/hivv-cli.py` — the `hivv keys` family

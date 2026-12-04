@@ -1,4 +1,4 @@
--- 054_ai_key_share.sql — THE SHARE: how much of the owner's key the hive may spend.
+-- 055_ai_key_share.sql — THE SHARE: how much of the owner's key the hive may spend.
 --
 -- A PERSONAL key answers to one verified scope (migration 036): only its
 -- owner's requests may spend it. This migration adds the ONE exception the

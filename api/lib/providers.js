@@ -371,7 +371,7 @@ class AIKey {
         // was stored, indexed, documented and enforced... on a field that was
         // never populated. One line, one leak.
         this.principal = config.principal || null;
-        // THE SHARE (054). How much of the OWNER's daily token spend the hive
+        // THE SHARE (055). How much of the OWNER's daily token spend the hive
         // may use on this key. 0 = the hive never touches it.
         this.sharePct = Number.isFinite(parseInt(config.share_pct, 10))
             ? Math.max(0, Math.min(100, parseInt(config.share_pct, 10))) : 0;

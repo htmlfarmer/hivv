@@ -43,6 +43,10 @@ const TOOL_CAPS = {
   knowledge: 'memory.discover', // HIVV-MEMORY tool (hub-only; static default posture)
   mind: 'knowledge.discover', // HIVV-MIND discovery tool (read-only by design)
   hivv_mind: 'knowledge.discover',
+  feedback: 'feedback.report', // the reporting door (hub-only): file a report, read back the reply
+  report: 'feedback.report',
+  bug_report: 'feedback.report',
+  file_bug: 'feedback.report',
   text_parser: 'local.computation',
   timezone_convert: 'local.computation',
   translate: 'translation',
@@ -106,6 +110,7 @@ const BUILTIN_CAPABILITIES = [
   { key: 'memory.write', label: 'HIVV-MEMORY — write memories', tier: 'data', default_verdict: 'allow', requires_consent: false, description: 'Create, correct, verify or forget memories in scopes you own or belong to' },
   { key: 'memory.discover', label: 'HIVV-MEMORY — discover memories', tier: 'read', default_verdict: 'allow', requires_consent: false, description: 'Search, list and retrieve memories you are GRANTED — visibility is enforced per row' },
   { key: 'memory.share', label: 'HIVV-MEMORY — share memories', tier: 'side-effect', default_verdict: 'ask', requires_consent: true, description: 'Grant another principal access, or widen a memory beyond its current scope' },
+  { key: 'feedback.report', label: 'Report a bug or request', tier: 'data', default_verdict: 'allow', requires_consent: false, description: 'File a bug report, suggestion, complaint or help request with the maintainers — and read back whether anyone answered' },
   { key: 'human.approval', label: 'Ask a human', tier: 'control', default_verdict: 'allow', requires_consent: false, description: 'The MAYBE path itself' },
   { key: 'financial.transaction', label: 'Spend money', tier: 'money', default_verdict: 'deny', requires_consent: true, description: 'Reserved — no backend yet' },
   { key: 'physical.world', label: 'Act on the physical world', tier: 'physical', default_verdict: 'deny', requires_consent: true, description: 'Reserved — printers / IoT / robots' },

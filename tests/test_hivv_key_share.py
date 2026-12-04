@@ -3,7 +3,7 @@
 your box, one AI per conversation.
 
 Covers:
-  · migration 054: idempotent shape, the two share columns, the CHECKs
+  · migration 055: idempotent shape, the two share columns, the CHECKs
   · the JS laws via node (the deploy gate is PYTEST — these pins are what
     actually gates a deploy):
       L2  the personal-key BINDING is enforced (the AIKey.principal leak)
@@ -44,11 +44,11 @@ def _node(script: str):
     return json.loads(out)
 
 
-class TestMigration054(unittest.TestCase):
-    """054_ai_key_share.sql — the share lives on the KEY."""
+class TestMigration055(unittest.TestCase):
+    """055_ai_key_share.sql — the share lives on the KEY."""
 
     def setUp(self):
-        self.sql = (MIGRATIONS / "054_ai_key_share.sql").read_text()
+        self.sql = (MIGRATIONS / "055_ai_key_share.sql").read_text()
 
     def test_the_two_share_columns_exist(self):
         self.assertIn("ALTER TABLE ai_keys ADD COLUMN IF NOT EXISTS share_pct", self.sql)

@@ -12315,6 +12315,112 @@ TYPEmoji = {
     "bug": "🐛", "praise": "🌟", "other": "💬",
 }
 
+def _feedback_operator(args) -> None:
+    """The operator's half of the feedback queue.
+
+    hivv submit writes a row into hivv_feedback and used to STOP there:
+    nothing read the queue, so thirty reports sat at status='open' for three
+    weeks because the only thing that could move a row was a human
+    remembering to PATCH it. These doors are how the queue gets worked now.
+
+    Operator only: loopback on the hub box, or HIVV_CONTROL_TOKEN anywhere.
+    """
+    B, R = '\033[1m', '\033[0m'
+    G, Y, X, C = '\033[32m', '\033[33m', '\033[31m', '\033[36m'
+
+    if getattr(args, 'reply_id', None):
+        fid = int(args.reply_id)
+        body = {}
+        note = getattr(args, 'note', None)
+        status = getattr(args, 'status', None)
+        if note:
+            body['review_notes'] = note
+        if status:
+            body['status'] = status
+        if not body:
+            die('nothing to say: hivv feedback --reply %d --note "what changed"' % fid)
+        code, resp = http('PATCH', '/api/feedback/%d' % fid, body=body, timeout=15)
+        if code == 200:
+            fb = (resp or {}).get('feedback') or {}
+            print('%s\u2713 answered%s  #%s  status: %s' % (G, R, fid, fb.get('status', '?')))
+            if fb.get('review_notes'):
+                print('  %s\u21b3 reply:%s %s' % (C, R, str(fb['review_notes'])[:200]))
+        else:
+            die('could not answer #%d (HTTP %s): %s' % (fid, code, str(resp)[:200]))
+        return
+
+    if getattr(args, 'triage', False):
+        code, resp = http('POST', '/api/feedback/triage/run', body={}, timeout=120)
+        if code != 200:
+            die('could not run a triage pass (HTTP %s): %s' % (code, str(resp)[:200]))
+        out = resp if isinstance(resp, dict) else {}
+        print('%s\U0001f50e triage pass%s \u2014 reason: %s' % (B, R, out.get('reason', '?')))
+        if out.get('skipped'):
+            print('  %sskipped:%s %s' % (Y, R, out['skipped']))
+        print('  swept: %s   unanswered: %s' % (out.get('swept', 0), out.get('skipped', 0)))
+        for row in (out.get('rows') or []):
+            print('    #%-5s %-16s %s' % (row.get('id'), row.get('action'),
+                                        row.get('cls') or row.get('reason') or ''))
+        return
+
+    if getattr(args, 'stats', False):
+        code, resp = http('GET', '/api/feedback/triage', timeout=15)
+        if code != 200:
+            die('could not read the watcher receipt (HTTP %s): %s' % (code, str(resp)[:200]))
+        st = resp if isinstance(resp, dict) else {}
+        print('%s\U0001f50e the feedback watcher%s' % (B, R))
+        print('  enabled: %s   interval: %ss   board: %s models' % (
+            st.get('enabled'), st.get('interval_s'), st.get('board_size')))
+        print('  database: %s   model available: %s' % (st.get('database'), st.get('router')))
+        print('  waiting for the hive: %s' % st.get('waiting'))
+        last = st.get('last_sweep') or {}
+        if last:
+            print('  last sweep: %s  swept: %s  skipped: %s' % (
+                last.get('at'), last.get('swept'), last.get('skipped')))
+        else:
+            print('  %slast sweep: none yet%s' % (Y, R))
+        return
+
+    # --all: the queue
+    path = '/api/feedback/queue?limit=%d' % int(getattr(args, 'limit', 0) or 50)
+    q = getattr(args, 'q', None)
+    if q:
+        path += '&q=' + urllib.parse.quote(str(q))
+    code, resp = http('GET', path, timeout=15)
+    if code == 403:
+        die('the queue is operator-only: run it on the hub box, or export HIVV_CONTROL_TOKEN')
+    if code != 200:
+        die('could not read the queue (HTTP %s): %s' % (code, str(resp)[:200]))
+    data = resp if isinstance(resp, dict) else {}
+    items = data.get('items') or []
+    print('%s\U0001f4e5 feedback queue%s \u2014 %s shown, %s waiting for the hive' % (
+        B, R, len(items), data.get('waiting', '?')))
+    summ = data.get('summary') or {}
+    by_status = summ.get('by_status') or {}
+    if by_status:
+        print('  ' + '  '.join('%s=%s' % (k, v) for k, v in sorted(by_status.items())))
+    print()
+    for fb in items:
+        t = fb.get('type', '?')
+        stt = fb.get('status', '?')
+        label = TYPE_LABELS.get(t, t)
+        emoji = TYPEmoji.get(t, '\U0001f4ac')
+        subject = str(fb.get('subject') or '')[:56]
+        mark = X if stt == 'open' else G
+        print('  %s%-4s%s %s%-11s%s %s%-11s%s %s' % (
+            mark, fb.get('id'), R, emoji, label, R, stt, R, subject))
+        tri = fb.get('triage') or {}
+        if tri.get('cls'):
+            print('        %striage:%s %s \u00b7 %s%s' % (
+                C, R, tri.get('cls'), tri.get('severity') or '',
+                (' \u00b7 ' + str(tri.get('at'))[:16]) if tri.get('at') else ''))
+        note = str(fb.get('review_notes') or '').strip()
+        if note:
+            print('        %s\u21b3 reply:%s %s' % (C, R, note[:160]))
+    print()
+    print('  answer one:  hivv feedback --reply <id> --note "what changed"')
+    print('  run the hive: hivv feedback --triage')
+
 def cmd_help(args) -> None:
     """Submit or list help requests, suggestions, complaints, and bugs.
 
@@ -12327,6 +12433,13 @@ def cmd_help(args) -> None:
     otherwise, so every document built from it sent readers to a command that
     printed the wrong thing. The list door is `hivv help list`.
     """
+    # The operator's half lives on the SAME command the submitters use:
+    # `hivv feedback` is the obvious name, so the doors that WORK
+    # WITH the queue belong there too.
+    if (getattr(args, "all", False) or getattr(args, "reply_id", None)
+            or getattr(args, "triage", False) or getattr(args, "stats", False)):
+        return _feedback_operator(args)
+
     action = getattr(args, "action", "list")
 
     if action == "list":
@@ -23423,9 +23536,15 @@ def cmd_verify(args) -> None:
     if has_pytest:
         print("  running: python3 -m pytest tests/ -q")
         print()
+        # 3600, not 900: the suite crossed ~1800s on 2026-12-03 (2700+ checks
+        # after the Company Private and mesh work), so a 15-minute cap made
+        # "hivv verify" TIME OUT on a perfectly green tree — and every ship and
+        # deploy that drives it failed while the suite itself still passed. A
+        # verification command that cannot finish is worse than none: it reads
+        # as "your changes broke it".
         r = subprocess.run([sys.executable, "-m", "pytest", "tests/", "-q"],
                            cwd=str(repo), capture_output=True, text=True,
-                           timeout=900, env=child_env)
+                           timeout=3600, env=child_env)
         print(r.stdout or "")
         if r.stderr.strip():
             print(r.stderr)
@@ -23437,7 +23556,7 @@ def cmd_verify(args) -> None:
         r = subprocess.run([sys.executable, "-m", "unittest", "discover",
                             "-s", "tests", "-p", "test_*.py", "-q"],
                            cwd=str(repo), capture_output=True, text=True,
-                           timeout=900, env=child_env)
+                           timeout=3600, env=child_env)
         print(r.stdout or "")
         if r.stderr.strip():
             print(r.stderr)
@@ -34252,6 +34371,23 @@ def build_parser() -> argparse.ArgumentParser:
                        choices=["suggestion", "complaint", "help_request", "bug", "praise", "other"],
                        help="type: suggestion, complaint, help_request, bug, praise, other")
     sp_fb.add_argument("message", nargs=argparse.REMAINDER, help="your message")
+    # The operator's doors. The queue was invisible to everyone for three
+    # weeks because the only door was "your own reports" — these are the
+    # doors that work WITH the queue.
+    sp_fb.add_argument("--all", action="store_true",
+                       help="the operator's queue: every report, not just yours")
+    sp_fb.add_argument("--reply", dest="reply_id", default=None,
+                       help="answer a report by id (operator)")
+    sp_fb.add_argument("--note", default=None,
+                       help="the reply text (with --reply)")
+    sp_fb.add_argument("--status", default=None,
+                       choices=["open", "reviewed", "in_progress", "resolved", "dismissed"],
+                       help="the new status (with --reply)")
+    sp_fb.add_argument("--triage", action="store_true",
+                       help="run one triage pass now (operator)")
+    sp_fb.add_argument("--stats", action="store_true",
+                       help="the watcher's receipt: what it did, how many are waiting")
+    sp_fb.add_argument("--q", default=None, help="search the queue (operator)")
 
     sp_h = sub.add_parser("help",  help="submit help requests, suggestions, complaints, and bugs — or list what you've submitted")
     sp_h.add_argument("action", nargs="?", default="list",
@@ -36182,13 +36318,19 @@ def _ship_run_tests(staged: list, tier: int, root: str) -> int:
 
     if not run_py and not run_js:
         print("  no mapped tests — full suite (safe default) …")
-        return subprocess.run(full, cwd=root, timeout=1800).returncode
+        # was 1800; the full suite itself now runs ~1800s, leaving zero
+        # headroom, so the safe default was the thing most likely to time out.
+        return subprocess.run(full, cwd=root, timeout=3600).returncode
 
     rc = 0
     if run_py:
         print(f"  pytest: {len(run_py)} file(s)")
+        # 3600, not 900: the mapped set for a code change is 80+ files and
+        # runs to ~1800s now, so a 15-minute cap made ship ABORT with a
+        # green tree ("nothing was committed or pushed") — a gate that fails
+        # on success is worse than no gate.
         r = subprocess.run([sys.executable, "-m", "pytest", *run_py,
-                            "-q", "--tb=line"], cwd=root, timeout=900)
+                            "-q", "--tb=line"], cwd=root, timeout=3600)
         rc = r.returncode or rc
     if run_js:
         print(f"  node: {len(run_js)} file(s)")

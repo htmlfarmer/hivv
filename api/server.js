@@ -4341,7 +4341,7 @@ app.post('/api/keys/donate', async (req, res) => {
     const { provider, api_key, endpoint, name, model, personal,
             max_requests_per_hour, max_tokens_per_day,
             max_tokens_per_month, model_deny } = req.body || {};
-    // THE SHARE (054) — how much of the owner's key the hive may spend.
+    // THE SHARE (055) — how much of the owner's key the hive may spend.
     // A SEPARATE destructure, so the line above stays exactly as the S7
     // feature left it: its shape is pinned by tests/test_key_spend_controls.py.
     const { share_pct, share_max_tokens_per_day } = req.body || {};
@@ -4626,21 +4626,32 @@ app.get('/api/activity/problem/:id', async (req, res) => {
     }
 });
 
+// POST /api/problems/submit — FORWARDED into the ONE queue.
+//
+// This door wrote its own table (`problems`), which nobody read: eight
+// rows, last touched in August, and a response that said `queued: false` —
+// it was never queued anywhere. Two tables meant two truths and the truth
+// was in neither. Now it files a report like every other door does, and
+// keeps its old response shape so the old form still works.
 app.post('/api/problems/submit', async (req, res) => {
     const { title, description, priority } = req.body;
     if (!title || !description) {
         return res.status(400).json({ error: 'Title and description required' });
     }
-    try {
-        const result = await pool.query(`
-            INSERT INTO problems (title, description, priority, status, created_at)
-            VALUES ($1, $2, $3, 'open', NOW())
-            RETURNING id
-        `, [title, description, priority || 0]);
-        res.json({ success: true, problem_id: result.rows[0].id, queued: false, message: 'Problem submitted' });
-    } catch (err) {
-        res.status(500).json({ error: err.message });
+    const out = await feedbackLedger.submit({
+        visitor_id: getVisitorId(req, res),
+        type: 'bug',
+        subject: String(title).slice(0, 300),
+        message: String(description),
+        evidence: (priority !== undefined && priority !== null) ? 'priority: ' + priority : null,
+        via: 'problems-form',
+    });
+    if (!out.ok) {
+        if (out.rate_limited) return res.status(429).json({ error: out.error, code: 'RATE_LIMITED' });
+        return res.status(500).json({ error: out.error });
     }
+    res.json({ success: true, problem_id: out.id, feedback_id: out.id,
+               queued: true, message: 'Problem submitted — the hive reads this queue.' });
 });
 
 const HIVVRouter = require('./lib/routes/hivv-routes');
@@ -4706,6 +4717,15 @@ const pulseStore = require('./lib/pulse-store'); // HIVV-PULSE: durable capacity
 const HoneyRoutes = require('./routes/honey-routes');
 const RelayRoutes = require('./routes/relay-routes');
 const GuardRoutes = require('./routes/guard-routes');
+// THE FEEDBACK WATCHER — the half that was missing. `hivv submit` wrote a
+// row into hivv_feedback and nothing ever read it: 30 reports sat at
+// status='open' for three weeks because the only thing that could move a row
+// was a human remembering to PATCH it. This owns the sweep (dedupe → AI
+// board → a reply written back to the submitter) and the operator's view of
+// the whole ledger.
+const feedbackTriage = require('./lib/feedback-triage');
+// THE LEDGER — one write path for every report (CLI · MCP · chat · browser).
+const feedbackLedger = require('./lib/feedback');
 
 router.setPerf(perfLib);
 router.setRelay(relayLib);
@@ -4745,6 +4765,9 @@ app.use('/api/lyrz', LyRzRoutes);
 
  honeyLib.start(orch, pool);
 guardLib.start(orch, pool);   // HIVV-GUARD: trust & anomaly intelligence (HIVV_GUARD_PLAN.md)
+feedbackTriage.inject({ pool, router });
+feedbackLedger.inject({ pool });
+feedbackTriage.start();       // THE FEEDBACK WATCHER: the queue finally has a reader.
 pulseStore.start(orch, pool); // HIVV-PULSE: 5-min capacity samples + daily storage rows (plan §P1)
 systemMetrics.start(pool);    // this box: one CPU/GPU row a minute → /api/system/history (system.html charts)
 perfLib.start(pool);
@@ -5775,39 +5798,37 @@ app.post('/api/feedback', async (req, res) => {
   if (!message || !message.trim()) {
     return res.status(400).json({ error: 'message is required' });
   }
-  const validTypes = ['suggestion', 'complaint', 'help_request', 'bug', 'praise', 'other'];
-  const feedbackType = validTypes.includes(type) ? type : 'other';
-  const validSev = ['low', 'medium', 'high', 'critical'];
-  const sev = validSev.includes(severity) ? severity : null;
   let nodeId = null;
   try {
     const statePath = path.join(os.homedir(), '.config/hivv/state.json');
     const stateData = JSON.parse(require('fs').readFileSync(statePath, 'utf8'));
     nodeId = stateData.node_id || null;
   } catch(_){}
-  try {
-    const result = await pool.query(
-      `INSERT INTO hivv_feedback (visitor_id, user_id, node_id, type, subject, message, metadata)
-       VALUES ($1, $2, $3, $4, $5, $6, $7)
-       RETURNING id, type, subject, message, status, created_at`,
-      [visitorId, session?.userId || null, nodeId,
-       feedbackType, subject || null, message.trim(),
-       // `target` is the node/user/content being flagged; `evidence` is any
-       // bounded supporting detail (ids, timestamps, log lines). Both are
-       // stored in metadata so the feedback row itself stays unchanged for
-       // older consumers.
-       JSON.stringify({
-         hostname: os.hostname(),
-         ...(target ? { target: String(target).slice(0, 200) } : {}),
-         ...(evidence ? { evidence: String(evidence).slice(0, 4000) } : {}),
-         ...(sev ? { severity: sev } : {}),
-       })]
-    );
-    res.json({ ok: true, feedback: result.rows[0] });
-  } catch(e) {
-    console.error('[FEEDBACK] insert error:', e.message);
-    res.status(500).json({ error: 'could not save feedback' });
+  // ONE write path (api/lib/feedback.js): the CLI, the MCP tool, the chat
+  // toolkit and this door all file through the same ledger — so the queue
+  // has ONE set of rules (bounds, rate limit, audit trail) instead of four
+  // doors that each grew their own.
+  const out = await feedbackLedger.submit({
+    visitor_id: visitorId,
+    user_id: session?.userId || null,
+    node_id: nodeId,
+    type,
+    subject,
+    message: message.trim(),
+    target,
+    evidence,
+    severity,
+    via: 'http',
+  });
+  if (!out.ok) {
+    if (out.rate_limited) return res.status(429).json({ error: out.error, code: 'RATE_LIMITED' });
+    console.error('[FEEDBACK] insert error:', out.error);
+    return res.status(500).json({ error: 'could not save feedback' });
   }
+  res.json({ ok: true, feedback: {
+    id: out.id, type: out.type, subject: out.subject,
+    message: String(message).trim(), status: out.status, created_at: out.created_at,
+  } });
 });
 
 // GET /api/feedback — list feedback submitted by this visitor/user
@@ -5836,6 +5857,74 @@ app.get('/api/feedback', async (req, res) => {
     console.error('[FEEDBACK] list error:', e.message);
     res.status(500).json({ error: 'could not retrieve feedback' });
   }
+});
+
+// GET /api/feedback/access — PUBLIC, and it says ONE thing: may this
+// caller see the queue? It reveals nothing about the reports themselves.
+//
+// The console law: a browser must never fire a request that can only 401.
+// So the page asks THIS first, and only asks the queue when the answer is
+// yes. One extra round trip buys a console that stays clean.
+app.get('/api/feedback/access', async (req, res) => {
+  const allowed = await _canModerateFeedback(req);
+  res.set('Cache-Control', 'private, max-age=5');
+  res.json({ ok: true, admin: allowed });
+});
+
+// GET /api/feedback/queue — the operator's view of the WHOLE ledger.
+//
+// The visitor door above only ever showed a caller their own rows, so the
+// queue was invisible to EVERYONE — humans included. Thirty reports sat at
+// status='open' and the only way to see them was SQL. This is that view:
+// the whole queue, the counts by status and type, and how many are still
+// waiting for the hive to look at them.
+//
+// Read-only, so the admin SESSION is enough. The sweep trigger below is
+// stricter (loopback or control token only) because it spends model calls.
+app.get('/api/feedback/queue', async (req, res) => {
+  if (!(await _canModerateFeedback(req))) {
+    return res.status(403).json({ error: 'admin access required to see the queue',
+                                  code: 'ADMIN_REQUIRED' });
+  }
+  const q = await feedbackTriage.queue({
+    status: req.query.status || null,
+    type: req.query.type || null,
+    q: req.query.q || null,
+    limit: req.query.limit || 50,
+    offset: req.query.offset || 0,
+  });
+  if (!q.ok) return res.status(500).json({ error: q.reason });
+  res.json(q);
+});
+
+// GET /api/feedback/triage — the WATCHER's receipt: what it did, when, and
+// what is still waiting. An operator must be able to see whether "the AI's
+// are monitoring" is TRUE or merely believed.
+app.get('/api/feedback/triage', async (req, res) => {
+  if (!(await _canModerateFeedback(req))) {
+    return res.status(403).json({ error: 'admin access required', code: 'ADMIN_REQUIRED' });
+  }
+  const st = feedbackTriage.state();
+  let waiting = null;
+  if (st.database) {
+    const q = await feedbackTriage.queue({ limit: 1 });
+    waiting = q.ok ? q.waiting : null;
+  }
+  res.json({ ...st, waiting });
+});
+
+// POST /api/feedback/triage/run — run ONE pass now (the operator's hand).
+//
+// STRICTER than the read doors on purpose: this spends model calls, so it
+// takes loopback or the control token and NOT an admin session — a page in
+// an admin's browser must not be able to make the hive spend.
+app.post('/api/feedback/triage/run', async (req, res) => {
+  if (!isAdminRequest(req)) {
+    return res.status(403).json({ error: 'control token or loopback required',
+                                  code: 'ADMIN_REQUIRED' });
+  }
+  const out = await feedbackTriage.sweep({ reason: 'operator' });
+  res.json(out);
 });
 
 // ── The reply loop ──────────────────────────────────────────────────────────
@@ -5948,6 +6037,14 @@ app.delete('/api/feedback/:id', async (req, res) => {
         const r = await pool.query(
             'DELETE FROM hivv_feedback WHERE id = $1 RETURNING id', [id]);
         if (!r.rows.length) return res.status(404).json({ error: 'no such report' });
+        // The trail. A report can still be removed (spam, a test row) — but
+        // the EVENT survives, so "what happened to report 412?" has an
+        // answer. Before this, ~550 ids had vanished with nothing left
+        // behind them.
+        await feedbackLedger.recordEvent({
+            feedback_id: id, event: 'deleted', actor: 'operator',
+            detail: { reason: String(req.query.reason || '').slice(0, 200) || null },
+        });
         res.json({ ok: true, deleted: id });
     } catch (e) {
         console.error('[FEEDBACK] delete error:', e.message);
