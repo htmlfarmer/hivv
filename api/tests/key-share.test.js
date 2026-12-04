@@ -274,3 +274,46 @@ test('no provider in PROVIDER_DEFAULTS is defined twice', () => {
         seen.add(n);
     }
 });
+
+// ── THE ACCESS SCOPE (056) — who may spend a key ───────────────────────────
+
+test('the owner scope is the owner alone', () => {
+    const k = { id: 1, principal: 'user:5', accessScope: 'owner' };
+    assert.equal(keyShare.maySpend(k, 5, ['user:5']).allowed, true);
+    assert.equal(keyShare.maySpend(k, 9, ['user:9']).allowed, false);
+    assert.equal(keyShare.maySpend(k, null, []).allowed, false);
+});
+
+test('the hive scope is the owner plus the hive, BOUNDED by the share', () => {
+    const k = { id: 2, principal: 'user:5', accessScope: 'hive', sharePct: 2 };
+    keyDonation._resetKeyWindows();
+    keyDonation.noteKeyTokens(2, 10_000);          // the owner spent
+    const withRoom = keyShare.maySpend(k, 9, ['user:9']);
+    assert.equal(withRoom.allowed, true);
+    assert.equal(withRoom.reason, 'share');
+    // the ceiling closes -> the hive is out
+    keyDonation.noteKeyTokens(2, 200, { shared: true });
+    const spent = keyShare.maySpend(k, 9, ['user:9']);
+    assert.equal(spent.allowed, false);
+    assert.equal(spent.reason, 'share_exhausted');
+});
+
+test('the list scope is the owner plus EXACTLY the named principals', () => {
+    const k = { id: 3, principal: 'user:5', accessScope: 'list', shareTo: ['node:ashy', 'user:9'] };
+    assert.equal(keyShare.maySpend(k, 9, ['user:9']).allowed, true);
+    assert.equal(keyShare.maySpend(k, null, ['node:ashy']).allowed, true);
+    assert.equal(keyShare.maySpend(k, 7, ['user:7']).allowed, false);
+    assert.equal(keyShare.maySpend(k, 5, ['user:5']).allowed, true);
+});
+
+test('an UNKNOWN scope is the owner scope — a typo can never widen a key', () => {
+    const k = { id: 4, principal: 'user:5', accessScope: 'TYPO' };
+    assert.equal(keyShare.maySpend(k, 9, ['user:9']).allowed, false);
+});
+
+test('the grantees are the ones a key names', () => {
+    assert.deepStrictEqual(keyShare.grantees({ accessScope: 'list', shareTo: 'node:ashy, user:9' }),
+        ['node:ashy', 'user:9']);
+    assert.deepStrictEqual(keyShare.grantees({ accessScope: 'owner' }), []);
+    assert.deepStrictEqual(keyShare.grantees({ accessScope: 'hive' }), ['hive:*']);
+});

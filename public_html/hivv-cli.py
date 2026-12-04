@@ -24125,6 +24125,35 @@ def cmd_now(args) -> None:
     box_label = nid or "(no node id \u2014 hivv start)"
     print(f"  \033[1mTHIS BOX\033[0m {box_label} \u00b7 {agent}")
 
+    # ── YOUR KEYS ─────────────────────────────────────────────────────────
+    # The share is a CEILING, and a ceiling nobody can see is a guess — so
+    # the keys you brought sit on the SAME screen as the hive they serve.
+    _krecs = _key_list()
+    _kjson = []
+    if _krecs:
+        srcs.append("local key store")
+    for _k in _krecs:
+        _scope = str(_k.get("access_scope") or "owner")
+        _bits = [f"{_k.get('name')} ({_k.get('provider')})", _scope]
+        if _scope == "hive":
+            _bits.append(f"share {_k.get('share_pct') or 0}%")
+        elif _scope == "list" and _k.get("share_to"):
+            _bits.append("+ " + ", ".join(_k.get("share_to")))
+        _kj = {
+            "name": _k.get("name"),
+            "provider": _k.get("provider"),
+            "model": _key_effective_model(_k),
+            "privacy": _k.get("privacy"),
+            "access_scope": _scope,
+            "share_to": _k.get("share_to") or [],
+            "share_pct": _k.get("share_pct"),
+            "hub_key_id": _k.get("hub_key_id"),
+        }
+        _kjson.append(_kj)
+        print("  \033[1mKEYS\033[0m      " + " · ".join(_bits))
+    if not _krecs:
+        print("  \033[1mKEYS\033[0m      none on this box \033[2m- hivv setup keys add <url>\033[0m")
+
     if honey is not None:
         srcs.append(f"/api/hive/honey/{nid}")
         you = []

@@ -763,3 +763,48 @@ class TestTheSetupKnowsYourKeys(unittest.TestCase):
         i = self.src.index("def cmd_keys(args)")
         body = self.src[i:i + 2000]
         self.assertIn('action.startswith(("http://", "https://"))', body)
+
+class TestTheAccessScope(unittest.TestCase):
+    """WHO may spend a key - owner, hive, or a named list."""
+
+    def setUp(self):
+        self.src = (API / "server.js").read_text()
+        self.cli = (REPO / "public_html" / "hivv-cli.py").read_text()
+
+    def test_the_migration_exists_and_is_bounded(self):
+        mig = (API / "migrations" / "056_ai_key_access.sql").read_text()
+        self.assertIn("ALTER TABLE ai_keys ADD COLUMN IF NOT EXISTS access_scope", mig)
+        self.assertIn("ALTER TABLE ai_keys ADD COLUMN IF NOT EXISTS share_to", mig)
+        self.assertIn("CHECK (access_scope IS NULL OR access_scope IN ('owner', 'hive', 'list'))", mig)
+        # a key that already carried a share MEANT the hive could use it
+        self.assertIn("access_scope = 'hive'  WHERE access_scope IS NULL AND COALESCE(share_pct, 0) > 0", mig)
+
+    def test_the_access_door_exists_and_is_owner_only(self):
+        self.assertIn("app.patch('/api/keys/:id/access'", self.src)
+        i = self.src.index("app.patch('/api/keys/:id/access'")
+        body = self.src[i:i + 3000]
+        self.assertIn("await keyScopesOf(req)", body)
+        self.assertIn("_ownsKeyRow(row, scopes)", body,
+                      "only the OWNER may widen a key")
+        self.assertIn("code: 'NOT_OWNER'", body)
+
+    def test_the_donation_carries_the_scope(self):
+        self.assertIn("access_scope, share_to", self.src)
+
+    def test_the_router_honours_the_scope(self):
+        r = (API / "lib" / "router.js").read_text()
+        self.assertIn("keyShare.maySpend", r,
+                      "the access scope must be a HARD filter in the selection")
+        ks = (API / "lib" / "key-share.js").read_text()
+        self.assertIn("function maySpend", ks)
+        self.assertIn("function grantees", ks)
+
+    def test_the_cli_has_the_verbs(self):
+        for verb in ("cmd_keys_access", "cmd_keys_grant", "cmd_keys_revoke", "cmd_keys_who"):
+            self.assertIn(f"def {verb}(", self.cli, f"the CLI needs {verb}")
+        self.assertIn("--watch", self.cli, "the live numbers must be watchable")
+        self.assertIn("--access", self.cli)
+
+    def test_hivv_now_shows_the_keys(self):
+        # one screen: the hive AND the keys that serve it
+        self.assertIn("KEYS", self.cli)
