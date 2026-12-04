@@ -375,9 +375,17 @@ function keyCandidates(keys, preferredModel = null, userId = null, principals = 
     // Available AND within its spend caps (key-donation.js windows).
     const usable = (k) => k.key.isAvailable() && !keyDonation.keyOverBudget(k.key);
 
+    // S7 — the donor's deny list is a GATE, same class as ownership: the
+    // fallback below relaxes the model PIN, never a deny. A key that may
+    // never serve model X must not start serving X the moment the pin
+    // falls away (or when the request names no model at all but the
+    // provider would pick one — the pin path covers the request's model).
+    const denied = (k) => keyDonation.keyDeniedModel(k.key, preferredModel);
+
     let candidates = keys.filter(k => {
         if (!usable(k)) {return false;}
         if (ownedByOther(k)) {return false;}
+        if (denied(k)) {return false;}
         if (preferredModel && k.key.model !== '*' && k.key.model !== preferredModel) {
             return false;
         }
@@ -386,8 +394,9 @@ function keyCandidates(keys, preferredModel = null, userId = null, principals = 
 
     if (candidates.length === 0) {
         // K1 (HIVV_PERSONAL_MODELS_PLAN.md 5 P1): the fallback may relax the
-        // MODEL pin, never ownership — and K2 never relaxes budget either.
-        candidates = keys.filter(k => usable(k) && !ownedByOther(k));
+        // MODEL pin, never ownership — K2 never relaxes budget either, and
+        // S7 never relaxes a deny.
+        candidates = keys.filter(k => usable(k) && !ownedByOther(k) && !denied(k));
     }
 
     return candidates;
