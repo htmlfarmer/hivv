@@ -395,6 +395,7 @@
   ],
   "api/lib/toolkit.js": [
    "api/tests/feedback-ledger.test.js",
+   "api/tests/mcp-tool-registration.test.js",
    "api/tests/place-tz.test.js",
    "api/tests/polite.test.js",
    "api/tests/tool-profiles.test.js",
@@ -507,6 +508,7 @@
    "tests/test_policy_bypass.py"
   ],
   "api/routes/mcp-routes.js": [
+   "api/tests/mcp-tool-registration.test.js",
    "tests/test_policy_bypass.py",
    "tests/test_submission.py"
   ],
@@ -1129,6 +1131,10 @@
    "api/lib/match-ontology.js",
    "api/lib/match.js",
    "api/lib/mind.js"
+  ],
+  "api/tests/mcp-tool-registration.test.js": [
+   "api/lib/toolkit.js",
+   "api/routes/mcp-routes.js"
   ],
   "api/tests/memory.test.js": [
    "api/lib/hivv-mem.js",

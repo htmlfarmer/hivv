@@ -26,7 +26,11 @@ EVERY push. `git pull` delivers it, exactly like MOVES.
 
 ## Entries (newest first)
 
+### 2026-12-04 — ai-mcp-feedback (fix(mcp): one tool name, one seat — a duplicate no longer 500s every P)
 
+- **Shipping:** Shipping: _registerTools now DEDUPES (TOOL_DEFS wins a shared name) and FAILS SOFT (one bad registration costs one tool, not the endpoint). Root cause: 89bf466 added feedback to advertisedTools() while a33243f already had it in TOOL_DEFS — the SDK throw escaped BEFORE the try in _handlePost, so every POST /mcp answered 500 including initialize, and OpenCode reported the whole server failed. Touching: api/routes/mcp-routes.js + new api/tests/mcp-tool-registration.test.js (7 tests) + the three regenerated artifacts. Heads-up: NEEDS DEPLOY — the fix only takes effect once deploy.sh lands it on the hub; until then hivv.org/mcp still 500s. Learned: the canary is proven (4 tests fail against HEAD code with the exact reported error, pass with the fix); tests-for --diff names tests/test_submission.py + test_policy_bypass.py (52 passed) and the mapped set ran 517 passed; gen_testmap skips UNTRACKED files, so git add the new test BEFORE refresh-generated.sh or TESTMAP silently omits it.
+- **Touching:** FILE_INDEX.md, HIVV_DATA_CATALOG.md, api/routes/mcp-routes.js, api/tests/mcp-tool-registration.test.js, tests/TESTMAP.json, tests/TESTMAP.md
+- **Heads-up:** tier 2 · no migration
 ### 2026-12-04 — hivv-keys (the five gaps closed — and THREE bugs that had kept the 2% at zero)
 
 - **Shipping:** the five gaps, each pinned. **(1) `hivv keys status`** — the
