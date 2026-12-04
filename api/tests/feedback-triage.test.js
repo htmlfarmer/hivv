@@ -102,7 +102,7 @@ test('a board that slips once is asked again', async () => {
         },
     };
     triage.inject({ pool: fakePool({
-        "metadata->'triage'->>'at' IS NULL\n            AND created_at": () => ({ rows: [OPEN_ROW] }),
+        "metadata->'triage'->>'cls' IS NULL\n            AND created_at": () => ({ rows: [OPEN_ROW] }),
         "status IN ('open','reviewed','in_progress')": () => ({ rows: [OPEN_ROW] }),
         'FROM hivv_proposals': () => ({ rows: [] }),
         "SET status = 'reviewed'": () => ({ rows: [{ id: 7 }] }),
@@ -110,6 +110,124 @@ test('a board that slips once is asked again', async () => {
     const out = await triage.sweep({ reason: 'test' });
     assert.equal(out.swept, 1, 'the report was lost to a formatting slip');
     assert.equal(calls, 2, 'the retry never happened');
+});
+
+test('the prompt does not put the vocabulary INLINE (the echo trap)', () => {
+    // The hive's board is mostly 0.5B models. With the choices on the SAME
+    // line as the field ("CLASS: one of duplicate | known | ...") they
+    // answered "ONE OF NOISE | ONE OF HIGH" — they echoed the CHOICES. The
+    // list gets its own lines now. This test fails if the old shape returns.
+    const src = require('fs').readFileSync(require.resolve('../lib/feedback-triage.js'), 'utf8');
+    const prompt = src.slice(src.indexOf('const TRIAGE_PROMPT'), src.indexOf('].join(', src.indexOf('const TRIAGE_PROMPT')));
+    assert.ok(prompt, 'the triage prompt is missing');
+    assert.doesNotMatch(prompt, /one of duplicate \|/,
+        'the vocabulary is inline again — the 0.5B models will echo it');
+    assert.match(prompt, /Choose exactly one label/);
+});
+
+test('the board asks the ROUTER when no routable model list is available (the floor)', async () => {
+    // A board with zero votes would report "no usable verdict" on a hive
+    // that answers chat all day. The floor: ask ONCE unpinned and let the
+    // router pick its best route.
+    let calls = 0;
+    const router = {
+        async chatCompletion(_messages, opts) {
+            calls += 1;
+            if (opts && opts.model) return { ok: false, error: 'no route' };
+            return { ok: true, servedModel: 'router-choice', data: { choices: [{ message: { content: GOOD_ANSWER } }] } };
+        },
+    };
+    triage.inject({ pool: fakePool({
+        "metadata->'triage'->>'cls' IS NULL\n            AND created_at": () => ({ rows: [OPEN_ROW] }),
+        "status IN ('open','reviewed','in_progress')": () => ({ rows: [OPEN_ROW] }),
+        'FROM hivv_proposals': () => ({ rows: [] }),
+        "SET status = 'reviewed'": () => ({ rows: [{ id: 7 }] }),
+    }), router });
+    const out = await triage.sweep({ reason: 'test' });
+    assert.equal(out.swept, 1, 'the report was lost to an empty model list');
+    assert.ok(calls >= 1);
+});
+
+test('the board asks the ROUTER targets, one per model family', async () => {
+    // The board must ask models the ROUTER can dial (the router's own
+    // endpoints), and it must not ask the same family twice (a board of one
+    // brain asked three times is not a board).
+    const asked = [];
+    const router = {
+        getAllEndpoints() {
+            return [
+                { model: 'qwen/qwen2.5-0.5b-instruct-gguf', provider: 'llama.cpp' },
+                { model: 'qwen/qwen3-1.7b-q4_k_m.gguf', provider: 'llama.cpp' },
+                { model: 'gemma-4-e2b-it-q4_k_m.gguf', provider: 'llama.cpp' },
+                { model: 'nomic-embed-text:latest', provider: 'ollama' },
+            ];
+        },
+        async chatCompletion(_messages, opts) {
+            asked.push(opts && opts.model);
+            return { ok: true, servedModel: (opts && opts.model) || 'x',
+                data: { choices: [{ message: { content: GOOD_ANSWER } }] } };
+        },
+    };
+    triage.inject({ pool: fakePool({
+        "metadata->'triage'->>'cls' IS NULL\n            AND created_at": () => ({ rows: [OPEN_ROW] }),
+        "status IN ('open','reviewed','in_progress')": () => ({ rows: [OPEN_ROW] }),
+        'FROM hivv_proposals': () => ({ rows: [] }),
+        "SET status = 'reviewed'": () => ({ rows: [{ id: 7 }] }),
+    }), router });
+    const out = await triage.sweep({ reason: 'test' });
+    assert.equal(out.swept, 1);
+    const families = new Set(asked.map((m) => String(m).toLowerCase().split('/')[0].split('-')[0]));
+    assert.ok(families.size >= 2, `the board asked one family only: ${asked.join(', ')}`);
+    assert.ok(!asked.some((m) => /embed/i.test(String(m))), 'an embedder was asked to classify');
+});
+
+test('L2 — a FAILED attempt is not a verdict: the row stays a candidate', async () => {
+    // The live run proved the bug: the candidate filter keyed on the attempt
+    // timestamp, so a report whose board could not answer looked TRIAGED and
+    // was never retried — ten reports sat unanswered for ever.
+    const pool = fakePool({
+        "metadata->'triage'->>'cls' IS NULL\n            AND created_at": () => ({ rows: [OPEN_ROW] }),
+        "status IN ('open','reviewed','in_progress')": () => ({ rows: [OPEN_ROW] }),
+        'FROM hivv_proposals': () => ({ rows: [] }),
+        "SET status = 'reviewed'": () => ({ rows: [{ id: 7 }] }),
+    });
+    triage.inject({ pool, router: fakeRouter(GOOD_ANSWER) });
+    const out = await triage.sweep({ reason: 'test' });
+    assert.equal(out.swept, 1, 'a report with a failed attempt was never retried');
+});
+
+test('a SPLIT board is needs-human, not no-data', async () => {
+    // The board answered and the answers disagree. That is DATA — and it
+    // means exactly what "needs-human" says: the models cannot tell
+    // whether this is a code fix or a question, so a person should read it.
+    // (No data — nobody answered at all — leaves the report alone.)
+    const pool = fakePool({
+        "metadata->'triage'->>'cls' IS NULL\n            AND created_at": () => ({ rows: [OPEN_ROW] }),
+        "status IN ('open','reviewed','in_progress')": () => ({ rows: [OPEN_ROW] }),
+        'FROM hivv_proposals': () => ({ rows: [] }),
+        "SET status = 'reviewed'": () => ({ rows: [{ id: 7 }] }),
+    });
+    let call = 0;
+    const router = {
+        // TWO families, so the board really has two brains to disagree.
+        getAllEndpoints() {
+            return [{ model: 'qwen/qwen2.5-0.5b.gguf' }, { model: 'gemma/gemma-4-e2b.gguf' }];
+        },
+        async chatCompletion() {
+            call += 1;
+            const answer = call === 1
+                ? 'CLASS: code-fix\nSEVERITY: high\nWHY: a\nNEXT: b'
+                : 'CLASS: question\nSEVERITY: low\nWHY: c\nNEXT: d';
+            return { ok: true, servedModel: 'm' + call, data: { choices: [{ message: { content: answer } }] } };
+        },
+    };
+    triage.inject({ pool, router });
+    const out = await triage.sweep({ reason: 'test' });
+    assert.equal(out.swept, 1, 'a split board did not produce a verdict');
+    const update = pool.calls.find(c => c.sql.includes("SET status = 'reviewed'"));
+    assert.match(update.params[1], /human/i, 'the reply does not say it needs a human');
+    const meta = JSON.parse(update.params[2]);
+    assert.equal(meta.triage.cls, 'needs-human');
 });
 
 test('a good answer parses into the closed vocabulary', () => {
@@ -125,7 +243,7 @@ test('a good answer parses into the closed vocabulary', () => {
 test('L1 — the sweep moves open → reviewed and never past it', async () => {
     const pool = fakePool({
         'GROUP BY 1, 2': () => ({ rows: [{ status: 'reviewed', type: 'bug', n: 1 }] }),
-        "metadata->'triage'->>'at' IS NULL\n            AND created_at": () => ({ rows: [OPEN_ROW] }),
+        "metadata->'triage'->>'cls' IS NULL\n            AND created_at": () => ({ rows: [OPEN_ROW] }),
         "status IN ('open','reviewed','in_progress')": () => ({ rows: [OPEN_ROW] }),
         'FROM hivv_proposals': () => ({ rows: [] }),
         "SET status = 'reviewed'": () => ({ rows: [{ id: 7 }] }),
@@ -154,7 +272,7 @@ test('L1 — the sweep moves open → reviewed and never past it', async () => {
 test('L2 — a board that cannot answer leaves the report ALONE', async () => {
     const pool = fakePool({
         'GROUP BY 1, 2': () => ({ rows: [] }),
-        "metadata->'triage'->>'at' IS NULL\n            AND created_at": () => ({ rows: [OPEN_ROW] }),
+        "metadata->'triage'->>'cls' IS NULL\n            AND created_at": () => ({ rows: [OPEN_ROW] }),
         "status IN ('open','reviewed','in_progress')": () => ({ rows: [OPEN_ROW] }),
         'FROM hivv_proposals': () => ({ rows: [] }),
         "SET status = 'reviewed'": () => { throw new Error('the sweep must not write'); },
@@ -175,7 +293,7 @@ test('L2 — a board that cannot answer leaves the report ALONE', async () => {
 
 test('L2 — an unparseable answer is also no data', async () => {
     const pool = fakePool({
-        "metadata->'triage'->>'at' IS NULL\n            AND created_at": () => ({ rows: [OPEN_ROW] }),
+        "metadata->'triage'->>'cls' IS NULL\n            AND created_at": () => ({ rows: [OPEN_ROW] }),
         "status IN ('open','reviewed','in_progress')": () => ({ rows: [OPEN_ROW] }),
         'FROM hivv_proposals': () => ({ rows: [] }),
     });
@@ -191,7 +309,7 @@ test('a second identical report costs no model call', async () => {
     const twin = { ...OPEN_ROW, id: 3 };
     const newer = { ...OPEN_ROW, id: 9 };
     const pool = fakePool({
-        "metadata->'triage'->>'at' IS NULL\n            AND created_at": () => ({ rows: [newer] }),
+        "metadata->'triage'->>'cls' IS NULL\n            AND created_at": () => ({ rows: [newer] }),
         "status IN ('open','reviewed','in_progress')": () => ({ rows: [twin, newer] }),
         'FROM hivv_proposals': () => ({ rows: [] }),
         "SET status = 'reviewed'": () => ({ rows: [{ id: 9 }] }),
@@ -209,7 +327,7 @@ test('a second identical report costs no model call', async () => {
 
 test('a report an open proposal already carries is told so', async () => {
     const pool = fakePool({
-        "metadata->'triage'->>'at' IS NULL\n            AND created_at": () => ({ rows: [OPEN_ROW] }),
+        "metadata->'triage'->>'cls' IS NULL\n            AND created_at": () => ({ rows: [OPEN_ROW] }),
         "status IN ('open','reviewed','in_progress')": () => ({ rows: [OPEN_ROW] }),
         'FROM hivv_proposals': () => ({ rows: [{ id: 'prop_abc', title: 'the same thing', state: 'open' }] }),
         "SET status = 'reviewed'": () => ({ rows: [{ id: 7 }] }),
@@ -229,7 +347,7 @@ test('a report an open proposal already carries is told so', async () => {
 test('L3 — a reply never carries another visitor\'s words', async () => {
     const secret = 'my private account is 5555-1234 and my name is Asha';
     const pool = fakePool({
-        "metadata->'triage'->>'at' IS NULL\n            AND created_at": () => ({ rows: [OPEN_ROW] }),
+        "metadata->'triage'->>'cls' IS NULL\n            AND created_at": () => ({ rows: [OPEN_ROW] }),
         "status IN ('open','reviewed','in_progress')": () => ({ rows: [OPEN_ROW] }),
         'FROM hivv_proposals': () => ({ rows: [] }),
         "SET status = 'reviewed'": () => ({ rows: [{ id: 7 }] }),
@@ -254,7 +372,7 @@ test('every class produces a reply a human can read', () => {
 test('L4 — the sweep never takes more rows than the budget allows', async () => {
     const many = Array.from({ length: 9 }, (_, i) => ({ ...OPEN_ROW, id: 100 + i }));
     const pool = fakePool({
-        "metadata->'triage'->>'at' IS NULL\n            AND created_at": () => ({ rows: many }),
+        "metadata->'triage'->>'cls' IS NULL\n            AND created_at": () => ({ rows: many }),
         "status IN ('open','reviewed','in_progress')": () => ({ rows: many }),
         'FROM hivv_proposals': () => ({ rows: [] }),
         "SET status = 'reviewed'": () => ({ rows: [{ id: 1 }] }),
@@ -286,7 +404,7 @@ test('L6 — no database means no sweep, and no crash', async () => {
 
 test('L6 — a database that throws produces a receipt, not an exception', async () => {
     const pool = fakePool({
-        "metadata->'triage'->>'at' IS NULL\n            AND created_at":
+        "metadata->'triage'->>'cls' IS NULL\n            AND created_at":
             () => { throw new Error('the database fell over'); },
     });
     triage.inject({ pool, router: fakeRouter(GOOD_ANSWER) });
@@ -298,7 +416,7 @@ test('L6 — a database that throws produces a receipt, not an exception', async
 test('the queue is the operator view — items, counts, and what is waiting', async () => {
     const pool = fakePool({
         'GROUP BY 1, 2': () => ({ rows: [{ status: 'open', type: 'bug', n: 2 }, { status: 'reviewed', type: 'praise', n: 1 }] }),
-        "status = 'open' AND metadata->'triage'->>'at' IS NULL": () => ({ rows: [{ n: 2 }] }),
+        "status = 'open' AND metadata->'triage'->>'cls' IS NULL": () => ({ rows: [{ n: 2 }] }),
         'LIMIT $4 OFFSET $5': () => ({ rows: [{ ...OPEN_ROW, review_notes: 'a reply', metadata: { triage: { at: 'x', cls: 'code-fix' } } }] }),
     });
     triage.inject({ pool, router: fakeRouter(GOOD_ANSWER) });

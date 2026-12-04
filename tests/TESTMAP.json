@@ -21,6 +21,7 @@
    "tests/test_pushlog.py"
   ],
   "README.md": [
+   "tests/test_private_docs.py",
    "tests/test_repo_scripts.py",
    "tests/test_ship_event.py"
   ],
@@ -55,10 +56,13 @@
   ],
   "api/lib/attest.js": [
    "api/tests/identity.test.js",
+   "api/tests/job-envelope.test.js",
+   "api/tests/peer-auth.test.js",
    "api/tests/proposal-auth.test.js",
    "api/tests/proposal-funnel.test.js",
    "api/tests/proposal-sign.test.js",
    "api/tests/trust.test.js",
+   "api/tests/work-dispatch.test.js",
    "tests/test_identity_cli.py"
   ],
   "api/lib/bee-identity.js": [
@@ -92,6 +96,10 @@
   ],
   "api/lib/crypto-utils.js": [
    "api/tests/crypto-utils.test.js"
+  ],
+  "api/lib/crypto/job-envelope.js": [
+   "api/tests/job-envelope.test.js",
+   "api/tests/work-dispatch.test.js"
   ],
   "api/lib/db-analysis.js": [
    "tests/test_database_analysis.py"
@@ -247,6 +255,9 @@
   "api/lib/moon.js": [
    "api/tests/ritual.test.js"
   ],
+  "api/lib/network/peer-authentication.js": [
+   "api/tests/peer-auth.test.js"
+  ],
   "api/lib/obs-advice.js": [
    "tests/test_obs_advice.py"
   ],
@@ -295,7 +306,10 @@
    "api/tests/polite.test.js"
   ],
   "api/lib/privacy-mode.js": [
+   "api/tests/local-mode.test.js",
+   "api/tests/peer-auth.test.js",
    "api/tests/privacy-mode.test.js",
+   "api/tests/work-dispatch.test.js",
    "tests/test_company_privacy.py"
   ],
   "api/lib/private-mode.js": [
@@ -410,6 +424,12 @@
   "api/lib/warmer.js": [
    "api/tests/warm-cache.test.js"
   ],
+  "api/lib/work/job-manager.js": [
+   "api/tests/work-dispatch.test.js"
+  ],
+  "api/lib/work/task-dispatcher.js": [
+   "api/tests/work-dispatch.test.js"
+  ],
   "api/migrations": [
    "tests/test_eval_bench.py",
    "tests/test_hivv_key_share.py",
@@ -450,7 +470,8 @@
   ],
   "api/routes/a2a-routes.js": [
    "api/tests/interop.test.js",
-   "tests/test_policy_bypass.py"
+   "tests/test_policy_bypass.py",
+   "tests/test_private_docs.py"
   ],
   "api/routes/bridge-routes.js": [
    "tests/test_policy_bypass.py"
@@ -504,6 +525,7 @@
    "tests/test_policy_bypass.py"
   ],
   "api/routes/mcp-routes.js": [
+   "api/tests/feedback-ledger.test.js",
    "tests/test_policy_bypass.py",
    "tests/test_submission.py"
   ],
@@ -668,7 +690,13 @@
    "tests/test_chat_attachments.py",
    "tests/test_console_noise.py"
   ],
+  "public_html/companies": [
+   "tests/test_private_docs.py"
+  ],
   "public_html/companies/AGENTS.md": [
+   "tests/test_private_docs.py"
+  ],
+  "public_html/companies/README.md": [
    "tests/test_private_docs.py"
   ],
   "public_html/companies/install-hivv.sh": [
@@ -707,6 +735,7 @@
    "tests/test_cli_install.py",
    "tests/test_cli_link.py",
    "tests/test_cli_parser.py",
+   "tests/test_cli_private_refusal.py",
    "tests/test_cli_spinner.py",
    "tests/test_codemem.py",
    "tests/test_contribution.py",
@@ -734,6 +763,7 @@
    "tests/test_git_verbs.py",
    "tests/test_gui_e2e.py",
    "tests/test_gui_setup.py",
+   "tests/test_hive_insight.py",
    "tests/test_hivv_keys.py",
    "tests/test_hivv_pulse.py",
    "tests/test_hw_fingerprint.py",
@@ -1021,7 +1051,8 @@
   "api/tests/feedback-ledger.test.js": [
    "api/lib/capabilities.js",
    "api/lib/feedback.js",
-   "api/lib/toolkit.js"
+   "api/lib/toolkit.js",
+   "api/routes/mcp-routes.js"
   ],
   "api/tests/feedback-triage.test.js": [
    "api/lib/feedback-triage.js"
@@ -1072,6 +1103,10 @@
    "api/lib/ssrf.js",
    "api/routes/a2a-routes.js"
   ],
+  "api/tests/job-envelope.test.js": [
+   "api/lib/attest.js",
+   "api/lib/crypto/job-envelope.js"
+  ],
   "api/tests/key-donation.test.js": [
    "api/lib/key-donation.js",
    "api/lib/ssrf.js"
@@ -1106,7 +1141,8 @@
    "api/lib/router.js"
   ],
   "api/tests/local-mode.test.js": [
-   "api/lib/local-mode.js"
+   "api/lib/local-mode.js",
+   "api/lib/privacy-mode.js"
   ],
   "api/tests/locked-llm.test.js": [
    "api/lib/locked-llm.js"
@@ -1149,8 +1185,14 @@
   "api/tests/oprf.test.js": [
    "api/lib/oprf.js"
   ],
+  "api/tests/outbound-guards.test.js": [],
   "api/tests/owner-first.test.js": [
    "api/lib/router.js"
+  ],
+  "api/tests/peer-auth.test.js": [
+   "api/lib/attest.js",
+   "api/lib/network/peer-authentication.js",
+   "api/lib/privacy-mode.js"
   ],
   "api/tests/place-tz.test.js": [
    "api/lib/place-tz.js",
@@ -1284,6 +1326,13 @@
    "api/lib/toolkit.js",
    "api/lib/warmer.js"
   ],
+  "api/tests/work-dispatch.test.js": [
+   "api/lib/attest.js",
+   "api/lib/crypto/job-envelope.js",
+   "api/lib/privacy-mode.js",
+   "api/lib/work/job-manager.js",
+   "api/lib/work/task-dispatcher.js"
+  ],
   "tests/test_add_personal.py": [
    "public_html/hivv-cli.py"
   ],
@@ -1353,6 +1402,9 @@
    "scripts/lib/deps.sh"
   ],
   "tests/test_cli_parser.py": [
+   "public_html/hivv-cli.py"
+  ],
+  "tests/test_cli_private_refusal.py": [
    "public_html/hivv-cli.py"
   ],
   "tests/test_cli_spinner.py": [
@@ -1525,6 +1577,9 @@
   "tests/test_gui_setup.py": [
    "public_html/hivv-cli.py",
    "public_html/hivv-gui-setup.py"
+  ],
+  "tests/test_hive_insight.py": [
+   "public_html/hivv-cli.py"
   ],
   "tests/test_hivv_key_share.py": [
    "api",
@@ -1733,10 +1788,15 @@
   ],
   "tests/test_private_docs.py": [
    "AGENTS.md",
+   "README.md",
+   "api/routes/a2a-routes.js",
    "docs/INSTALL.md",
    "public_html",
+   "public_html/companies",
    "public_html/companies/AGENTS.md",
+   "public_html/companies/README.md",
    "public_html/companies/manifest.js",
+   "public_html/companies/quickstart.js",
    "public_html/openapi.yaml"
   ],
   "tests/test_private_routes.py": [

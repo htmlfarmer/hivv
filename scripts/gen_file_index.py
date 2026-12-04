@@ -88,6 +88,7 @@ EXTRA: dict[str, str] = {
     "api/lib/routes/auth-routes.js": "login / register / session routes (bcrypt, CSRF, visitor ids)",
     "api/lib/routes/index.js": "barrel that re-exports the route factories",
     "api/lib/attestation-contract.json": "canonical attestation contract constants (blnq.attestation.v2) — duplicated on the BLNQ side on purpose",
+    "api/tests/owner-first.test.js": "node:test suite for owner-first key routing — the caller's own key answers before shared ones",
     "api/tests/cache.test.js": "node:test suite for the cache layer",
     "api/tests/circuit-breaker.test.js": "node:test suite for the circuit breaker",
     "api/tests/crypto-utils.test.js": "node:test suite for key encryption",

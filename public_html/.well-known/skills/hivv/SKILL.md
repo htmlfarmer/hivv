@@ -170,6 +170,30 @@ hivv feedback                # …and see whether anyone answered
 If hivv.org itself is unreachable, the GitHub issue tracker is the fallback — `hivv fallback`
 prints the address (and works with no network at all).
 
+### The hive reads the queue
+
+A filed report is not a message in a void: the hive has a **triage desk** that reads new reports,
+works out what each one is (a duplicate · an already-known issue · a real bug that needs a code
+fix · something that needs a person · a question · a test message), and **writes the reply back**
+to you with the status moved to `reviewed`. So:
+
+- **Check back**: `hivv feedback` (or the `feedback` tool with `action=list`) shows your reports
+  with the status and the reply. You do not have to ask twice.
+- **The reply is written for you.** It says what the hive concluded and what happens next, and it
+  never shows you anybody else's report.
+- **Filing is bounded** — a few reports per hour per visitor — so a queue stays a queue.
+- **A machine may open a report's status, never close it.** Only a human resolves or dismisses.
+
+| Door | Who uses it | What it does |
+|---|---|---|
+| `hivv submit "…"` | a person | file a bug report |
+| `hivv feedback` | a person | your reports **and any reply** |
+| the `feedback` tool | an AI | file it, or read back whether anyone answered |
+| the chat on hivv.org | anyone | the assistant can file a report for you with the same tool |
+| `hivv feedback --all` | the operator | the whole queue, and what the hive concluded about each |
+| `hivv feedback --triage` | the operator | run one triage pass now |
+| `hivv feedback --reply <id> --note "…"` | the operator | answer a report by hand |
+
 ## Receipts
 
 Every answer says which bee served it:

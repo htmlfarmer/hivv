@@ -176,6 +176,21 @@ function agentCard() {
         },
         security: [{ apiKey: [] }],
         supportsAuthenticatedExtendedCard: false,
+        // A5.18 (HIVV_COMPANY_PRIVATE_TODO): the discovery chain reaches
+        // ai.txt, hive.json and the SKILL — these two cards were the last
+        // hive-only surfaces. An agent that lands HERE first must be able
+        // to find the private path without being steered onto the public
+        // hive (the F1 sin: recommending the installer that heartbeats to
+        // hivv.org to a company whose data must not leave).
+        private_install: {
+            note: 'A COMPANY that wants a 100% local, 100% private HIVV uses the COMPANY installer, not the public hive endpoints in this card. The two have opposite goals.',
+            installer: 'https://hivv.org/companies/install-hivv.sh',
+            installer_windows: 'https://hivv.org/companies/install-hivv.ps1',
+            guide_for_agents: 'https://hivv.org/companies/AGENTS.md',
+            page: 'https://hivv.org/companies/',
+            discovery: 'https://hivv.org/.well-known/hivv-company.json',
+            inference_endpoint: 'http://<company-server>:3011/v1 — NEVER https://hivv.org/v1 for company data',
+        },
         // The house signature: the name of a hive is its own domain.
         'x-hivv': {
             hive: 'hivv.org',

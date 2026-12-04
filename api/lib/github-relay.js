@@ -43,6 +43,8 @@ const fs = require('fs');
 const path = require('path');
 
 const localMode = require('./local-mode');
+// P5: ask the policy before dialing GitHub (cycle-safe).
+const egressPolicy = require('./egress-policy');
 
 const REPO = process.env.HIVV_GITHUB_REPO || 'htmlfarmer/hivv';
 const API = process.env.HIVV_GITHUB_API || 'https://api.github.com';
@@ -148,6 +150,18 @@ async function _gh(method, p, body) {
   // class — never the URL, because /repos/... paths carry repo names and
   // issue numbers, one series each.
   const _ghStarted = Date.now();
+  // P5 (PROTECTED path, fail-closed like _authorize above): a private
+  // install never even TRIES GitHub — the same Error shape _gh already
+  // throws for a denied HTTP response, so every caller's catch fits.
+  // Destination-aware: an allowlisted api.github.com is still attempted.
+  const _pre = await egressPolicy.canAttempt(API, { purpose: 'github' });
+  if (!_pre.attempt) {
+    const _err = new Error('EGRESS_BLOCKED: private install — GitHub unreachable from this instance');
+    _err.code = 'EGRESS_BLOCKED';
+    _err.status = 503;
+    _count('denied');
+    throw _err;
+  }
   const _count = (status) => {
     try {
       const t = require('./telemetry');

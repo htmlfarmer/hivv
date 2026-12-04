@@ -66,6 +66,18 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
+# ── I4: a private (company) install never joins the public hive ──────────
+# HIVV_HIVE_JOIN=1 under strict is a STARTUP REFUSAL (privacy-mode L2),
+# and even before that the agent would heartbeat to hivv.org. Refuse the
+# flag here, loudly, instead of letting it write a config the gateway
+# will reject — same fail-closed law, one layer earlier.
+if [[ "$JOIN_HIVE" -eq 1 ]] && d_is_private_install; then
+    fail "--join-hive contradicts this private install (HIVV_PRIVATE/HIVV_EDITION=company):"
+    fail "  a company instance never registers with the public hive"
+    info "unset the private markers if this box really should join"
+    exit 2
+fi
+
 banner() {
     printf '\n%s%s' "$HIVE" "$BLD"
     cat <<'BANNER'
@@ -262,8 +274,15 @@ if curl -fsS --max-time 5 "http://127.0.0.1:$PORT/api/health" >/dev/null 2>&1; t
     # The gateway is LOCAL — it does NOT register this machine as a hive
     # node. That needs the CLI agent (`hivv start`), which registers with
     # the hub. So ASK and actually do it.
+    #
+    # I4: NEVER ask a private/company box — the prompt's non-TTY default
+    # is "y", so a piped run used to register a company machine with
+    # hivv.org without anyone reading a word. On a private install the
+    # answer is always no; say so and move on.
     JOIN_NOW="$JOIN_HIVE"
-    if [[ "$JOIN_HIVE" -eq 0 && "$CHECK_ONLY" -eq 0 ]]; then
+    if d_is_private_install; then
+        info "private install — skipping the hive join (this box never contacts hivv.org)"
+    elif [[ "$JOIN_HIVE" -eq 0 && "$CHECK_ONLY" -eq 0 ]]; then
         echo "  ${BLD}Join the global hive?${RST}"
         echo "    Your computer becomes a bee — it shares spare CPU/GPU with the"
         echo "    network and can serve AI requests. Opt out any time:"
@@ -307,7 +326,9 @@ if curl -fsS --max-time 5 "http://127.0.0.1:$PORT/api/health" >/dev/null 2>&1; t
         fi
     else
         info "running local-only (not registered as a hive node)"
-        info "to join later: hivv start"
+        # I4: "hivv start" is refused on a private install (C2) — do not
+        # advertise a command this box will reject.
+        d_is_private_install || info "to join later: hivv start"
     fi
 else
     fail "gateway did not come up — see $LOG"

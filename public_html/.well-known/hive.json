@@ -39,5 +39,32 @@
     ],
     "default": "idle-first"
   },
-  "status": "accepting"
+  "status": "accepting",
+"private_install": {
+    "note": "A COMPANY that wants a 100% local, 100% private HIVV uses the COMPANY installer, not the public hive endpoints in this file.",
+    "installer": "https://hivv.org/companies/install-hivv.sh",
+    "installer_windows": "https://hivv.org/companies/install-hivv.ps1",
+    "guide_for_agents": "https://hivv.org/companies/AGENTS.md",
+    "page": "https://hivv.org/companies/",
+    "quickstart": "https://hivv.org/companies/quickstart.json",
+    "config": {
+      "HIVV_EDITION": "company",
+      "HIVV_PRIVACY_MODE": "strict",
+      "HIVV_MODE": "local",
+      "HIVV_DB_REQUIRED": "1",
+      "HIVV_BIND_HOST": "127.0.0.1",
+      "HIVV_CLOUD_MODE": "disabled",
+      "HIVV_TELEMETRY": "disabled"
+    },
+    "guarantees": {
+      "data_location": "company_controlled",
+      "public_hive": false,
+      "cloud_ai": false,
+      "telemetry": false,
+      "external_egress": false,
+      "fail_mode": "closed — LOCAL_ONLY_VIOLATION (503), never a silent external fallback"
+    },
+    "verify": ["hivv company verify-privacy", "/api/privacy/status", "/api/privacy/egress"],
+    "inference_endpoint": "http://<company-server>:3011/v1 — NEVER https://hivv.org/v1 for company data"
+  }
 }

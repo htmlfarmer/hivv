@@ -644,9 +644,26 @@ function _dispatch(name, args, ctx) {
   }
 }
 
+// ONE bad tool name must never take the whole door down.
+//
+// The MCP SDK throws when a name is registered twice, and it throws while the
+// server is being BUILT — so a single collision answers every /mcp request
+// with a 500. It happened: the toolkit grew a `feedback` tool, the MCP already
+// had one, and the AI door was dead until it was noticed on the live logs.
+// The skip below stops the known collision; this catches the next one.
+function _safeRegister(server, name, definition, handler) {
+  try {
+    server.registerTool(name, definition, handler);
+    return true;
+  } catch (e) {
+    console.warn(`[MCP] could not register '${name}': ${e.message}`);
+    return false;
+  }
+}
+
 function _registerTools(server, ctx) {
   for (const [name, def] of Object.entries(TOOL_DEFS)) {
-    server.registerTool(name, {
+    _safeRegister(server, name, {
       title: def.title,
       description: def.description,
       inputSchema: def.shape
@@ -662,7 +679,17 @@ function _registerTools(server, ctx) {
   }
   // The toolkit's tools — the same implementation the chat path uses.
   for (const [name, def] of TOOLKIT_DEFS) {
-    server.registerTool(name, {
+    // A toolkit tool may share a name with an MCP-native one — the toolkit
+    // grew a `feedback` tool and the MCP already had one. Registering the
+    // same name TWICE makes the MCP SDK throw, and it throws while the
+    // server is being BUILT, so EVERY /mcp request answered 500 with
+    // "Tool feedback is already registered". The MCP-native definition
+    // wins: it is the one documented for AI clients.
+    if (Object.prototype.hasOwnProperty.call(TOOL_DEFS, name)) {
+      console.warn(`[MCP] toolkit tool '${name}' shares a name with an MCP tool — the MCP definition wins`);
+      continue;
+    }
+    _safeRegister(server, name, {
       title: def.title,
       description: def.description,
       inputSchema: def.shape
@@ -852,5 +879,12 @@ router.get('/', _notAllowed);
 router.delete('/', _notAllowed);
 router.put('/', _notAllowed);
 router.patch('/', _notAllowed);
+
+// A TEST SEAM: the registration itself. The MCP SDK throws when a name is
+// registered twice, and it throws while the server is BUILT — so a duplicate
+// tool name does not fail one call, it kills EVERY /mcp request. Exposing
+// the function lets a test register every tool against a server that throws
+// exactly like the SDK does.
+router._registerTools = _registerTools;
 
 module.exports = router;

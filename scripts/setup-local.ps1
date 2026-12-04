@@ -42,6 +42,37 @@ function Write-Warn($m) { if (-not $Quiet) { Write-Host "  [!] $m"  -ForegroundC
 function Write-Fail($m) { Write-Host "  [x] $m" -ForegroundColor Red }
 function Write-Cmd($m)  { if (-not $Quiet) { Write-Host "    `$ $m" -ForegroundColor Cyan } }
 
+# ── I4: a private (company) install never joins the public hive ──────────
+# Same law as the bash scripts: HIVV_HIVE_JOIN=1 under strict is a
+# STARTUP REFUSAL (privacy-mode L2), so refuse -JoinHive here instead of
+# writing a config the gateway will reject. Detection honours BOTH D9
+# spellings from the environment AND the env file the installer writes.
+function Test-PrivateInstall {
+    if ($env:HIVV_PRIVATE -match '^(1|true|yes|on)$') { return $true }
+    if ($env:HIVV_EDITION -eq 'company') { return $true }
+    $paths = @()
+    if ($env:HIVV_DATA_DIR) { $paths += (Join-Path $env:HIVV_DATA_DIR 'hivv.env') }
+    if ($env:USERPROFILE) {
+        $paths += (Join-Path $env:USERPROFILE '.local\share\hivv\hivv.env')
+        $paths += (Join-Path $env:USERPROFILE '.config\hivv\hivv.env')
+    }
+    $paths += 'C:\ProgramData\hivv\hivv.env'
+    foreach ($p in $paths) {
+        if ($p -and (Test-Path $p)) {
+            $c = Get-Content $p -Raw -ErrorAction SilentlyContinue
+            if ($c -and ($c -match '(?m)^HIVV_PRIVATE=(1|true|yes|on)' -or $c -match '(?m)^HIVV_EDITION=company')) {
+                return $true
+            }
+        }
+    }
+    return $false
+}
+if ($JoinHive -and (Test-PrivateInstall)) {
+    Write-Fail "-JoinHive contradicts this private install (HIVV_PRIVATE/HIVV_EDITION=company):"
+    Write-Host "  a company instance never registers with the public hive" -ForegroundColor Yellow
+    exit 2
+}
+
 # ── PATH refresh (winget writes to the registry, not the live session) ──
 function Update-PathFromRegistry {
     $parts = @()

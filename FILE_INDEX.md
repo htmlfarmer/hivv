@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**819 files** · **780 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**834 files** · **795 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -91,7 +91,6 @@ _repository root — guides, plans, entry scripts_
 - `PUSHLOG.md` — PUSHLOG.md — what each push is doing, for the OTHER sessions
 - `README.md` — HIVV — A Distributed AI Network (both at home and global)
 - `coder-test` — nested git repo used by coder-job tests (excluded from the zip) *(not in hivv.zip: not a regular file (nested repo / symlink))*
-- `commit-msg11.txt` — fix(providers): the SSE frames are BUFFERED — a split frame is still read
 - `hivv_init_node.sh` — bootstrap script for a fresh node (installs + starts the agent)
 - `hivv_node.js` — standalone node-agent prototype (the modern agent lives in public_html/hivv-cli.py)
 - `nohup.out` — stray process log accidentally committed (excluded from the zip) *(not in hivv.zip: old process log)*
@@ -270,6 +269,14 @@ _the engines — router, policy gate, toolkit, honey, telemetry, task queue, cli
 - `api/lib/version-date.js` — api/lib/version-date.js — WHEN was each CLI version built?
 - `api/lib/warmer.js` — api/lib/warmer.js — keep the prefix cache warm, so a slow bee is not slow.
 
+## `api/lib/crypto/`
+
+- `api/lib/crypto/job-envelope.js` — api/lib/crypto/job-envelope.js — the signed, encrypted unit of distributed work.
+
+## `api/lib/network/`
+
+- `api/lib/network/peer-authentication.js` — api/lib/network/peer-authentication.js — mutual auth between company machines.
+
 ## `api/lib/routes/`
 
 _route factories mounted by server.js_
@@ -279,6 +286,11 @@ _route factories mounted by server.js_
 - `api/lib/routes/dashboard-routes.js` — Lazy require via Proxy — server.js loads us at line 1988 while it's still
 - `api/lib/routes/hivv-routes.js` — Defer the require until call time to break the circular dependency with server.js.
 - `api/lib/routes/index.js` — barrel that re-exports the route factories
+
+## `api/lib/work/`
+
+- `api/lib/work/job-manager.js` — api/lib/work/job-manager.js — jobs, tasks, and the privacy of each one.
+- `api/lib/work/task-dispatcher.js` — api/lib/work/task-dispatcher.js — the only place a task leaves the company.
 
 ## `api/migrations/`
 
@@ -433,6 +445,7 @@ _live-gateway test suite (node:test — needs a running gateway)_
 - `api/tests/install-tabs.test.js` — api/tests/install-tabs.test.js — the homepage install command, per OS.
 - `api/tests/integration.test.js` — api/tests/integration.test.js — smoke + correctness tests for the live gateway.
 - `api/tests/interop.test.js` — api/tests/interop.test.js — MCP + A2A + hive-to-hive interoperability.
+- `api/tests/job-envelope.test.js` — api/tests/job-envelope.test.js — C2, the encrypted unit of work.
 - `api/tests/key-donation.test.js` — K2 — the donor guard-rails (HIVV_PERSONAL_MODELS_PLAN.md §5 P2/P3/P4).
 - `api/tests/key-isolation.test.js` — K1 — key isolation in selectKey (HIVV_PERSONAL_MODELS_PLAN.md §5 P1).
 - `api/tests/key-share.test.js` — api/tests/key-share.test.js — THE SHARE: how much of the owner's key the
@@ -456,7 +469,9 @@ _live-gateway test suite (node:test — needs a running gateway)_
 - `api/tests/obs-correlate.test.js` — api/tests/obs-correlate.test.js — THE CORRELATION ENGINE (K3.2/K3.3).
 - `api/tests/observatory.test.js` — api/tests/observatory.test.js — HIVV-OBSERVATORY's five capability doors.
 - `api/tests/oprf.test.js` — api/tests/oprf.test.js — the PSI blind-fingerprint math (lib/oprf.js).
-- `api/tests/owner-first.test.js` — _(no description yet — add one to EXTRA in scripts/gen_file_index.py)_
+- `api/tests/outbound-guards.test.js` — api/tests/outbound-guards.test.js — P5 + B5's audit, in code.
+- `api/tests/owner-first.test.js` — node:test suite for owner-first key routing — the caller's own key answers before shared ones
+- `api/tests/peer-auth.test.js` — api/tests/peer-auth.test.js — C1, mutual auth between company machines.
 - `api/tests/place-tz.test.js` — ── place → timezone, and the clock that must never lie ─────────────────────
 - `api/tests/polite.test.js` — api/tests/polite.test.js — the responsible-fetch layer.
 - `api/tests/privacy-mode.test.js` — api/tests/privacy-mode.test.js — THE PRIVACY CONTRACT, pinned.
@@ -494,6 +509,7 @@ _live-gateway test suite (node:test — needs a running gateway)_
 - `api/tests/version-date.test.js` — WHEN was each CLI version built? — sha8 → 'YYYY-MM-DD HH:MM' from git.
 - `api/tests/viz-page.test.js` — api/tests/viz-page.test.js — the gallery's laws, pinned.
 - `api/tests/warm-cache.test.js` — api/tests/warm-cache.test.js — warm vs cold, and the warmer that keeps it warm.
+- `api/tests/work-dispatch.test.js` — api/tests/work-dispatch.test.js — C3, the job engine.
 
 ## `backups/`
 
@@ -743,11 +759,17 @@ _the advanced chat UI — shell, theme, app logic (3 files on purpose)_
 - `public_html/companies/AGENTS.md` — HIVV Company Private — setup guide for AI agents
 - `public_html/companies/API.md` — HIVV Company Private — API reference
 - `public_html/companies/ARCHITECTURE.md` — HIVV Company Private — architecture
+- `public_html/companies/INSTALL.md` — Installing HIVV Company Private
+- `public_html/companies/MCP.md` — MCP against a company-private HIVV
 - `public_html/companies/PRIVACY.md` — HIVV Company Private — the privacy architecture
+- `public_html/companies/README.md` — HIVV Company Private — directory index
+- `public_html/companies/SECURITY.md` — Security architecture — HIVV Company Private
+- `public_html/companies/checksums.txt` — af2c5b2bb0216556af7af5b47971c0c19d98bdd059e35ac667045adedadf466e AGENTS.md
 - `public_html/companies/index.html` — Private Company HIVV — 100% Local, 100% Private
 - `public_html/companies/install-hivv.ps1` — install-hivv.ps1 — install a PRIVATE, COMPANY-OWNED HIVV on Windows.
 - `public_html/companies/install-hivv.sh` — companies/install-hivv.sh — install a PRIVATE, COMPANY-OWNED HIVV.
 - `public_html/companies/manifest.json` — A 100% local, 100% private HIVV instance owned and operated by one company. Company data never leaves company-controlled infrastructure.
+- `public_html/companies/quickstart.json` — Install the company edition
 
 ## `public_html/css/`
 
@@ -1039,6 +1061,7 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_cli_install.py` — Regression tests: the `hivv` COMMAND must exist, and `hivv update` must
 - `tests/test_cli_link.py` — Tests for `hivv link` / `hivv unlink` — WHICH copy runs, chosen explicitly.
 - `tests/test_cli_parser.py` — Regression tests for the CLI argument parser.
+- `tests/test_cli_private_refusal.py` — tests/test_cli_private_refusal.py — C2: the CLI on a private install.
 - `tests/test_cli_spinner.py` — The CLI's waiting screen — an animated line on STDERR, never on stdout.
 - `tests/test_codemem.py` — hivv learn / hivv recall — CODEMEM v0, the shared engineering memory.
 - `tests/test_company_privacy.py` — tests/test_company_privacy.py — the network-isolation suite.
@@ -1075,6 +1098,7 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_guard_deep.py` — HIVV-GUARD Phase 3A — the ae-deep trainer: end-to-end + Python→JS parity.
 - `tests/test_gui_e2e.py` — End-to-end test: a GUI tool pointed at HIVV actually gets answers.
 - `tests/test_gui_setup.py` — Tests for the HIVV GUI-tool setup matrix.
+- `tests/test_hive_insight.py` — The seven synthesis commands: now . brain . wow . cost . story . mood . trivia.
 - `tests/test_hivv_key_share.py` — tests/test_hivv_key_share.py — HIVV-KEYS (HIVV_KEYS_PLAN.md): your keys,
 - `tests/test_hivv_keys.py` — tests/test_hivv_keys.py — `hivv keys`: the operator's OWN API keys.
 - `tests/test_hivv_net.py` — tests/test_hivv_net.py — HIVV-NET's python gate.
