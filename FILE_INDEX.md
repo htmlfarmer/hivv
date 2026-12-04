@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**834 files** · **795 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**844 files** · **805 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -44,6 +44,7 @@ _repository root — guides, plans, entry scripts_
 - `.gitignore` — HIVV — a distributed AI network (at home and around the world)
 - `.secret-guard-ignore` — .secret-guard-ignore — known false positives for scripts/scan_secrets.py
 - `.secret-guard-suppress` — .secret-guard-suppress — regex SUPPRESSIONS for the machine-wide guard hook
+- `056.sql` — 056_ai_key_access.sql — WHO may spend a key.
 - `AGENTS.md` — AGENTS.md — AI Guide for HIVV
 - `CONTRIBUTING.md` — Contributing to HIVV
 - `FILE_INDEX.md` — FILE_INDEX.md — what every file in this repo is
@@ -93,8 +94,16 @@ _repository root — guides, plans, entry scripts_
 - `coder-test` — nested git repo used by coder-job tests (excluded from the zip) *(not in hivv.zip: not a regular file (nested repo / symlink))*
 - `hivv_init_node.sh` — bootstrap script for a fresh node (installs + starts the agent)
 - `hivv_node.js` — standalone node-agent prototype (the modern agent lives in public_html/hivv-cli.py)
+- `insert-access-door.py` — ── the donation: accept the access scope ────────────────────────────────
+- `insert-access-door2.py` — _(no description yet — add one to EXTRA in scripts/gen_file_index.py)_
+- `insert-access-door3.py` — the DONATE handler's destructure — the LAST of the two (the first belongs
+- `insert-access-door4.py` — _(no description yet — add one to EXTRA in scripts/gen_file_index.py)_
+- `insert-access-door5.py` — the validateDonation call — matched WITH its next line, so the INSERT's
+- `insert-access-door6.py` — _(no description yet — add one to EXTRA in scripts/gen_file_index.py)_
+- `mig-fix.py` — _(no description yet — add one to EXTRA in scripts/gen_file_index.py)_
 - `nohup.out` — stray process log accidentally committed (excluded from the zip) *(not in hivv.zip: old process log)*
 - `opencode.jsonc` — OpenCode config: connects this repo to the hivv MCP server (oauth: false)
+- `push.sh` — _(no description yet — add one to EXTRA in scripts/gen_file_index.py)_
 - `requirements-nn.txt` — HIVV-NET — the ONLY requirements file in this repo (HIVV_NET_PLAN.md §3/§7).
 - `restart.sh` — HIVV.org - Quick Restart
 - `setup.sh` — HIVV.org AI Gateway v2.0 — Setup Script
@@ -352,6 +361,7 @@ _SQL schema — numbered and idempotent; 007 honey/perf/relay, 008 capabilities/
 - `api/migrations/053_ai_key_spend_controls.sql` — 053_ai_key_spend_controls.sql — S7: the missing half of key donation.
 - `api/migrations/054_hivv_feedback_ledger.sql` — THE FEEDBACK LEDGER'S TRAIL.
 - `api/migrations/055_ai_key_share.sql` — 055_ai_key_share.sql — THE SHARE: how much of the owner's key the hive may spend.
+- `api/migrations/056_ai_key_access.sql` — 056_ai_key_access.sql — WHO may spend a key.
 
 ## `api/routes/`
 
