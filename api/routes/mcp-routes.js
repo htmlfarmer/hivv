@@ -662,6 +662,16 @@ function _registerTools(server, ctx) {
   }
   // The toolkit's tools — the same implementation the chat path uses.
   for (const [name, def] of TOOLKIT_DEFS) {
+    // A toolkit tool may share a name with an MCP-native one — the toolkit
+    // grew a `feedback` tool and the MCP already had one. Registering the
+    // same name TWICE makes the MCP SDK throw, and it throws while the
+    // server is being BUILT, so EVERY /mcp request answered 500 with
+    // "Tool feedback is already registered". The MCP-native definition
+    // wins: it is the one documented for AI clients.
+    if (Object.prototype.hasOwnProperty.call(TOOL_DEFS, name)) {
+      console.warn(`[MCP] toolkit tool '${name}' shares a name with an MCP tool — the MCP definition wins`);
+      continue;
+    }
     server.registerTool(name, {
       title: def.title,
       description: def.description,
@@ -852,5 +862,12 @@ router.get('/', _notAllowed);
 router.delete('/', _notAllowed);
 router.put('/', _notAllowed);
 router.patch('/', _notAllowed);
+
+// A TEST SEAM: the registration itself. The MCP SDK throws when a name is
+// registered twice, and it throws while the server is BUILT — so a duplicate
+// tool name does not fail one call, it kills EVERY /mcp request. Exposing
+// the function lets a test register every tool against a server that throws
+// exactly like the SDK does.
+router._registerTools = _registerTools;
 
 module.exports = router;
