@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**781 files** · **742 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**782 files** · **743 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -395,6 +395,7 @@ _live-gateway test suite (node:test — needs a running gateway)_
 - `api/tests/circuit-breaker.test.js` — node:test suite for the circuit breaker
 - `api/tests/code-store.test.js` — api/tests/code-store.test.js — the shared-memory door (CODEMEM Stage 1).
 - `api/tests/command-theme.test.js` — api/tests/command-theme.test.js — the shared design system, and the
+- `api/tests/company-privacy.test.js` — api/tests/company-privacy.test.js — A6.4: THE NETWORK-ISOLATION SUITE.
 - `api/tests/context-budget.test.js` — api/tests/context-budget.test.js — the prompt-too-big path.
 - `api/tests/control-metrics.test.js` — api/tests/control-metrics.test.js — pins the Command Center's numbers.
 - `api/tests/crypto-utils.test.js` — node:test suite for key encryption
