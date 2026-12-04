@@ -16664,6 +16664,36 @@ def _key_store_dir() -> Path:
     return Path(STATE_DIR) / "keys"
 
 
+def _key_hub_token() -> str | None:
+    """The user's OWN hub token, when there is one.
+
+    A personal key binds to the caller's VERIFIED scopes. The bee's node
+    secret proves ONE of them (node:<id>); a Bearer users.api_key proves
+    another (user:<id>). They are the same PERSON, and the hub binds a key to
+    EVERY scope the caller proved — so sending the api key as the bearer
+    (while the node secret rides along in the headers) makes the key reachable
+    from BOTH: the browser session, the bee, and the API key OpenCode carries.
+
+    WITHOUT it the key binds to the bee alone, and OpenCode's user:<id>
+    scope cannot spend it — the key would work in the CLI and nowhere else.
+
+    Never printed, never written to a repo: read from the environment or from
+    the 0600 file beside the other keys.
+    """
+    for candidate in (os.environ.get("HIVV_API_KEY"),):
+        if candidate and len(candidate.strip()) >= 16:
+            return candidate.strip()
+    try:
+        f = _key_store_dir() / "hivv.key"
+        if f.exists():
+            tok = f.read_text(encoding="utf-8").strip()
+            if len(tok) >= 16:
+                return tok
+    except OSError:
+        pass
+    return None
+
+
 def _key_path(name: str) -> Path:
     """The file one key lives in."""
     return _key_store_dir() / (f"{_key_slug(name)}.json")
@@ -17147,7 +17177,10 @@ def cmd_keys_add(args) -> None:
     }
     if share_max is not None:
         hub_body["share_max_tokens_per_day"] = share_max
-    code, resp = http("POST", "/api/keys/donate", body=hub_body, timeout=40)
+    # Present the user's OWN api key as the bearer (the node secret rides
+    # along in the headers), so the hub binds the key to BOTH identities.
+    _tk = _key_hub_token()
+    code, resp = http("POST", "/api/keys/donate", body=hub_body, timeout=40, token=_tk)
     if code == 0:
         print(f"  \033[33m!\033[0m the hub did not answer ({str(resp)[:120]}) — "
               f"the key is saved on THIS box")
