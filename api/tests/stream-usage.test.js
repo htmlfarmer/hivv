@@ -20,9 +20,6 @@ const { ProviderClient, StreamCapture } = require('../lib/providers');
 
 const NL = String.fromCharCode(10);
 
-// A fake provider that streams like a real one: content deltas, then the
-// usage block in the LAST frame (which is where OpenAI-compatible providers
-// put it — IF the client asked for it).
 function fakeProvider(handler) {
     return new Promise((resolve) => {
         const server = http.createServer((req, res) => handler(req, res));
@@ -81,6 +78,32 @@ test('the request ASKS for the usage (without asking, the provider sends none)',
         await clientFor(port).makeRequest('m', [{ role: 'user', content: 'hi' }], new StreamCapture(), { timeout: 10000 });
         assert.deepStrictEqual(asked.stream_options, { include_usage: true },
             'the usage must be REQUESTED — otherwise the provider sends none');
+    } finally {
+        server.close();
+    }
+});
+
+test('a frame SPLIT across two TCP reads is still read', async () => {
+    // A TCP read can end in the MIDDLE of an SSE frame, and the usage block
+    // is the frame we most want. Parsing each chunk on its own found nothing
+    // half the time — and the reply size fell back to the delta count.
+    const usageFrame = 'data: ' + JSON.stringify({ choices: [], usage: { total_tokens: 229, prompt_tokens: 212, completion_tokens: 17 } }) + NL + NL;
+    const cut = Math.floor(usageFrame.length / 2);
+    const { server, port } = await fakeProvider((req, res) => {
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        res.write('data: ' + JSON.stringify({ choices: [{ delta: { content: 'hi' } }] }) + NL + NL);
+        res.write(usageFrame.slice(0, cut));   // half a frame ...
+        setTimeout(() => {
+            res.write(usageFrame.slice(cut));   // ... and the rest
+            res.write('data: [DONE]' + NL);
+            res.end();
+        }, 40);
+    });
+    try {
+        const res = await clientFor(port).makeRequest('m', [{ role: 'user', content: 'hi' }], new StreamCapture(), { timeout: 10000 });
+        assert.equal(res.ok, true);
+        assert.ok(res.usage, 'a split frame must still be read');
+        assert.equal(res.usage.totalTokens, 229);
     } finally {
         server.close();
     }

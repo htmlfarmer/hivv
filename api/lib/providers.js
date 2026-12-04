@@ -959,24 +959,31 @@ class ProviderClient {
                     // usage is KEPT as it arrives, and the last real one wins.
                     let streamTokens = 0;
                     let streamUsage = null;
+                    // THE BUFFER. A TCP read can end in the MIDDLE of an SSE
+                    // frame — and the usage block is the frame we most want.
+                    // Parsing each chunk on its own therefore found nothing
+                    // half the time, and the reply's size fell back to the
+                    // delta count. The buffer keeps the incomplete tail and
+                    // only the COMPLETE frames are parsed.
+                    let streamBuf = '';
                     response.on('data', chunk => {
                         streamToRes.write(chunk);
                         const text = chunk.toString();
                         const m = text.match(/"content":\s*"[^"]+"/g);
                         if (m) {streamTokens += m.length;}
-                        if (text.includes('"usage"')) {
+                        streamBuf += text;
+                        const frames = streamBuf.split('data: ');
+                        // The LAST part has no terminator yet — keep it.
+                        streamBuf = frames.pop();
+                        for (const part of frames) {
+                            const payload = part.trim();
+                            if (!payload || payload === '[DONE]') {continue;}
+                            if (payload.startsWith('event:')) {continue;}
+                            if (payload.startsWith(':')) {continue;}
                             try {
-                                for (const part of text.split('data: ')) {
-                                    const payload = part.trim();
-                                    if (!payload || payload === '[DONE]') {continue;}
-                                    if (payload.startsWith('event:')) {continue;}
-                                    if (payload.startsWith(':')) {continue;}
-                                    try {
-                                        const frame = JSON.parse(payload);
-                                        if (frame && frame.usage && frame.usage.total_tokens) {
-                                            streamUsage = frame.usage;
-                                        }
-                                    } catch (_e) { /* a half-frame is not a failure */ }
+                                const frame = JSON.parse(payload);
+                                if (frame && frame.usage && frame.usage.total_tokens) {
+                                    streamUsage = frame.usage;
                                 }
                             } catch (_e) { /* a half-frame is not a failure */ }
                         }
