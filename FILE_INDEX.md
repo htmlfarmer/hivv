@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**812 files** · **773 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**815 files** · **776 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -434,6 +434,7 @@ _live-gateway test suite (node:test — needs a running gateway)_
 - `api/tests/key-donation.test.js` — K2 — the donor guard-rails (HIVV_PERSONAL_MODELS_PLAN.md §5 P2/P3/P4).
 - `api/tests/key-isolation.test.js` — K1 — key isolation in selectKey (HIVV_PERSONAL_MODELS_PLAN.md §5 P1).
 - `api/tests/key-share.test.js` — api/tests/key-share.test.js — THE SHARE: how much of the owner's key the
+- `api/tests/key-spend-counters.test.js` — api/tests/key-spend-counters.test.js — the durable spend counters.
 - `api/tests/key-spend.test.js` — S7 — donor spend controls (HIVV_BACKLOG §S7): the monthly cap, the deny
 - `api/tests/licenses.test.js` — api/tests/licenses.test.js — the open-model preference.
 - `api/tests/live-numbers.test.js` — api/tests/live-numbers.test.js — the site must never lie about the hive.
@@ -453,6 +454,7 @@ _live-gateway test suite (node:test — needs a running gateway)_
 - `api/tests/obs-correlate.test.js` — api/tests/obs-correlate.test.js — THE CORRELATION ENGINE (K3.2/K3.3).
 - `api/tests/observatory.test.js` — api/tests/observatory.test.js — HIVV-OBSERVATORY's five capability doors.
 - `api/tests/oprf.test.js` — api/tests/oprf.test.js — the PSI blind-fingerprint math (lib/oprf.js).
+- `api/tests/owner-first.test.js` — _(no description yet — add one to EXTRA in scripts/gen_file_index.py)_
 - `api/tests/place-tz.test.js` — ── place → timezone, and the clock that must never lie ─────────────────────
 - `api/tests/polite.test.js` — api/tests/polite.test.js — the responsible-fetch layer.
 - `api/tests/privacy-mode.test.js` — api/tests/privacy-mode.test.js — THE PRIVACY CONTRACT, pinned.
@@ -463,6 +465,7 @@ _live-gateway test suite (node:test — needs a running gateway)_
 - `api/tests/proposal-sign.test.js` — api/tests/proposal-sign.test.js — the BROWSER must sign like the CLI.
 - `api/tests/proposal.test.js` — api/tests/proposal.test.js — THE PROPOSAL STATE MACHINE.
 - `api/tests/provenance-schema.test.js` — api/tests/provenance-schema.test.js — SQL/schema contract checks.
+- `api/tests/provider-endpoint.test.js` — api/tests/provider-endpoint.test.js — a BASE url is not a CHAT url.
 - `api/tests/provider-mgmt.test.js` — api/tests/provider-mgmt.test.js — Epic 4: the provider & bee management
 - `api/tests/pulse.test.js` — api/tests/pulse.test.js — HIVV-PULSE loader + routes (plan §6, §11).
 - `api/tests/quarantine-recovery.test.js` — THE FAILURE THIS GUARDS AGAINST

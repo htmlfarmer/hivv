@@ -533,3 +533,104 @@ class TestServerSurface(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class TestTheStateDoor(unittest.TestCase):
+    """PATCH /api/keys/:id/state — activate / deactivate / re-pin a model.
+
+    Why a NEW door and not the old PUT: the old one is session + CSRF, and the
+    CLI cannot hold a session — it holds the OWNER's api key. Same auth shape
+    as the share door, so "one identity, one set of rights" holds.
+    """
+
+    def setUp(self):
+        self.src = (API / "server.js").read_text()
+
+    def test_the_state_door_exists_and_is_bearer_capable(self):
+        self.assertIn("app.patch('/api/keys/:id/state'", self.src)
+        # it must use the SAME identity resolution as the share door
+        i = self.src.index("app.patch('/api/keys/:id/state'")
+        body = self.src[i:i + 3000]
+        self.assertIn("await keyScopesOf(req)", body,
+                      "the state door must resolve the caller's VERIFIED scopes")
+        self.assertIn("_ownsKeyRow(row, scopes)", body,
+                      "only the OWNER may retire a key")
+
+    def test_only_the_owner_may_change_a_key(self):
+        self.assertIn("function _ownsKeyRow(row, scopes)", self.src)
+        self.assertIn("code: 'NOT_OWNER'", self.src)
+
+    def test_a_donation_has_no_owner_to_claim_it(self):
+        # a row with NO owner is already hive-wide — nobody may claim it
+        i = self.src.index("function _ownsKeyRow(row, scopes)")
+        body = self.src[i:i + 900]
+        self.assertIn("if (!row) {return false;}", body)
+
+    def test_the_api_key_doors_accept_the_bearer(self):
+        # the CLI holds the api key, never a cookie — the same question must
+        # get the same answer on both doors
+        self.assertIn("app.post('/api/auth/api-key', csrfValidate", self.src)
+        self.assertIn("app.get('/api/auth/api-key'", self.src)
+        self.assertIn("app.delete('/api/auth/api-key', csrfValidate", self.src)
+        i = self.src.index("app.post('/api/auth/api-key', csrfValidate")
+        body = self.src[i:i + 2000]
+        self.assertIn("await _bearerUserId(req)", body,
+                      "the Bearer api key must be able to rotate itself")
+        self.assertIn("crypto.randomBytes(24).toString('hex')", body,
+                      "a rotated key must be fresh material")
+
+
+class TestTheDurableCounters(unittest.TestCase):
+    """The counters the donor's usage door reads — and nobody wrote."""
+
+    def test_the_spend_path_writes_the_counters(self):
+        out = _node("""
+          const AIRouter = require('./lib/router');
+          const queries = [];
+          const r = Object.create(AIRouter.prototype);
+          r.pool = {query: (sql, params) => { queries.push({sql: String(sql), params: params || []});
+                                             return Promise.resolve({rows: []}); }};
+          r._noteDurableSpend(42, 1234);
+          setImmediate(() => console.log(JSON.stringify(queries)));
+        """)
+        self.assertEqual(len(out), 1, "the counter must be written")
+        self.assertIn("UPDATE ai_keys", out[0]["sql"])
+        self.assertIn("total_requests", out[0]["sql"])
+        self.assertIn("total_tokens_used", out[0]["sql"])
+        self.assertIn("last_used_at", out[0]["sql"])
+        self.assertEqual(out[0]["params"], [42, 1234])
+
+    def test_the_counter_never_breaks_a_reply(self):
+        out = _node("""
+          const AIRouter = require('./lib/router');
+          const r = Object.create(AIRouter.prototype);
+          r.pool = {query: () => Promise.reject(new Error('the database is on fire'))};
+          let threw = false;
+          try { r._noteDurableSpend(7, 10); } catch (e) { threw = true; }
+          setImmediate(() => console.log(JSON.stringify({threw})));
+        """)
+        self.assertFalse(out["threw"], "a failing counter must never break a reply")
+
+
+class TestTheCliSurface(unittest.TestCase):
+    """The CLI verbs the five improvements live in."""
+
+    def setUp(self):
+        self.src = (REPO / "public_html" / "hivv-cli.py").read_text()
+
+    def test_the_status_verb_exists(self):
+        self.assertIn("def cmd_keys_status(args)", self.src)
+        self.assertIn("/api/keys/usage?token=", self.src)
+
+    def test_the_rotate_hivv_verb_exists(self):
+        self.assertIn("def cmd_keys_rotate_hivv(args)", self.src)
+        self.assertIn('"/api/auth/api-key"', self.src)
+
+    def test_replace_retires_the_old_row_first(self):
+        self.assertIn("--replace", self.src)
+        self.assertIn('http("PATCH", f"/api/keys/{old_hub_id}/state"', self.src)
+
+    def test_the_effective_model_is_resolved(self):
+        self.assertIn("def _key_effective_model(rec: dict) -> str:", self.src)
+
+    def test_the_list_shows_the_model(self):
+        self.assertIn("_key_effective_model(r)", self.src)

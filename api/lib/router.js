@@ -2302,10 +2302,33 @@ class AIRouter {
         try {
             if (!res || !res.ok) {return;}
             const u = (res.data && res.data.usage) || res.usage || null;
-            if (!u) {return;}
-            const total = u.total_tokens || ((u.prompt_tokens || 0) + (u.completion_tokens || 0));
+            const total = u ? (u.total_tokens || ((u.prompt_tokens || 0) + (u.completion_tokens || 0))) : 0;
             const isOwner = keyShare.isOwnerCaller(key, userId, options.keyScopes);
             keyShare.noteSpend(key.id, total, { isOwner });
+            // THE DURABLE COUNTERS. The in-memory window is the LIVE truth and
+            // it resets on restart; these are the LONG-TERM truth — and they
+            // were never written by anything, so the donor's usage door showed
+            // `totals: {requests: 0, tokens: 0}` for every key, for ever.
+            this._noteDurableSpend(key.id, total);
+        } catch (_e) { /* accounting never breaks a reply */ }
+    }
+
+    /**
+     * The durable spend counters on ai_keys (requests · tokens · last used).
+     *
+     * FIRE-AND-FORGET: a reply must never wait on a counter, and a lost
+     * counter is survivable (the live window still has the truth). A failure
+     * here is a missing number, never a missing reply.
+     */
+    _noteDurableSpend(keyId, tokens) {
+        try {
+            if (!this.pool || keyId == null) {return;}
+            this.pool.query(
+                'UPDATE ai_keys SET total_requests = COALESCE(total_requests,0) + 1, '
+                + 'total_tokens_used = COALESCE(total_tokens_used,0) + $2, last_used_at = NOW() '
+                + 'WHERE id = $1',
+                [keyId, tokens || 0]
+            ).catch(() => {});
         } catch (_e) { /* accounting never breaks a reply */ }
     }
 
