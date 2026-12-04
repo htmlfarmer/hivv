@@ -1835,11 +1835,29 @@ def cmd_identity(args) -> None:
 
 
 # ── HTTP helper ────────────────────────────────────────────────────────
+# How long the "the hub rejected our headers" flag is honoured. Without a
+# shelf life it is PERMANENT: one 401 (from a hub that no longer accepts our
+# credential, or from a /v1 call whose bearer is not a users.api_key) silences
+# every request for ever. Found live on 2026-12-03: the flag was set on
+# 2026-11-14 and the CLI had been talking to the hub with NO auth for three
+# weeks — so a personal key bound to the user could not be bound at all.
+AUTH_REJECTED_TTL_S = 3600
+
+
 def _auth_rejected() -> bool:
-    """Has this hub already told us it doesn't want Authorization headers?
-    Cached in state so we don't re-send auth headers every request after a 401."""
+    """Has this hub RECENTLY told us it doesn't want Authorization headers?
+
+    Cached in state so we don't re-send auth headers every request after a
+    401 — but the cache EXPIRES (AUTH_REJECTED_TTL_S), because a stale flag
+    is a permanent silence and a permanent silence is a lie about who we are."""
     try:
-        return bool((read_state() or {}).get("auth_rejected"))
+        st = read_state() or {}
+        if not st.get("auth_rejected"):
+            return False
+        at = st.get("auth_rejected_at") or 0
+        if not at or (time.time() - at) > AUTH_REJECTED_TTL_S:
+            return False
+        return True
     except Exception:
         return False
 
@@ -1902,13 +1920,22 @@ def http(method: str, path: str, *, body=None, token: str | None = None,
         headers["content-type"] = "application/json"
 
     # auto-load token if caller didn't pass one
-    if token is None:
+    #
+    # WHETHER IT WAS AUTO-LOADED MATTERS. The auto-degrade flag records that
+    # the hub rejected OUR headers, and its job is to stop re-sending the
+    # AUTO-LOADED credential on every later request. An EXPLICIT token is the
+    # caller's deliberate choice — it is sent regardless of the flag, and its
+    # SUCCESS clears the flag (a working credential proves the hub accepts
+    # auth again). Without this, one stale 401 silenced every later request,
+    # including the ones carrying a token the caller asked for by name.
+    auto_token = token is None
+    if auto_token:
         try:
             token = _get_or_create_auth_token()
         except OSError:
             token = None
 
-    use_auth = bool(token) and not _auth_rejected() and sign
+    use_auth = bool(token) and (not auto_token or not _auth_rejected()) and sign
     if use_auth:
         headers["authorization"] = f"Bearer {token}"
         headers.update(_signed_headers(method, path, data, token))
@@ -1948,6 +1975,10 @@ def http(method: str, path: str, *, body=None, token: str | None = None,
             headers.pop(h, None)
         log("hub rejected Authorization headers — falling back to legacy mode")
         code, payload = _do()
+    elif use_auth and not auto_token and code not in (401, 403):
+        # An EXPLICIT token WORKED — the hub accepts auth again, so the stale
+        # flag goes away instead of silencing the next request.
+        _mark_auth_rejected(False)
 
     if with_headers:
         return code, payload, dict(_hdrs)
@@ -17332,8 +17363,14 @@ def _key_verify_through_hub(rec: dict) -> None:
     """
     body = {"model": "auto", "stream": False, "max_tokens": 24,
             "messages": [{"role": "user", "content": "reply with the single word: ok"}]}
+    # The /v1 surface authenticates a Bearer users.api_key. The CLI's
+    # per-install token is NOT one — sending it earns a 401 and arms the
+    # auto-degrade flag. When the operator HAS a user api key, that is the
+    # credential this surface wants, and it is also the identity whose
+    # personal key the hub should reach for.
+    _tk = _key_hub_token()
     code, resp, hdrs = http("POST", "/v1/chat/completions", body=body,
-                            timeout=60, with_headers=True)
+                            timeout=60, with_headers=True, token=_tk)
     hdrs = hdrs or {}
     if code == 0:
         print(f"  \033[33m!\033[0m the hub did not answer ({str(resp)[:120]}) — "

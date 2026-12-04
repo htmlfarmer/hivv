@@ -332,6 +332,74 @@ class TestThePrivacyGate(unittest.TestCase):
         self.assertEqual(out["built"], 1, "only the privacy:'any' call built candidates")
 
 
+class TestTheOwnersKeyComesFirst(unittest.TestCase):
+    """The caller who brought the key answers first."""
+
+    def test_the_owner_is_detected_and_a_donation_is_not(self):
+        out = _node("""
+          const AIRouter = require('./lib/router');
+          const r = Object.create(AIRouter.prototype);
+          const owned = {key: {id: 1, userId: 5, principal: 'user:5', sharePct: 0,
+            model: '*', priority: 50, weight: 1, isShared: false,
+            maxRequestsPerHour: null, maxTokensPerDay: null,
+            isAvailable: () => true, keyName: 'mine'}};
+          const donated = {key: {id: 2, userId: null, principal: null, sharePct: 0,
+            model: '*', priority: 50, weight: 1, isShared: false,
+            maxRequestsPerHour: null, maxTokensPerDay: null,
+            isAvailable: () => true, keyName: 'donated'}};
+          r.keysByProvider = new Map([[7, [owned]]]);
+          const isOwner = r._callerOwnsACloudKey({userId: 5, keyScopes: ['user:5']});
+          const isStranger = r._callerOwnsACloudKey({userId: 9, keyScopes: ['user:9']});
+          r.keysByProvider = new Map([[7, [donated]]]);
+          const donation = r._callerOwnsACloudKey({userId: 5, keyScopes: ['user:5']});
+          console.log(JSON.stringify({isOwner, isStranger, donation}));
+        """)
+        self.assertTrue(out["isOwner"])
+        self.assertFalse(out["isStranger"])
+        self.assertFalse(out["donation"],
+                         "a donation is nobody's key — the free bees still serve everyone")
+
+    def test_the_owner_answers_before_the_local_tier(self):
+        out = _node("""
+          const AIRouter = require('./lib/router');
+          const r = Object.create(AIRouter.prototype);
+          const order = [];
+          r.keysByProvider = new Map([[7, [{key: {id: 1, userId: 5, principal: 'user:5',
+            sharePct: 0, model: '*', priority: 50, weight: 1, isShared: false,
+            maxRequestsPerHour: null, maxTokensPerDay: null,
+            isAvailable: () => true, keyName: 'mine'}}]]]);
+          r._tryCloudTier = async () => { order.push('cloud'); return {ok: true}; };
+          r.tryLocalAI = async () => { order.push('local'); return {ok: false}; };
+          r._localSaturated = () => false;
+          r._tryRelay = async () => { order.push('relay'); return {ok: false}; };
+          r.routeWithFailover([{role: 'user', content: 'hi'}], {
+            userId: 5, keyScopes: ['user:5'], privacy: 'any', route: {},
+          }).then(() => console.log(JSON.stringify({order})));
+        """)
+        self.assertEqual(out["order"][0], "cloud",
+                         "the caller's OWN key answers first — the free bees serve everyone else")
+
+    def test_the_privacy_gate_still_wins_over_the_owner(self):
+        out = _node("""
+          const AIRouter = require('./lib/router');
+          const r = Object.create(AIRouter.prototype);
+          const order = [];
+          r.keysByProvider = new Map([[7, [{key: {id: 1, userId: 5, principal: 'user:5',
+            sharePct: 0, model: '*', priority: 50, weight: 1, isShared: false,
+            maxRequestsPerHour: null, maxTokensPerDay: null,
+            isAvailable: () => true, keyName: 'mine'}}]]]);
+          r._tryCloudTier = async () => { order.push('cloud'); return {ok: true}; };
+          r.tryLocalAI = async () => { order.push('local'); return {ok: true, provider: 'a-bee'}; };
+          r._localSaturated = () => false;
+          r._tryRelay = async () => { order.push('relay'); return {ok: false}; };
+          r.routeWithFailover([{role: 'user', content: 'hi'}], {
+            userId: 5, keyScopes: ['user:5'], privacy: 'hive', route: {},
+          }).then(() => console.log(JSON.stringify({order})));
+        """)
+        self.assertNotIn("cloud", out["order"],
+                         "privacy 'hive' forbids the cloud even for the owner's own key")
+
+
 class TestProviderDefaults(unittest.TestCase):
     """PROVIDER_DEFAULTS is a literal — a duplicate key is invisible at runtime."""
 
