@@ -98,8 +98,12 @@ ALLOWLIST = {
         "tip shown/click counters — event validated against a closed set",
     "api/routes/telemetry-routes.js|POST /observe":
         "bees push their own metrics — Prometheus-name validated, counters only",
-    "api/server.js|POST /api/problems/submit":
-        "public problem intake — validated INSERT into problems, no spend",
+    # NOTE: `api/server.js|POST /api/problems/submit` was here until the
+    # feedback ledger landed. It is GONE on purpose: that door used to INSERT
+    # into its own `problems` table (a public write nothing read). It now
+    # forwards into hivv_feedback through api/lib/feedback.js, which the
+    # policy audit sees as the same finding as every other public write — and
+    # the allowlist entry is DROPPED because the list must not rot.
     # cryptographic verification doors: accept/reject IS the work
     "api/routes/identity-routes.js|POST /verify":
         "signature verification — read-only",
