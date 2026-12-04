@@ -26,6 +26,51 @@ EVERY push. `git pull` delivers it, exactly like MOVES.
 
 ## Entries (newest first)
 
+
+### 2026-12-04 — hivv-keys (the five gaps closed — and THREE bugs that had kept the 2% at zero)
+
+- **Shipping:** the five gaps, each pinned. **(1) `hivv keys status`** — the
+  share is a CEILING and a ceiling nobody can see is a guess: the verb reads
+  the same live window the share is measured against (your tokens today · the
+  hive's today · the ceiling · what is left), names the source, and refuses on
+  a dead door instead of showing a fabricated zero. **(2) The durable
+  counters are written** — `ai_keys.total_requests` / `total_tokens_used` /
+  `last_used_at` were READ by the donor's usage door and WRITTEN by nothing, so
+  every key's totals read zero, for ever; they are written now,
+  fire-and-forget (a reply never waits on a counter). **(3) Rotation is
+  honest** — `hivv keys add --replace` retires the previous row BEFORE the
+  new one is registered, and the CLI's own removal went through a
+  SESSION-only door, so the deactivation never actually happened from the CLI
+  at all; both now use one Bearer-capable door (`PATCH /api/keys/:id/state`).
+  **(4) The list says WHICH MODEL** the key will use (`*` means the provider's
+  default — a DIFFERENT model per provider). **(5) `hivv keys rotate-hivv`** —
+  mints a new `users.api_key` AND rewrites the file OpenCode reads
+  atomically at 0600, because minting one elsewhere left OpenCode sending the
+  old one and failing quietly; `DELETE /api/auth/api-key` revokes.
+- **Touching:** api/lib/{providers,router,key-share,usage-shape}.js ·
+  api/server.js · public_html/hivv-cli.py · api/tests/{usage-shape,stream-usage,key-spend-counters}.test.js ·
+  tests/test_hivv_key_share.py · tests/test_hivv_keys.py · HIVV_KEYS_PLAN.md.
+- **Heads-up:** **THREE bugs would have kept the 2% at ZERO**, and all three
+  were found by USING it, not by reading it: **(a)** the hub talks to a cloud
+  provider through a CAPTURE, so the provider took the *streaming* branch —
+  and that branch reported no usage at all, so the owner's tokens were counted
+  as zero and the share's base was always zero; **(b)** the request never
+  ASKED for the usage (`stream_options: {include_usage: true}`), so every
+  frame carried `"usage": null` — and a provider that 400s on the unknown
+  field is now asked again, once, without it; **(c)** a provider's usage is
+  SNAKE and the hub's accounting objects are CAMEL, and reading one with the
+  other's field names made a reply's size `undefined + undefined` = NaN —
+  which the spend window correctly refuses to count. One normaliser now
+  (`api/lib/usage-shape.js`).
+- **Learned:** (1) **A number that is always zero is a shape, not a measurement**
+  — the request counter said 14 while the token counter said 0, and that
+  discrepancy was the whole story. (2) **A TCP read can end in the MIDDLE of
+  an SSE frame**, and the frame you most want (the usage) is usually the
+  last one, so the parser must BUFFER. (3) **A percentage of a measurement
+  needs the measurement to exist** — '2% of your daily tokens' was
+  meaningless three times over until the size of a reply was counted at all.
+
+
 ### 2026-12-04 — about-open-door (docs(about): the door stays open — an experiment, not a finished answe)
 
 - **Shipping:** the public statement from today's conversation. NEW CARD on /about.html ('What we are NOT trying to do (on purpose)') + a shorter mirror on /purpose.html ('Not a finished answer — the door stays open'). The four points: no final/locked answer to distributed intelligence, door open on purpose for a progressive future worked on together by all of us · experiment, have fun, help others · not aiming to be the world's 'best' — start with LOCAL intelligence then help each other · we HOPE spiritual intelligence proves valuable, written as practical and logical (discernment before action, knowing what not to do, self-knowledge, attention, mercy) not as a mood. Touching: public_html/about.html + public_html/purpose.html ONLY — no new files, no nav change, no migration. Heads-up: needs a deploy for the live site to show it (static pages, no gateway restart strictly required but deploy is the sanctioned path). Learned: no 'ideas' page exists — /dreams/ is the ideas wall and about+purpose are the two statement pages; if we ever want a dedicated Ideas page it must join the nav inventory in js/hivv-nav.js (nav.test.js pins 'every page the site serves').
