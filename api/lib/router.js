@@ -2160,6 +2160,15 @@ class AIRouter {
     }
 
     /**
+     * The client for one key+provider. A SEAM, so a test can replace it —
+     * the cloud tier used to build its client inline, which made the whole
+     * path untestable without a live provider.
+     */
+    _clientFor(key, provider) {
+        return new ProviderClient(key, provider);
+    }
+
+    /**
      * Does this caller own a key for ANY cloud provider?
      *
      * The gate for 'the owner's own key comes first': if it is false, the
@@ -3310,7 +3319,7 @@ class AIRouter {
             if (!keyPair) {continue;}
             const modelUsed = cand.model || preferredModel;
 
-            const client = new ProviderClient(keyPair.key, provider);
+            const client = this._clientFor(keyPair.key, provider);
             for (let attempt = 0; attempt < this.maxRetries; attempt++) {
                 // Every ATTEMPT is a spend of the pool's budget, whether it
                 // succeeds or not (that is what stops a hammering loop).
@@ -3343,7 +3352,19 @@ class AIRouter {
                         ids: options.trace ? { trace_id: options.trace.trace_id, span_id: options.trace.span_id } : {},
                         attrs: { via: 'cloud', node: provider.name, model: preferredModel, route_mode: (options.route && options.route.mode) || undefined },
                     });
-                    return { ...res, provider: provider.name };
+                    // THE RECEIPT NAMES THE WINNER. Without this the cloud tier
+                    // answered SILENTLY: the receipt said 'unknown' and the
+                    // X-Hivv-Answered-By header was absent, so a client could
+                    // not tell whether their own key had been used at all.
+                    // The local tier names itself the same way ('node/model
+                    // (direct)'); the cloud names itself 'provider/model
+                    // (cloud)'.
+                    return {
+                        ...res,
+                        provider: provider.name,
+                        servedModel: modelUsed,
+                        answeredBy: `${provider.name}/${modelUsed || 'auto'} (cloud)`,
+                    };
                 }
 
                 // A 429 IS A MEASUREMENT, NOT A FAILURE. Record it, honour
