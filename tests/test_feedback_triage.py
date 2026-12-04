@@ -207,7 +207,12 @@ class TestWatcherModule(unittest.TestCase):
             "const pool={query:async(sql)=>{"
             "  const s=String(sql);"
             "  if(s.includes('GROUP BY 1, 2')) return {rows:[{status:'open',type:'bug',n:2}]};"
-            "  if(s.includes(\"metadata->'triage'->>'at' IS NULL\")&&s.includes('count(*)')) return {rows:[{n:2}]};"
+            # The module filters on ->>'cls' (the triage CLASSIFICATION) in BOTH
+            # of its waiting-count queries. It used to be ->>'at' (a timestamp);
+            # the rename reached the module but not this mock, so the branch
+            # never fired, the query returned nothing, and waiting read 0
+            # instead of 2 — a green-looking test asserting the wrong thing.
+            "  if(s.includes(\"metadata->'triage'->>'cls' IS NULL\")&&s.includes('count(*)')) return {rows:[{n:2}]};"
             "  if(s.includes('LIMIT $4 OFFSET $5')) return {rows:[{id:1,type:'bug',status:'open',created_at:new Date().toISOString()}]};"
             "  return {rows:[]};"
             "}};"
