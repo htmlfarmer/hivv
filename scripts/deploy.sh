@@ -19,6 +19,12 @@
 #   --dry-run  show incoming commits and the plan; change nothing
 #   --fast     skip the pytest gate (health check still runs)
 set -euo pipefail
+# Absolute path to THIS script, captured before the cd — after it a relative
+# `$0` may no longer resolve, and the post-merge re-exec needs a path that does.
+case "$0" in
+  /*) SELF="$0" ;;
+  *)  SELF="$(pwd)/$0" ;;
+esac
 cd "$(dirname "$0")/.."
 
 DRY=0 FAST=0
@@ -32,6 +38,18 @@ for a in "$@"; do
     *) echo "deploy: unknown option: $a (see --help)" >&2; exit 2 ;;
   esac
 done
+
+# ── a RESUME: we re-exec'd ourselves after the merge replaced this file ─────
+# The lock is already ours (exec keeps the PID, so the pid file still names
+# us) and old_sha was captured BEFORE that merge — re-capturing it here would
+# hand rollback the POST-merge sha, which has nothing left to revert.
+if [ "${_HIVV_DEPLOY_RESUME:-}" = 1 ]; then
+  RESUME=1
+  old_sha="${_HIVV_DEPLOY_OLD_SHA:?deploy: resumed without old_sha}"
+  unset _HIVV_DEPLOY_RESUME _HIVV_DEPLOY_OLD_SHA
+else
+  RESUME=0
+fi
 
 # ── rail 1: only canonical hivv deploys here ────────────────────────────────
 # The '.git' suffix keeps a stale hivvz origin AND the hivv.org URL out.
@@ -108,7 +126,12 @@ fi
 # a stale one never trips rail 3 — that would mask the real message with
 # "uncommitted files".
 LOCKDIR=.deploy.lock
-if ! mkdir "$LOCKDIR" 2>/dev/null; then
+if [ "$RESUME" = 1 ]; then
+  # Inherited from the pre-merge run: exec does not fire the EXIT trap, so
+  # the lock survived the re-exec and its pid file still names US (the PID
+  # is unchanged across exec). Acquiring again would refuse against ourselves.
+  :
+elif ! mkdir "$LOCKDIR" 2>/dev/null; then
   holder=$(cat "$LOCKDIR/pid" 2>/dev/null || true)
   if [ -z "$holder" ]; then
     # The holder may be between mkdir and writing its pid (microseconds).
@@ -134,9 +157,12 @@ if ! mkdir "$LOCKDIR" 2>/dev/null; then
     exit 1
   }
 fi
-printf '%s\n' "$$" > "$LOCKDIR/pid"
-# Release on EVERY exit path — rollback()'s `exit 1` included. SIGKILL cannot
-# be trapped; the PID check above is what recovers from that.
+if [ "$RESUME" = 0 ]; then
+  printf '%s\n' "$$" > "$LOCKDIR/pid"
+fi
+# Release on EVERY exit path — rollback()'s `exit 1` included, and a resumed
+# run too (it inherits the lock, so this trap is what finally lets go).
+# SIGKILL cannot be trapped; the PID check above is what recovers from that.
 trap 'rm -rf "$LOCKDIR" 2>/dev/null || true' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
@@ -196,7 +222,11 @@ if [ "$DRY" = 1 ]; then
   exit 0
 fi
 
-old_sha=$(git rev-parse HEAD)
+# On a resume this was captured BEFORE the merge that replaced this script —
+# re-capturing it here would give rollback the post-merge sha to "revert" to.
+if [ "$RESUME" != 1 ]; then
+  old_sha=$(git rev-parse HEAD)
+fi
 
 # Defined BEFORE the migrations run, because a migration that fails has to roll
 # the CODE back too — and the fast-forward below has already moved HEAD by then.
@@ -218,8 +248,36 @@ rollback() {
   exit 1
 }
 
+# Checksum BEFORE the merge: if it changes, the merge replaced THIS script.
+_pre_merge_cksum=$(cksum < "$SELF" 2>/dev/null || true)
+
 echo "==> fast-forwarding to origin/main..."
 git merge --ff-only origin/main
+
+# ── did that merge just replace THIS script? ───────────────────────────────
+# bash reads a script incrementally, so a merge that rewrites the file under
+# us leaves the rest of this run executing the OLD code — which is why adding
+# rail 4 took TWO deploys to take effect, and why a broken deploy script
+# could not be hot-fixed: a deploy could never benefit from its own fix.
+#
+# Re-exec ONCE on the merged file, so the rails, rollback and gate that
+# actually run are the ones just merged. old_sha rides along (without it
+# rollback would "revert" to the post-merge sha and change nothing), exec
+# keeps the PID so the lock's pid file stays valid, and exec does NOT fire
+# the EXIT trap — so the lock survives and is released by the resumed run.
+# A merged script that does not even parse keeps the current one running
+# rather than dying mid-deploy with the merge already applied.
+if [ "$RESUME" = 0 ] && [ -n "$_pre_merge_cksum" ] \
+   && [ "$(cksum < "$SELF" 2>/dev/null || true)" != "$_pre_merge_cksum" ]; then
+  if bash -n "$SELF" 2>/dev/null; then
+    echo "==> deploy.sh changed by that merge — re-executing the new version"
+    export _HIVV_DEPLOY_RESUME=1
+    export _HIVV_DEPLOY_OLD_SHA="$old_sha"
+    exec "$SELF" "$@"
+  fi
+  echo "==> deploy.sh changed by that merge but does not parse — continuing" >&2
+  echo "    with the version already loaded (bash -n failed on $SELF)" >&2
+fi
 
 # ── new migrations (forward-only; applied like setup.sh applies them) ───────
 new_migs=$(git diff --name-only "$old_sha" HEAD -- 'api/migrations/*.sql' || true)
