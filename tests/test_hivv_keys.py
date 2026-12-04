@@ -508,3 +508,92 @@ def test_privacy_says_that_the_hub_copy_did_not_change(cli, store, hub, capsys):
     stored = json.loads((Path(store) / "keys" / "smoke.json").read_text())
     assert stored["privacy"] == "shared"
 
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# THE STALE-AUTH SILENCE — a 401 from last month must not silence today
+# ══════════════════════════════════════════════════════════════════════════
+#
+# FOUND LIVE 2026-12-03: the CLI's state carried "auth_rejected: true" set on
+# 2026-11-14. The flag's job is "stop re-sending auth headers after a 401" —
+# but it had NO SHELF LIFE, so one stale rejection silenced EVERY later
+# request, forever. The symptom was invisible and total: "hivv keys add"
+# said "registered on the hub", and the key was bound to the BEE only,
+# because the request that carried the user's api key never sent it.
+#
+# Three laws:
+#   A1  the flag EXPIRES (an hour) — a stale 401 is not a standing order.
+#   A2  an EXPLICIT token is sent regardless of the flag (the caller chose it).
+#   A3  a successful EXPLICIT-token call CLEARS the flag (proof, not hope).
+
+
+def test_the_auth_rejected_flag_expires(cli, monkeypatch):
+    monkeypatch.setattr(cli, "read_state", lambda: {
+        "auth_rejected": True,
+        "auth_rejected_at": int(cli.time.time()) - 10_000,
+    })
+    assert cli._auth_rejected() is False, (
+        "a 401 from hours ago must not silence every request for ever")
+
+
+def test_a_recent_rejection_is_still_honoured(cli, monkeypatch):
+    monkeypatch.setattr(cli, "read_state", lambda: {
+        "auth_rejected": True,
+        "auth_rejected_at": int(cli.time.time()) - 5,
+    })
+    assert cli._auth_rejected() is True
+
+
+def test_no_flag_means_no_silence(cli, monkeypatch):
+    monkeypatch.setattr(cli, "read_state", lambda: {})
+    assert cli._auth_rejected() is False
+
+
+def _ok_response():
+    class _Resp:
+        status = 200
+        headers = {}
+
+        def read(self):
+            return b"{}"
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+    return _Resp()
+
+
+def test_an_explicit_token_is_sent_even_while_the_flag_is_set(cli, monkeypatch):
+    """A2 — the caller named the credential; the flag must not overrule it."""
+    monkeypatch.setattr(cli, "read_state", lambda: {
+        "auth_rejected": True,
+        "auth_rejected_at": int(cli.time.time()) - 5,
+    })
+    seen = {}
+
+    def _fake_urlopen(req, timeout=None):
+        seen["auth"] = req.headers.get("Authorization")
+        return _ok_response()
+
+    monkeypatch.setattr(cli.urllib.request, "urlopen", _fake_urlopen)
+    cli.http("GET", "/api/health", token="a" * 48, timeout=5)
+    assert seen.get("auth") == "Bearer " + "a" * 48, (
+        "an explicitly-passed token must be sent even while the flag is set")
+
+
+def test_a_working_explicit_token_clears_the_flag(cli, monkeypatch):
+    """A3 — proof, not hope: a credential that WORKED retires the flag."""
+    monkeypatch.setattr(cli, "read_state", lambda: {
+        "auth_rejected": True,
+        "auth_rejected_at": int(cli.time.time()) - 5,
+    })
+    cleared = {}
+    monkeypatch.setattr(cli, "_mark_auth_rejected",
+                        lambda v=True: cleared.setdefault("v", v))
+    monkeypatch.setattr(cli.urllib.request, "urlopen",
+                        lambda req, timeout=None: _ok_response())
+    cli.http("GET", "/api/health", token="b" * 48, timeout=5)
+    assert cleared.get("v") is False, (
+        "a working explicit token must clear the stale flag")

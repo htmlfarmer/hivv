@@ -350,6 +350,7 @@
    "api/tests/key-share.test.js",
    "api/tests/key-spend.test.js",
    "api/tests/local-budget.test.js",
+   "api/tests/owner-first.test.js",
    "api/tests/privacy-mode.test.js",
    "api/tests/route-factors.test.js",
    "api/tests/route-prefs.test.js",
@@ -1139,6 +1140,9 @@
   ],
   "api/tests/oprf.test.js": [
    "api/lib/oprf.js"
+  ],
+  "api/tests/owner-first.test.js": [
+   "api/lib/router.js"
   ],
   "api/tests/place-tz.test.js": [
    "api/lib/place-tz.js",
