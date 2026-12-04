@@ -659,7 +659,8 @@ class ProviderClient {
         this.provider = provider;
     }
 
-    buildRequestBody(model, messages, stream = true, tools = null, gen = {}, toolChoice = null) {
+    buildRequestBody(model, messages, stream = true, tools = null, gen = {}, toolChoice = null, flags = {}) {
+        const noStreamOptions = !!(flags && flags.noStreamOptions);
         const format = this.provider.format || 'openai';
 
         if (format === 'anthropic') {
@@ -731,6 +732,15 @@ class ProviderClient {
 
         // OpenAI-compatible format (default) — handles multimodal content arrays as-is
         const req = { model: model || this.key.model, messages, stream };
+        // ASK FOR THE USAGE. Without this the provider sends its usage as
+        // null in every frame and the real number only in the last one IF the
+        // client asked for it — so a streamed reply's SIZE was counted as the
+        // number of content deltas (1, 2, 3…), which made the owner's daily
+        // token total meaningless and the share's base (2% of YOUR daily
+        // tokens) meaningless with it.
+        if (stream && !noStreamOptions) {
+            req.stream_options = { include_usage: true };
+        }
         if (tools) { req.tools = tools; }
         if (toolChoice != null) { req.tool_choice = toolChoice; }
         if (gen.temperature != null) req.temperature = gen.temperature;
@@ -840,12 +850,17 @@ class ProviderClient {
         const timeout = options.timeout || 120000;
 
         return new Promise((resolve) => {
+            // The request is a FUNCTION of its body, so it can be re-sent once
+            // without the stream_options field (a provider that does not know
+            // it answers 400 - and a 400 is not a reason to lose the reply).
+            let retriedWithoutStreamOptions = false;
+            const send = (bodyText) => {
             const req = proto.request({
                 hostname: url.hostname,
                 port: url.port || (url.protocol === 'https:' ? 443 : 80),
                 path: url.pathname + url.search,
                 method: 'POST',
-                headers: { ...headers, 'Content-Length': Buffer.byteLength(body) }
+                headers: { ...headers, 'Content-Length': Buffer.byteLength(bodyText) }
             }, (response) => {
                 const latency = Date.now() - startTime;
 
@@ -879,6 +894,21 @@ class ProviderClient {
                     response.on('data', c => errBody += c);
                     response.on('end', () => {
                         const error = `HTTP ${response.statusCode}: ${errBody.slice(0, 300)}`;
+                        // A PROVIDER THAT DOES NOT KNOW stream_options. Ask
+                        // again without it - the usage is a nicety, the reply
+                        // is the job, and a provider that 400s on a field we
+                        // added must not cost the caller its answer.
+                        if (!retriedWithoutStreamOptions && /stream_options/i.test(errBody)) {
+                            retriedWithoutStreamOptions = true;
+                            let without = body;
+                            try {
+                                const parsed = JSON.parse(body);
+                                delete parsed.stream_options;
+                                without = JSON.stringify(parsed);
+                            } catch (_e) { /* not JSON - send it as it is */ }
+                            send(without);
+                            return;
+                        }
                         console.log(`Provider ${this.provider.name} error: ${error}`);
                         resolve({ ok: false, error, status: response.statusCode, latency });
                     });
@@ -1023,8 +1053,10 @@ class ProviderClient {
             req.on('error', e => resolve({ ok: false, error: e.message, latency: Date.now() - startTime }));
             req.setTimeout(timeout, () => { req.destroy(); resolve({ ok: false, error: 'timeout', latency: timeout }); });
 
-            req.write(body);
+            req.write(bodyText);
             req.end();
+            };
+            send(body);
         });
     }
 

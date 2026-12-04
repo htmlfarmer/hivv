@@ -18,38 +18,43 @@ const http = require('node:http');
 
 const { ProviderClient, StreamCapture } = require('../lib/providers');
 
+const NL = String.fromCharCode(10);
+
 // A fake provider that streams like a real one: content deltas, then the
 // usage block in the LAST frame (which is where OpenAI-compatible providers
-// put it).
-function fakeProvider(frames) {
+// put it — IF the client asked for it).
+function fakeProvider(handler) {
     return new Promise((resolve) => {
-        const server = http.createServer((req, res) => {
-            res.writeHead(200, { 'Content-Type': 'text/event-stream' });
-            for (const f of frames) { res.write(f); }
-            res.end();
-        });
+        const server = http.createServer((req, res) => handler(req, res));
         server.listen(0, '127.0.0.1', () => {
             resolve({ server, port: server.address().port });
         });
     });
 }
 
-const NL = String.fromCharCode(10);
+function clientFor(port) {
+    const key = { id: 1, keyValue: 'k', keyName: 'x', model: 'm' };
+    const provider = { name: 'fake', format: 'openai', defaultEndpoint: `http://127.0.0.1:${port}/v1/chat/completions` };
+    return new ProviderClient(key, provider);
+}
 
-test('a streamed reply reports the usage the provider sent', async () => {
-    const frames = [
+function streamFrames() {
+    return [
         'data: ' + JSON.stringify({ choices: [{ delta: { content: 'he' } }], usage: null }) + NL + NL,
         'data: ' + JSON.stringify({ choices: [{ delta: { content: 'llo' } }], usage: null }) + NL + NL,
         'data: ' + JSON.stringify({ choices: [], usage: { total_tokens: 229, prompt_tokens: 212, completion_tokens: 17 } }) + NL + NL,
         'data: [DONE]' + NL,
     ];
-    const { server, port } = await fakeProvider(frames);
+}
+
+test('a streamed reply reports the usage the provider sent', async () => {
+    const { server, port } = await fakeProvider((req, res) => {
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        for (const f of streamFrames()) { res.write(f); }
+        res.end();
+    });
     try {
-        const key = { id: 1, keyValue: 'k', keyName: 'x', model: 'm' };
-        const provider = { name: 'fake', format: 'openai', defaultEndpoint: `http://127.0.0.1:${port}/v1/chat/completions` };
-        const client = new ProviderClient(key, provider);
-        const capture = new StreamCapture();
-        const res = await client.makeRequest('m', [{ role: 'user', content: 'hi' }], capture, { timeout: 10000 });
+        const res = await clientFor(port).makeRequest('m', [{ role: 'user', content: 'hi' }], new StreamCapture(), { timeout: 10000 });
         assert.equal(res.ok, true);
         assert.ok(res.usage, 'the stream must report a usage');
         assert.equal(res.usage.totalTokens, 229);
@@ -60,17 +65,64 @@ test('a streamed reply reports the usage the provider sent', async () => {
     }
 });
 
-test('a stream with NO usage still counts something (never a silent zero)', async () => {
-    const frames = [
-        'data: ' + JSON.stringify({ choices: [{ delta: { content: 'hello there' } }] }) + NL + NL,
-        'data: [DONE]' + NL,
-    ];
-    const { server, port } = await fakeProvider(frames);
+test('the request ASKS for the usage (without asking, the provider sends none)', async () => {
+    let asked = null;
+    const { server, port } = await fakeProvider((req, res) => {
+        let body = '';
+        req.on('data', c => { body += c; });
+        req.on('end', () => {
+            asked = JSON.parse(body || '{}');
+            res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+            for (const f of streamFrames()) { res.write(f); }
+            res.end();
+        });
+    });
     try {
-        const key = { id: 1, keyValue: 'k', keyName: 'x', model: 'm' };
-        const provider = { name: 'fake', format: 'openai', defaultEndpoint: `http://127.0.0.1:${port}/v1/chat/completions` };
-        const client = new ProviderClient(key, provider);
-        const res = await client.makeRequest('m', [{ role: 'user', content: 'hi' }], new StreamCapture(), { timeout: 10000 });
+        await clientFor(port).makeRequest('m', [{ role: 'user', content: 'hi' }], new StreamCapture(), { timeout: 10000 });
+        assert.deepStrictEqual(asked.stream_options, { include_usage: true },
+            'the usage must be REQUESTED — otherwise the provider sends none');
+    } finally {
+        server.close();
+    }
+});
+
+test('a provider that does not know stream_options is asked AGAIN without it', async () => {
+    const bodies = [];
+    const { server, port } = await fakeProvider((req, res) => {
+        let body = '';
+        req.on('data', c => { body += c; });
+        req.on('end', () => {
+            bodies.push(body);
+            if (body.includes('stream_options')) {
+                res.writeHead(400, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({ error: { message: 'unknown field stream_options' } }));
+                return;
+            }
+            res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+            for (const f of streamFrames()) { res.write(f); }
+            res.end();
+        });
+    });
+    try {
+        const res = await clientFor(port).makeRequest('m', [{ role: 'user', content: 'hi' }], new StreamCapture(), { timeout: 10000 });
+        assert.equal(res.ok, true, 'a 400 on a field we added must not cost the reply');
+        assert.equal(bodies.length, 2, 'it asked twice: once with, once without');
+        assert.ok(bodies[0].includes('stream_options'));
+        assert.ok(!bodies[1].includes('stream_options'));
+    } finally {
+        server.close();
+    }
+});
+
+test('a stream with NO usage still counts something (never a silent zero)', async () => {
+    const { server, port } = await fakeProvider((req, res) => {
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        res.write('data: ' + JSON.stringify({ choices: [{ delta: { content: 'hello there' } }] }) + NL + NL);
+        res.write('data: [DONE]' + NL);
+        res.end();
+    });
+    try {
+        const res = await clientFor(port).makeRequest('m', [{ role: 'user', content: 'hi' }], new StreamCapture(), { timeout: 10000 });
         assert.equal(res.ok, true);
         assert.ok(res.usage, 'a usage block is always returned');
         assert.ok(res.usage.totalTokens > 0, 'a reply that says nothing about its size is a lie');
