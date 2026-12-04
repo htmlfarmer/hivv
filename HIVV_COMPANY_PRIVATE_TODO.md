@@ -26,6 +26,11 @@ this conversation onward. Nothing here is lost; nothing is tracked twice.
 
 ## Wave 1 — finish NOW (small, unblocked, high-value) · owner A
 
+> **✅ 13/13 shipped (2026-12-04)** — every item is in a PR: A6.4 · A4.9 ·
+> A4.6 · A2.5 → #121 (merged) · A5.18 · A5.19 · A1.12 · C2 → #126 (merged) ·
+> I4 · D2 · D3 → #129 (merged) · A0.11 → #130 · P5 → the outbound-guards
+> batch. **Wave 1 complete; Wave 2 is next.**
+
 | Item | What | Why first |
 |---|---|---|
 | **A6.4** | `api/tests/company-privacy.test.js` — network-isolation suite (reuse `scripts/no-egress-check.sh` + the T2 harness: fake hub, no hivv.org/GitHub/cloud, works with NO internet) | PART D's #1 queue item; the proof battery the CLI verify implies |
@@ -103,7 +108,10 @@ Wave 1 starts immediately after this commit.
       closed.**
 - [ ] **A0.10** ⬜ **OS-level egress profile** (nftables/iptables + systemd `IPAddressDeny`)
       — application policy alone is NOT a guarantee. Documented in `PRIVACY.md `7`, not automated.
-- [ ] **A0.11** ⬜ Administrator allowlist from a config file, not just `HIVV_EGRESS_ALLOW` env
+- [x] **A0.11** ✅ Administrator allowlist from a config file — SHIPPED 2026-12-04
+      (PR #130): `privacy.json` now reaches the SOCKET guard through ONE
+      parser (`private-mode.egressAllowlist` → `egress-guard.allowlistSet`),
+      fresh per check so a revoke needs no restart.
 - [ ] **A0.12** ⬜ Block DNS-based and IP-based bypasses at the OS layer too
 
 ## A1 · Installer ✅ shipped (gaps named)
