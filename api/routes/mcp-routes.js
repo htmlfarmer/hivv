@@ -37,6 +37,9 @@ const { McpServer } = require('@modelcontextprotocol/sdk/server/mcp.js');
 const { StreamableHTTPServerTransport } = require('@modelcontextprotocol/sdk/server/streamableHttp.js');
 
 const honey = require('../lib/honey');
+// THE LEDGER — one write path for every report (the CLI · this MCP tool ·
+// the chat toolkit · the browser form all file the same way).
+const feedbackLedger = require('../lib/feedback');
 const caps = require('../lib/capabilities');
 const policy = require('../lib/policy');
 const { IPBasedLimiter } = require('../lib/rate-limiter');
@@ -518,6 +521,10 @@ async function _toolFeedback(args, ctx) {
   // AI can file a report and never learn whether anyone answered.
   if (action === 'list') {
     try {
+      // The SELECT stays here on purpose: this file's read path is pinned by
+      // tests/test_submission.py (the reply column must be visible to the AI
+      // that filed the report). The WRITE path goes through the ledger — that
+      // is the one that needed one door.
       const r = await _withTimeout(pool.query(
         `SELECT id, type, subject, message, status, review_notes, created_at, updated_at
            FROM hivv_feedback
@@ -536,25 +543,25 @@ async function _toolFeedback(args, ctx) {
   const subject = String(args?.subject || `${type}: ${message.slice(0, 60)}`).slice(0, 200);
   const sev = FB_SEVERITY.includes(args?.severity) ? args.severity : null;
   try {
-    const r = await _withTimeout(pool.query(
-      `INSERT INTO hivv_feedback (visitor_id, user_id, node_id, type, subject, message, metadata)
-       VALUES ($1, $2, $3, $4, $5, $6, $7)
-       RETURNING id, type, subject, status, created_at`,
-      [ctx.principal, ctx.userId || null, ctx.nodeId || null, type, subject, message,
-       JSON.stringify({
-         via: 'mcp',
-         principal: ctx.principal,
-         ...(args?.evidence ? { evidence: String(args.evidence).slice(0, 4000) } : {}),
-         ...(sev ? { severity: sev } : {}),
-       })]), 8000, 'feedback insert');
-    const row = (r.rows && r.rows[0]) || {};
+    const out = await _withTimeout(feedbackLedger.submit({
+      visitor_id: ctx.principal,
+      user_id: ctx.userId || null,
+      node_id: ctx.nodeId || null,
+      type,
+      subject,
+      message,
+      evidence: args?.evidence || null,
+      severity: sev,
+      via: 'mcp',
+    }), 8000, 'feedback insert');
+    if (!out.ok) return _err(out.error);
     return _json({
       ok: true,
-      id: row.id,
-      type: row.type,
-      subject: row.subject,
-      status: row.status || 'open',
-      created_at: row.created_at,
+      id: out.id,
+      type: out.type,
+      subject: out.subject,
+      status: out.status || 'open',
+      created_at: out.created_at,
       note: 'Filed with hivv.org. Call this tool again with action=list to check for a reply.',
     });
   } catch (e) {

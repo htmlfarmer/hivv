@@ -364,6 +364,12 @@ class AIKey {
         this.weight = config.weight || 1;
         this.maxRequestsPerHour = config.max_requests_per_hour;
         this.maxTokensPerDay = config.max_tokens_per_day;
+        // S7 — the donor's monthly ceiling and deny list (migration 053).
+        // model_deny is stored comma-separated, lowercased on the way in.
+        this.maxTokensPerMonth = config.max_tokens_per_month;
+        this.modelDeny = String(config.model_deny || '').split(',')
+            .map((s) => s.trim().toLowerCase()).filter(Boolean);
+        this.usageToken = config.usage_token || null;
         this.isActive = config.is_active !== false;
         this.isShared = config.is_shared === true;
         this.costPer1kInput = parseFloat(config.cost_per_1k_input_tokens) || 0;

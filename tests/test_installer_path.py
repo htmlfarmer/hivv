@@ -31,9 +31,13 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 INSTALLER = REPO / "public_html" / "install-hivv.sh"
 
+# Reconciled layout (ai-install-path × ai-login-rc, 2026-12-03): the
+# detection half and the write half sit TOGETHER in the early block right
+# after chmod — the write must run BEFORE the join-proof, not after it —
+# so the slices end where that block ends (the ollama section follows).
 MARK_START = "# Detect rc file FIRST"
 MARK_PERSIST = "# ── PATH persistence"
-MARK_PROOF = "# ── proof: the node actually JOINED"
+MARK_END = "# ── configure ollama"
 MARK_VERIFY = "# ── post-install verification"
 
 ENV = {"PATH": "/usr/bin:/bin", "LANG": "C"}
@@ -57,12 +61,13 @@ def _slice(start: str, end: str) -> str:
 
 
 def _path_block() -> str:
-    return _slice(MARK_START, MARK_PROOF)
+    # detection half: rc selection + NEEDS_PATH (their original semantics)
+    return _slice(MARK_START, MARK_PERSIST)
 
 
 def _persist_block() -> str:
-    # the write half lives AFTER the proof section, before verification
-    return _slice(MARK_PERSIST, MARK_VERIFY)
+    # the write half — same early block, immediately after the detection
+    return _slice(MARK_PERSIST, MARK_END)
 
 
 _HARNESS = """
@@ -323,14 +328,21 @@ printf '%s\\n' "$HIVV_JOINED"
         assert proc.returncode == 0, proc.stderr
         assert proc.stdout.strip() == "abc123"
 
-    def test_everything_after_the_join_block_is_reachable(self):
-        """The write half must sit AFTER the join block in the file."""
+    def test_the_write_sits_before_the_join_block(self):
+        """The write half must PRECEDE the join block in the file.
+
+        ai-login-rc originally asserted the opposite (their write was late
+        and relied on the join surviving to reach it). The reconciled
+        layout is stronger: persist FIRST, right after chmod — then even a
+        join that somehow died could not skip PATH persistence, and the
+        `|| true` below keeps the rest of the card reachable too.
+        """
         src = INSTALLER.read_text()
         i_join = src.index("→ joining the hive")
         i_write = src.index("# ── PATH persistence")
-        assert i_write > i_join, (
-            "if the write block precedes the join block this test is moot — "
-            "re-verify the ordering that made the bug possible")
+        assert i_write < i_join, (
+            "PATH persistence must run before the join-proof — the save "
+            "cannot depend on the join reaching the end of the loop")
 
     def test_installer_exits_zero_on_a_machine_that_never_registers(
             self, tmp_path):

@@ -6,6 +6,10 @@
 #   curl -sSL https://hivv.org/install-hivv.sh | bash -s -- --prefix=$HOME/.local
 #   curl -sSL https://hivv.org/install-hivv.sh | bash -s -- --uninstall
 #
+# Package managers (same release binaries, auto-updates):
+#   winget install HIVV.hivv                          (Windows)
+#   brew tap htmlfarmer/tap && brew install hivv      (macOS)
+#
 # Works on: Linux, macOS, WSL, Git-Bash/MSYS (on Windows, use the PowerShell
 # installer instead:  iwr -useb https://hivv.org/install-hivv.ps1 | iex)
 #
@@ -116,24 +120,31 @@ experiment() {
     printf '%s───────────────────────────────────────────────────────────────%s\n' "$DIM" "$RST"
 
     _info "checking python3..."
-    local py_bin py_ver
+    # locals MUST be initialized: `local x` + set -u makes the first ${x}
+    # expansion a fatal "unbound variable" on a box with no python at all.
+    local py_bin="" py_ver="" py_first="" py_first_ver=""
     for p in python3 python; do
         if command -v "$p" >/dev/null 2>&1; then
-            py_bin="$p"
-            py_ver=$("$p" -c 'import sys;print(f"{sys.version_info.major}.{sys.version_info.minor}")' 2>/dev/null)
-            break
+            # py2-compatible probe: the old f-string printed NOTHING on
+            # Python 2.7 — the report read "✗ python  found" (empty
+            # version) — and under set -e a failing probe also killed
+            # standalone `--experiment` right there.
+            local v
+            v=$("$p" -c 'import sys; print("%d.%d" % sys.version_info[:2])' 2>/dev/null || true)
+            if [[ -z "$py_first" ]]; then py_first="$p"; py_first_ver="${v:-unknown}"; fi
+            if [[ -n "$v" ]] && echo "$v" | awk -F. '{exit !($1>3 || ($1==3 && $2>=8))}'; then
+                py_bin="$p"; py_ver="$v"; break
+            fi
         fi
     done
     if [[ -n "$py_bin" ]]; then
-        local py_ok
-        py_ok=$(echo "$py_ver" | awk -F. '{if($1>=3 && ($1>3 || $2>=8)) print "yes"; else print "no"}')
-        if [[ "$py_ok" == "yes" ]]; then
-            _pass "python $py_ver found ($py_bin)"
-        else
-            _fail "python $py_ver found but need 3.8+"
-        fi
+        _pass "python $py_ver found ($py_bin)"
+    elif [[ -n "$py_first" ]]; then
+        # NOT a dead end — the installer now auto-installs Python 3, or
+        # dies with the exact per-OS command. Warn, don't block.
+        _warn "python $py_first_ver found ($py_first) but need 3.8+ — the installer will offer to install Python 3"
     else
-        _fail "python3 not found — install it first"
+        _warn "no python found — the installer will offer to install Python 3.8+"
     fi
 
     _info "checking downloader..."
@@ -152,11 +163,23 @@ experiment() {
         _pass "no existing hivv agent running"
     fi
 
-    _info "checking systemd user session..."
-    if systemctl --user show-environment >/dev/null 2>&1; then
-        _pass "systemd user session available (services auto-start on boot)"
+    if [[ "$(uname -s)" == "Darwin" ]]; then
+        # macOS has no systemd — its agent runs as a per-user LaunchAgent.
+        # The old check warned "no systemd user session — won't auto-start"
+        # on EVERY Mac, which was simply false (asher's transcript).
+        _info "checking launchd (macOS auto-start)..."
+        if command -v launchctl >/dev/null 2>&1; then
+            _pass "launchd available — LaunchAgent starts your node on login"
+        else
+            _warn "launchctl not found — the agent cannot auto-start"
+        fi
     else
-        _warn "no systemd user session — agent won't auto-start on reboot"
+        _info "checking systemd user session..."
+        if systemctl --user show-environment >/dev/null 2>&1; then
+            _pass "systemd user session available (services auto-start on boot)"
+        else
+            _warn "no systemd user session — agent won't auto-start on reboot"
+        fi
     fi
 
     printf '\n%s───────────────────────────────────────────────────────────────%s\n' "$DIM" "$RST"
@@ -191,22 +214,31 @@ experiment() {
     printf '  %sCHECK 4: HIVV CLI SMOKE TEST%s\n' "$BLD" "$RST"
     printf '%s───────────────────────────────────────────────────────────────%s\n' "$DIM" "$RST"
     if [[ -f "$EXP_CLI" ]] && [[ -s "$EXP_CLI" ]]; then
-        _info "running: python3 hivv-cli.py doctor..."
-        local doctor_out
-        doctor_out=$(python3 "$EXP_CLI" doctor --no-color 2>&1 || true)
-        if echo "$doctor_out" | grep -qiE "unreachable|failed|cannot"; then
-            _warn "some doctor checks reported issues"
+        if [[ -z "$py_bin" ]]; then
+            # WITHOUT this gate the old code ran `python3 …` anyway: on a
+            # box with no python3, "command not found" matched NEITHER the
+            # doctor's failure words (false PASS: "hivv doctor ran
+            # successfully") NOR health's "healthy" grep (false FAIL:
+            # "hub health check failed") — both appeared in asher's report.
+            _warn "skipping CLI smoke test — no Python 3.8+ yet (the installer will offer to install it)"
         else
-            _pass "hivv doctor ran successfully"
-        fi
+            _info "running: $py_bin hivv-cli.py doctor..."
+            local doctor_out
+            doctor_out=$("$py_bin" "$EXP_CLI" doctor --no-color 2>&1 || true)
+            if echo "$doctor_out" | grep -qiE "unreachable|failed|cannot|command not found"; then
+                _warn "some doctor checks reported issues"
+            else
+                _pass "hivv doctor ran successfully"
+            fi
 
-        _info "testing hub health via CLI..."
-        local health_out
-        health_out=$(python3 "$EXP_CLI" health 2>&1 || true)
-        if echo "$health_out" | grep -q "healthy"; then
-            _pass "hub health check passed"
-        else
-            _fail "hub health check failed"
+            _info "testing hub health via CLI..."
+            local health_out
+            health_out=$("$py_bin" "$EXP_CLI" health 2>&1 || true)
+            if echo "$health_out" | grep -q "healthy"; then
+                _pass "hub health check passed"
+            else
+                _fail "hub health check failed"
+            fi
         fi
     else
         _warn "skipping CLI smoke test (download failed)"
@@ -327,6 +359,9 @@ while [[ $# -gt 0 ]]; do
               "  --experiment   dry-run pre-flight check — changes nothing" \
               "  --uninstall    remove what we installed" \
               "  --quiet        less output" \
+              "" \
+              "package managers:  winget install HIVV.hivv  (Windows)" \
+              "                   brew tap htmlfarmer/tap && brew install hivv  (macOS)" \
               "" \
               "Windows (PowerShell):  iwr -useb https://hivv.org/install-hivv.ps1 | iex"
             exit 0
@@ -482,6 +517,32 @@ _can_prompt_sudo() {
     [[ -z "${CI:-}" && -z "${HIVV_NO_SUDO_PROMPT:-}" ]] || return 1
     [[ -t 1 ]] || return 1
     command -v sudo >/dev/null 2>&1
+}
+
+# Stop a PREVIOUS install's agent when we cannot give it a working python.
+# The old installer happily registered a LaunchAgent/systemd unit running
+# `python hivv-cli.py _agent` — with Python 2.7 that SyntaxErrors and
+# crash-loops forever (KeepAlive), which is exactly what asher's High
+# Sierra box was doing on 2026-12-03. Aborting here without stopping it
+# would leave the machine half-fixed.
+_stop_agent_if_broken() {
+    if [[ "$(uname -s)" == "Darwin" ]] && [[ -f "$HOME/Library/LaunchAgents/org.hivv.agent.plist" ]]; then
+        launchctl bootout "gui/$(id -u)/org.hivv.agent" 2>/dev/null || true
+        rm -f "$HOME/Library/LaunchAgents/org.hivv.agent.plist" 2>/dev/null || true
+        printf '  %s·%s stopped the old hivv LaunchAgent (it could not run — no Python 3)\n' "$DIM" "$RST" >&2
+    fi
+    if [[ -f "$HOME/.config/systemd/user/${APP}-agent.service" ]]; then
+        if command -v systemctl >/dev/null 2>&1; then
+            systemctl --user disable --now "${APP}-agent.service" 2>/dev/null || true
+            systemctl --user daemon-reload 2>/dev/null || true
+        fi
+        rm -f "$HOME/.config/systemd/user/${APP}-agent.service" 2>/dev/null || true
+        printf '  %s·%s stopped the old hivv user service (it could not run — no Python 3)\n' "$DIM" "$RST" >&2
+    fi
+    if [[ -f "/etc/systemd/system/${APP}-agent.service" ]] && _can_sudo; then
+        sudo -n systemctl disable --now "${APP}-agent.service" 2>/dev/null || true
+        printf '  %s·%s stopped the old system hivv service (it could not run — no Python 3)\n' "$DIM" "$RST" >&2
+    fi
 }
 
 # ── build tools (git + cmake) — NEVER a dead end ──────────────────────
@@ -695,13 +756,26 @@ esac
 # ── Python is required for the CLI. Rather than dying with "install it
 #    first", we try to install it ourselves for the detected OS and, if that
 #    fails, print the exact command to type for THAT machine.
-PYTHON_BIN=""
-for p in python3 python; do
-    if need "$p"; then PYTHON_BIN="$p"; break; fi
-done
+# A python that can RUN the CLI must be 3.8+. `command -v python` happily
+# finds macOS's Python 2.7 — the preflight saw it ("python  found but need
+# 3.8+"), the main path accepted it anyway (PY_VER=unknown), the LaunchAgent
+# then crash-looped on py3 syntax and the join proof died with it
+# (High Sierra, 2026-12-03). Gate BOTH the pick and the re-check.
+_py_ge38() {
+    "$1" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 8) else 1)' 2>/dev/null
+}
+_find_python() {
+    PYTHON_BIN=""
+    local p
+    for p in python3 python; do
+        if need "$p" && _py_ge38 "$p"; then PYTHON_BIN="$p"; break; fi
+    done
+    [[ -n "$PYTHON_BIN" ]]
+}
+_find_python || true
 
 if [[ -z "$PYTHON_BIN" ]]; then
-    _log "python3 not found — installing it for you…"
+    _log "Python 3.8+ not found — installing it for you…"
     _install_python_auto() {
         local os pkg
         os="$(uname -s 2>/dev/null || echo unknown)"
@@ -729,18 +803,31 @@ if [[ -z "$PYTHON_BIN" ]]; then
             pacman) $SUDO pacman -S --noconfirm python >/dev/null 2>&1 ;;
             apk)    $SUDO apk add --no-cache python3 >/dev/null 2>&1 ;;
             zypper) $SUDO zypper --non-interactive install python3 >/dev/null 2>&1 ;;
-            brew)   brew install python3 >/dev/null 2>&1 ;;
+            brew)
+                brew install python3 >/dev/null 2>&1
+                # Apple Silicon: /opt/homebrew/bin may not be on PATH until
+                # the next shell sources brew shellenv — export it so the
+                # re-check below can actually SEE what we just installed.
+                export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
+                ;;
         esac
     }
     _install_python_auto || true
-    for p in python3 python; do
-        if need "$p"; then PYTHON_BIN="$p"; break; fi
-    done
+    _find_python || true
 fi
 
 if [[ -z "$PYTHON_BIN" ]]; then
-    printf '\n%sPython 3 is required for the hivv CLI and could not be installed automatically.%s\n\n' "$RED$BLD" "$RST" >&2
-    printf '  Install it with one of these, then re-run:\n\n' >&2
+    printf '\n%sPython 3.8+ is required for the hivv CLI and could not be installed automatically.%s\n\n' "$RED$BLD" "$RST" >&2
+    # Say WHAT we found — "python found but need 3.8+" with an empty
+    # version (the old preflight on py2.7) told nobody anything.
+    for p in python3 python; do
+        if need "$p"; then
+            printf '  %sfound: %s = %s — hivv needs 3.8+\n%s' "$YLW" "$p" \
+                "$("$p" -c 'import sys; print("%d.%d" % sys.version_info[:2])' 2>/dev/null || echo '?')" "$RST" >&2
+            break
+        fi
+    done
+    printf '\n  Install it with one of these, then re-run:\n\n' >&2
     case "$(uname -s 2>/dev/null)" in
         Linux)
             if   need apt-get; then printf '    %ssudo apt-get update && sudo apt-get install -y python3%s\n' "$CYN" "$RST" >&2
@@ -751,14 +838,28 @@ if [[ -z "$PYTHON_BIN" ]]; then
             else                    printf '    %s# install Python 3.8+ from https://www.python.org/downloads/%s\n' "$CYN" "$RST" >&2
             fi ;;
         Darwin)
-            printf '    %sbrew install python3%s\n' "$CYN" "$RST" >&2 ;;
+            # brew may be absent (it usually IS on a Mac that has no
+            # python3) — offer BOTH ways out, never a dead end.
+            if need brew; then
+                printf '    %sbrew install python3%s\n' "$CYN" "$RST" >&2
+            else
+                printf '    %s# easiest: download the macOS installer from python.org%s\n' "$CYN" "$RST" >&2
+                printf '      %sopen https://www.python.org/downloads/%s\n' "$CYN" "$RST" >&2
+                printf '    %s# or install Homebrew first, then: brew install python3%s\n' "$CYN" "$RST" >&2
+            fi ;;
         *)
             printf '    %s# install Python 3.8+ from https://www.python.org/downloads/%s\n' "$CYN" "$RST" >&2 ;;
     esac
     printf '\n'
+    # a PREVIOUS install's agent may be crash-looping on py2 right now —
+    # stop it, or the machine stays broken even after python is fixed
+    _stop_agent_if_broken
     exit 1
 fi
-PY_VER="$("$PYTHON_BIN" -c 'import sys;print(f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}")' 2>/dev/null || echo unknown)"
+# py2-compatible probe: an f-string here printed NOTHING on Python 2.7
+# (the old env block showed "✓ python unknown"), and set -u would have
+# killed the script on any unquoted empty var downstream.
+PY_VER="$("$PYTHON_BIN" -c 'import sys;print("%d.%d.%d" % sys.version_info[:3])' 2>/dev/null || echo unknown)"
 
 if ! need curl && ! need wget; then
     _die "need curl or wget to download the client"
@@ -893,7 +994,10 @@ if [[ "$ASSUME_YES" -eq 0 ]]; then
         read -r ans </dev/tty 2>/dev/null || ans="y"
         [[ "$ans" =~ ^[Nn]$ ]] && { printf '  no worries — run this again anytime with:\n'; printf '    curl -sSL %s/install-%s.sh | bash%s\n\n' "$HUB" "$APP" "$RST"; exit 0; }
     else
-        printf '  %s⚠%s Some checks had warnings — the install may still work.%s\n' "$YLW" "$RST" "$RST"
+        # exp_rc != 0 means FAILURES, not warnings — the old wording
+        # contradicted the summary above it ("✗ Some checks failed" then
+        # "⚠ Some checks had warnings") in asher's transcript.
+        printf '  %s⚠%s Some checks did NOT pass — the install may still fix them.%s\n' "$YLW" "$RST" "$RST"
         printf '\n'
         printf '  %sTry the full install anyway? [y/N]%s ' "$BLD" "$RST"
         read -r ans </dev/tty 2>/dev/null || ans="n"
@@ -982,6 +1086,92 @@ _verify_file "$WRAPPER" "CLI wrapper"
 
 # chmod
 _spin "installing" bash -c "$SUDO chmod 0755 '$CLIENT_FILE' '$WRAPPER'"
+
+# ── PATH handling — persist BEFORE anything below can go wrong ──────────
+# WHY HERE / WHY ALWAYS (2026-12-03, asher's High Sierra report): this
+# used to run at the END of the script and ONLY under --yes — so an
+# interactive `curl | bash` saved nothing at all, and if any later step
+# killed the script (the join-proof did) the PATH advice never printed
+# either. Result: `hivv` was missing in the current terminal AND after
+# re-login. A piped script runs as a CHILD of your shell: it can never
+# export PATH into the parent, so the contract is (1) write EVERY rc file
+# the user's shell actually reads — bash LOGIN shells (macOS Terminal,
+# ssh) read .bash_profile/.profile, NEVER .bashrc — and (2) the success
+# card prints the one `source` line that fixes the CURRENT terminal.
+# Detect rc file FIRST — NEEDS_PATH has to ask the rc file, not just $PATH
+# (the half PR #111 shipped the same week): a piped install can have
+# BIN_DIR already on PATH — an earlier run exported it (the LLM step
+# below exports into this shell) or the user added it by hand — while
+# NO rc file carries the line. Checking only $PATH then reported
+# "nothing to do", the write never ran, and every new terminal stayed
+# broken while the install looked green.
+RC_FILE=""       # the rc this $SHELL reads (rc check, source line, messages)
+RC_SOURCE=""     # first file that actually took the line (for `source`)
+PATH_SAVED=0
+RC_IS_BASH=0     # bash needs the login file AND .bashrc (the write below)
+NEEDS_PATH=0
+if [[ ":$PATH:" != *":$BIN_DIR:"* ]]; then NEEDS_PATH=1; fi
+if [[ "$NO_PATH" -eq 0 ]]; then
+    # bash reads a DIFFERENT file depending on how the shell starts. A
+    # LOGIN shell — which is what macOS Terminal, ssh and `bash -l` all
+    # open — reads .bash_profile, then .bash_login, then .profile, and
+    # NEVER .bashrc. Writing only to .bashrc is why a fresh macOS window
+    # said "hivv: command not found" right after a successful install.
+    # So RC_FILE = the login rc that already exists (never shadow a
+    # user's .profile with a new .bash_profile), creating .bash_profile
+    # only when the machine has none of the three (#111's selection).
+    case "${SHELL:-/bin/bash}" in
+        */zsh)  RC_FILE="$HOME/.zshrc" ;;
+        */fish) RC_FILE="$HOME/.config/fish/config.fish" ;;
+        *)
+            RC_IS_BASH=1
+            RC_FILE="$HOME/.bashrc"
+            for _login_rc in "$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.profile"; do
+                if [[ -f "$_login_rc" ]]; then RC_FILE="$_login_rc"; break; fi
+            done
+            if [[ ! -f "$HOME/.bash_profile" && ! -f "$HOME/.bash_login" && ! -f "$HOME/.profile" ]]; then
+                RC_FILE="$HOME/.bash_profile"
+            fi
+            ;;
+    esac
+    if ! grep -qF "$BIN_DIR" "$RC_FILE" 2>/dev/null; then NEEDS_PATH=1; fi
+fi
+
+# ── PATH persistence ──────────────────────────────────────────────────
+# The write lives HERE — right after chmod, BEFORE the join-proof, the
+# service install and everything else that can kill the script. #111 kept
+# it late and relied on the join `|| true` to get there; both survive,
+# but a save that happens FIRST cannot be skipped by anything below.
+# Not gated on --yes: the documented `curl … | bash` must persist too;
+# --no-path opts out; grep-guarded so a re-run never duplicates.
+if [[ "$NEEDS_PATH" -eq 1 ]] && [[ "$NO_PATH" -eq 0 ]]; then
+    # the LINE differs per shell — fish cannot parse `export PATH=…`
+    if [[ "$RC_FILE" == *.fish ]]; then
+        _path_line="contains -- \"$BIN_DIR\" \$PATH; or set -gx PATH \"$BIN_DIR\" \$PATH"
+    else
+        _path_line=$(printf 'export PATH="%s:$PATH"' "$BIN_DIR")
+    fi
+
+    # every rc this shell reads: the login file AND .bashrc — an
+    # interactive NON-login bash (GNOME Terminal, `bash` as a child)
+    # reads only .bashrc, so a login-only write misses it.
+    _rc_files=("$RC_FILE")
+    if [[ "$RC_IS_BASH" -eq 1 && "$RC_FILE" != "$HOME/.bashrc" ]]; then
+        _rc_files+=("$HOME/.bashrc")
+    fi
+
+    for _rc_f in "${_rc_files[@]}"; do
+        mkdir -p "$(dirname "$_rc_f")" 2>/dev/null || true
+        # grep: file missing → exit 2 (an ERROR, not "no match") — the
+        # `||` below still writes, and both sides sit in an if-condition
+        # so neither can trip set -e.
+        if grep -qF "$BIN_DIR" "$_rc_f" 2>/dev/null \
+           || printf '\n# hivv CLI\n%s\n' "$_path_line" >> "$_rc_f" 2>/dev/null; then
+            PATH_SAVED=1
+            [[ -n "$RC_SOURCE" ]] || RC_SOURCE="$_rc_f"
+        fi
+    done
+fi
 
 # ── configure ollama to listen on network (0.0.0.0) if installed ────────
 if command -v ollama >/dev/null 2>&1; then
@@ -1216,44 +1406,6 @@ PLIST
     fi
 fi
 
-# ── PATH handling ─────────────────────────────────────────────────────
-# Detect rc file FIRST — NEEDS_PATH has to ask the rc file, not just $PATH.
-RC_FILE=""
-if [[ "$NO_PATH" -eq 0 ]]; then
-    case "${SHELL:-/bin/bash}" in
-        */zsh)  RC_FILE="$HOME/.zshrc" ;;
-        */fish) RC_FILE="$HOME/.config/fish/config.fish" ;;
-        *)
-            # bash reads a DIFFERENT file depending on how the shell starts.
-            # A LOGIN shell — which is what macOS Terminal, ssh and `bash -l`
-            # all open — reads .bash_profile, then .bash_login, then .profile,
-            # and NEVER .bashrc. Writing only to .bashrc is why a fresh macOS
-            # window said "hivv: command not found" right after a successful
-            # install: the line existed, in a file that shell does not read.
-            #
-            # So: write to the login rc that already exists (never shadow a
-            # user's .profile with a new .bash_profile), and only create
-            # .bash_profile when the machine has none of the three.
-            RC_FILE="$HOME/.bashrc"
-            for _login_rc in "$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.profile"; do
-                if [[ -f "$_login_rc" ]]; then RC_FILE="$_login_rc"; break; fi
-            done
-            if [[ ! -f "$HOME/.bash_profile" && ! -f "$HOME/.bash_login" && ! -f "$HOME/.profile" ]]; then
-                RC_FILE="$HOME/.bash_profile"
-            fi
-            ;;
-    esac
-fi
-
-# NEEDS_PATH must ask BOTH this shell and the file the NEXT shell reads.
-# A piped install runs with BIN_DIR already exported (we export it below, or
-# an earlier install did), so checking only $PATH reported "nothing to do"
-# while no rc carried the line — the install looked green and every new
-# terminal stayed broken. The rc file is the one that decides that.
-NEEDS_PATH=0
-if [[ ":$PATH:" != *":$BIN_DIR:"* ]]; then NEEDS_PATH=1; fi
-if [[ -n "$RC_FILE" ]] && ! grep -qF "$BIN_DIR" "$RC_FILE" 2>/dev/null; then NEEDS_PATH=1; fi
-
 # ── proof: the node actually JOINED the network (registered at the hub) ──
 # `--healthcheck` only carries node_id AFTER a successful register, so a match
 # here means: agent up + hub reachable + identity minted. One command → done.
@@ -1262,14 +1414,12 @@ if [[ "$SERVICE_INSTALLED" -eq 1 ]] && [[ -x "$WRAPPER" ]]; then
     printf '  %s→ joining the hive' "$BLU"
     for _i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
         HC_OUT=$("$WRAPPER" --healthcheck 2>/dev/null || true)
-        # `|| true` is load-bearing: under `set -euo pipefail` a grep that
-        # finds NO node_id (the normal case — the agent needs ~30s to
-        # register) exits 1, pipefail propagates it, and the assignment
-        # kills the WHOLE installer right here. PATH persistence, the
-        # success card and verification all sit below this line, so the
-        # install died at "→ joining the hive" and left every new terminal
-        # saying "hivv: command not found". An empty node_id is simply
-        # "not yet" — it must never be fatal.
+        # `|| true`: grep exits 1 when the agent has NOT registered yet (no
+        # node_id in the payload) — under `set -o pipefail` that failed this
+        # assignment and KILLED the whole installer right here, silently:
+        # asher's Mac, 2026-12-03 — output stopped at "→ joining the hive",
+        # no success card, no PATH save, no next step. An empty match is a
+        # RETRY, not an error; the loop below already handles it.
         HIVV_JOINED=$(printf '%s' "$HC_OUT" | grep -o '"node_id":"[^"]*"' | head -1 | cut -d'"' -f4 || true)
         [[ -n "$HIVV_JOINED" ]] && break
         printf '.'
@@ -1296,6 +1446,30 @@ SUCCESS_BAR="${GRN}━━━━━━━━━━━━━━━━━━━━�
 printf '\n  %s\n' "$SUCCESS_BAR"
 printf '  %s%s✓ %s CLI installed — %s%s\n' "$BLD" "$GRN" "$APP" "$HIVV_INSTALL_LABEL" "$RST"
 printf '  %s\n\n' "$SUCCESS_BAR"
+
+# ── THE NEXT COMMAND — say it FIRST, before the tour ────────────────────
+# asher's report (2026-12-03): install "succeeded", then `hivv` →
+# "command not found", and NOTHING on screen said what to type next. So
+# the card now leads with the answer: one `source` line when PATH needed
+# saving (a piped script is a CHILD of your shell — it can never export
+# PATH into the parent itself), then bare `hivv`, which prints the full
+# command menu (root help) — "what can it do", answered.
+if [[ "$NEEDS_PATH" -eq 1 ]] && [[ "$NO_PATH" -eq 0 ]]; then
+    if [[ "$PATH_SAVED" -eq 1 ]]; then
+        printf '  %s👉 do this NOW — one line, then hivv works in this terminal:%s\n' "$BLD" "$RST"
+        printf '      %s$ source %s%s\n' "$CYN" "$RC_SOURCE" "$RST"
+        printf '    %s(new terminals already have it — you never need this again)\n' "$DIM"
+        printf '      %s$ hivv%s   %s← see everything it can do%s\n\n' "$CYN" "$RST" "$DIM" "$RST"
+    else
+        printf '  %s👉 do this NOW — one line, then hivv works in this terminal:%s\n' "$BLD" "$RST"
+        printf '      %s$ export PATH="%s:$PATH"%s\n' "$CYN" "$BIN_DIR" "$RST"
+        printf '    %s(could not save it automatically — put that line in %s)\n' "$DIM" "${RC_FILE:-your shell rc}"
+        printf '      %s$ hivv%s   %s← see everything it can do%s\n\n' "$CYN" "$RST" "$DIM" "$RST"
+    fi
+else
+    # PATH already fine (or --no-path): the command itself is the next step
+    printf '  %s👉 do this NOW:%s %s$ hivv%s   %s← see everything it can do%s\n\n' "$BLD" "$RST" "$CYN" "$RST" "$DIM" "$RST"
+fi
 
 printf '  %s🌌 how hivv works — 30-second tour%s\n' "$BLD" "$RST"
 printf '    · the %s%s hub%s is just a phone book — it knows who is online, nothing more%s\n' "$HIVE" "$BLD" "$RST" "$RST"
@@ -1671,30 +1845,17 @@ if should_install_git; then
 ' "$DIM" "$RST" "$APP" "$RST"
 fi
 
-# ── PATH persistence ──────────────────────────────────────────────────
-# Write the line whenever we know WHERE, not only under --yes. Gating the
-# write on ASSUME_YES meant the documented command
-#   curl -sSL https://hivv.org/install-hivv.sh | bash
-# printed a note and changed nothing — every fresh terminal still said
-# "command not found" unless the user had passed a flag nobody is told to
-# pass. It is idempotent (grep-guarded) and confined to the user's own rc.
-if [[ "$NEEDS_PATH" -eq 1 ]]; then
-    if [[ "$NO_PATH" -eq 1 ]]; then
-        :  # user said don't mention it
-    elif [[ -n "$RC_FILE" ]] && mkdir -p "$(dirname "$RC_FILE")" 2>/dev/null \
-         && [[ -w "$(dirname "$RC_FILE")" ]] \
-         && ! grep -qF "$BIN_DIR" "$RC_FILE" 2>/dev/null; then
-        printf 'export PATH="%s:$PATH"\n' "$BIN_DIR" >> "$RC_FILE"
-        _say "added ${CYN}$BIN_DIR${RST} to ${CYN}$RC_FILE${RST}"
-        printf '       %s(restart your shell or: source %s)%s\n' "$DIM" "$RC_FILE" "$RST"
-    else
-        printf '  %snote%s\n' "$YLW$BLD" "$RST"
-        printf '    %s$BIN_DIR is not on your PATH%s\n' "$YLW" "$RST"
-        printf '    add it for this shell:\n'
-        printf '      %sexport PATH="%s:$PATH"%s\n' "$CYN" "$BIN_DIR" "$RST"
-        printf '    or reinstall user-local (no sudo needed):\n'
-        printf '      %scurl -sSL %s/install-%s.sh | bash -s -- --prefix=$HOME/.local%s\n' "$CYN" "$HUB" "$APP" "$RST"
-    fi
+# ── PATH fallback — only if the early save could NOT happen ────────────
+# The rc files were already written right after chmod (the block that
+# says "persist BEFORE anything below can go wrong"). This stays only
+# for the two gap cases: --no-path (silent by design) and an rc we
+# could not write (read-only home) — the success card has already shown
+# the source/export line, so this is just the durable reminder.
+if [[ "$NEEDS_PATH" -eq 1 ]] && [[ "$NO_PATH" -eq 0 ]] && [[ "$PATH_SAVED" -eq 0 ]]; then
+    printf '  %snote%s\n' "$YLW$BLD" "$RST"
+    printf '    %s$BIN_DIR is not on your PATH and could not be saved automatically%s\n' "$YLW" "$RST"
+    printf '    add it for this shell:\n'
+    printf '      %sexport PATH="%s:$PATH"%s\n' "$CYN" "$BIN_DIR" "$RST"
 fi
 
 # ── post-install verification ──────────────────────────────────────────

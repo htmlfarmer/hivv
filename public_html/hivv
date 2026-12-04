@@ -54,8 +54,42 @@ if [[ -z "${HIVV_CLIENT_FILE:-}" ]]; then
 fi
 
 need_python() {
+    # 3.8+ is the CLI's floor (the installer gates the same way). Checking
+    # only "python3 exists" let a 3.5/2.7 through to a raw SyntaxError the
+    # user could not act on — say what's wrong AND how to fix it, per OS.
+    # The probe is py2-safe (ternary works on 2.5+), so it never crashes
+    # while checking a broken interpreter.
+
+    # macOS puts python3 OUTSIDE the default PATH: the python.org installer
+    # and Homebrew both land in /usr/local/bin, and an SSH non-login shell
+    # (or cron) has none of the profile files that would add it — so `hivv`
+    # reported "python3 not found" on eden (2011 iMac) which had a working
+    # python3.12 sitting RIGHT THERE in /usr/local/bin. Look in the known
+    # install locations before giving up, and put it on PATH so the version
+    # probe and the final exec use the same interpreter.
     if ! command -v python3 >/dev/null 2>&1; then
-        echo "[hivv] python3 not found. install it (apt install python3 / brew install python3 / winget install Python.Python.3.12)" >&2
+        for _p in /usr/local/bin/python3 \
+                  /opt/homebrew/bin/python3 \
+                  /Library/Frameworks/Python.framework/Versions/Current/bin/python3 \
+                  /opt/local/bin/python3; do
+            if [[ -x "$_p" ]]; then
+                PATH="$(dirname "$_p"):$PATH"
+                export PATH
+                break
+            fi
+        done
+    fi
+    if ! command -v python3 >/dev/null 2>&1; then
+        echo "[hivv] python3 not found — hivv needs Python 3.8+:" >&2
+        echo "[hivv]   brew install python3        (macOS)" >&2
+        echo "[hivv]   sudo apt install python3   (Debian/Ubuntu)" >&2
+        echo "[hivv]   winget install Python.Python.3.12  (Windows)" >&2
+        echo "[hivv]   …or download: https://www.python.org/downloads/" >&2
+        exit 1
+    fi
+    if ! python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 8) else 1)' 2>/dev/null; then
+        echo "[hivv] python3 $(python3 -V 2>&1 || echo '?') found, but hivv needs 3.8+. Upgrade it:" >&2
+        echo "[hivv]   brew install python3 / apt install python3 / winget install Python.Python.3.12" >&2
         exit 1
     fi
 }

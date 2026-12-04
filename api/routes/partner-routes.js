@@ -30,6 +30,10 @@ const express = require('express');
 const attest = require('../lib/attest');
 const { fastScan } = require('../lib/fast-scan');
 const localMode = require('../lib/local-mode');
+// A4.6: the manifest must describe WHICH edition this instance runs — a
+// company instance advertising only `local_first` reads as a global-hive
+// participant. One resolver (D9): privacy-mode owns the answer.
+const privacyMode = require('../lib/privacy-mode');
 
 const router = express.Router();
 
@@ -150,6 +154,20 @@ router.get('/manifest', async (req, res) => {
                     'a project: now you do.',
             },
             version: HIVV_VERSION,
+            // A4.6 — honest edition. A FAILED posture reports 'unknown',
+            // never a guess (their L6: reported, not asserted).
+            edition: (() => {
+                try {
+                    const p = privacyMode.current();
+                    return p && !p.failed ? p.edition : 'unknown';
+                } catch (_e) { return 'unknown'; }
+            })(),
+            privacy_mode: (() => {
+                try {
+                    const p = privacyMode.current();
+                    return p && !p.failed ? p.privacyMode : 'unknown';
+                } catch (_e) { return 'unknown'; }
+            })(),
             instance_id: localMode.instanceId(),
             mode: localMode.mode(),
             local_first: true,
@@ -218,6 +236,8 @@ router.get('/manifest', async (req, res) => {
                 { key: 'hive_to_hive_submit', stable: true },
                 { key: 'local_first', stable: true },
                 { key: 'offline_mode', stable: true },
+                { key: 'edition', stable: true },
+                { key: 'privacy_mode', stable: true },
             ],
             integration_notes: [
                 'Model aliases auto/smart/fast/cheap/private double as route modes.',
