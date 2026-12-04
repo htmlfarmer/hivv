@@ -12526,8 +12526,8 @@ def _feedback_operator(args) -> None:
         emoji = TYPEmoji.get(t, '\U0001f4ac')
         subject = str(fb.get('subject') or '')[:56]
         mark = X if stt == 'open' else G
-        print('  %s%-4s%s %s%-11s%s %s%-11s%s %s' % (
-            mark, fb.get('id'), R, emoji, label, R, stt, R, subject))
+        print('  %s%-4s%s %-11s %-11s %s' % (
+            mark, fb.get('id'), R, label, stt, subject))
         tri = fb.get('triage') or {}
         if tri.get('cls'):
             print('        %striage:%s %s \u00b7 %s%s' % (
