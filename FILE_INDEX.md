@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**827 files** · **788 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**831 files** · **792 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -269,6 +269,14 @@ _the engines — router, policy gate, toolkit, honey, telemetry, task queue, cli
 - `api/lib/version-date.js` — api/lib/version-date.js — WHEN was each CLI version built?
 - `api/lib/warmer.js` — api/lib/warmer.js — keep the prefix cache warm, so a slow bee is not slow.
 
+## `api/lib/crypto/`
+
+- `api/lib/crypto/job-envelope.js` — api/lib/crypto/job-envelope.js — the signed, encrypted unit of distributed work.
+
+## `api/lib/network/`
+
+- `api/lib/network/peer-authentication.js` — api/lib/network/peer-authentication.js — mutual auth between company machines.
+
 ## `api/lib/routes/`
 
 _route factories mounted by server.js_
@@ -432,6 +440,7 @@ _live-gateway test suite (node:test — needs a running gateway)_
 - `api/tests/install-tabs.test.js` — api/tests/install-tabs.test.js — the homepage install command, per OS.
 - `api/tests/integration.test.js` — api/tests/integration.test.js — smoke + correctness tests for the live gateway.
 - `api/tests/interop.test.js` — api/tests/interop.test.js — MCP + A2A + hive-to-hive interoperability.
+- `api/tests/job-envelope.test.js` — api/tests/job-envelope.test.js — C2, the encrypted unit of work.
 - `api/tests/key-donation.test.js` — K2 — the donor guard-rails (HIVV_PERSONAL_MODELS_PLAN.md §5 P2/P3/P4).
 - `api/tests/key-isolation.test.js` — K1 — key isolation in selectKey (HIVV_PERSONAL_MODELS_PLAN.md §5 P1).
 - `api/tests/key-share.test.js` — api/tests/key-share.test.js — THE SHARE: how much of the owner's key the
@@ -457,6 +466,7 @@ _live-gateway test suite (node:test — needs a running gateway)_
 - `api/tests/oprf.test.js` — api/tests/oprf.test.js — the PSI blind-fingerprint math (lib/oprf.js).
 - `api/tests/outbound-guards.test.js` — api/tests/outbound-guards.test.js — P5 + B5's audit, in code.
 - `api/tests/owner-first.test.js` — node:test suite for owner-first key routing — the caller's own key answers before shared ones
+- `api/tests/peer-auth.test.js` — api/tests/peer-auth.test.js — C1, mutual auth between company machines.
 - `api/tests/place-tz.test.js` — ── place → timezone, and the clock that must never lie ─────────────────────
 - `api/tests/polite.test.js` — api/tests/polite.test.js — the responsible-fetch layer.
 - `api/tests/privacy-mode.test.js` — api/tests/privacy-mode.test.js — THE PRIVACY CONTRACT, pinned.
