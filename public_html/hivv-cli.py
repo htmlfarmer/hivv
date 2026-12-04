@@ -17434,18 +17434,23 @@ def cmd_keys_add(args) -> None:
     # previous row ACTIVE on the hub — two live keys, one of them spending
     # money nobody asked it to. The old row is retired BEFORE the new one is
     # registered, so there is never a moment with two live rows.
-    old_hub_id = None
-    try:
-        old_rec = _key_load(rec["name"])
-    except Exception:
-        old_rec = None
-    old_hub_id = (old_rec or {}).get("hub_key_id")
-    if getattr(args, "replace", False) and old_hub_id:
+    if getattr(args, "replace", False):
+        # BY NAME, not by id: the local file knows ONE id, but the hive may
+        # hold another it never learned about (an interrupted rotation, a
+        # second box, a hand-made row). Retiring only the one we know leaves
+        # TWO live keys - and only one of them is ever retired. The by-name
+        # door retires them ALL, and only the caller's own rows.
         _tk = _key_hub_token()
-        code, resp = http("PATCH", f"/api/keys/{old_hub_id}/state",
-                          body={"is_active": False}, timeout=30, token=_tk)
+        code, resp = http("PATCH", "/api/keys/state",
+                          body={"key_name": rec["name"], "provider": rec.get("provider"),
+                                "is_active": False}, timeout=30, token=_tk)
         if code == 200 and isinstance(resp, dict) and resp.get("success"):
-            print(f"  \033[32m✓\033[0m the old key was retired on the hub (key id {old_hub_id})")
+            retired = resp.get("retired") or []
+            print(f"  \033[32m✓\033[0m the old key was retired on the hub"
+
+                  + (f" (row(s) {', '.join(str(i) for i in retired)})" if retired else ""))
+        elif code == 404:
+            print(f"  \033[2mthere was no live row of that name to retire\033[0m")
         else:
             err = resp.get('error') if isinstance(resp, dict) else resp
             print(f"  \033[33m!\033[0m the OLD key was NOT retired (HTTP {code}: {err})")
@@ -17599,8 +17604,11 @@ def cmd_keys_remove(args) -> None:
         # OWNER's api key, never a browser session, and one identity means
         # one set of rights.
         _tk = _key_hub_token()
-        code, resp = http("PATCH", f"/api/keys/{hub_id}/state",
-                          body={"is_active": False}, timeout=30, token=_tk)
+        # BY NAME: every live row of that name goes, not just the one the
+        # local file happened to record.
+        code, resp = http("PATCH", "/api/keys/state",
+                          body={"key_name": rec.get("name"), "is_active": False},
+                          timeout=30, token=_tk)
         if code == 200 and isinstance(resp, dict) and resp.get("success"):
             print(f"  \033[32m✓\033[0m deactivated on the hub (key id {hub_id})")
         else:

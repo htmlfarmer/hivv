@@ -1,0 +1,13 @@
+fix(keys): retire BY NAME — one live key, never two
+
+"hivv keys add --replace" retired the row the LOCAL FILE knew about. The
+file knows one id; the hive may hold another it never learned about — an
+interrupted rotation, a second box, a hand-made row. So the rotation left a
+row live, and only one of the two was ever retired. Found by the
+acceptance run: two live mimo keys, one of them invisible to the CLI.
+
+So the hub grows a door that takes the NAME and retires EVERY live row of
+it — and only the caller's own rows, because a donation belongs to nobody
+and is nobody's to retire. The by-id door stays for the single-row case.
+
+The CLI's --replace and remove now use it.

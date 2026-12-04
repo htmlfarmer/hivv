@@ -555,6 +555,18 @@ class TestTheStateDoor(unittest.TestCase):
         self.assertIn("_ownsKeyRow(row, scopes)", body,
                       "only the OWNER may retire a key")
 
+    def test_the_by_name_door_retires_every_row_of_that_name(self):
+        # The local file knows ONE id; the hive may hold another it never
+        # learned about. Retiring only the known one leaves TWO live keys —
+        # and only one of them is ever retired.
+        self.assertIn("app.patch('/api/keys/state'", self.src)
+        i = self.src.index("app.patch('/api/keys/state'")
+        body = self.src[i:i + 3000]
+        self.assertIn("await keyScopesOf(req)", body)
+        self.assertIn("_ownsKeyRow(row, scopes)", body,
+                      "only the OWNER's rows are retired by name")
+        self.assertIn("WHERE k.key_name = $1", body)
+
     def test_only_the_owner_may_change_a_key(self):
         self.assertIn("function _ownsKeyRow(row, scopes)", self.src)
         self.assertIn("code: 'NOT_OWNER'", self.src)
@@ -627,7 +639,7 @@ class TestTheCliSurface(unittest.TestCase):
 
     def test_replace_retires_the_old_row_first(self):
         self.assertIn("--replace", self.src)
-        self.assertIn('http("PATCH", f"/api/keys/{old_hub_id}/state"', self.src)
+        self.assertIn('http("PATCH", "/api/keys/state"', self.src)
 
     def test_the_effective_model_is_resolved(self):
         self.assertIn("def _key_effective_model(rec: dict) -> str:", self.src)
