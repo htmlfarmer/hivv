@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**782 files** · **743 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**795 files** · **756 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -117,6 +117,7 @@ _issue templates_
 - `.github/workflows/build-cli-binaries.yml` — HIVV_PLAN #3 — one-command installs on every OS, no Python required.
 - `.github/workflows/installers.yml` — Runs the ONE-LINE installers for real, on every OS we ship them for.
 - `.github/workflows/local-install.yml` — Proves the "git clone https://github.com/htmlfarmer/hivv && run" path works on
+- `.github/workflows/migrations.yml` — migrations.yml — K4.2: every migration, applied to a FRESH database, in CI.
 - `.github/workflows/no-egress.yml` — T3 (HIVV_PRIVATE_PLAN.md): the kernel-level privacy proof.
 
 ## `.opencode/skills/hivv/`
@@ -329,6 +330,7 @@ _SQL schema — numbered and idempotent; 007 honey/perf/relay, 008 capabilities/
 - `api/migrations/050_hivv_graph_edges.sql` — 050_hivv_graph_edges.sql — K5.1: THE KNOWLEDGE GRAPH, v1 (edges only).
 - `api/migrations/051_hivv_contribution_kinds.sql` — 051_hivv_contribution_kinds.sql — the HIVV AI CONTRIBUTION SCORE, typed.
 - `api/migrations/052_hivv_route_wisdom.sql` — 052_hivv_route_wisdom.sql — p_wise's evidence: what the hive has observed
+- `api/migrations/053_ai_key_spend_controls.sql` — 053_ai_key_spend_controls.sql — S7: the missing half of key donation.
 
 ## `api/routes/`
 
@@ -421,6 +423,7 @@ _live-gateway test suite (node:test — needs a running gateway)_
 - `api/tests/interop.test.js` — api/tests/interop.test.js — MCP + A2A + hive-to-hive interoperability.
 - `api/tests/key-donation.test.js` — K2 — the donor guard-rails (HIVV_PERSONAL_MODELS_PLAN.md §5 P2/P3/P4).
 - `api/tests/key-isolation.test.js` — K1 — key isolation in selectKey (HIVV_PERSONAL_MODELS_PLAN.md §5 P1).
+- `api/tests/key-spend.test.js` — S7 — donor spend controls (HIVV_BACKLOG §S7): the monthly cap, the deny
 - `api/tests/licenses.test.js` — api/tests/licenses.test.js — the open-model preference.
 - `api/tests/live-numbers.test.js` — api/tests/live-numbers.test.js — the site must never lie about the hive.
 - `api/tests/live-stream.test.js` — api/tests/live-stream.test.js — the instant LIVE layer.
@@ -457,6 +460,7 @@ _live-gateway test suite (node:test — needs a running gateway)_
 - `api/tests/route-bucket.test.js` — api/tests/route-bucket.test.js — the zero-call classifier.
 - `api/tests/route-factors.test.js` — api/tests/route-factors.test.js — the routing factor vector.
 - `api/tests/route-prefs.test.js` — K3/K4 — per-principal route defaults + privacy 'self'
+- `api/tests/route-verdict.test.js` — S12 — route verdict features (HIVV_BACKLOG.md §S): the factor vector was
 - `api/tests/route-wisdom.test.js` — api/tests/route-wisdom.test.js — p_wise's evidence store.
 - `api/tests/salah.test.js` — api/tests/salah.test.js — the salah SURFACE: attendance math + the route.
 - `api/tests/suggestions.test.js` — api/tests/suggestions.test.js — pins the ONE suggestions engine.
@@ -600,7 +604,7 @@ _OS packaging — winget + homebrew manifests_
 
 _homebrew tap formula_
 
-- `packaging/homebrew/hivv.rb` — homebrew tap formula — publish at hivv/homebrew-tap/Formula/hivv.rb
+- `packaging/homebrew/hivv.rb` — homebrew tap formula — published at htmlfarmer/homebrew-tap/Formula/hivv.rb
 
 ## `packaging/winget/`
 
@@ -915,6 +919,7 @@ _ops — deploy, sync-mirrors, secret scan, setup, generators, canaries_
 - `scripts/bridge-bench.sh` — bridge-bench.sh — latency benchmark across the bridge (KwaaiNet -> HIVV direction
 - `scripts/bridge-canary.py` — bridge-canary.py — the standing health check for the kwaai <-> hivv.org bridge.
 - `scripts/bridge-peer-test.sh` — bridge-peer-test.sh — HIVV <-> KwaaiNet bridge smoke test.
+- `scripts/check-migrations.sh` — scripts/check-migrations.sh — apply EVERY migration to a FRESH database.
 - `scripts/deploy.sh` — deploy.sh — bring the LIVE gateway tree (/var/www/vhosts/hivv.org) up to
 - `scripts/emergency-update.py` — Network-wide emergency CLI update for the hivv hive.
 - `scripts/fleet-probe.py` — fleet-probe.py — print this box's fleet status as JSON.
@@ -958,6 +963,7 @@ _portability helpers_
 
 ## `scripts/pulse/`
 
+- `scripts/pulse/duration.py` — HIVV-PULSE v1 — task-duration prediction (HIVV_BACKLOG §S8).
 - `scripts/pulse/pulse.py` — HIVV-PULSE v0 — "predict what the network will need before it needs it."
 
 ## `scripts/tzdata/`
@@ -993,6 +999,7 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/TESTMAP.md` — TESTMAP — which tests to run when you edit a file
 - `tests/gen_testmap.py` — gen_testmap.py — build the source → tests map.
 - `tests/inspector.py` — HIVE INSPECTOR — continuously test both APIs for security and resilience.
+- `tests/policy_scan.js` — tests/policy_scan.js — K3's no-bypass invariant, mechanically.
 - `tests/pty_drive.py` — Drive an interactive script through a pty and answer its prompts.
 - `tests/test_add_personal.py` — Tests for `hivv add --personal` + the honest donation messaging (K2).
 - `tests/test_api_contract.py` — openapi.yaml PROMISES these endpoints — this proves they exist.
@@ -1052,6 +1059,7 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_installer_ci.py` — CI must run the ONE-LINE installers on every OS we ship them for.
 - `tests/test_installer_path.py` — The installer must leave `hivv` working in the NEXT terminal, not this one.
 - `tests/test_isolation_fixes.py` — The cross-user isolation fixes — pinned where the deploy gate can see them.
+- `tests/test_key_spend_controls.py` — S7 — donor spend controls (HIVV_BACKLOG §S7): pins for what the node
 - `tests/test_knowledge_observatory.py` — tests/test_knowledge_observatory.py — the CROSS-CUTTING laws of
 - `tests/test_leaderboard.py` — tests/test_leaderboard.py — THE AI LEADERBOARD (hivv.org/leaderboard/).
 - `tests/test_llm_build_tools.py` — Regression tests: installing the local LLM must NEVER dead-end.
@@ -1060,6 +1068,7 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_location_independence.py` — Location independence — the repo must work from ANY clone path.
 - `tests/test_measure.py` — tests/test_measure.py — the Observatory's MEASURE door and the telemetry
 - `tests/test_memory.py` — tests/test_memory.py — HIVV-MEMORY (HIVV_MEMORY_PLAN.md): universal
+- `tests/test_migration_gate.py` — K4.2 — the from-scratch migration gate (HIVV_BACKLOG §K4).
 - `tests/test_mind.py` — tests/test_mind.py — HIVV-MIND (HIVV_MIND_PLAN.md): knowledge discovery
 - `tests/test_models_page.py` — tests/test_models_page.py — the MODELS hub (/models/).
 - `tests/test_muhasabah.py` — MUHASABAH — our guards, accounting for themselves.
@@ -1073,6 +1082,7 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_packaging_manifests.py` — tests/test_packaging_manifests.py — the winget + homebrew manifests are
 - `tests/test_panel_update.py` — Tests for the POCKET PANEL (public_html/panel.html) + POST
 - `tests/test_personas.py` — Tests for PERSONAS — named personalities that stay private.
+- `tests/test_policy_bypass.py` — K3 — the no-bypass invariant, in code instead of prose (HIVV_BACKLOG §K3).
 - `tests/test_portability.py` — Portability scripts: node-state.sh · centre-parity.sh.
 - `tests/test_prefs_cli.py` — Tests for `hivv prefs` — the per-principal routing defaults (K3/K4).
 - `tests/test_private_docs.py` — T4 — the AI-discovery contract (HIVV_PRIVATE_PLAN.md, from TODO W1/W3/W4).
@@ -1080,6 +1090,7 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_propose_cli.py` — The contributor path: `hivv propose` and `hivv contribute`.
 - `tests/test_propose_funnel_cli.py` — Regression tests: `hivv propose` + `hivv proposals` (the proposal funnel).
 - `tests/test_pulse.py` — Regression tests for HIVV-PULSE (scripts/pulse/pulse.py).
+- `tests/test_pulse_duration.py` — S8 — PULSE v1 duration prediction (HIVV_BACKLOG §S8).
 - `tests/test_pushlog.py` — tests/test_pushlog.py — the cross-session push channel.
 - `tests/test_relay_liveness.py` — Regression tests: a relay job must never stall the agent's loop.
 - `tests/test_release_version.py` — tests/test_release_version.py — a tagged release must report its tag.
@@ -1089,6 +1100,8 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_rollback.py` — Tests for `hivv rollback` and the known-good version pin.
 - `tests/test_salah_cli.py` — The salah CLI surface: hivv salah / hivv sala (HIVV_RITUAL_PLAN.md #1).
 - `tests/test_scan_secrets.py` — Regression tests for the pre-push secret scanner (scripts/scan_secrets.py).
+- `tests/test_set_command.py` — hivv set · name · clear — ONE catalog for every knob this tool can turn.
+- `tests/test_setup_auto.py` — hivv setup auto — one command that tries to set everything up.
 - `tests/test_setup_prompts.py` — Interactive-prompt regression tests for the HIVV setup scripts.
 - `tests/test_setup_scripts.py` — Regression tests for the setup/install scripts.
 - `tests/test_ship_event.py` — hivv ship + hivv event — the fast lane, and the dataset it feeds.

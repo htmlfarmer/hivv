@@ -236,9 +236,11 @@ class TestCliBuildToolPreflight:
         body = src.split("def cmd_llm_install_llama(", 1)[1].split("\ndef ", 1)[0]
 
         # the three calls in cmd_llm_install_llama (the clone is a two-line
-        # shallow call with retries as of 2026-11-24 — see TestInstallLlama)
+        # shallow call with retries as of 2026-11-24 — see TestInstallLlama;
+        # legacy Macs splice --branch b7870 in via a starred element, 2026-12-03)
         assert 'rc = _sp.call(["git", "-c", "http.version=HTTP/1.1", "clone",' in body
-        assert '"--depth", "1", git_url, _LLAMA_CPP_DIR])' in body
+        assert '"--depth", "1", *_clone_branch,' in body
+        assert "git_url, _LLAMA_CPP_DIR])" in body
         assert "rc = _sp.call(build_cmd, cwd=_LLAMA_CPP_DIR)" in body
         assert "rc = _sp.call(compile_cmd, cwd=_LLAMA_CPP_DIR)" in body
 
@@ -1946,6 +1948,363 @@ class TestWindowsPrebuilt:
         assert mod._llama_tree_state(str(tree)) == 'built', (
             'a completed install must read as built, or the next run'
             'demands a compiler again')
+
+class TestV1ModelsShapes:
+    """/v1/models has two real shapes and BOTH mean "serving".
+
+    llama-server answers {"object":"list","data":[...]} (verified live on
+    eden, b4200); ollama-shaped servers answer {"models":[...]}. The alive
+    check accepted ONLY "models", so llm setup probed 200s for 60s against
+    a serving llama-server and then reported "not answering" (eden,
+    2026-12-03) — and every stop/start/boot/status path built on
+    _llm_alive_port believed the port was empty."""
+
+    LLAMA = '{"object":"list","data":[{"id":"m.gguf","object":"model"}]}'
+    OLLAMA = '{"models":[{"name":"m:latest"}]}'
+    HTML = "<!DOCTYPE html><html>hi</html>"
+
+    def _fake_urlopen(self, monkeypatch, mod, body):
+        class R:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def read(self):
+                return body.encode()
+        monkeypatch.setattr(mod.urllib.request, "urlopen",
+                            lambda *a, **k: R())
+
+    def test_both_shapes_are_alive_and_html_is_not(self, monkeypatch):
+        mod = _load_cli()
+        for body in (self.LLAMA, self.OLLAMA):
+            self._fake_urlopen(monkeypatch, mod, body)
+            assert mod._llm_alive_port(8080) is True, body
+        self._fake_urlopen(monkeypatch, mod, self.HTML)
+        assert mod._llm_alive_port(8080) is False
+
+    def test_helper_reads_either_list(self):
+        import json
+        mod = _load_cli()
+        assert mod._v1_models_names(json.loads(self.LLAMA))[0]["id"] == "m.gguf"
+        assert mod._v1_models_names(json.loads(self.OLLAMA))[0]["name"] == "m:latest"
+        assert mod._v1_models_names("<html>") == []
+        assert mod._v1_models_names({"data": "nope"}) == []
+        assert mod._v1_models_names({}) == []
+        assert mod._v1_models_names(None) == []
+
+
+class TestLaunchdPlistRewrite:
+    """launchd runs the PLIST's argv, never the current config.
+
+    `hivv llm config --set np=1` + `hivv restart llm` came back as -np 4
+    on eden (E2E, 2026-12-03): stop/start went through the launchd job but
+    nobody rewrote the plist. The start path must regenerate it from the
+    current config — the SAME writer boot-on uses."""
+
+    def test_start_regenerates_the_plist_from_config(self):
+        src = CLI.read_text(encoding="utf-8", errors="replace")
+        body = src.split("def _llm_start_component(", 1)[1].split("\ndef ", 1)[0]
+        darwin = body.split('sys.platform == "darwin" and _llm_launchd_plist().exists()', 1)[1]
+        assert "_llm_launchd_write(_sparts)" in darwin.split("uid =")[0], (
+            "the launchd start path must rewrite the plist from the "
+            "current config before bootstrapping")
+
+    def test_no_launchd_domain_falls_back_to_standalone(self):
+        """eden reboots into the GUEST session: asher's gui domain does
+        not exist, launchctl bootstrap fails, and the old code waited 60s
+        for a job that could never start — then reported 'still loading'
+        while nothing served. The start path must fall through to the
+        standalone spawn instead."""
+        src = CLI.read_text(encoding="utf-8", errors="replace")
+        body = src.split("def _llm_start_component(", 1)[1].split("\ndef ", 1)[0]
+        darwin = body.split('sys.platform == "darwin" and _llm_launchd_plist().exists()', 1)[1]
+        branch, _sep, rest = darwin.partition("if not model:")
+        assert "_launchd_ok" in branch, "the branch must track launchd's answer"
+        assert "starting standalone" in branch, (
+            "a failed bootstrap must SAY so and fall through, not wait")
+        # the fall-through reaches the standalone spawn (the code after the
+        # branch validates the model and spawns llama-server itself)
+        assert "no LLM configured" in rest or "_llm_spawn_server" in rest
+
+    def test_one_writer_for_both_paths(self):
+        src = CLI.read_text(encoding="utf-8", errors="replace")
+        # exactly one definition; enable AND start both call it
+        assert src.count("def _llm_launchd_write(") == 1
+        enable = src.split("def _llm_launchd_enable(", 1)[1].split("\ndef ", 1)[0]
+        assert "_llm_launchd_write(parts)" in enable
+        # and the writer itself is a pure file op (no launchctl inside)
+        writer = src.split("def _llm_launchd_write(", 1)[1].split("\ndef ", 1)[0]
+        assert "launchctl" not in writer, "the writer must not load anything"
+        assert "plist_path.write_text(content)" in writer
+
+
+class TestSetupAdoption:
+    """Reusing a serving LLM must record WHO is serving it.
+
+    A setup run that dies between spawn and _llm_state_set leaves
+    state.llm.pid empty while its llama-server keeps running (eden E2E).
+    The reuse branch then has to ADOPT the listener's pid — otherwise the
+    launchd takeover reads our own server as a stranger and refuses."""
+
+    def test_reuse_branch_adopts_the_listener_pid(self):
+        src = CLI.read_text(encoding="utf-8", errors="replace")
+        body = src.split("def cmd_llm_setup(", 1)[1].split("\ndef ", 1)[0]
+        tail = body.split("already serving on :{port} — reusing it", 1)[1]
+        assert "_llm_listener_pid(port)" in tail[:900], (
+            "the reuse branch must record the listener pid, or the boot "
+            "takeover refuses our own server as a stranger")
+
+
+class TestLegacyMacPath:
+    """macOS < 11 cannot take the modern path — proven live on eden
+    (2011 iMac, 10.13.6, Apple LLVM 10.0.0, 2026-12-03):
+
+      · every prebuilt release (b9000 → b12969) dies at dyld —
+        LC_DYLD_CHAINED_FIXUPS is macOS 11+ only;
+      · a source build of NEW llama.cpp cannot compile either: the
+        <filesystem> include spread through the closure (b4400: reg.cpp +
+        common.cpp; b7870: twelve files) and this Mac's libc++ ships no
+        <filesystem> at all;
+      · GGML_ACCELERATE / GGML_BLAS drag SDK availability syntax this
+        clang predates into every ggml-cpu compile.
+
+    So legacy Macs: skip the doomed download, clone _LLAMA_LEGACY_TAG,
+    build CPU-only with three no-op-when-unneeded flag fixes."""
+
+    def _fake_macos(self, monkeypatch, mod, version):
+        monkeypatch.setattr(mod.sys, "platform", "darwin")
+        monkeypatch.setattr(mod.platform, "mac_ver",
+                            lambda: (version, ("", "", "")))
+
+    def test_legacy_matrix(self, monkeypatch):
+        mod = _load_cli()
+        # a real Mac on either side of the line
+        self._fake_macos(monkeypatch, mod, "10.13.6")
+        assert mod._darwin_legacy() is True
+        self._fake_macos(monkeypatch, mod, "10.15.7")
+        assert mod._darwin_legacy() is True
+        self._fake_macos(monkeypatch, mod, "11.7.1")
+        assert mod._darwin_legacy() is False
+        self._fake_macos(monkeypatch, mod, "14.6.1")
+        assert mod._darwin_legacy() is False
+        # absent evidence is never legacy (a faked platform answers "")
+        self._fake_macos(monkeypatch, mod, "")
+        assert mod._darwin_legacy() is False
+        # and a non-darwin box never is
+        monkeypatch.setattr(mod.sys, "platform", "linux")
+        assert mod._darwin_legacy() is False
+
+    def test_legacy_cmake_flags_turn_the_gpu_world_off(self, monkeypatch):
+        mod = _load_cli()
+        self._fake_macos(monkeypatch, mod, "10.13.6")
+        flags, notes = mod._llm_cmake_gpu_flags()
+        joined = " ".join(flags)
+        assert "-DGGML_METAL=OFF" in joined, "Metal must be OFF, not merely absent"
+        assert "-DGGML_ACCELERATE=OFF" in joined, (
+            "the default ON drags Accelerate -> CoreVideo/AppleEvents/"
+            "SecTrust availability syntax this clang cannot parse")
+        assert "-DGGML_BLAS=OFF" in joined
+        assert "API_TO_BE_DEPRECATED" in joined, (
+            "cpp-httplib's keychain include hits SecTrust.h before "
+            "os/availability.h defines the macro")
+        assert notes and "CPU-only" in notes[0], "the build must SAY what it is"
+
+    def test_modern_macos_still_gets_metal(self, monkeypatch):
+        mod = _load_cli()
+        self._fake_macos(monkeypatch, mod, "14.6.1")
+        flags, notes = mod._llm_cmake_gpu_flags()
+        assert flags == ["-DGGML_METAL=ON"] and not notes
+
+    def test_offload_default_is_off_on_a_legacy_mac(self, monkeypatch):
+        """-ngl 99 on a CPU-only binary is offload requested of nothing."""
+        mod = _load_cli()
+        self._fake_macos(monkeypatch, mod, "10.13.6")
+        assert mod._llm_gpu_offload_default() is False
+        self._fake_macos(monkeypatch, mod, "14.6.1")
+        assert mod._llm_gpu_offload_default() is True
+
+    def test_legacy_tag_is_pinned_and_still_has_qwen2(self):
+        """The pin is a real release with the qwen2 arch (2024-04+) — the
+        tag chosen for compilability must not predate the models we ship."""
+        mod = _load_cli()
+        assert mod._LLAMA_LEGACY_TAG == "b4200"
+        src = CLI.read_text(encoding="utf-8", errors="replace")
+        assert '"--depth", "1", *_clone_branch,' in src, (
+            "the clone must splice the legacy --branch in")
+
+    def test_legacy_skips_the_doomed_download(self, monkeypatch, tmp_path):
+        """A prebuilt needs macOS 11+ dyld — on a legacy Mac the fetch must
+        never even start (12 MB to rediscover a known answer)."""
+        mod = _load_cli()
+        tree = tmp_path / "llama.cpp"
+        monkeypatch.setattr(mod, "_LLAMA_CPP_DIR", str(tree))
+        monkeypatch.setattr(mod, "_LLAMA_CPP_BIN", str(tree / "build" / "bin"))
+        self._fake_macos(monkeypatch, mod, "10.13.6")
+
+        def _boom():
+            raise AssertionError("legacy Mac must not fetch a prebuilt")
+        monkeypatch.setattr(mod, "_llama_prebuilt_asset", _boom)
+        assert mod._llama_prebuilt_install() is False
+
+    def test_a_prebuilt_that_aborts_is_not_installed(self, monkeypatch,
+                                                     tmp_path):
+        """dyld refusals EXECUTE fine and abort with rc!=0 — the old
+        post-copy probe only caught OSError and waved this through, so
+        llm setup said 'built' and the first serve died (eden)."""
+        import tarfile
+        mod = _load_cli()
+        staging = tmp_path / "staging"
+        inner = staging / "llama-bTEST"
+        inner.mkdir(parents=True)
+        (inner / "llama-server").write_text("#!/bin/sh\nexit 7\n")
+        archive = tmp_path / "llama-fake.tar.gz"
+        with tarfile.open(archive, "w:gz") as tf:
+            tf.add(staging, arcname=".")
+        tree = tmp_path / "llama.cpp"
+        monkeypatch.setattr(mod, "_LLAMA_CPP_DIR", str(tree))
+        monkeypatch.setattr(mod, "_LLAMA_CPP_BIN", str(tree / "build" / "bin"))
+        monkeypatch.setattr(mod, "_llama_prebuilt_asset",
+                            lambda: ("bTEST", "https://example.invalid/fake.tar.gz"))
+        real_call = mod.subprocess.call
+
+        def fake_call(cmd, *a, **kw):
+            base = os.path.basename(str(cmd[0])) if cmd else ""
+            if base in ("curl", "wget"):
+                dest = cmd[cmd.index("-o") + 1] if "-o" in cmd else cmd[cmd.index("-O") + 1]
+                shutil.copyfile(archive, dest)
+                return 0
+            return real_call(cmd, *a, **kw)
+        monkeypatch.setattr(mod.subprocess, "call", fake_call)
+
+        assert mod._llama_prebuilt_install() is False, (
+            "a binary that exits non-zero on --version must be refused")
+        assert not (tree / "build" / "bin").exists(), (
+            "the destination must stay untouched — nothing broken lands "
+            "where the next run would read it as built")
+        assert mod._llama_tree_state(str(tree)) != "built"
+
+    def test_launchd_probe_reads_the_plist(self, monkeypatch, tmp_path):
+        """The LaunchAgent is the boot unit on macOS — same words as the
+        systemd probe: enabled / disabled / none."""
+        mod = _load_cli()
+        plist = tmp_path / "org.hivv.llm.plist"
+        monkeypatch.setattr(mod.sys, "platform", "darwin")
+        monkeypatch.setattr(mod, "_llm_launchd_plist", lambda: plist)
+        assert mod._llm_boot_probe() == ("none", "")
+        plist.write_text("<plist><dict><key>RunAtLoad</key><true/>"
+                         "</dict></plist>")
+        state, unit = mod._llm_boot_probe()
+        assert state == "enabled"
+        assert unit == "LaunchAgent org.hivv.llm"
+        plist.write_text("<plist><dict><key>RunAtLoad</key><false/>"
+                         "</dict></plist>")
+        assert mod._llm_boot_probe()[0] == "disabled"
+        # a plist that never declares RunAtLoad does not auto-start
+        plist.write_text("<plist><dict></dict></plist>")
+        assert mod._llm_boot_probe()[0] == "disabled"
+
+    def test_qwen_05b_is_in_the_menu(self):
+        """eden was asked for qwen 0.5b — the exact HF file, not a
+        nearest-neighbour guess at serve time."""
+        mod = _load_cli()
+        info = mod._GGUF_MODELS["qwen2.5:0.5b"]
+        assert info["repo"] == "Qwen/Qwen2.5-0.5B-Instruct-GGUF"
+        assert info["file"] == "qwen2.5-0.5b-instruct-q4_k_m.gguf"
+        assert 0.3 < info["size_gb"] < 0.7
+        assert "qwen2.5:0.5b" in mod._gguf_menu()
+        assert mod._gguf_for_tag("qwen2.5:0.5b-q4") == "qwen2.5:0.5b"
+
+    def test_bench_reports_generation_speed(self):
+        """llm bench must end with the number the hive asks for — tok/s
+        from a real generation probe, not only hardware."""
+        mod = _load_cli()
+        src = CLI.read_text(encoding="utf-8", errors="replace")
+        body = src.split("def cmd_llm_bench(", 1)[1].split("\ndef ", 1)[0]
+        assert "_llm_gen_probe()" in body, (
+            "bench must run the generation probe — a hardware table is "
+            "not a speed")
+        # nothing serving -> None, quickly, without raising
+        real_alive = mod._llm_alive_port
+        mod._llm_alive_port = lambda p: False
+        try:
+            assert mod._llm_gen_probe() is None
+        finally:
+            mod._llm_alive_port = real_alive
+
+    def test_legacy_source_patches_are_idempotent_and_exact(self, monkeypatch,
+                                                            tmp_path):
+        """Three real eden failures get patched, nothing else: the two
+        json→string sites (ambiguous on old libc++) and the
+        common_params_sampling dtor (clang 10 references it, never defines
+        it → undefined symbols at link). Must be safe to re-run and must
+        never fire off a legacy Mac."""
+        mod = _load_cli()
+        srv = tmp_path / "examples" / "server"
+        srv.mkdir(parents=True)
+        (srv / "server.cpp").write_text(
+            "if (name.is_string()) {\n"
+            "    sampler_names.emplace_back(name);\n"
+            "}\n"
+            "for (const auto & name : *samplers) {\n"
+            "    sampler_string += name;\n"
+            "}\n")
+        common = tmp_path / "common"
+        common.mkdir()
+        (common / "common.h").write_text("struct common_params_sampling {\n"
+                                         "    int top_k = 40;\n};\n")
+        (common / "sampling.cpp").write_text(
+            "std::string common_params_sampling::print() const {}\n"
+            "struct common_sampler * common_sampler_init(\n"
+            "    const struct llama_model * model,\n"
+            "    const common_params_sampling & params) {}\n")
+        monkeypatch.setattr(mod, "_LLAMA_CPP_DIR", str(tmp_path))
+        self._fake_macos(monkeypatch, mod, "10.13.6")
+
+        changed, msg = mod._llm_legacy_patch_sources()
+        assert changed is True and "server.cpp" in msg, msg
+        out = (srv / "server.cpp").read_text()
+        assert "sampler_names.emplace_back(name.get<std::string>());" in out
+        assert "sampler_string += name.get<std::string>();" in out
+        assert out.count("get<std::string>()") == 2
+
+        hdr = (common / "common.h").read_text()
+        assert "~common_params_sampling();" in hdr
+        # the anchor carries "struct " — gluing it onto the definition is
+        # the exact bug the first version of this patch had (eden)
+        cpp = (common / "sampling.cpp").read_text()
+        assert "\ncommon_params_sampling::~common_params_sampling() = default;" in cpp
+        assert "struct common_params_sampling::~" not in cpp
+
+        # second run: already patched, silent, nothing doubled
+        changed2, msg2 = mod._llm_legacy_patch_sources()
+        assert changed2 is False and msg2 == "", (changed2, msg2)
+        assert (common / "common.h").read_text().count("~common_params_sampling") == 1
+
+        # never fires on a modern Mac or a Linux box
+        self._fake_macos(monkeypatch, mod, "14.6.1")
+        assert mod._llm_legacy_patch_sources() == (False, "")
+        monkeypatch.setattr(mod.sys, "platform", "linux")
+        assert mod._llm_legacy_patch_sources() == (False, "")
+
+    def test_legacy_compile_is_capped_at_two_jobs(self, monkeypatch):
+        """eden rebooted twice at -j4 mid-build — old cooling/PSU. The
+        source shape must show the cap, applied only on legacy Macs."""
+        src = CLI.read_text(encoding="utf-8", errors="replace")
+        assert "min(_jobs, 2)" in src
+        body = src.split("def cmd_llm_install_llama(", 1)[1].split("\ndef ", 1)[0]
+        assert "_darwin_legacy()" in body, "the cap must be gated, global"
+
+    def test_pip_cmake_path_is_guarded_from_the_suite(self):
+        """The brew-less Mac path must exist AND never fire under pytest
+        (a test must not reach for the network on its own)."""
+        src = CLI.read_text(encoding="utf-8", errors="replace")
+        assert "_darwin_pip_install_cmake" in src
+        body = src.split("def _ensure_build_tools(", 1)[1].split("\ndef ", 1)[0]
+        assert 'os.environ.get("PYTEST_CURRENT_TEST")' in body
+        assert "pip install --user cmake" in body
+
 
 if __name__ == "__main__":
     import pytest

@@ -25,8 +25,8 @@ CREATE TABLE IF NOT EXISTS sessions (
     created_at TIMESTAMP DEFAULT NOW()
 );
 
-CREATE INDEX idx_sessions_token ON sessions(token);
-CREATE INDEX idx_sessions_user ON sessions(user_id);
+CREATE INDEX IF NOT EXISTS idx_sessions_token ON sessions(token);
+CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
 
 -- ============================================
 -- AI PROVIDERS & KEYS
@@ -72,9 +72,9 @@ CREATE TABLE IF NOT EXISTS ai_keys (
     notes TEXT
 );
 
-CREATE INDEX idx_ai_keys_provider ON ai_keys(provider_id);
-CREATE INDEX idx_ai_keys_user ON ai_keys(user_id);
-CREATE INDEX idx_ai_keys_active ON ai_keys(is_active, priority DESC);
+CREATE INDEX IF NOT EXISTS idx_ai_keys_provider ON ai_keys(provider_id);
+CREATE INDEX IF NOT EXISTS idx_ai_keys_user ON ai_keys(user_id);
+CREATE INDEX IF NOT EXISTS idx_ai_keys_active ON ai_keys(is_active, priority DESC);
 
 -- ============================================
 -- USER QUOTAS & RATE LIMITS
@@ -120,10 +120,10 @@ CREATE TABLE IF NOT EXISTS usage_logs (
     created_at TIMESTAMP DEFAULT NOW()
 );
 
-CREATE INDEX idx_usage_logs_user ON usage_logs(user_id, created_at DESC);
-CREATE INDEX idx_usage_logs_key ON usage_logs(key_id, created_at DESC);
-CREATE INDEX idx_usage_logs_provider ON usage_logs(provider_id, created_at DESC);
-CREATE INDEX idx_usage_logs_created ON usage_logs(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_usage_logs_user ON usage_logs(user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_usage_logs_key ON usage_logs(key_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_usage_logs_provider ON usage_logs(provider_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_usage_logs_created ON usage_logs(created_at DESC);
 
 -- Hourly aggregates for fast dashboard queries
 CREATE TABLE IF NOT EXISTS usage_aggregates_hourly (
@@ -139,7 +139,7 @@ CREATE TABLE IF NOT EXISTS usage_aggregates_hourly (
     UNIQUE(user_id, provider_id, hour_bucket)
 );
 
-CREATE INDEX idx_agg_hourly_lookup ON usage_aggregates_hourly(user_id, provider_id, hour_bucket DESC);
+CREATE INDEX IF NOT EXISTS idx_agg_hourly_lookup ON usage_aggregates_hourly(user_id, provider_id, hour_bucket DESC);
 
 -- Daily aggregates
 CREATE TABLE IF NOT EXISTS usage_aggregates_daily (
@@ -155,7 +155,7 @@ CREATE TABLE IF NOT EXISTS usage_aggregates_daily (
     UNIQUE(user_id, provider_id, date_bucket)
 );
 
-CREATE INDEX idx_agg_daily_lookup ON usage_aggregates_daily(user_id, provider_id, date_bucket DESC);
+CREATE INDEX IF NOT EXISTS idx_agg_daily_lookup ON usage_aggregates_daily(user_id, provider_id, date_bucket DESC);
 
 -- ============================================
 -- ADMIN CONFIGURATION
@@ -398,7 +398,7 @@ CREATE OR REPLACE FUNCTION get_best_key(
     p_provider_id INTEGER,
     p_model VARCHAR DEFAULT NULL,
     p_user_id INTEGER DEFAULT NULL
-) RETURNS ai_keys%ROWTYPE AS $$
+) RETURNS RECORD AS $$
 DECLARE
     v_key ai_keys%ROWTYPE;
 BEGIN

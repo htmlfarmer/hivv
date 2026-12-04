@@ -5527,7 +5527,11 @@ def cmd_agent(stop_event) -> None:
     except Exception:
         _llm_issues_reg = []
     body = {"id": stable_id, "token": stable_id,
-            "hostname": hostname, "version": VERSION, "name": node_name,
+            "hostname": hostname, "version": VERSION,
+            # The LABEL the operator chose (hivv name wild), else the hostname.
+            # node_id stays the hostname-derived stable_id above — a rename
+            # must never move honey, keys, provenance or the inbox.
+            "name": _display_name(),
             "lan_ip": metrics.get("lan_ip") or "",
             "tailscale_ip": metrics.get("tailscale_ip") or "",
             "location": metrics.get("location") or {},
@@ -5659,6 +5663,11 @@ def cmd_agent(stop_event) -> None:
             except Exception:
                 _hb_issues = []
             hb_body = {"hostname": hostname, "version": VERSION,
+                                       # The heartbeat is the TRUTH about this
+                                       # bee's name (same law as tailscale_ip):
+                                       # send it ALWAYS, so a rename lands on
+                                       # the next beat and never goes stale.
+                                       "name": _display_name(),
                                        "ts": int(time.time()),
                                        "capabilities": capabilities,
                                        "metrics": _hb_metrics,
@@ -6928,14 +6937,29 @@ def _llm_state_set(**kw) -> None:
         pass
 
 
+def _v1_models_names(d) -> list:
+    """The model entries of a /v1/models body, whichever shape it wears.
+
+    llama-server answers the OpenAI shape {"object":"list","data":[...]}
+    (eden, b4200 — verified live) while ollama-shaped servers answer
+    {"models":[...]}. Checking ONLY "models" rejected a genuinely serving
+    llama-server: llm setup probed 200s for 60s and then reported
+    "not answering" (eden, 2026-12-03). Both are lists of dicts; anything
+    else is nobody's model list."""
+    if not isinstance(d, dict):
+        return []
+    lst = d.get("models") or d.get("data") or []
+    return [m for m in lst if isinstance(m, dict)] if isinstance(lst, list) else []
+
+
 def _llm_alive_port(port: int) -> bool:
-    """OpenAI-shaped /v1/models answering on loopback:port (never a web app)."""
+    """A real model server answering /v1/models on loopback:port (never a web app)."""
     try:
         req = urllib.request.Request(f"http://127.0.0.1:{port}/v1/models",
                                      headers={"accept": "application/json"})
         with urllib.request.urlopen(req, timeout=2) as r:
             d = json.loads(r.read().decode("utf-8", errors="replace"))
-        return isinstance(d, dict) and bool(d.get("models"))
+        return bool(_v1_models_names(d))
     except Exception:
         return False
 
@@ -7025,6 +7049,17 @@ def _llm_stop_component() -> tuple[bool, str]:
         if p not in ports:
             ports.append(p)
     did, msgs = False, []
+    # 0. macOS: unload the LaunchAgent FIRST — a bare kill of its child gets
+    # resurrected by KeepAlive (the same reason systemd units go first).
+    if sys.platform == "darwin" and _launchd_loaded():
+        try:
+            subprocess.run(["launchctl", "bootout",
+                            f"gui/{os.getuid()}/org.hivv.llm"],
+                           capture_output=True, timeout=20)
+            did = True
+            msgs.append("org.hivv.llm unloaded (launchd)")
+        except Exception as e:
+            msgs.append(f"org.hivv.llm: bootout failed ({e})")
     # 1. units first — stopping through systemd, so nothing can resurrect them
     for unit in _llm_active_units():
         stt = _service_state(unit)
@@ -7695,6 +7730,60 @@ def _llm_start_component() -> tuple[bool, str]:
                                   f":{_p}{_more}")
         return True, (f"{', '.join(_started)} started (systemd) — still "
                       f"loading; verify: {APP} llm status")
+    # macOS: a LaunchAgent is the managed unit — start THROUGH launchd
+    # (one owner, both directions — the same rule as the systemd loop).
+    if sys.platform == "darwin" and _llm_launchd_plist().exists():
+        # REGENERATE the plist from the CURRENT config first: launchd runs
+        # the plist's argv, so `llm config --set np=1` followed by a
+        # restart kept launching the OLD -np 4 (eden E2E, 2026-12-03).
+        # Only when the model file is known — otherwise the existing plist
+        # already carries a working argv and an empty path would break it.
+        _sinfo = _GGUF_MODELS.get(model)
+        _spath = (os.path.join(_LLAMA_CPP_MODELS, _sinfo["file"])
+                  if _sinfo else "")
+        if model and os.path.exists(_spath) and _llama_server_ready():
+            _sparts = ([_llama_server_bin(), "-m", _spath, "-c", str(ctx),
+                        "--host", host, "--port", str(port)]
+                       + _llm_extra_args(cfg))
+            _swok, _swmsg = _llm_launchd_write(_sparts)
+            if not _swok:
+                return False, _swmsg
+        uid = f"gui/{os.getuid()}"
+        _launchd_ok = True
+        if not _launchd_loaded():
+            subprocess.run(["launchctl", "bootout", f"{uid}/org.hivv.llm"],
+                           capture_output=True, timeout=20)
+            r = subprocess.run(["launchctl", "bootstrap", uid,
+                                str(_llm_launchd_plist())],
+                               capture_output=True, text=True, timeout=20)
+            if r.returncode != 0:
+                r = subprocess.run(["launchctl", "load", "-w",
+                                    str(_llm_launchd_plist())],
+                                   capture_output=True, text=True, timeout=20)
+                _launchd_ok = r.returncode == 0
+        if not _launchd_ok:
+            # NO launchd domain for this user — a Mac sitting at the login
+            # screen (eden reboots into the GUEST session, so asher's gui
+            # domain does not exist). launchctl cannot run anything here;
+            # waiting 60s for a job that will never start is exactly the
+            # silence this repo refuses — fall through to the standalone
+            # spawn below instead (the plist was already rewritten, so the
+            # next real login still gets the current argv).
+            print("  \033[33m·\033[0m no launchd session for this user "
+                  "(nobody logged in) — starting standalone")
+        else:
+            if not _llm_alive_port(port):
+                subprocess.run(["launchctl", "start", "org.hivv.llm"],
+                               capture_output=True, timeout=20)
+            for _ in range(120):  # big GGUFs load slowly
+                if _llm_alive_port(port):
+                    _llm_state_set(model=model or None, port=port,
+                                   host=host, ctx=ctx)
+                    return True, (f"org.hivv.llm started (launchd) — serving "
+                                  f"on :{port}")
+                time.sleep(0.5)
+            return True, ("org.hivv.llm loaded (launchd) — still loading; "
+                          f"verify: {APP} llm status")
     if not model:
         # no unit either — nothing manages an LLM here
         return False, f"no LLM configured — set one up: {APP} llm setup"
@@ -14789,7 +14878,15 @@ def cmd_nodes(args) -> None:
         status = n.get("status", "?")
         models = len(n.get("local_models", []))
         hb = n.get("last_heartbeat", 0)
-        hb_age = n.get("heartbeat_age_s") or (int(time.time()) - (hb / 1000) if hb else -1)
+        # A MEASURED 0 (heartbeated this second) is DATA, not absence: the
+        # old `or` read it as missing and re-derived a NEGATIVE age from
+        # int() truncation, so the freshest bee on the roster said "never".
+        # The two machines' clocks also disagree by a fraction — clamp
+        # instead of lying, and keep "never" for the genuinely absent.
+        _age = n.get("heartbeat_age_s")
+        if _age is None:
+            _age = max(0.0, int(time.time()) - (hb / 1000)) if hb else -1
+        hb_age = _age
         if hb_age < 0:
             hb_str = "never"
         elif hb_age < 90:
@@ -15108,7 +15205,12 @@ def cmd_node(args) -> None:
     name = " ".join(toks)
     if not name:
         die("usage: hivv node <name>  (e.g. hivv node yalla)")
-    code, p = http("GET", "/api/control/nodes")
+    # The SAME offline ladder `hivv nodes` uses — hub → local gateway → disk
+    # snapshot — so a card we CAN print beats a card we refuse to print
+    # because the hub blinked (2026-12-03: "finish up the details"). A TOTAL
+    # failure still dies with the original message; every extra door below
+    # is best-effort, so a fallback card has fewer sections, never a trace.
+    code, p, _source = _fetch_nodes()
     if code != 200 or not isinstance(p, dict):
         die(f"failed to fetch nodes: {p}")
     nodes = p.get("nodes", [])
@@ -15133,9 +15235,9 @@ def cmd_node(args) -> None:
     # Cryptographic identity + measured trust (identity layer Phases 1+5) —
     # BEST-EFFORT: an older hub without these endpoints, or a dead one, must
     # never break `hivv node` (the core fields print regardless).
+    _nid = match.get("id", "")
     ident = trust_blk = None
     try:
-        _nid = match.get("id", "")
         _ic, _ip = http("GET", f"/api/identity/{_nid}")
         if _ic == 200 and isinstance(_ip, dict):
             ident = _ip
@@ -15145,20 +15247,114 @@ def cmd_node(args) -> None:
     except Exception:
         ident = trust_blk = None
 
+    # What this bee HAS DONE and how fast it really answers — the hive-side
+    # facts (asked 2026-12-03: "its nice to have more details"). THE SAME
+    # LAW as identity/trust above: BEST-EFFORT, so an older hub or a dead
+    # door never breaks the card — and a number we never measured is
+    # OMITTED, never printed as 0 (null ≠ 0; a measured 0 still prints 0).
+    honey = perf_rows = recent_rows = None
+    recent_note = None
+    try:
+        _hc, _hp = http("GET", f"/api/hive/honey/{_nid}", timeout=6)
+        if _hc == 200 and isinstance(_hp, dict):
+            honey = _hp
+    except Exception:
+        honey = None
+    try:
+        _pc, _pp = http("GET", "/api/hive/perf", timeout=6)
+        if _pc == 200 and isinstance(_pp, dict):
+            # TWO row shapes exist: the DB ledger (node_id · ewma_tps ·
+            # ok_count) and the in-process memory rows a local-first gateway
+            # serves (node · tps · ok). Match BOTH spellings of this bee —
+            # perf keys rows by the NAME the bee reports — and skip a row
+            # with ZERO successes: its 0 tok/s is every attempt FAILING, not
+            # a measurement of zero (khoji 2026-12-03: ok 0 / err 25 —
+            # printing "0.0 tok/s" there would have been a lie). Resolved
+            # values ride alongside the raw row as _tps/_ttfb/_n so the
+            # printer and --json read ONE shape.
+            _mine = {str(_nid), str(match.get("name") or "")}
+            perf_rows = []
+            for s in (_pp.get("samples") or []):
+                if not isinstance(s, dict):
+                    continue
+                if str(s.get("node_id") or s.get("node") or "") not in _mine:
+                    continue
+                _tps = s.get("ewma_tps")
+                if _tps is None:
+                    _tps = s.get("tps")
+                if isinstance(_tps, bool) or not isinstance(_tps, (int, float)):
+                    continue
+                _ok = s.get("ok_count")
+                if _ok is None:
+                    _ok = s.get("ok")
+                if isinstance(_ok, (int, float)) and _ok <= 0:
+                    continue           # never succeeded → not a measurement
+                _ttfb = s.get("ewma_ttfb_ms")
+                if _ttfb is None:
+                    _ttfb = s.get("ttfb_ms")
+                _n = _ok if isinstance(_ok, (int, float)) else s.get("samples")
+                s = dict(s)
+                s["_tps"], s["_ttfb"], s["_n"] = float(_tps), _ttfb, _n
+                perf_rows.append(s)
+            perf_rows.sort(key=lambda s: s["_tps"], reverse=True)
+    except Exception:
+        perf_rows = None
+    try:
+        _rc, _rp = http("GET", f"/api/provenance/requests?node={_nid}&limit=5",
+                        timeout=8)
+        if _rc == 200 and isinstance(_rp, dict):
+            recent_rows = [r for r in ((_rp.get("data") or {}).get("rows") or [])
+                           if isinstance(r, dict)]
+            _prov_numbers(recent_rows)   # '15217' is a number, not a dash
+        elif _rc in (401, 403):
+            # operator view — hand over the FIX, never crash, never fake rows
+            recent_note = ("operator view — run this on the hub, or export "
+                           "HIVV_CONTROL_TOKEN=<hub token>")
+    except Exception:
+        recent_rows = None
+
     if getattr(args, "json_output", False):
+        if isinstance(p, dict) and p.get("_fallback"):
+            # A snapshot card must SAY it is a snapshot — a consumer cannot
+            # tell live facts from hour-old ones otherwise (null ≠ live).
+            match["_fallback"] = p["_fallback"]
         if ident:
             match["identity"] = ident
         if trust_blk:
             match["trust"] = trust_blk
+        if honey is not None:
+            match["honey"] = honey
+        if perf_rows is not None:
+            match["speed"] = perf_rows
+        if recent_rows is not None:
+            # [] means the door ANSWERED with no rows (measured-empty); an
+            # absent key means we could not ask at all (403 / offline).
+            # Two different truths — kept apart, the null ≠ 0 law in JSON.
+            match["recent_requests"] = recent_rows
+        if recent_note:
+            match["recent_requests_note"] = recent_note
         print(json.dumps(match, indent=2))
         return
 
     # Human-readable output
     n = match
     hb = n.get("last_heartbeat", 0)
-    hb_age = int(time.time()) - (hb / 1000) if hb else -1
+    # Prefer the hub's OWN age (computed with the hub's clock), and never
+    # render a fresh heartbeat as "never": int() truncation turns an age of
+    # −0.4s negative, and the two machines do not share a clock. A measured
+    # 0 is data — only an ABSENT heartbeat earns "never" (the 56-years bug).
+    _age = n.get("heartbeat_age_s")
+    if _age is None:
+        _age = max(0.0, int(time.time()) - (hb / 1000)) if hb else -1
+    hb_age = _age
     hb_str = f"{int(hb_age)}s ago" if hb_age >= 0 else "never"
     models = n.get("local_models", [])
+
+    # Say WHY a section may be missing when this card came from a fallback
+    # view — an absent honey line must never be mistaken for "no honey".
+    for _bl in _offline_banner(p):
+        for _wl in _wrap_text(_bl, _term_width() - 2):
+            print(f"  \033[33m{_wl}\033[0m")
 
     print(f"\n\033[1m{n.get('name', n.get('id', '?'))}\033[0m ({n.get('id', '?')})")
     lan_ip = n.get('lan_ip') or n.get('ip', '?')
@@ -15275,10 +15471,62 @@ def cmd_node(args) -> None:
     elif models:
         print(f"\n  \033[2m· no LLM issues detected\033[0m")
 
+    # The hive-side facts: what this bee has EARNED and how fast it really
+    # answers — the measured EWMA the bee itself cannot inflate.
+    if honey is not None or perf_rows:
+        print(f"\n\033[1mhive\033[0m")
+        if honey:
+            _h = honey.get("honey")
+            _hs = f"{int(_h):,}" if isinstance(_h, (int, float)) else "\u2014"
+            _bits = []
+            if honey.get("rank"):
+                _bits.append(str(honey.get("rank")))
+            if isinstance(honey.get("streak_days"), (int, float)):
+                _bits.append(f"streak {int(honey.get('streak_days'))}d")
+            if isinstance(honey.get("position"), (int, float)):
+                _bits.append(f"#{int(honey.get('position'))} of the hive")
+            _joined = " · ".join(_bits)
+            _suffix = f" · {_joined}" if _joined else ""
+            print(f"  honey       {_hs}{_suffix}")
+        for _s in (perf_rows or [])[:2]:
+            # Reads the RESOLVED keys the block above wrote — the raw field
+            # differs per shape (ewma_tps vs tps) and reading it here would
+            # render a memory row as a measured 0.0 tok/s.
+            _tps = float(_s.get("_tps") or 0)
+            _sb = [f"{_tps:.1f} tok/s"]
+            _ttfb = _s.get("_ttfb")
+            if isinstance(_ttfb, (int, float)) and _ttfb:
+                _sb.append(f"{float(_ttfb) / 1000:.2f}s first token")
+            _sb.append(str(_s.get("model") or "?").split("/")[-1]
+                       .replace(".gguf", "")[:34])
+            if isinstance(_s.get("_n"), (int, float)):
+                _sb.append(f"n={int(_s.get('_n'))}")   # successes, not attempts
+            _line = " · ".join(_sb)
+            print(f"  speed       {_line}")
+
     loc = n.get("location", {})
     if loc:
         print(f"\n\033[1mlocation\033[0m")
         print(f"  {loc.get('city', '?')}, {loc.get('region', '?')}, {loc.get('country', '?')}")
+
+    # The last few requests this bee SERVED — the drill-down the chooser
+    # promises. Operator view, so on a normal box it is the fix, not a crash.
+    if recent_rows:
+        print(f"\n\033[1mrecent requests\033[0m ({len(recent_rows)})")
+        for r in recent_rows:
+            _when = str(r.get("created_at") or "")[11:19] or "?"
+            _mdl = (str(r.get("model") or "?").split("/")[-1]
+                    .replace(".gguf", "")[:30])
+            _d = r.get("duration_ms")
+            _ds = f"{float(_d) / 1000:.1f}s" if isinstance(_d, (int, float)) else "\u2014"
+            _t = r.get("tokens_per_sec")
+            _ts = f"{float(_t):.1f}" if isinstance(_t, (int, float)) else "\u2014"
+            _err = "  \033[31m\u2717\033[0m" if str(r.get("status") or "") == "error" else ""
+            print(f"  {_when}  {_mdl:<30} {_ds:>7} {_ts:>7} tok/s{_err}")
+        print(f"  \033[2mfull ledger: {APP} history \u00b7 per-bee: {APP} speeds\033[0m")
+    elif recent_note:
+        print(f"\n\033[1mrecent requests\033[0m")
+        print(f"  \033[2m\u00b7 {recent_note}\033[0m")
     print()
 
 def _node_llm_ports(match: dict) -> list[int]:
@@ -16110,6 +16358,469 @@ def cmd_prefs(args) -> None:
             if p.get("hint"):
                 print(f"    \033[2m{p['hint']}\033[0m")
         print()
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# hivv set · name · clear — ONE catalog for every knob this tool can turn
+# ══════════════════════════════════════════════════════════════════════════
+#
+# WHY THIS EXISTS. Three surfaces already did a slice of this — "hivv llm
+# config --set" (this box), "hivv prefs set|privacy|self" (you, on the hub) and
+# a dozen on/off verbs — and NONE of them could answer the first question a
+# person asks: WHAT can I set? Naming a bee did not exist at all: the name was
+# socket.gethostname() frozen at registration, so "hivv name wild" was simply
+# impossible, and finding that out meant opening an AI.
+#
+# ONE catalog, MANY surfaces (the toolkit law): every key declares where it
+# lives and how to write it, and set/name/clear all read this one table — so
+# a key added here is automatically listable, settable and clearable.
+
+# The name is a LABEL, never an identity. node_id comes from state (else the
+# hostname) and is what honey, keys, provenance, trust and the inbox key on —
+# so a rename can never orphan any of them. Kept byte-identical to the hub's
+# own check in api/lib/orchestrator.js (pinned by a parity test).
+_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
+
+# scope: bee = this box's agent · you = your defaults, stored on the hub ·
+# llm = this box's llama/ollama server.
+_SET_KEYS = (
+    {"key": "name", "scope": "bee",
+     "help": "what this bee is called (a label only — the node id never changes)",
+     "choices": None, "stored": "agent state"},
+    {"key": "mode", "scope": "you",
+     "help": "default route mode when a chat does not name one",
+     "choices": ("auto", "balanced", "quality", "fast", "cost", "private",
+                 "trusted", "off"), "stored": "hub, per identity"},
+    {"key": "privacy", "scope": "you",
+     "help": "who is allowed to answer you at all",
+     "choices": ("localhost", "hive", "self", "any", "off"),
+     "stored": "hub, per identity"},
+    {"key": "self", "scope": "you",
+     "help": "which of YOUR bees may answer when privacy=self",
+     "choices": None, "stored": "hub, per identity"},
+    {"key": "volunteer", "scope": "bee",
+     "help": "share this box's spare compute with the hive (your consent)",
+     "choices": ("on", "off"), "stored": "~/.config/hivv/contribute.json"},
+    {"key": "tools", "scope": "bee",
+     "help": "share this bee's local tool server with peers (your consent)",
+     "choices": ("on", "off"), "stored": "the local tool server"},
+    {"key": "np", "scope": "llm",
+     "help": "parallel llama slots — np=1 gives each request the WHOLE context",
+     "choices": None, "stored": "llm-config.json"},
+    {"key": "ctx", "scope": "llm",
+     "help": "context window per slot, in tokens",
+     "choices": None, "stored": "llm-config.json"},
+    {"key": "ngl", "scope": "llm",
+     "help": "GPU layers to offload — 0 means CPU only",
+     "choices": None, "stored": "llm-config.json"},
+    {"key": "port", "scope": "llm",
+     "help": "port the local LLM server listens on",
+     "choices": None, "stored": "llm-config.json"},
+    {"key": "host", "scope": "llm",
+     "help": "bind address — 0.0.0.0 makes it reachable by other bees",
+     "choices": None, "stored": "llm-config.json"},
+    {"key": "model", "scope": "llm",
+     "help": "which local model to serve",
+     "choices": None, "stored": "llm-config.json"},
+)
+
+_SCOPE_LABEL = {"bee": "this bee", "you": "you (hub)", "llm": "this box's LLM"}
+
+
+def _display_name() -> str:
+    """What this bee is CALLED — the operator's override, else the hostname.
+
+    Deliberately does NOT feed node_id: that comes from state (else the
+    hostname), so renaming a bee leaves honey, keys, provenance, trust and the
+    inbox exactly where they are.
+    """
+    try:
+        nm = str((read_state() or {}).get("name") or "").strip().lower()
+    except Exception:
+        nm = ""
+    if nm and _NAME_RE.match(nm):
+        return nm
+    return socket.gethostname().split(".")[0]
+
+
+def _set_pref_values() -> dict:
+    """Your routing defaults from the hub.
+
+    Returns {"_unreadable": True} when they could not be READ — a different
+    truth from "unset", and the listing says which (the null-is-not-zero law:
+    a dash must not be readable either way).
+    """
+    try:
+        code, p = http("GET", "/api/prefs", timeout=4)
+        if code == 200 and isinstance(p, dict):
+            d = p.get("defaults") or {}
+            return {"mode": d.get("mode"), "privacy": d.get("privacy"),
+                    "self": ", ".join(p.get("self_nodes") or []) or None}
+    except Exception:
+        pass
+    return {"_unreadable": True}
+
+
+def _set_get(key: str, prefs: dict | None = None):
+    """Current value of one key, or None when it is at its default/unset."""
+    if key == "name":
+        return _display_name()
+    if key in ("mode", "privacy", "self"):
+        return (prefs if prefs is not None else _set_pref_values()).get(key)
+    if key == "volunteer":
+        try:
+            return "on" if _volunteer_load().get("share_cpu") else "off"
+        except Exception:
+            return None
+    if key == "tools":
+        try:
+            return "on" if _tools_running() else "off"
+        except Exception:
+            return None
+    if key in _LLM_CFG_SPEC:
+        try:
+            return _llm_config().get(key)
+        except Exception:
+            return None
+    return None
+
+
+def _set_spec(key: str) -> dict | None:
+    for s in _SET_KEYS:
+        if s["key"] == key:
+            return s
+    return None
+
+
+def _name_taken(new: str) -> str | None:
+    """Another registered bee already answers to this name — hivv node/ask/
+    reach all resolve BY NAME, so a duplicate makes every one of them
+    ambiguous for the whole hive. Returns the other bee, or None."""
+    try:
+        code, p = http("GET", "/api/control/nodes", timeout=5)
+        if code != 200 or not isinstance(p, dict):
+            return None            # hub unreachable: we cannot judge — allow
+        # Read state DIRECTLY rather than _my_node_id(): that helper caches
+        # into a module global on first call, so a value captured before a
+        # state change would misjudge the collision check forever after.
+        me = str((read_state() or {}).get("node_id") or "").lower()
+        for n in p.get("nodes") or []:
+            nid = str(n.get("id") or "").lower()
+            nm = str(n.get("name") or "").lower()
+            if nid and nid == me:
+                continue
+            if new in (nid, nm):
+                return str(n.get("name") or nid)
+    except Exception:
+        return None
+    return None
+
+
+def _set_apply(key: str, value: str) -> tuple[bool, str]:
+    """Write one key. Returns (ok, message) — never raises, never half-writes
+    a value it could not validate."""
+    spec = _set_spec(key)
+    if not spec:
+        return False, f"unknown key {key!r}"
+    v = str(value).strip()
+
+    if key == "name":
+        low = v.lower()
+        if not _NAME_RE.match(low):
+            return False, (f"name must be 1-32 chars of letters, digits, - or _ "
+                           f"and start with a letter or digit (got {v!r})")
+        taken = _name_taken(low)
+        if taken:
+            return False, (f"another bee already answers to {taken!r} — pick a "
+                           f"different name, or address it by its node id")
+        try:
+            st = read_state() or {}
+            st["name"] = low
+            write_state(st)
+        except OSError as e:
+            return False, f"cannot write agent state ({e})"
+        return True, (f"name is now {low!r} — it reaches the hive on the next "
+                      f"heartbeat (node id stays "
+                      f"{(read_state() or {}).get('node_id') or 'unchanged'})")
+
+    if key in ("mode", "privacy", "self"):
+        body = {}
+        if key == "mode":
+            body = {"mode": None if v in ("off", "none", "clear", "auto") else v}
+        elif key == "privacy":
+            body = {"privacy": None if v in ("off", "none", "clear") else v}
+        else:
+            body = {"self_nodes": [] if v in ("off", "none", "clear") else [v]}
+        try:
+            code, p = http("PUT", "/api/prefs", body=body)
+        except Exception as e:
+            return False, f"hub unreachable ({e})"
+        if code == 200 and isinstance(p, dict) and p.get("ok"):
+            return True, f"{key} saved for {p.get('scope', 'you')}"
+        err = p.get("error") if isinstance(p, dict) else p
+        if isinstance(p, dict) and p.get("modes"):
+            err = f"modes: {', '.join(p['modes'])}"
+        return False, f"the hub refused {key}={v} ({err})"
+
+    if key == "volunteer":
+        on = v.lower() in ("on", "yes", "true", "enable", "1")
+        try:
+            ensure_dirs()
+            cfg = _volunteer_load()
+            cfg["share_cpu"] = on
+            if on:
+                cfg["opted_in_at"] = int(time.time())
+            _VOLUNTEER_FILE.write_text(json.dumps(cfg, indent=2))
+        except OSError as e:
+            return False, f"cannot write contribute.json ({e})"
+        return True, ("volunteer is ON — this box shares spare compute"
+                      if on else "volunteer is OFF — this box keeps its compute")
+
+    if key == "tools":
+        on = v.lower() in ("on", "yes", "true", "enable", "1")
+        try:
+            cmd_tools(_ArgNamespace(action="on" if on else "off"))
+        except SystemExit:
+            pass
+        except Exception as e:
+            return False, f"tools server: {e}"
+        now = "on" if _tools_running() else "off"
+        return now == ("on" if on else "off"), f"local tool server is {now}"
+
+    # llm keys — same validator "hivv llm config --set" uses, so one spec.
+    if "=" not in f"{key}={v}":
+        return False, "use key=value"
+    errs = _llm_config_set([f"{key}={v}"])
+    if errs:
+        return False, "; ".join(errs)
+    return True, f"{key} = {v} — takes effect on: {APP} restart llm"
+
+
+def _set_clear(key: str) -> tuple[bool, str]:
+    """Reset one key to its default. Same stores as _set_apply, never a wipe
+    of anything the operator did not name."""
+    spec = _set_spec(key)
+    if not spec:
+        return False, f"unknown key {key!r}"
+    if key == "name":
+        try:
+            st = read_state() or {}
+            st.pop("name", None)
+            write_state(st)
+        except OSError as e:
+            return False, f"cannot write agent state ({e})"
+        return True, (f"name falls back to the hostname "
+                      f"({socket.gethostname().split('.')[0]}) on the next heartbeat")
+    if key in ("mode", "privacy", "self"):
+        return _set_apply(key, "off")
+    if key in ("volunteer", "tools"):
+        return _set_apply(key, "off")
+    if key in _LLM_CFG_SPEC:
+        errs = _llm_config_unset([key])
+        if errs:
+            return False, "; ".join(errs)
+        return True, f"{key} removed from llm-config.json (back to its default)"
+    return False, f"unknown key {key!r}"
+
+
+def _set_autodetect() -> list:
+    """Fill in the COMPUTATION keys this box can work out, and leave the rest
+    alone. Returns [(key, value), ...] that were written.
+
+    Two deliberate limits:
+      * only keys NOBODY has set — auto never overwrites an operator's choice;
+      * never consent (volunteer, tools) or preference (mode, privacy, self) —
+        a detector may choose for the machine, never for the person.
+    """
+    wrote = []
+    cfg = {}
+    try:
+        cfg = _llm_config()
+    except Exception:
+        cfg = {}
+    try:
+        gib = (os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")) / 1024 ** 3
+    except (AttributeError, OSError, ValueError):
+        gib = 0
+    if "ngl" not in cfg:
+        try:
+            ngl = "99" if _llm_gpus() else "0"
+        except Exception:
+            ngl = "0"
+        errs = _llm_config_set([f"ngl={ngl}"])
+        if not errs:
+            wrote.append(("ngl", ngl))
+    if "ctx" not in cfg and gib:
+        ctx = "16384" if gib >= 32 else ("8192" if gib >= 16 else
+                                         ("4096" if gib >= 8 else "2048"))
+        errs = _llm_config_set([f"ctx={ctx}"])
+        if not errs:
+            wrote.append(("ctx", ctx))
+    return wrote
+
+
+def _set_row(spec: dict, prefs: dict, wide: bool = False) -> str:
+    key = spec["key"]
+    val = _set_get(key, prefs)
+    shown = "—" if val in (None, "") else str(val)
+    if key == "name" and val:
+        shown = f"{val}  (node id {(read_state() or {}).get('node_id') or '?'})"
+    line = f"  {key:<10} {shown:<34}"
+    if wide:
+        line += f" {spec['stored']:<26} {spec['help']}"
+    else:
+        line += f" [{_SCOPE_LABEL[spec['scope']]}]"
+    return line
+
+
+def cmd_set(args) -> None:
+    """hivv set [KEY [VALUE]] | help | all | auto — every knob this tool turns.
+
+    hivv set            the table: every key, its current value, where it lives
+    hivv set help       the same, with what each key means
+    hivv set all        verbose: value, where it is stored, what it does
+    hivv set auto       detect THIS box and fill in only the keys nobody set
+    hivv set <key>      one key: current value, choices, how to clear it
+    hivv set <key> <v>  set it (validated before anything is written)
+    hivv clear <key>    back to the default
+    """
+    import difflib   # function scope on purpose (the module never imports it,
+                     # and a bare use below would be a NameError at runtime)
+    key = (getattr(args, "key", None) or "").strip().lower()
+    values = [str(v) for v in (getattr(args, "values", None) or [])]
+    prefs = None
+
+    if not key:
+        prefs = _set_pref_values()
+        print(f"\n\033[1m{APP} set\033[0m — every knob this tool can turn\n")
+        print(f"  {'KEY':<10} {'CURRENT':<34} SCOPE")
+        print(f"  {'─'*10} {'─'*34} {'─'*12}")
+        for s in _SET_KEYS:
+            print(_set_row(s, prefs))
+        if prefs.get("_unreadable"):
+            print(f"  \033[2m· mode / privacy / self are read from the hub and could "
+                  f"not be read right now — unreadable is not the same as unset "
+                  f"(try: {APP} prefs show)\033[0m")
+        print(f"\n  set one:    {APP} set name wild   ·   {APP} set mode fast")
+        print(f"  see one:    {APP} set ctx          ·   {APP} set help")
+        print(f"  reset one:  {APP} clear ctx        ·   everything: {APP} set all\n")
+        return
+
+    if key in ("help", "?", "-h"):
+        prefs = _set_pref_values()
+        print(f"\n\033[1m{APP} set help\033[0m — what each key means\n")
+        for s in _SET_KEYS:
+            val = _set_get(s["key"], prefs)
+            cur = "—" if val in (None, "") else str(val)
+            print(f"  \033[1m{s['key']:<10}\033[0m {s['help']}")
+            print(f"             now: {cur} · stored in: {s['stored']}")
+            if s["choices"]:
+                print(f"             one of: {' | '.join(s['choices'])}")
+            print(f"             {APP} set {s['key']} <value>   ·   {APP} clear {s['key']}")
+        if prefs.get("_unreadable"):
+            print(f"  \033[2m· mode / privacy / self show — because the hub could not "
+                  f"be reached, not because they are unset\033[0m")
+        print(f"\n  also: {APP} name <new-name>  (short for {APP} set name ...)")
+        print(f"        {APP} set auto         (fill in what this box can work out)")
+        print(f"        {APP} set all          (the same, with storage + help)\n")
+        return
+
+    if key == "all":
+        prefs = _set_pref_values()
+        print(f"\n\033[1m{APP} set all\033[0m — every key, where it lives, what it does\n")
+        print(f"  {'KEY':<10} {'CURRENT':<30} {'STORED':<26} MEANING")
+        print(f"  {'─'*10} {'─'*30} {'─'*26} {'─'*40}")
+        for s in _SET_KEYS:
+            print(_set_row(s, prefs, wide=True))
+        print(f"\n  \033[2mset: {APP} set <key> <value> · reset: {APP} clear <key>"
+              f" · detect: {APP} set auto\033[0m\n")
+        return
+
+    if key == "auto":
+        wrote = _set_autodetect()
+        print(f"\n\033[1m{APP} set auto\033[0m — detected this box\n")
+        if wrote:
+            for k, v in wrote:
+                print(f"  \033[32m✓\033[0m {k} = {v}")
+            print(f"\n  \033[2mapplies on next restart: {APP} restart llm\033[0m")
+        else:
+            print("  · nothing to fill in — every detectable key is already set")
+        print(f"  \033[2mleft alone on purpose: volunteer, tools, mode, privacy, self"
+              f" (consent and preference are yours, not this box's to guess)\033[0m")
+        print(f"  \033[2malso left alone: keys you already set — auto never overwrites"
+              f" an operator's choice\033[0m\n")
+        return
+
+    spec = _set_spec(key)
+    if not spec:
+        close = difflib.get_close_matches(key, [s["key"] for s in _SET_KEYS],
+                                          n=1, cutoff=0.6)
+        hint = f" — did you mean {APP} set {close[0]}?" if close else ""
+        print(f"  \033[31m✗\033[0m no such key {key!r}{hint}")
+        print(f"    every key: {APP} set   ·   what it means: {APP} set help")
+        return
+
+    if not values:                      # show one key
+        prefs = _set_pref_values()
+        val = _set_get(key, prefs)
+        cur = "—" if val in (None, "") else str(val)
+        print(f"\n  \033[1m{key}\033[0m = {cur}")
+        print(f"    {spec['help']}")
+        print(f"    stored in: {spec['stored']}")
+        if spec["choices"]:
+            print(f"    one of:    {' | '.join(spec['choices'])}")
+        print(f"    set:       {APP} set {key} <value>")
+        print(f"    reset:     {APP} clear {key}\n")
+        return
+
+    value = " ".join(values)            # names may contain spaces? no — but be kind
+    if spec["choices"] and value.lower() not in spec["choices"]:
+        print(f"  \033[31m✗\033[0m {key} must be one of: "
+              f"{' | '.join(spec['choices'])}")
+        return
+    ok, msg = _set_apply(key, value)
+    mark = "\033[32m✓\033[0m" if ok else "\033[31m✗\033[0m"
+    print(f"  {mark} {msg}\n")
+    if ok and key in ("np", "ctx", "ngl", "port", "host", "model"):
+        print(f"  \033[2mverify with: {APP} llm config\033[0m\n")
+
+
+def cmd_clear(args) -> None:
+    """hivv clear [KEY] — reset a key (or show what is currently set)."""
+    key = (getattr(args, "key", None) or "").strip().lower()
+    if not key:
+        prefs = _set_pref_values()
+        set_now = [(s["key"], _set_get(s["key"], prefs)) for s in _SET_KEYS]
+        custom = [(k, v) for k, v in set_now
+                  if v not in (None, "") and not (k == "name")]
+        print(f"\n\033[1m{APP} clear\033[0m — nothing is cleared until you name it\n")
+        if custom:
+            print(f"  {'KEY':<10} CURRENT")
+            for k, v in custom:
+                print(f"  {k:<10} {v}")
+            print(f"\n  reset one:  {APP} clear <key>")
+            print(f"  reset many: {APP} clear <key>   (repeat the command)")
+        else:
+            print("  · every key is at its default — nothing to clear")
+        print(f"\n  \033[2m{APP} name <new-name> also works for the bee's name\033[0m\n")
+        return
+    ok, msg = _set_clear(key)
+    mark = "\033[32m✓\033[0m" if ok else "\033[31m✗\033[0m"
+    print(f"  {mark} {msg}\n")
+
+
+def cmd_set_name(args) -> None:
+    """hivv name [NEW-NAME] — what this bee is called (alias of set name)."""
+    vals = [str(v) for v in (getattr(args, "values", None) or [])]
+    if not vals:
+        st = read_state() or {}
+        print(f"\n  this bee is \033[1m{_display_name()}\033[0m"
+              f"   (node id {st.get('node_id') or '?'})")
+        print(f"  change it: {APP} name <new-name>\n")
+        return
+    ok, msg = _set_apply("name", " ".join(vals))
+    mark = "\033[32m✓\033[0m" if ok else "\033[31m✗\033[0m"
+    print(f"  {mark} {msg}\n")
 
 
 # ── which window did they ask for? ────────────────────────────────────────────
@@ -18892,6 +19603,34 @@ def cmd_security(args) -> None:
     print()
 
 
+def _prov_numbers(rows: list) -> list:
+    """Coerce the provenance timing columns ONCE, at the door.
+
+    Postgres bigint/numeric ride the wire as STRINGS (node-pg's default):
+    `duration_ms: '15217'`, `tokens_per_sec: '0.66'`. Every
+    `isinstance(v, (int, float))` check then answered "not a number" and
+    printed an em-dash — live on 2026-12-03, `hivv history` showed — for
+    BOTH columns on every row while the numbers sat in the payload.
+    `hivv speeds` had already learned this the hard way (its rollups did
+    `sum(['1', '2'])` and crashed); this is that fix, SHARED, so the next
+    command reading these rows does not re-derive it.
+
+    Coerce, never guess: a string that parses becomes a number, anything
+    else becomes None (no data), a real 0 stays 0 (measured zero), and
+    numbers are left exactly as they arrived."""
+    for r in rows:
+        if not isinstance(r, dict):
+            continue
+        for k in ("duration_ms", "ttfb_ms", "tokens_per_sec"):
+            v = r.get(k)
+            if isinstance(v, str):
+                try:
+                    r[k] = float(v.strip())
+                except ValueError:
+                    r[k] = None
+    return rows
+
+
 def cmd_history(args) -> None:
     """hivv history — recent hive activity: every recorded request (duration,
     tok/s, who answered) + this brain's local iq/exam events.
@@ -18906,6 +19645,7 @@ def cmd_history(args) -> None:
     if code != 200 or not isinstance(p, dict):
         die(f"history unavailable: {p}")
     rows = [r for r in ((p.get("data") or {}).get("rows") or []) if isinstance(r, dict)]
+    _prov_numbers(rows)   # '15217' is a number, not a dash — see the helper
     if getattr(args, "json_output", False):
         print(json.dumps(rows, indent=2))
         return
@@ -21760,15 +22500,13 @@ def cmd_speeds(args) -> None:
         except (TypeError, ValueError):
             return None
 
-    # Numeric columns sometimes arrive as STRINGS (pg numeric → JSON), and
-    # `sum(['1', '2'])` raised TypeError — `hivv speeds` crashed on its own
-    # data in three places (summary, by-user, by-bee rollups). Normalise
-    # ONCE here so every consumer gets numbers; coercing at each read site
-    # missed the rollup and the crash came back.
-    for _r in rows:
-        for _k in ("duration_ms", "ttfb_ms", "tokens_per_sec"):
-            if _k in _r:
-                _r[_k] = _f(_r[_k])
+    # Normalise ONCE, at the door — `_prov_numbers` carries the WHY (pg
+    # numeric → JSON strings; `sum(['1', '2'])` crashed these rollups in
+    # three places, and coercing at each read site missed the rollup and the
+    # crash came back). One implementation now serves history, the node card
+    # and this ledger, so the next reader of provenance rows cannot re-derive
+    # it — the lesson of this very block.
+    _prov_numbers(rows)
 
     durs = sorted(d for d in (r.get("duration_ms") for r in rows) if d is not None)
     # non-stream rows record ttfb == duration BY DEFINITION — excluding them
@@ -23109,7 +23847,13 @@ def cmd_top(args) -> None:
         models = len(n.get("local_models", []))
         tasks = n.get("metrics", {}).get("active_jobs", 0)
         hb = n.get("last_heartbeat", 0)
-        hb_age = int(_t.time()) - (hb / 1000) if hb else -1
+        # Same law as nodes/node: a measured 0 is data (clamp), only an
+        # ABSENT heartbeat is "?" — int() truncation made a fresh heartbeat
+        # render as a negative age here too.
+        _age = n.get("heartbeat_age_s")
+        if _age is None:
+            _age = max(0.0, int(_t.time()) - (hb / 1000)) if hb else -1
+        hb_age = _age
         hb_str = f"{int(hb_age)}s" if hb_age >= 0 else "?"
 
         print(f"  {name:<16} {cpu:>5.0f}%  {mem:>5.0f}%  {gpu_str:<12} {models:<7} {tasks:<7} {hb_str}")
@@ -23773,10 +24517,12 @@ def _llm_gpu_offload_default() -> bool:
     default is 0, and the installer was building a CPU-only binary anyway.
 
     A box with NO usable GPU gets no -ngl at all — 0 is the honest answer
-    there.
+    there. Same rule on a legacy Mac (macOS < 11): it builds CPU-only, so
+    `-ngl 99` would be offload requested of a binary with nothing to
+    offload to.
     """
     if sys.platform == "darwin":
-        return True
+        return not _darwin_legacy()
     for g in _llm_gpus():
         if g.get("backend") in ("cuda", "vulkan", "hip"):
             return True
@@ -24015,6 +24761,12 @@ _GGUF_MODELS = {
         "repo":  "bartowski/google_gemma-3-1b-it-GGUF",
         "file":  "google_gemma-3-1b-it-Q4_K_M.gguf",
         "size_gb": 0.81,
+    },
+    "qwen2.5:0.5b": {
+        "desc":  "~0.46 GB, Qwen 2.5 0.5B Instruct — THE 0.5B, weakest hardware, still useful",
+        "repo":  "Qwen/Qwen2.5-0.5B-Instruct-GGUF",
+        "file":  "qwen2.5-0.5b-instruct-q4_k_m.gguf",
+        "size_gb": 0.46,
     },
     "qwen3:0.6b": {
         "desc":  "~0.4 GB, Qwen 3 0.6B — smallest useful model",
@@ -24976,6 +25728,86 @@ def cmd_llm_suggest(args):
         print(f"    ollama pull {models[0][0]}")
 
 
+def _llm_gen_probe(timeout: float = 60.0) -> dict | None:
+    """One real generation against THIS box's local server — the speed the
+    hive asks for (tok/s), read from llama-server's OWN `timings`, never
+    guessed from word counts (the hive-wide benchmark's fallback splits on
+    spaces, which counts a sentence, not a token).
+
+    Returns {"tps", "ttft_ms", "tokens", "model", "port"} or None when
+    nothing local is serving. Never raises — a bench that cannot reach its
+    own LLM prints the hardware it measured and moves on."""
+    ports = []
+    try:
+        st = read_state() or {}
+        _p = int((st.get("llm") or {}).get("port") or 0)
+        if _p:
+            ports.append(_p)
+    except Exception:
+        pass
+    for _p in (8080, 8090, 8081, 8082, 11434, 1234):
+        if _p not in ports:
+            ports.append(_p)
+    for port in ports:
+        if not _llm_alive_port(port):
+            continue
+        try:
+            req = urllib.request.Request(f"http://127.0.0.1:{port}/v1/models",
+                                         headers={"accept": "application/json"})
+            with urllib.request.urlopen(req, timeout=3) as r:
+                _m = json.loads(r.read().decode("utf-8", errors="replace"))
+            _lst = _v1_models_names(_m)
+            name = str((_lst[0].get("id") or _lst[0].get("name")
+                        or "local")) if _lst else "local"
+        except Exception:
+            name = "local"
+        payload = json.dumps({
+            "model": name,
+            "prompt": "Write one short sentence about honey bees.",
+            "max_tokens": 96, "temperature": 0, "stream": False,
+        }).encode()
+        req = urllib.request.Request(f"http://127.0.0.1:{port}/v1/completions",
+                                     data=payload,
+                                     headers={"Content-Type": "application/json"})
+        t0 = time.perf_counter()
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                data = json.loads(r.read().decode("utf-8", errors="replace"))
+        except Exception:
+            return None
+        wall = time.perf_counter() - t0
+        tim = data.get("timings") or {}
+        try:
+            pred_n = int(tim.get("predicted_n") or 0)
+        except (TypeError, ValueError):
+            pred_n = 0
+        try:
+            pred_ms = float(tim.get("predicted_ms") or 0)
+        except (TypeError, ValueError):
+            pred_ms = 0.0
+        try:
+            prompt_ms = float(tim.get("prompt_ms") or 0)
+        except (TypeError, ValueError):
+            prompt_ms = 0.0
+        if pred_n > 0 and pred_ms > 0:
+            # llama-server measured the run itself: prompt_ms IS the wait
+            # before the first token, predicted_ms the generation window.
+            tps = pred_n / (pred_ms / 1000.0)
+            ttft = prompt_ms
+        else:
+            # Another OpenAI-shaped server without timings: honest wall
+            # clock over the words that actually came back.
+            _txt = str(((data.get("choices") or [{}])[0]).get("text") or "")
+            gen_tokens = len(_txt.split())
+            tps = (gen_tokens / wall) if (wall > 0 and gen_tokens) else 0.0
+            ttft = wall * 1000.0
+        if tps <= 0:
+            return None
+        return {"tps": round(tps, 1), "ttft_ms": int(ttft),
+                "tokens": pred_n or None, "model": name, "port": port}
+    return None
+
+
 def cmd_llm_bench(args):
     import hashlib, tempfile
     specs = _llm_sys_specs()
@@ -25054,6 +25886,19 @@ def cmd_llm_bench(args):
     if specs.get("ram_gb"):
         print(f"  RAM         : {specs['ram_gb']} GB")
 
+    # GENERATION — the number the hive actually asks for (tok/s on THIS
+    # box's model). One real completion against the local server, timed by
+    # llama-server itself. None = nothing serving; a measured "no LLM here"
+    # beats a hardware table that implies speed it never showed.
+    gen = _llm_gen_probe()
+    if gen:
+        _tk = (f"{gen['tokens']} tokens" if gen.get("tokens")
+               else "server timings")
+        print(f"  GENERATION  : \033[1m{gen['tps']} tok/s\033[0m · first-token "
+              f"~{gen['ttft_ms']} ms  ({gen['model']} on :{gen['port']}, {_tk})")
+    else:
+        print("  GENERATION  : (no local LLM serving — run: hivv llm setup)")
+
 
 def cmd_llm_status(args):
     cmd_llm_detect(args)
@@ -25122,8 +25967,8 @@ def _llm_running_key(port: int) -> str | None:
         return None
     try:
         data = json.loads(blob)
-        ids = [str(m.get("id") or "").lower()
-               for m in (data.get("models") or []) if isinstance(m, dict)]
+        ids = [str(m.get("id") or m.get("name") or "").lower()
+               for m in _v1_models_names(data)]
     except Exception:
         ids = [blob.lower()]              # not JSON — fall back to a sweep
     if not ids:
@@ -25635,7 +26480,9 @@ def cmd_llm_install(args):
     if sysname == "Linux":
         cmd = ["sh", "-c", "curl -fsSL https://ollama.com/install.sh | sh"]
     elif sysname == "Darwin":
-        cmd = ["brew", "install", "ollama"]
+        # brew may simply not be installed — calling it anyway raises
+        # FileNotFoundError (a raw traceback) instead of advice.
+        cmd = ["brew", "install", "ollama"] if shutil.which("brew") else None
     elif sysname.startswith("MINGW") or sysname.startswith("MSYS") or sysname == "Windows":
         if _llm_which("winget"):
             cmd = ["winget", "install", "--id", "Ollama.Ollama",
@@ -25677,6 +26524,9 @@ def cmd_llm_install(args):
     print(f"\033[1m{APP} llm install --auto\033[0m — installing ollama on {sysname}")
     print(f"  \033[2m(this installs OLLAMA — for the hive's default path use: {APP} llm install-llama --auto)\033[0m")
     if cmd is None:
+        if sysname == "Darwin":
+            die(f"no Homebrew on this Mac — the hive's path builds llama.cpp instead:\n"
+                f"    {APP} llm install-llama --auto")
         die(f"no native installer known for {sysname}; try `{APP} llm install --docker --auto`")
     print(f"  $ {' '.join(cmd)}")
     rc = _sp.call(cmd)
@@ -25931,6 +26781,48 @@ def _build_tool_run_privileged(cmd: list, mode: str, quiet: bool = False) -> boo
         return False
 
 
+def _darwin_pip_install_cmake() -> bool:
+    """`python3 -m pip install --user cmake`, then put its bin on PATH.
+
+    Returns True when `cmake` is runnable afterwards. Never raises — a pip
+    without network, a pip-less python, or a wheel that cannot load on THIS
+    macOS all return False and the caller falls through to the printed hint.
+
+    WHY pip: on a Mac with no Homebrew there is no package manager to
+    escalate to, yet python.org's installer (or Xcode's python) already
+    put pip there — and cmake ships as a prebuilt wheel, so nothing has to
+    be compiled to install the thing that compiles everything else.
+    (eden, 2026-12-03: brew missing, every prebuilt llama.cpp dying at
+    dyld — the source build needed cmake from somewhere.)"""
+    import subprocess as _sp
+    for py in (sys.executable, shutil.which("python3"),
+               "/usr/local/bin/python3", "/opt/homebrew/bin/python3"):
+        if not py or not os.path.isfile(py):
+            continue
+        try:
+            r = _sp.run([py, "-m", "pip", "install", "--user", "cmake"],
+                        capture_output=True, text=True, timeout=600)
+        except Exception:
+            continue
+        if r.returncode != 0:
+            continue
+        # pip --user on macOS lands in ~/Library/Python/<ver>/bin — never
+        # on PATH, which is exactly how an install can "succeed" and the
+        # next line still say: cmake: command not found.
+        try:
+            out = _sp.run([py, "-c", "import site; print(site.USER_BASE)"],
+                          capture_output=True, text=True, timeout=20).stdout
+            base = out.strip().splitlines()[-1]
+        except Exception:
+            base = ""
+        cand = os.path.join(base, "bin", "cmake") if base else ""
+        if cand and os.path.isfile(cand):
+            os.environ["PATH"] = (os.path.dirname(cand) + os.pathsep
+                                  + os.environ.get("PATH", ""))
+            return shutil.which("cmake") is not None
+    return shutil.which("cmake") is not None
+
+
 def _ensure_build_tools(tools: list) -> bool:
     """Guarantee the build tools exist. Returns True when all are present.
 
@@ -25963,6 +26855,21 @@ def _ensure_build_tools(tools: list) -> bool:
                 print(f"  \033[32m✓\033[0m installed: {', '.join(names)}")
                 return True
 
+    # macOS WITHOUT Homebrew: pip is the package manager this Mac already
+    # has. cmake is a wheel — no compiler needed to install it — and this
+    # is the only escalation path on a brew-less Mac. Skipped under the
+    # suite (a test must never reach for the network on its own).
+    if (sys.platform == "darwin" and not pm and "cmake" in missing
+            and not os.environ.get("PYTEST_CURRENT_TEST")
+            and not os.environ.get("CI")):
+        print("  \033[33m→\033[0m installing cmake via pip --user "
+              "(no Homebrew needed)…")
+        if _darwin_pip_install_cmake():
+            still = [t for t in missing if not _build_tool_present(t)]
+            if not still:
+                print(f"  \033[32m✓\033[0m installed: {', '.join(names)} (pip --user)")
+                return True
+
     # Could not auto-install — print the EXACT command (never a traceback).
     hint = _BUILD_TOOL_HINTS.get(pm, "")
     if not hint and sys.platform == "darwin":
@@ -25983,9 +26890,18 @@ def _ensure_build_tools(tools: list) -> bool:
               file=sys.stderr)
         print("        brew install cmake", file=sys.stderr)
         print(file=sys.stderr)
-        print(f"      \033[1mor skip the build entirely\033[0m — llama.cpp ships "
-              f"prebuilt macOS binaries (no Homebrew):", file=sys.stderr)
-        print(f"        {APP} llm install-llama --auto", file=sys.stderr)
+        if _darwin_legacy():
+            # Prebuilt binaries need macOS 11+ — they cannot rescue THIS
+            # Mac, so do not send the user back to a path that is known to
+            # fail here (it is the loop that produced this hint).
+            print("      \033[1mno Homebrew?\033[0m pip can install cmake "
+                  "instead:", file=sys.stderr)
+            print("        python3 -m pip install --user cmake", file=sys.stderr)
+            print(file=sys.stderr)
+        else:
+            print(f"      \033[1mor skip the build entirely\033[0m — llama.cpp ships "
+                  f"prebuilt macOS binaries (no Homebrew):", file=sys.stderr)
+            print(f"        {APP} llm install-llama --auto", file=sys.stderr)
         print()
         return False
     if not hint:
@@ -26025,6 +26941,20 @@ def _ensure_build_tools(tools: list) -> bool:
 # never in the 5-minute auto-update loop.
 
 _LLAMA_RELEASES_API = "https://api.github.com/repos/ggerganov/llama.cpp/releases?per_page=10"
+
+# The last llama.cpp release whose llama-server closure compiles on a
+# legacy Mac (macOS < 11). Those Macs ship a libc++ with NO <filesystem>
+# at all (eden, 10.13.6: "fatal error: 'filesystem' file not found"), and
+# the disease spread through the tree: by b4400 ggml-backend-reg.cpp and
+# common/common.cpp include it unconditionally, by b7870 twelve files in
+# the closure do. b4200's only hit is common/json.hpp behind
+# `#elif JSON_HAS_FILESYSTEM`, which evaluates to 0 where the header is
+# absent — so nothing actually includes it. b4200 still carries qwen2
+# (arch landed 2024-04) and the GGML_ACCELERATE gate. The prebuilt
+# releases are no rescue either — every one tested (b9000 → b12969)
+# carries LC_DYLD_CHAINED_FIXUPS and refuses to load below macOS 11.
+# Newer is not better here: newer cannot compile.
+_LLAMA_LEGACY_TAG = "b4200"
 
 
 def _llama_server_bin(bin_dir: str | None = None) -> str:
@@ -26309,6 +27239,11 @@ def _llama_prebuilt_install() -> bool:
                                                         "CMakeLists.txt")) else "missing"
     if state == "occupied":
         return False                    # never touch it — the caller names it
+    if _darwin_legacy():
+        # Every release binary needs macOS 11+ dyld (LC_DYLD_CHAINED_FIXUPS)
+        # — downloading one to rediscover that is a 12 MB formality. The
+        # source build below is the real path on this Mac.
+        return False
 
     tag, url = _llama_prebuilt_asset()
     if not url:
@@ -26390,6 +27325,32 @@ def _llama_prebuilt_install() -> bool:
                     if os.path.isfile(_llama_server_bin(c))), None)
         if src is None:
             return False                # not a llama.cpp release layout
+
+        # A prebuilt that cannot RUN must not be installed. The payload is
+        # still in the temp dir — probe it HERE, before anything moves into
+        # ~/llama.cpp: the old code installed blind, `llm setup` reported
+        # "✓ llama.cpp built", and the first serve died with "Abort trap: 6"
+        # (eden, 2026-12-03 — dyld refused the binary on macOS 10.13).
+        _probe = _llama_server_bin(src)
+        try:
+            os.chmod(_probe, 0o755)
+        except OSError:
+            pass
+        # rc, not merely "did exec start": a dyld refusal (macOS 10.13 vs
+        # LC_DYLD_CHAINED_FIXUPS) EXECUTES fine, prints its error, and
+        # aborts with rc=-6 — the post-copy probe below only catches
+        # OSError, so it waves that one through. The message is left on
+        # stderr on purpose: "dyld: cannot load …" IS the diagnosis.
+        try:
+            _rc = subprocess.call([_probe, "--version"],
+                                  stdout=subprocess.DEVNULL,
+                                  stderr=subprocess.DEVNULL, timeout=30)
+        except (OSError, subprocess.SubprocessError):
+            _rc = -1
+        if _rc != 0:
+            print(f"  \033[33m…\033[0m the prebuilt won't run on this Mac "
+                  f"(exit {_rc}) — building from source instead")
+            return False
 
         # Into ~/llama.cpp/build/bin — precisely where _llama_tree_state and
         # every serve path already look, so nothing else has to learn this.
@@ -26568,6 +27529,37 @@ def _llm_path_advice() -> str:
             f"    source {rc}")
 
 
+def _darwin_legacy() -> bool:
+    """True on a Mac the modern llama.cpp path cannot reach (macOS < 11).
+
+    TWO walls, both proven live on eden (2011 iMac, 10.13.6, Apple LLVM
+    10.0.0, 2026-12-03):
+
+      · the OFFICIAL PREBUILT dies at dyld — "cannot load 'llama-server'
+        (load command 0x80000034 is unknown)" — LC_DYLD_CHAINED_FIXUPS,
+        understood only by macOS 11+'s dyld. Every prebuilt release tested
+        (b9000 → b12969) carries it;
+      · a SOURCE build cannot compile the SDK headers llama.cpp pulls in:
+        GGML_ACCELERATE drags Accelerate → vImage → CoreVideo/AppleEvents/
+        SecTrust, whose availability-attribute syntax this clang predates,
+        and cpp-httplib's macOS-keychain include hits the same SecTrust.h.
+
+    A legacy box therefore builds CPU-only (no Metal, no Accelerate, no
+    BLAS), from the last tag that compiles there (_LLAMA_LEGACY_TAG), with
+    the one define that unblocks SecTrust. CPU-only is slow, never broken."""
+    if sys.platform != "darwin":
+        return False
+    ver = platform.mac_ver()[0]
+    if not ver:
+        # Not a real Mac (a faked platform, or a mac_ver that answered with
+        # nothing): never assume the legacy path from absent evidence.
+        return False
+    try:
+        return int(ver.split(".")[0] or 0) < 11
+    except (ValueError, IndexError):
+        return False
+
+
 def _llm_cmake_gpu_flags() -> tuple[list, list]:
     """(flags, notes) — the cmake flags that make llama.cpp USE the GPU.
 
@@ -26594,6 +27586,28 @@ def _llm_cmake_gpu_flags() -> tuple[list, list]:
     """
     notes = []
     if sys.platform == "darwin":
+        if _darwin_legacy():
+            # The whole modern path (prebuilt + Metal + Accelerate/BLAS) is
+            # unavailable on this Mac — see _darwin_legacy. GGML_ACCELERATE
+            # and GGML_BLAS are OFF *explicitly*: both default ON for Apple
+            # and both drag in SDK headers this clang cannot parse.
+            # CMAKE_CXX_FLAGS carries three no-ops-when-unneeded fixes,
+            # each earned on a real failure (eden, 2026-12-03):
+            #   API_TO_BE_DEPRECATED — SDK availability syntax this clang
+            #     predates (cpp-httplib's keychain include, SecTrust.h);
+            #   -include errno.h — gguf.cpp used strerror(errno) behind a
+            #     transitive include this libc++ does not provide;
+            #   -UCPPHTTPLIB_…_KEYCHAIN — the target's -D lands BEFORE our
+            #     flags on the command line, so this -U wins and drops the
+            #     __SecCertificate block this clang cannot parse.
+            return (["-DGGML_METAL=OFF", "-DGGML_ACCELERATE=OFF",
+                     "-DGGML_BLAS=OFF",
+                     "-DCMAKE_CXX_FLAGS=-DAPI_TO_BE_DEPRECATED=100000 "
+                     "-include errno.h "
+                     "-UCPPHTTPLIB_USE_CERTS_FROM_MACOSX_KEYCHAIN"],
+                    ["old macOS (< 11): building CPU-only — this Mac's "
+                     "compiler cannot parse the SDK headers the GPU/BLAS "
+                     "backends include (proven: eden, 10.13.6)"])
         return (["-DGGML_METAL=ON"], [])
     if shutil.which("nvcc") and shutil.which("nvidia-smi"):
         return (["-DGGML_CUDA=ON"], [])
@@ -26612,6 +27626,98 @@ def _llm_cmake_gpu_flags() -> tuple[list, list]:
     return ([], notes)
 
 
+def _llm_legacy_patch_sources() -> tuple[bool, str]:
+    """Patch the legacy tag where an OLD toolchain gets it wrong.
+
+    Three real failures, each found live on eden (2011 iMac, 10.13.6,
+    Apple LLVM 10.0.0, building b4200 — 2026-12-03):
+
+      1. server.cpp builds std::string from a nlohmann::json value in two
+         places (sampler_names.emplace_back(name) / sampler_string += name).
+         On a modern libc++ the implicit conversion ranks cleanly; on this
+         one it is AMBIGUOUS (json → string AND → const char* AND → the
+         string's self-view): 2 errors. Both sites sit behind
+         name.is_string(), so get<std::string>() is exactly the meaning.
+      2. common.h + sampling.cpp: clang 10 emits a REFERENCE to the
+         implicit common_params_sampling destructor and never a definition —
+         "Undefined symbols ... ~common_params_sampling()" at link time.
+         Declaring the dtor in the class and defaulting it out-of-line in
+         sampling.cpp gives the linker the symbol it already asks for.
+
+    Every recipe is (old, new, guard): patch only when old is present AND
+    guard is absent (idempotent; a guard that arrived from upstream is
+    left alone). old gone AND guard gone = upstream restructured → an
+    honest note, and the compiler's own output stays the truth. Returns
+    (changed, message)."""
+    if not _darwin_legacy():
+        return False, ""
+    _json_pairs = [
+        ("sampler_names.emplace_back(name);",
+         "sampler_names.emplace_back(name.get<std::string>());", None),
+        ("sampler_string += name;",
+         "sampler_string += name.get<std::string>();", None),
+    ]
+    recipes = [
+        ("examples/server/server.cpp", _json_pairs),
+        ("tools/server/server.cpp", _json_pairs),
+        ("common/common.h", [
+            ("struct common_params_sampling {",
+             "struct common_params_sampling {\n"
+             "    ~common_params_sampling(); // legacy toolchain: force an "
+             "out-of-line dtor",
+             "~common_params_sampling"),
+        ]),
+        ("common/sampling.cpp", [
+            # the ANCHOR carries its own leading "struct " — inserting
+            # before a mid-line match glues the keyword onto the definition
+            # (a real bug in the first version of this patch, eden).
+            ("struct common_sampler * common_sampler_init(",
+             "common_params_sampling::~common_params_sampling() = default;\n\n"
+             "struct common_sampler * common_sampler_init(",
+             "common_params_sampling::~common_params_sampling()"),
+        ]),
+    ]
+    notes, total, any_drift = [], 0, False
+    for rel, pairs in recipes:
+        path = os.path.join(_LLAMA_CPP_DIR, rel)
+        if not os.path.isfile(path):
+            continue
+        try:
+            with open(path, encoding="utf-8") as f:
+                src = f.read()
+        except OSError as e:
+            notes.append(f"  \033[33m!\033[0m could not read {rel}: {e}")
+            continue
+        changed, drift = 0, False
+        for old, new, guard in pairs:
+            g = guard or new
+            if old in src and g not in src:
+                src = src.replace(old, new)
+                changed += 1
+            elif old not in src and g not in src:
+                drift = True
+        if changed:
+            try:
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write(src)
+            except OSError as e:
+                notes.append(f"  \033[33m!\033[0m could not patch {rel}: {e}")
+                continue
+            total += changed
+            notes.append(f"  \033[32m✓\033[0m patched {rel} for the old "
+                         f"toolchain ({changed} site(s))")
+        if drift:
+            any_drift = True
+            notes.append(f"  \033[33m!\033[0m {rel}: the old-Mac patch no "
+                         f"longer matches upstream — if the build fails "
+                         f"below, its output is the truth")
+    if total:
+        return True, "\n".join(notes)
+    if any_drift:
+        return False, "\n".join(notes)
+    return False, ""              # already patched (or no relevant files)
+
+
 def cmd_llm_install_llama(args):
     """Print (and optionally run) the steps to build llama.cpp from source."""
     import subprocess as _sp
@@ -26620,7 +27726,16 @@ def cmd_llm_install_llama(args):
     _gpu_flags, _gpu_notes = _llm_cmake_gpu_flags()
     build_cmd = ["cmake", "-B", "build", "-DCMAKE_BUILD_TYPE=Release",
                  "-DLLAMA_SERVER_VERBOSE=ON"] + _gpu_flags
-    compile_cmd = ["cmake", "--build", "build", "--config", "Release", "-j", str(os.cpu_count() or 4)]
+    # Old Macs do not survive a full-throttle compile: eden (4-core 2011
+    # iMac) rebooted TWICE at -j4 mid-build — thermal/PSU sag in a
+    # 15-year-old box, whatever the exact trip is. -j2 does the same work
+    # a little slower and the machine stays on (proven: the -j2 resume
+    # finished the build the -j4 runs did not).
+    _jobs = os.cpu_count() or 4
+    if _darwin_legacy():
+        _jobs = min(_jobs, 2)
+    compile_cmd = ["cmake", "--build", "build", "--config", "Release",
+                   "-j", str(_jobs)]
 
     _prebuilt_arch = _llama_prebuilt_arch()
     print(f"\033[1m{APP} llm install-llama\033[0m — install llama.cpp")
@@ -26739,14 +27854,26 @@ def cmd_llm_install_llama(args):
         # dies mid-pack on any flaky link — "RPC failed; curl 56 … early
         # EOF" (asher@wahi 2026-11-24). --depth 1 is ~60 MB instead of
         # ~400 MB; install-hivv.sh has cloned this way all along.
+        # Legacy Macs get the last tag that compiles THERE — see
+        # _LLAMA_LEGACY_TAG (b7880 added an unconditional <filesystem>
+        # include; macOS < 11's libc++ ships none).
+        _clone_branch = (["--branch", _LLAMA_LEGACY_TAG]
+                         if _darwin_legacy() else [])
+        if _clone_branch:
+            print(f"  \033[2mlegacy macOS — cloning {_LLAMA_LEGACY_TAG} "
+                  f"(the last release that builds here)\033[0m")
         last_rc = None
         for attempt in range(1, 4):
             if os.path.isdir(_LLAMA_CPP_DIR):
                 shutil.rmtree(_LLAMA_CPP_DIR, ignore_errors=True)   # attempt N-1's leftovers
             print(f"  \033[1m[1/3]\033[0m cloning… (attempt {attempt}/3, shallow)")
             try:
+                # *inside* the literal on purpose: the source-shape tests
+                # walk for a literal list whose head is "git" (the clone),
+                # and a list-concat BinOp is not an ast.List.
                 rc = _sp.call(["git", "-c", "http.version=HTTP/1.1", "clone",
-                               "--depth", "1", git_url, _LLAMA_CPP_DIR])
+                               "--depth", "1", *_clone_branch,
+                               git_url, _LLAMA_CPP_DIR])
             except (OSError, FileNotFoundError) as e:
                 die(f"git clone could not start: {e}\n"
                     f"    install git, then re-run: {APP} llm install-llama --auto")
@@ -26762,6 +27889,9 @@ def cmd_llm_install_llama(args):
                     f"    check the network, then re-run: {APP} llm install-llama --auto")
         _llm_hand_back(_LLAMA_CPP_DIR)
 
+    _patched, _pmsg = _llm_legacy_patch_sources()
+    if _pmsg:
+        print(_pmsg)
     print(f"  \033[1m[2/3]\033[0m configuring…")
     try:
         rc = _sp.call(build_cmd, cwd=_LLAMA_CPP_DIR)
@@ -26771,7 +27901,7 @@ def cmd_llm_install_llama(args):
     if rc != 0:
         die(f"cmake configure failed (rc={rc})")
 
-    print(f"  \033[1m[3/3]\033[0m compiling ({os.cpu_count() or 4} threads)…")
+    print(f"  \033[1m[3/3]\033[0m compiling ({_jobs} threads)…")
     try:
         rc = _sp.call(compile_cmd, cwd=_LLAMA_CPP_DIR)
     except (OSError, FileNotFoundError) as e:
@@ -27021,6 +28151,7 @@ def _gguf_menu(compact: bool = False) -> str:
     choice (Qwen vs Meta/facebook vs gemma), not just the default. compact=True
     returns just the small-key line for banners."""
     small = [
+        ("qwen2.5:0.5b", "~0.46 GB", "Qwen 2.5 0.5B — THE 0.5B, weakest hardware"),
         ("qwen3:0.6b", "~0.5 GB", "Qwen3 0.6B — weakest hardware, still useful"),
         ("qwen3:1.7b", "~1.2 GB", "Qwen3 1.7B — best small Qwen on CPU"),
         ("llama-3.2:1b", "~0.8 GB", "Meta (facebook) Llama 3.2 1B — tiniest Llama"),
@@ -27458,11 +28589,153 @@ def _llm_active_units() -> list:
     return enabled + rest
 
 
+def _llm_launchd_plist() -> Path:
+    """Where the LLM's LaunchAgent lives — the macOS twin of llama.service."""
+    return Path.home() / "Library" / "LaunchAgents" / "org.hivv.llm.plist"
+
+
+def _launchd_loaded(label: str = "org.hivv.llm") -> bool:
+    """Is `label` loaded in this login session's launchd? Never raises."""
+    try:
+        r = subprocess.run(["launchctl", "list"], capture_output=True,
+                           text=True, timeout=10)
+        return label in (r.stdout or "")
+    except Exception:
+        return False
+
+
+def _plist_esc(s) -> str:
+    """XML text escaping for a plist <string> — paths may hold & or <."""
+    return (str(s).replace("&", "&amp;").replace("<", "&lt;")
+            .replace(">", "&gt;"))
+
+
+def _llm_launchd_write(parts: list) -> tuple[bool, str]:
+    """Write the org.hivv.llm.plist carrying exactly this argv.
+
+    Shared by boot-on AND start: launchd runs the PLIST's arguments, never
+    the current config, so a start that does not rewrite the plist keeps
+    launching whatever argv was written last (`llm config --set np=1` then
+    `hivv restart llm` came back as -np 4 — eden E2E, 2026-12-03)."""
+    plist_path = _llm_launchd_plist()
+    _prog = "".join(f"      <string>{_plist_esc(p)}</string>\n" for p in parts)
+    log_path = STATE_DIR / "llama-launchd.log"
+    content = f"""<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>org.hivv.llm</string>
+  <key>ProgramArguments</key>
+  <array>
+{_prog}  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>StandardOutPath</key>
+  <string>{_plist_esc(log_path)}</string>
+  <key>StandardErrorPath</key>
+  <string>{_plist_esc(log_path)}</string>
+</dict>
+</plist>
+"""
+    try:
+        plist_path.parent.mkdir(parents=True, exist_ok=True)
+        plist_path.write_text(content)
+    except OSError as e:
+        return False, f"could not write {plist_path}: {e}"
+    return True, ""
+
+
+def _llm_launchd_enable(parts: list, port: int) -> tuple[bool, str]:
+    """Install + load the LaunchAgent for llama-server — macOS's `boot on`.
+
+    launchd has NO "enable without starting": the job runs RunAtLoad the
+    instant it is bootstrapped. So this takes the port over deliberately —
+    ONE owner, the same rule the systemd path keeps: OUR standalone server
+    is stopped and handed to launchd, a stranger on the port is a refusal
+    (never kill what isn't ours), and a server already launchd's stays put.
+    The plist itself is written by _llm_launchd_write — shared with start,
+    so config changes always reach the argv launchd will run."""
+    plist_path = _llm_launchd_plist()
+    log_path = STATE_DIR / "llama-launchd.log"
+    wok, wmsg = _llm_launchd_write(parts)
+    if not wok:
+        return False, wmsg
+
+    uid = f"gui/{os.getuid()}"
+    if _llm_alive_port(port):
+        owner = _llm_listener_pid(port)
+        st = read_state() or {}
+        our = int(((st.get("llm") or {}).get("pid") or 0))
+        if owner and owner == our:
+            # OUR standalone server — stop it; launchd takes the port over.
+            try:
+                os.kill(owner, signal.SIGTERM)
+                for _ in range(50):
+                    if not pid_alive(owner):
+                        break
+                    time.sleep(0.1)
+                if pid_alive(owner):
+                    os.kill(owner, signal.SIGKILL)
+            except OSError:
+                pass
+        elif not _launchd_loaded():
+            return False, (f"another program is serving on :{port} — stop it, "
+                           f"then re-run: {APP} llm boot on")
+    if _launchd_loaded():
+        # Re-run of `boot on` — the plist was just rewritten, so the next
+        # login gets the new argv; this session keeps its serving model.
+        if not _llm_alive_port(port):
+            subprocess.run(["launchctl", "start", "org.hivv.llm"],
+                           capture_output=True, timeout=20)
+    else:
+        # Stale session state (an earlier bootout) must not block a load.
+        subprocess.run(["launchctl", "bootout", f"{uid}/org.hivv.llm"],
+                       capture_output=True, timeout=20)
+        r = subprocess.run(["launchctl", "bootstrap", uid, str(plist_path)],
+                           capture_output=True, text=True, timeout=20)
+        if r.returncode != 0:
+            r = subprocess.run(["launchctl", "load", "-w", str(plist_path)],
+                               capture_output=True, text=True, timeout=20)
+            if r.returncode != 0:
+                return False, (f"launchctl could not load {plist_path} — "
+                               f"{(r.stderr or '').strip() or 'unknown error'}")
+        if not _llm_alive_port(port):
+            subprocess.run(["launchctl", "start", "org.hivv.llm"],
+                           capture_output=True, timeout=20)
+
+    for _ in range(60):              # 30s — a big GGUF cold-loads slowly
+        if _llm_alive_port(port):
+            break
+        time.sleep(0.5)
+    if not _llm_alive_port(port):
+        return False, (f"org.hivv.llm loaded but not answering on :{port} "
+                       f"— see {log_path}")
+    return True, (f"LaunchAgent org.hivv.llm enabled — the LLM now starts "
+                  f"automatically at login (unit: {plist_path})")
+
+
 def _llm_boot_probe() -> tuple[str, str]:
     """(state, unit) of this box's llama boot unit:
 
     enabled · disabled · foreign (a SYSTEM-scope unit we don't own) ·
     none · unsupported (no systemd / not Linux)."""
+    if sys.platform == "darwin":
+        # The LaunchAgent IS the boot unit on macOS — same words as the
+        # agent's own `hivv boot` probe. RunAtLoad in the plist is the
+        # "auto-start at login" truth; launchd loads ~/Library/LaunchAgents
+        # at every login by itself.
+        plist = _llm_launchd_plist()
+        if not plist.exists():
+            return "none", ""
+        try:
+            txt = plist.read_text()
+        except OSError:
+            return "none", ""
+        auto = bool(re.search(r"<key>RunAtLoad</key>\s*<true/>", txt))
+        return ("enabled" if auto else "disabled", "LaunchAgent org.hivv.llm")
     if sys.platform != "linux" or not shutil.which("systemctl"):
         return "unsupported", ""
     for unit in ("llama.service", "llama-server.service") + tuple(
@@ -27547,6 +28820,10 @@ def _llm_boot_enable(model: str, port: int, host: str, ctx: int,
         _cfg["np"] = int(np)
     parts = [srv_bin, "-m", model_path, "-c", str(ctx),
              "--host", host, "--port", str(port)] + _llm_extra_args(_cfg)
+    if sys.platform == "darwin":
+        # launchd takes the raw argv (no shell, no % escaping) — the plist
+        # is written and loaded by the macOS twin of this function.
+        return _llm_launchd_enable(parts, port)
     cmdline = " ".join(shlex.quote(p.replace("%", "%%")) for p in parts)
     # The GPU pin is an ENVIRONMENT variable, not an argument — so the unit
     # has to carry it or the service comes back on the wrong card.
@@ -27592,6 +28869,24 @@ def _llm_boot_disable() -> tuple[bool, str]:
     """Turn boot auto-start OFF. The RUNNING server is left alone (it stops at
     reboot); `boot on` re-enables the same unit file."""
     state, unit = _llm_boot_probe()
+    if sys.platform == "darwin":
+        plist = _llm_launchd_plist()
+        if not plist.exists():
+            return False, "no LLM boot unit installed"
+        try:
+            txt = plist.read_text()
+            new = re.sub(r"(<key>RunAtLoad</key>\s*)<true/>", r"\1<false/>",
+                         txt, count=1)
+            if new != txt:
+                plist.write_text(new)
+        except OSError as e:
+            return False, f"could not update {plist}: {e}"
+        # Flip the plist ONLY — `launchctl bootout` would KILL the serving
+        # model, and the promise (same as systemd) is "the RUNNING server
+        # keeps serving until reboot". `hivv stop llm` bootouts for real.
+        return True, ("LaunchAgent org.hivv.llm disabled — boot start OFF; "
+                      "the RUNNING server keeps serving until reboot "
+                      f"(stop it: {APP} stop llm)")
     if state == "unsupported":
         return False, "no systemd here — nothing to disable"
     if state == "none":
@@ -27741,7 +29036,7 @@ def cmd_llm_boot(args) -> None:
             die(f"no LLM configured — set one up first: {APP} llm setup")
         okb, msg = _llm_boot_enable(model, port, host, ctx)
         print(("  \033[32m✓\033[0m " if okb else "  \033[31m✗\033[0m ") + msg)
-        if okb:
+        if okb and sys.platform.startswith("linux"):
             print(f"  hint: headless box? start without any login: sudo loginctl enable-linger $USER")
         sys.exit(0 if okb else 1)
 
@@ -28033,14 +29328,17 @@ def cmd_llm_setup(args) -> None:
             return False
 
     def _llama_alive(p: int) -> bool:
-        """True only when an OpenAI-shaped /v1/models answers — a random web
-        app squatting on the port must not count as 'my LLM is up'."""
+        """True only when a real /v1/models answers — a random web app
+        squatting on the port must not count as 'my LLM is up'. BOTH
+        shapes count (llama-server's "data", ollama's "models"): this
+        check once rejected a serving llama-server for 60s straight
+        (eden, 2026-12-03)."""
         try:
             req = urllib.request.Request(f"http://127.0.0.1:{p}/v1/models",
                                          headers={"accept": "application/json"})
             with urllib.request.urlopen(req, timeout=2) as r:
                 d = json.loads(r.read().decode("utf-8", errors="replace"))
-            return isinstance(d, dict) and bool(d.get("models"))
+            return bool(_v1_models_names(d))
         except Exception:
             return False
 
@@ -28048,7 +29346,8 @@ def cmd_llm_setup(args) -> None:
     if _LLM_HOME_OWNER:
         print(f"  \033[33mvia sudo — everything installs for {_LLM_HOME_OWNER} ({_LLM_HOME}), not root\033[0m")
     print(f"  \033[2mchoices (<3B): {_gguf_menu(compact=True)}\033[0m")
-    if sys.platform == "darwin" and _llm_config().get("ngl") in (None, ""):
+    if (sys.platform == "darwin" and _llm_gpu_offload_default()
+            and _llm_config().get("ngl") in (None, "")):
         print(f"  \033[2mnote: default is Metal offload (-ngl 99) — if replies come back as"
               f" garbage/corrupt tokens: {APP} llm config --set ngl=0 && {APP} restart llm"
               f"  (seen: Radeon Vega on Intel Macs)\033[0m")
@@ -28090,7 +29389,12 @@ def cmd_llm_setup(args) -> None:
 
     if _llama_alive(port):
         print(f"  \033[32m[3/3]\033[0m ✓ already serving on :{port} — reusing it")
-        _llm_state_set(model=model, port=port, host=host, ctx=ctx)
+        # ADOPT the running server WITH its pid: a previous setup run that
+        # died before recording one left state.pid empty, and the launchd
+        # takeover then read the listener as a STRANGER ("another program
+        # is serving") — refusing to hand our own server over (eden E2E).
+        _llm_state_set(model=model, port=port, host=host, ctx=ctx,
+                       pid=_llm_listener_pid(port) or 0)
     elif fg:
         cmd_llm_serve_llama(_ArgNamespace(model=model, port=port, ctx=ctx, host=host))
         return
@@ -28169,7 +29473,9 @@ def cmd_llm_setup(args) -> None:
             okb, bmsg = _llm_boot_enable(model, port, host, ctx)
             mark = "\033[32m✓\033[0m " if okb else "\033[31m✗\033[0m "
             print(f"  boot:    {mark}{bmsg}")
-            if okb:
+            if okb and sys.platform.startswith("linux"):
+                # loginctl is systemd's word — on macOS launchd's
+                # LaunchAgents load at every login by themselves.
                 print(f"           headless box? make it start without login: sudo loginctl enable-linger $USER")
 
     print()
@@ -30038,8 +31344,9 @@ def cmd_opencode(args) -> None:
 
 
 def cmd_setup(args) -> None:
-    """hivv setup [--write [PATH]] [--global] [--json] — detect OpenCode,
-    VS Code and local LLMs, and print (or write) the canonical hivv config.
+    """hivv setup [auto] [--write [PATH]] [--global] [--json] [--yes] — detect
+    OpenCode, VS Code and local LLMs, and print (or write) the canonical hivv
+    config. "setup auto" sets the box up instead of reporting on it.
 
     ALSO: the GUI-tool matrix.
       --profile local|hybrid|hive|cloud   which backend the tools should use
@@ -30048,6 +31355,16 @@ def cmd_setup(args) -> None:
       --gui                             write the GUI tool configs too
       --dry-run                          show what would be written
     """
+    # NOTE the dest is "plan", NOT "action": _normalize_bool_args() rewrites
+    # any STRING attribute named in _BOOL_ARG_NAMES (which includes "action")
+    # through _bool_arg() — and "auto" is in _TRUE_WORDS, so a positional
+    # called "action" arrived here as the literal "yes" and "hivv setup auto"
+    # died with "unknown setup action 'yes'". The typed word is unchanged.
+    plan = (getattr(args, "plan", None) or "").strip().lower()
+    if plan == "auto":
+        return cmd_setup_auto(args)
+    if plan:
+        die(f"unknown setup {plan!r} — try: {APP} setup auto")
     det = _setup_detect()
     as_json = bool(getattr(args, "json_output", False))
     write_arg = getattr(args, "write", None)     # None = no --write, "" = default path
@@ -30275,6 +31592,284 @@ def cmd_setup(args) -> None:
             print(f"  {Y}·{R} P2P off ({dial_info.get('error') or 'opted out'}) — "
                   f"requests relay through {HUB_NAME}")
     print()
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# hivv setup auto — the one command that tries to set everything up
+# ══════════════════════════════════════════════════════════════════════════
+#
+# WHY: the pieces existed but were scattered across five commands (the setup
+# script, "llm setup", "setup --write", "doctor --fix", "start") plus a static
+# "welcome" that explains them and does nothing. A new box needed a human to
+# know the ORDER.
+#
+# THE LAW — the same one "hivv set auto" keeps: a detector may choose for the
+# MACHINE, never for the PERSON. So the steps are split by what they are:
+#
+#   safe     idempotent, needs no consent — auto runs these
+#            (repair a bind, start a service you already installed, write a
+#             config that does not exist yet, verify what is already there)
+#   consent  a decision the repo insists stays yours — auto NAMES them and
+#            prints the command; "--yes" runs them, having printed them
+#            (installing a multi-GB model, opening ports, sharing compute)
+#
+# Nothing here ever sudo-installs anything: dependency installation belongs to
+# setup.sh, which is interactive and OS-aware (tests/test_setup_scripts.py).
+
+_SETUP_CONSENT_IDS = ("llm-install", "firewall", "volunteer", "tools")
+
+
+def _setup_auto_probe() -> dict:
+    """Everything "setup auto" needs to know, changing NOTHING.
+
+    Built on _setup_detect() so this command and the normal setup report can
+    never disagree about what is installed.
+    """
+    det = _setup_detect()
+    return {
+        "python3": bool(shutil.which("python3")),
+        "downloader": bool(shutil.which("curl") or shutil.which("wget")),
+        "agent_running": bool((det.get("agent") or {}).get("running")),
+        # NOT det["local_llm"]: _setup_detect() probes only 8080/11434/1234,
+        # while this box's llama lives on 8090 (ashy) — so the normal setup
+        # report under-counts it. Use the SAME discovery the heartbeat and
+        # "hivv nodes" use (8080-8082, 8090, 1234 + ollama) so this command
+        # can never disagree with the roster about what is answering.
+        "local_llm": list(_detect_local_ai() or []),
+        "llm_runtimes": list(det.get("llm_runtimes") or []),
+        "opencode": bool((det.get("opencode") or {}).get("installed")),
+        "opencode_path": (det.get("opencode") or {}).get("path"),
+        "opencode_cfg": Path.home() / ".config" / "opencode" / "opencode.jsonc",
+        "volunteer": bool(_volunteer_load().get("share_cpu")),
+        "tools_up": bool(_tools_running()),
+        # True/False/None — None means "no firewall tooling here", which is a
+        # different truth from "off" and must not be reported as a gap.
+        "firewall": _firewall_active(),
+        "hub_reachable": bool(det.get("hub_reachable")),
+    }
+
+
+def _setup_auto(yes: bool = False, probe: dict | None = None, do=None,
+                 check=None) -> list:
+    """Run the safe steps, decide the consent ones. Returns step records:
+    {id, kind: safe|consent, state: ok|fixed|needs-you|error, note, cmd}.
+
+    `probe`, `do` and `check` are injectable so the tests exercise the
+    DECISIONS without touching this machine's services.
+
+    `check` matters most: an action is never trusted on its own report, it
+    is RE-PROBED afterwards. Without the seam, a recorder that performs no
+    real action would be judged by the state of whatever machine the tests
+    happen to run on — which is how this passed on a box with an active
+    firewall and failed on a runner where both were off.
+    """
+    p = probe if probe is not None else _setup_auto_probe()
+    out: list = []
+
+    def _verify(name):
+        """Did the action actually take? None = could not tell."""
+        if check is not None:
+            return check(name)
+        try:
+            if name == "firewall":
+                return _firewall_active()
+            if name == "tools":
+                return _tools_running()
+            if name == "agent":
+                pid = read_pid()
+                return bool(pid and pid_alive(pid))
+        except Exception:
+            return None
+        return None
+
+    def _add(sid, kind, state, note, cmd=""):
+        out.append({"id": sid, "kind": kind, "state": state,
+                    "note": note, "cmd": cmd})
+
+    def _run(sid, fn, *a, **kw):
+        """Perform one safe action. Returns its result, or None on failure."""
+        if do is not None:
+            return do(sid, *a, **kw)
+        try:
+            return fn(*a, **kw)
+        except SystemExit:
+            return None
+        except Exception as e:
+            _add(sid, "safe", "error", f"{type(e).__name__}: {e}"[:120])
+            return None
+
+    # ── 1. dependencies: REPORT, never install (setup.sh owns that) ────────
+    missing = [n for n, ok in (("python3", p.get("python3")),
+                               ("curl-or-wget", p.get("downloader"))) if not ok]
+    if missing:
+        _add("deps", "safe", "needs-you",
+             "missing: " + ", ".join(missing),
+             "bash setup.sh")
+    else:
+        _add("deps", "safe", "ok", "python3 + a downloader are present")
+
+    # ── 2. repair a loopback LLM bind (the ishq/khoji failure) ────────────
+    fixed = _run("bind", _fix_llm_bind)
+    if isinstance(fixed, list) and fixed:
+        _add("bind", "safe", "fixed", "; ".join(str(m) for m in fixed)[:160])
+    elif fixed is None and do is None:
+        pass                              # the error record was already added
+    else:
+        _add("bind", "safe", "ok", "no loopback LLM binds to repair")
+
+    # ── 3. the agent: start it if it is not running ───────────────────────
+    if p.get("agent_running"):
+        _add("agent", "safe", "ok", "already running")
+    else:
+        _run("agent", cmd_start, _ArgNamespace(what="agent"))
+        # verify rather than trust the start
+        live = _verify("agent")
+        if live:
+            _add("agent", "safe", "fixed", "started — it now heartbeats to the hub")
+        else:
+            _add("agent", "safe", "error", "start did not leave a live agent",
+                 f"{APP} start")
+
+    # ── 4. OpenCode config: write it ONLY when absent ─────────────────────
+    cfg_path = p.get("opencode_cfg")
+    if not p.get("opencode"):
+        _add("opencode", "safe", "ok", "not installed — nothing to configure")
+    elif isinstance(cfg_path, Path) and cfg_path.exists():
+        _add("opencode", "safe", "ok", f"already configured ({cfg_path})")
+    else:
+        _run("opencode", _setup_write_config,
+             Path.home() / ".config" / "opencode" / "opencode.jsonc",
+             _opencode_config_for(HUB))
+        wrote = isinstance(cfg_path, Path) and cfg_path.exists()
+        if wrote:
+            _add("opencode", "safe", "fixed",
+                 f"wrote {cfg_path} (backups are kept if one existed)")
+        else:
+            _add("opencode", "safe", "error", "could not write the config",
+                 f"{APP} setup --write --global")
+
+    # ── 5. an EXISTING local LLM: verify it, start it if it is installed ──
+    answering = list(p.get("local_llm") or [])
+    if answering:
+        # One entry per MODEL, not per server (ollama lists each pulled model),
+        # so count the models but print the de-duplicated PORTS.
+        ports = sorted({int(m.get("port") or 0) for m in answering
+                        if isinstance(m, dict) and m.get("port")})
+        _add("llm", "safe", "ok",
+             f"{len(answering)} local model(s) answering on "
+             f"{', '.join(':' + str(x) for x in ports)}")
+    elif p.get("llm_runtimes"):
+        _run("llm", cmd_start, _ArgNamespace(what="llm"))
+        _add("llm", "safe", "fixed", "installed but not answering — started it",
+             f"{APP} llm status")
+    else:
+        # No LLM at all: installing one is a multi-GB download → consent.
+        _add("llm-install", "consent", "needs-you",
+             "no local LLM (a multi-GB download, so it stays your call)",
+             f"{APP} llm setup")
+
+    # ── 6. consent steps: NAMED, never run without --yes ──────────────────
+    fw = p.get("firewall")
+    if fw is False:
+        _add("firewall", "consent", "needs-you",
+             "no host firewall is filtering your LLM ports",
+             f"{APP} firewall --apply --mode lan")
+    elif fw is True:
+        _add("firewall", "consent", "ok", "a host firewall is already active")
+    else:
+        _add("firewall", "consent", "ok",
+             "no firewall tooling detected on this OS (nothing to apply)")
+    if not p.get("volunteer"):
+        _add("volunteer", "consent", "needs-you",
+             "not sharing spare compute yet", f"{APP} volunteer on")
+    else:
+        _add("volunteer", "consent", "ok", "already a volunteer")
+    if not p.get("tools_up"):
+        _add("tools", "consent", "needs-you",
+             "local tool server is off (peers cannot borrow it)",
+             f"{APP} tools on")
+    else:
+        _add("tools", "consent", "ok", "local tool server is up")
+
+    if not yes:
+        return out
+
+    # ── 7. --yes: RUN the consent steps, having printed them above ────────
+    for step in [s for s in out if s["kind"] == "consent"
+                 and s["state"] == "needs-you"]:
+        sid = step["id"]
+        if sid == "llm-install":
+            _run("llm-install", cmd_llm_setup,
+                 _ArgNamespace(model=None, port=None, host=None, ctx=None,
+                               yes=True, fg=False, multi=False))
+            step["state"] = "fixed"
+            step["note"] = "ran: hivv llm setup --yes (a long download)"
+        elif sid == "volunteer":
+            _run("volunteer", _set_apply, "volunteer", "on")
+            step["state"] = "fixed"
+            step["note"] = "opted in"
+        elif sid == "tools":
+            _run("tools", cmd_tools, _ArgNamespace(action="on"))
+            up = _verify("tools")
+            step["state"] = "fixed" if up else step["state"]
+            step["note"] = ("local tool server started" if up
+                            else "could not start the tool server")
+        elif sid == "firewall":
+            # Additive by construction (no default-deny, never "ufw enable"),
+            # which is exactly why it is safe to run here once asked.
+            _run("firewall", cmd_firewall,
+                 _ArgNamespace(apply=True, mode="lan"))
+            now = _verify("firewall")
+            step["state"] = "fixed" if now else "needs-you"
+            step["note"] = ("host firewall applied for LAN" if now
+                            else "could not apply — run it yourself")
+    return out
+
+
+def cmd_setup_auto(args, *, probe=None, do=None, check=None) -> None:
+    """hivv setup auto [--yes] — set this box up, and say what is left.
+
+    probe/do/check are injectable so the printer can be exercised without
+    running a single action against the machine the tests are on.
+    """
+    yes = bool(getattr(args, "yes", False))
+    steps = _setup_auto(yes=yes, probe=probe, do=do, check=check)
+    as_json = bool(getattr(args, "json_output", False))
+    if as_json:
+        print(json.dumps({"yes": yes, "steps": steps}, indent=2, default=str))
+        return
+
+    print(f"\n\033[1m{APP} setup auto\033[0m"
+          f"{'  (--yes)' if yes else ''} — this box, checked"
+          f"{' and fixed' if yes else ''}\n")
+    marks = {"ok": "\033[32m✓\033[0m", "fixed": "\033[32m✓\033[0m",
+             "needs-you": "\033[33m!\033[0m", "error": "\033[31m✗\033[0m"}
+    safe = [s for s in steps if s["kind"] == "safe"]
+    consent = [s for s in steps if s["kind"] == "consent"]
+
+    if safe:
+        print(f"  \033[1mthis box\033[0m  (auto — safe, idempotent)")
+        for s in safe:
+            print(f"    {marks.get(s['state'], '·')} {s['id']:<10} {s['note']}")
+            if s["cmd"] and s["state"] in ("needs-you", "error"):
+                print(f"      → {s['cmd']}")
+    pending = [s for s in consent if s["state"] == "needs-you"]
+    done_c = [s for s in consent if s["state"] != "needs-you"]
+    if done_c:
+        print(f"\n  \033[1malready decided\033[0m")
+        for s in done_c:
+            print(f"    {marks.get(s['state'], '·')} {s['id']:<10} {s['note']}")
+    if pending:
+        print(f"\n  \033[1myour call\033[0m  (consent — a detector may choose for"
+              f" the machine, never for you)")
+        for s in pending:
+            print(f"    {marks.get(s['state'], '·')} {s['id']:<10} {s['note']}")
+            print(f"      → {s['cmd']}")
+        if not yes:
+            print(f"\n  run them all:  \033[1m{APP} setup auto --yes\033[0m")
+    if not pending:
+        print(f"\n  \033[32m✓ nothing left — this box is set up\033[0m")
+    print(f"  \033[2mreport only: {APP} setup · full doctor: {APP} doctor\033[0m\n")
 
 
 def cmd_code(args) -> None:
@@ -31375,6 +32970,16 @@ def build_parser() -> argparse.ArgumentParser:
     sp_p.add_argument("action", nargs="?", help="show (default) | set | privacy | self | clear")
     sp_p.add_argument("values", nargs="*",
                       help="set: <mode> · privacy: <localhost|hive|self|any|off> · self: <bee...>|off")
+    sp_set = sub.add_parser("set", help="EVERY knob this tool can turn — list, set, auto-detect (hivv set help)")
+    sp_set.add_argument("key", nargs="?", metavar="KEY",
+                        help="a key from the list | help | all | auto")
+    sp_set.add_argument("values", nargs="*", metavar="VALUE",
+                        help="the value to write (omit to just show the key)")
+    sp_nm = sub.add_parser("name", help="what this bee is called — hivv name wild (a label; the node id never changes)")
+    sp_nm.add_argument("values", nargs="*", metavar="NAME",
+                       help="the new name (letters, digits, - and _); omit to show")
+    sp_cl = sub.add_parser("clear", help="reset a key to its default — hivv clear ctx (omit the key to see what is set)")
+    sp_cl.add_argument("key", nargs="?", metavar="KEY")
     sp_s = sub.add_parser("stats",      help="show per-node stats and cluster totals")
     sp_s.add_argument("stats_window", nargs="?", metavar="WINDOW",
                       help="min|hour|today|week|month|year|all, or a day count "
@@ -31687,7 +33292,15 @@ def build_parser() -> argparse.ArgumentParser:
     sp_ex.add_argument("--timeout", type=int, default=None, help="max run time in ms (1000–30000, default 10000)")
 
     # one-shot setup: OpenCode + VS Code + local LLM wired to hivv
-    sp_su = sub.add_parser("setup", help="configure OpenCode + VS Code + local LLM with hivv")
+    sp_su = sub.add_parser("setup", help="configure OpenCode + VS Code + local LLM with hivv (or: setup auto — set this box up)")
+    # dest is "plan", not "action" — see the note in cmd_setup: the central
+    # bool normalizer owns the name "action" and "auto" is a true-word.
+    sp_su.add_argument("plan", nargs="?", default=None,
+                       help="auto = repair + start + verify the safe things, "
+                            "then list what still needs YOUR call")
+    sp_su.add_argument("--yes", "-y", action="store_true",
+                       help="with auto: also run the CONSENT steps (llm install, "
+                            "firewall, volunteer, tools) — they are always printed first")
     sp_su.add_argument("--write", nargs="?", default=None, const="", metavar="PATH",
                        help="write/merge the canonical opencode config "
                             "(default ./opencode.jsonc; use --global for ~/.config/opencode/)")
@@ -35689,6 +37302,9 @@ COMMANDS = _resolve_cmds({
     "selftest":        "cmd_selftest",
     "test":            "cmd_test",
     "volunteer":       "cmd_volunteer",
+    "set":             "cmd_set",
+    "clear":           "cmd_clear",
+    "name":            "cmd_set_name",
     "share":           "cmd_share",
     "honey":           "cmd_honey",
     "events":          "cmd_events",
@@ -36236,6 +37852,13 @@ hub = {HUB}   version = {VERSION}
   salah              prayer times for your region + attendance + moon (alias: sala)
   --help, help       list every subcommand
 
+\033[1mSettings — every knob this tool can turn:\033[0m
+  set                list every setting, its current value and its scope
+  set help           what each one means · set all = + where it is stored
+  set KEY VALUE      set one (validated first)   ·  clear KEY  = reset it
+  set auto           detect THIS box and fill in only what nobody has set
+  name <NEW-NAME>    what this bee is called (a label; the node id never moves)
+
 \033[1mNetwork / cluster:\033[0m
   nodes / bees       table view of all registered bees in the hive
   details <name>     everything about ONE bee (alias: node · bee)
@@ -36269,6 +37892,8 @@ hub = {HUB}   version = {VERSION}
    whoami             GET /api/control/health (cheap liveness check)
    doctor             full health report (install + hub + agent + network + security)
    setup              configure OpenCode + VS Code + local LLM with hivv
+   setup auto         SET this box up: repair + start + verify the safe things,
+                      then list what still needs YOUR call (--yes runs those)
    code TASK --repo U ask a coder bee to do a task in a git repo (--wait to watch)
 
 \033[1mBuilding on HIVV (partner API):\033[0m
@@ -36526,7 +38151,7 @@ def _print_sub_help(cmd: str) -> None:
         "add-ai":   "alias for add — same flags, same honesty\n  usage: hivv add-ai <provider> <key> [--endpoint URL] [--personal]",
         "prefs":    "YOUR routing defaults — filled in only when a request doesn't say (K3/K4)\n  usage: hivv prefs [show|set MODE|privacy P|self BEE...|clear]\n  set fast        default route mode for YOUR chats\n  privacy self    ONLY your own bees (+ hub local) may answer you\n  self <bee>      claim a bee for self-routing (replaces your list) · self off releases\n  clear           wipe everything you've set\n  an explicit --mode on a chat always wins over a pref",
         "volunteer": "relay jobs (cross-NAT compute) — ON by default since 2026-11-18\n  usage: hivv volunteer [on|off|status]   ·  opt out: hivv volunteer off",
-        "setup":     "configure OpenCode + VS Code + local LLM with hivv\n  flags: --write [PATH]  write/merge ./opencode.jsonc (default)\n         --global        with --write: use ~/.config/opencode/opencode.jsonc\n         --json          detection dict + config as JSON\n         --profile P    local | hybrid | hive | cloud (default hybrid)\n         --backend M    pin one specific local model\n         --tools IDS    only these tool ids, comma-separated\n         --gui          also write the GUI tool configs\n         --dry-run      show what would be written, write nothing",
+        "setup":     "configure OpenCode + VS Code + local LLM with hivv\n  setup auto      SET this box up: repair + start + verify the safe things,\n                  then list what still needs YOUR call (--yes runs those too)\n  flags: --write [PATH]  write/merge ./opencode.jsonc (default)\n         --global        with --write: use ~/.config/opencode/opencode.jsonc\n         --json          detection dict + config as JSON\n         --profile P    local | hybrid | hive | cloud (default hybrid)\n         --backend M    pin one specific local model\n         --tools IDS    only these tool ids, comma-separated\n         --gui          also write the GUI tool configs\n         --dry-run      show what would be written, write nothing",
         "capabilities": "what can this HIVV instance do? (capability discovery)\n  shows the OpenAI surface, route modes, deterministic tools, hive tools, MCP\n  flag: --json   machine-readable",
         "problems":  "what is breaking globally? (live error log + open incidents)\n  flag: --window N   look-back seconds (default 3600)\n  flag: --json\n  alias: errors",
         "guard":     "HIVV-GUARD — trust & anomaly intelligence (trust ≠ authorization)\n  usage: hivv guard [status | node <bee> | signals [--kind K] [--node N] [--state S] | dismiss <id>]\n  honey = contribution · guard = belief · policy = the only door\n  a high trust score never grants a permission — reputation ≠ security",

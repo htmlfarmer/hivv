@@ -3261,15 +3261,40 @@ class TestLlmBootFlow:
         assert "_llm_boot_probe()" in body
         assert "llm boot:" in body
 
-    def test_boot_off_leaves_the_running_server_alone(self, monkeypatch):
-        monkeypatch.setattr(hivv, "_llm_boot_probe",
-                            lambda: ("enabled", "llama.service"))
-        calls = []
-        monkeypatch.setattr(hivv, "_systemctl",
-                            lambda sc, ac, u: calls.append((sc, ac, u)) or 0)
-        ok, msg = hivv._llm_boot_disable()
-        assert ok and calls == [("--user", "disable", "llama.service")], (ok, msg, calls)
-        assert "keeps serving" in msg        # disable ≠ stop
+    def test_boot_off_leaves_the_running_server_alone(self, monkeypatch, tmp_path):
+        # TWO platforms, ONE promise: disabling boot never stops the server
+        # that is already serving. systemd flips a unit flag (no --now, no
+        # stop); darwin flips RunAtLoad in the LaunchAgent plist with pure
+        # file ops — no launchctl bootout (bootout would KILL the model).
+        # The darwin branch returns BEFORE _llm_boot_probe, so the old
+        # systemctl-only monkeypatch saw "no LLM boot unit installed" on
+        # every macOS runner (found 2026-12-03 on ai-spend-controls — the
+        # first macos CI run since the plist path landed on main).
+        if sys.platform == "darwin":
+            plist = tmp_path / "org.hivv.llm.plist"
+            plist.write_text(
+                '<plist version="1.0"><dict>'
+                "<key>Label</key><string>org.hivv.llm</string>"
+                "<key>RunAtLoad</key><true/>"
+                "<key>KeepAlive</key><true/>"
+                "</dict></plist>", encoding="utf-8")
+            monkeypatch.setattr(hivv, "_llm_launchd_plist", lambda: plist)
+            ok, msg = hivv._llm_boot_disable()
+            assert ok, (ok, msg)
+            assert "keeps serving" in msg        # disable ≠ stop
+            txt = plist.read_text(encoding="utf-8")
+            assert "<key>RunAtLoad</key>\n<false/>".replace("\n", "") in txt.replace("\n", "") or (
+                "<false/>" in txt and "<true/>" not in txt), txt
+            assert "bootout" not in txt          # the file is the only thing touched
+        else:
+            monkeypatch.setattr(hivv, "_llm_boot_probe",
+                                lambda: ("enabled", "llama.service"))
+            calls = []
+            monkeypatch.setattr(hivv, "_systemctl",
+                                lambda sc, ac, u: calls.append((sc, ac, u)) or 0)
+            ok, msg = hivv._llm_boot_disable()
+            assert ok and calls == [("--user", "disable", "llama.service")], (ok, msg, calls)
+            assert "keeps serving" in msg        # disable ≠ stop
 
     def test_boot_enable_refuses_a_system_scope_unit(self, monkeypatch):
         monkeypatch.setattr(hivv, "_llm_boot_probe",

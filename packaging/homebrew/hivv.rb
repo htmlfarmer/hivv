@@ -1,5 +1,7 @@
-# homebrew tap formula — publish at hivv/homebrew-tap/Formula/hivv.rb
-#   brew tap hivv/tap && brew install hivv
+# homebrew tap formula — published at htmlfarmer/homebrew-tap/Formula/hivv.rb
+#   brew tap htmlfarmer/tap && brew install hivv
+# (the `hivv` GitHub name belongs to an unrelated user account, so the tap
+# lives under htmlfarmer — created 2026-12-03, formula pushed the same day)
 # Update version + the FOUR sha256 values per release (from the
 # build-cli-binaries.yml artifacts: sha256sum hivv-macos-* hivv-linux-*).
 #
