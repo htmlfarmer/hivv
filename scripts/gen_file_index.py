@@ -93,6 +93,7 @@ EXTRA: dict[str, str] = {
     "api/tests/crypto-utils.test.js": "node:test suite for key encryption",
     "api/tests/dashboard.test.js": "node:test suite for the dashboard API",
     "api/tests/locked-llm.test.js": "node:test suite for the locked-LLM path",
+    "api/tests/owner-first.test.js": "node:test suite — a caller's OWN key answers before donated or shared ones",
     # public_html
     "public_html/HIVE-TO-HIVE": "the open-hives/0.1 bridge protocol spec (served at /HIVE-TO-HIVE)",
     "public_html/brands.json": "brand shorthand registry — `hivv connect <brand>` resolves a domain here, then fetches /.well-known/hivv.json",
