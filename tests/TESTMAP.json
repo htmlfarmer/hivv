@@ -21,6 +21,7 @@
    "tests/test_pushlog.py"
   ],
   "README.md": [
+   "tests/test_private_docs.py",
    "tests/test_repo_scripts.py",
    "tests/test_ship_event.py"
   ],
@@ -314,6 +315,7 @@
    "api/tests/cloud-tier.test.js",
    "api/tests/free-pools.test.js",
    "api/tests/key-share.test.js",
+   "api/tests/provider-endpoint.test.js",
    "tests/test_chat_attachments.py",
    "tests/test_key_spend_controls.py"
   ],
@@ -444,7 +446,8 @@
   ],
   "api/routes/a2a-routes.js": [
    "api/tests/interop.test.js",
-   "tests/test_policy_bypass.py"
+   "tests/test_policy_bypass.py",
+   "tests/test_private_docs.py"
   ],
   "api/routes/bridge-routes.js": [
    "tests/test_policy_bypass.py"
@@ -662,7 +665,13 @@
    "tests/test_chat_attachments.py",
    "tests/test_console_noise.py"
   ],
+  "public_html/companies": [
+   "tests/test_private_docs.py"
+  ],
   "public_html/companies/AGENTS.md": [
+   "tests/test_private_docs.py"
+  ],
+  "public_html/companies/README.md": [
    "tests/test_private_docs.py"
   ],
   "public_html/companies/install-hivv.sh": [
@@ -701,6 +710,7 @@
    "tests/test_cli_install.py",
    "tests/test_cli_link.py",
    "tests/test_cli_parser.py",
+   "tests/test_cli_private_refusal.py",
    "tests/test_cli_spinner.py",
    "tests/test_codemem.py",
    "tests/test_contribution.py",
@@ -1186,6 +1196,9 @@
   "api/tests/provenance-schema.test.js": [
    "api/lib/request-provenance.js"
   ],
+  "api/tests/provider-endpoint.test.js": [
+   "api/lib/providers.js"
+  ],
   "api/tests/provider-mgmt.test.js": [
    "api/lib/rate-limiter.js"
   ],
@@ -1336,6 +1349,9 @@
    "scripts/lib/deps.sh"
   ],
   "tests/test_cli_parser.py": [
+   "public_html/hivv-cli.py"
+  ],
+  "tests/test_cli_private_refusal.py": [
    "public_html/hivv-cli.py"
   ],
   "tests/test_cli_spinner.py": [
@@ -1719,10 +1735,15 @@
   ],
   "tests/test_private_docs.py": [
    "AGENTS.md",
+   "README.md",
+   "api/routes/a2a-routes.js",
    "docs/INSTALL.md",
    "public_html",
+   "public_html/companies",
    "public_html/companies/AGENTS.md",
+   "public_html/companies/README.md",
    "public_html/companies/manifest.js",
+   "public_html/companies/quickstart.js",
    "public_html/openapi.yaml"
   ],
   "tests/test_private_routes.py": [

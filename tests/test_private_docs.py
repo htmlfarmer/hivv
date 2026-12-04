@@ -162,3 +162,111 @@ def test_company_manifest_is_the_machine_contract():
     assert "warning" in dump and "JOINS the global hive" in dump
     assert "AGENTS.md" in dump or "guide" in dump.lower()
 
+
+
+# ── A5.18: the A2A agent cards advertise the private path ───────────────────
+
+
+def test_agent_cards_carry_the_private_install_block():
+    """The discovery chain reached ai.txt, hive.json and the SKILL — the two
+    agent cards were the last hive-only surfaces. An agent landing on the
+    card FIRST must find the private path without being steered onto the
+    public hive (the F1 sin)."""
+    for name in ("agent-card.json", "agent.json"):
+        data = json.loads(read(f"public_html/.well-known/{name}"))
+        block = data.get("private_install"), f"{name} lacks private_install"
+        assert block[0], block[1]
+        assert "companies/install-hivv.sh" in block[0]["installer"]
+        assert "companies/AGENTS.md" in block[0]["guide_for_agents"]
+        # the never rule, stated in the card itself
+        assert "NEVER https://hivv.org/v1" in block[0]["inference_endpoint"]
+
+
+def test_agent_card_twins_are_byte_identical():
+    """gen-agent-card.js writes both well-known paths — a card is a card.
+    If they drift, an agent reading v0.2 gets a different truth."""
+    a = read("public_html/.well-known/agent-card.json")
+    b = read("public_html/.well-known/agent.json")
+    assert a == b, "agent-card.json and agent.json have drifted"
+
+
+def test_private_install_block_comes_from_the_route():
+    """The static card is GENERATED from agentCard() — the block must exist
+    in the source of truth, not just the artifact (regen would drop it)."""
+    src = read("api/routes/a2a-routes.js")
+    assert "private_install" in src, (
+        "agentCard() lost the private_install block — regenerate would erase it"
+    )
+
+
+# ── A5.19: companies/quickstart.json — steps as DATA ───────────────────────
+
+
+def test_quickstart_json_is_machine_readable_and_correct():
+    """Agents shouldn't parse prose: the whole flow as copy-paste steps."""
+    data = json.loads(read("public_html/companies/quickstart.json"))
+    steps = data["steps"]
+    assert [s["id"] for s in steps] == [1, 2, 3, 4], "install/start/verify/use"
+    assert ONE_LINER in steps[0]["linux"], "step 1 must carry the exact one-liner"
+    assert "companies/install-hivv.sh" in steps[0]["linux"]
+    assert "hivv company verify-privacy" in steps[2]["cli"]
+    # the safety rule travels WITH the data
+    assert "NEVER https://hivv.org/v1" in data["safety"]["inference_endpoint_rule"]
+    assert data["env_contract"]["deliberately_absent"].get("HIVV_HIVE_JOIN"), (
+        "the fail-closed absence must be documented as data"
+    )
+    assert data["guarantees"]["public_hive"] is False
+
+
+def test_quickstart_never_offers_the_public_installer_as_a_step():
+    """The public one-liner may appear ONLY as the named-wrong example."""
+    body = read("public_html/companies/quickstart.json")
+    for line in body.splitlines():
+        if "hivv.org/install-hivv.sh" in line and "companies" not in line:
+            assert "NEVER" in line or "public_installer" in line, (
+                f"unqualified public installer in quickstart: {line.strip()!r}"
+            )
+
+
+# ── A1.12: companies/README.md (index) + checksums.txt (integrity) ─────────
+
+
+def test_companies_readme_indexes_every_file():
+    """The directory had no index. Every file it ships must be listed."""
+    body = read("public_html/companies/README.md")
+    for name in ("AGENTS.md", "quickstart.json", "API.md", "ARCHITECTURE.md",
+                 "PRIVACY.md", "manifest.json", "install-hivv.sh",
+                 "install-hivv.ps1", "index.html", "checksums.txt"):
+        assert name in body, f"README.md does not index {name}"
+    # the one-thinger must be first and must be the COMPANY installer
+    assert "companies/install-hivv.sh" in body
+    assert body.index("companies/install-hivv.sh") < body.index(
+        "hivv.org/install-hivv.sh"
+    ), "the company path must precede the public one"
+
+
+def test_checksums_cover_every_shipped_file_and_match():
+    """Integrity file: sha256 of every file, and they must VERIFY — a
+    checksums.txt nobody checks is decoration."""
+    import hashlib
+
+    dir_ = REPO / "public_html" / "companies"
+    listed = {}
+    for line in (dir_ / "checksums.txt").read_text().splitlines():
+        digest, name = line.split(None, 1)
+        listed[name.strip()] = digest
+    expected = {"AGENTS.md", "API.md", "ARCHITECTURE.md", "PRIVACY.md",
+                "manifest.json", "quickstart.json", "README.md",
+                "install-hivv.sh", "install-hivv.ps1", "index.html"}
+    assert expected <= set(listed), (
+        f"checksums.txt missing: {expected - set(listed)}"
+    )
+    # checksums.txt cannot list itself; nothing else may be absent
+    on_disk = {p.name for p in dir_.iterdir()
+               if p.is_file() and p.name != "checksums.txt"}
+    assert on_disk == set(listed), (
+        f"unlisted: {on_disk - set(listed)}; ghost: {set(listed) - on_disk}"
+    )
+    for name, digest in listed.items():
+        actual = hashlib.sha256((dir_ / name).read_bytes()).hexdigest()
+        assert actual == digest, f"{name} checksum MISMATCH — file changed without regenerating"
