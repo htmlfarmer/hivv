@@ -2575,6 +2575,86 @@ app.patch('/api/keys/:id/state', async (req, res) => {
     }
 });
 
+// ── THE STATE DOOR, BY NAME — retire EVERY row of this name ────────────────
+// PATCH /api/keys/state { key_name, provider?, is_active?, model? }
+//
+// The by-id door retires ONE row. Rotation needs the opposite: when a key
+// is replaced, EVERY live row of that name must go — the local file knows
+// one id, but the hive may hold another that the file never learned about
+// (an interrupted rotation, a second box, a hand-made row). Leaving one
+// behind means TWO live keys, and only one of them is ever retired.
+//
+// So this door takes the NAME and retires them ALL — and only the caller's
+// own rows (a donation belongs to nobody and is nobody's to retire).
+app.patch('/api/keys/state', async (req, res) => {
+    const { key_name, provider, is_active, model } = req.body || {};
+    if (!key_name) {
+        return res.status(400).json({ error: 'key_name is required' });
+    }
+    if (is_active === undefined && model === undefined) {
+        return res.status(400).json({ error: 'send is_active and/or model' });
+    }
+    if (is_active !== undefined && typeof is_active !== 'boolean') {
+        return res.status(400).json({ error: 'is_active must be true or false' });
+    }
+    let newModel = null;
+    if (model !== undefined && model !== null && model !== '') {
+        newModel = String(model).slice(0, 100);
+        if (!/^[A-Za-z0-9._:\/-]+$/.test(newModel)) {
+            return res.status(400).json({ error: 'that model name is not a model name' });
+        }
+    }
+
+    const scopes = await keyScopesOf(req);
+    if (!scopes.length) {
+        return res.status(401).json({
+            error: 'a key needs a verified identity',
+            code: 'IDENTITY_REQUIRED',
+            hint: 'log in on hivv.org, or send Authorization: Bearer <your api key>',
+        });
+    }
+
+    try {
+        // THE OWNER'S ROWS OF THIS NAME. The ownership helper decides, so a
+        // donation (no owner) can never be retired by name.
+        const found = await pool.query(
+            'SELECT k.id, k.principal, k.user_id, k.key_name, k.model, k.is_active, p.name AS provider '
+            + 'FROM ai_keys k JOIN ai_providers p ON p.id = k.provider_id '
+            + 'WHERE k.key_name = $1 AND k.is_active = TRUE'
+            + (provider ? ' AND p.name = $2' : ''),
+            [key_name, provider].filter((x) => x !== undefined && x !== null).slice(0, provider ? 2 : 1));
+        const mine = found.rows.filter((row) => _ownsKeyRow(row, scopes));
+        if (!mine.length) {
+            return res.status(404).json({
+                error: 'no active key of yours has that name',
+                code: 'NOT_FOUND',
+            });
+        }
+        const ids = mine.map((r) => r.id);
+        const upd = await pool.query(
+            `UPDATE ai_keys
+                SET is_active = COALESCE($1, is_active),
+                    model = COALESCE($2, model)
+              WHERE id = ANY($3::int[])
+              RETURNING id, key_name, model, is_active`,
+            [is_active === undefined ? null : is_active, newModel, ids]);
+        await router.loadKeys();
+        res.json({
+            success: true,
+            ids: upd.rows.map((r) => r.id),
+            retired: upd.rows.filter((r) => !r.is_active).map((r) => r.id),
+            name: upd.rows[0].key_name,
+            model: upd.rows[0].model,
+            is_active: upd.rows[0].is_active,
+            note: upd.rows[0].is_active
+                ? 'the key is live'
+                : `retired ${upd.rows.filter((r) => !r.is_active).length} row(s) of this name`,
+        });
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
 app.put('/api/keys/:id', requireAuth, csrfValidate, async (req, res) => {
     const { id } = req.params;
     const { key_name, api_endpoint, model, priority, weight, max_requests_per_hour, max_tokens_per_day, is_active, is_shared, notes } = req.body;

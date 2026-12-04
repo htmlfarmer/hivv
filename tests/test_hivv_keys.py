@@ -498,13 +498,18 @@ def test_remove_forgets_the_key_and_deactivates_it_on_the_hub(cli, store, hub):
     cli.cmd_keys_remove(types.SimpleNamespace(action="remove", name="smoke",
                                               hub_id=None))
     assert not (Path(store) / "keys" / "smoke.json").exists()
-    # The STATE door, not the old session-only one: the CLI holds the
-    # OWNER's api key, never a browser session, and the old door answered
-    # 401 for the CLI every time — so the deactivation NEVER happened and
-    # the retired key kept spending money on the hub.
+    # The STATE door BY NAME, not the old session-only one: the CLI holds
+    # the OWNER's api key, never a browser session, and the old door
+    # answered 401 for the CLI every time — so the deactivation NEVER
+    # happened and the retired key kept spending money on the hub.
+    #
+    # BY NAME, because the local file knows ONE id and the hive may hold
+    # another it never learned about — retiring only the known one leaves
+    # TWO live keys.
     assert calls[0]["method"] == "PATCH"
-    assert calls[0]["path"] == "/api/keys/42/state"
-    assert calls[0]["body"] == {"is_active": False}
+    assert calls[0]["path"] == "/api/keys/state"
+    assert calls[0]["body"]["key_name"] == "smoke"
+    assert calls[0]["body"]["is_active"] is False
 
 
 def test_privacy_says_that_the_hub_copy_did_not_change(cli, store, hub, capsys):
@@ -691,13 +696,14 @@ def test_add_replace_retires_the_old_row_BEFORE_registering_the_new(cli, store, 
         replace=True, yes=True, json_output=False)
     cli.cmd_keys_add(args)
     paths = [c["path"] for c in calls]
-    assert "/api/keys/42/state" in paths, "the old row must be retired"
+    assert "/api/keys/state" in paths, "the old row must be retired"
     assert "/api/keys/donate" in paths
-    assert paths.index("/api/keys/42/state") < paths.index("/api/keys/donate"), (
+    assert paths.index("/api/keys/state") < paths.index("/api/keys/donate"), (
         "the old key is retired FIRST — there must never be two live rows")
-    retire = calls[paths.index("/api/keys/42/state")]
+    retire = calls[paths.index("/api/keys/state")]
     assert retire["method"] == "PATCH"
-    assert retire["body"] == {"is_active": False}
+    assert retire["body"]["key_name"] == "smoke"
+    assert retire["body"]["is_active"] is False
 
 
 def test_add_without_replace_leaves_the_old_row_alone(cli, store, hub, monkeypatch):
