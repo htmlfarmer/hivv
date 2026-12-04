@@ -17378,7 +17378,11 @@ def cmd_keys_share(args) -> None:
     body = {"share_pct": pct}
     if rec.get("share_max_tokens_per_day") is not None:
         body["share_max_tokens_per_day"] = rec["share_max_tokens_per_day"]
-    code, resp = http("PATCH", f"/api/keys/{hub_id}/share", body=body, timeout=30)
+    # The OWNER changes the share — so the call must carry the OWNER's
+    # identity (their api key), not the per-install token the /v1 surface
+    # does not accept. Without it the hub answers "not your key".
+    _tk = _key_hub_token()
+    code, resp = http("PATCH", f"/api/keys/{hub_id}/share", body=body, timeout=30, token=_tk)
     if code == 200 and isinstance(resp, dict) and resp.get("success"):
         note = resp.get("note") or f"{pct}%"
         print(f"  \033[32m✓\033[0m the hub agrees: {note}")
