@@ -135,6 +135,24 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
+    services:
+      # K5.2 part two: the LIVE tests were written against gateways WITH a
+      # database — the first-ever CI run with a gateway booted (local mode,
+      # pool=null) failed every DB-backed LIVE test. Same service shape as
+      # migrations.yml; the schema arrives via scripts/check-migrations.sh.
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
     # A HANGING job is worse than a failing one: it gives no signal and
     # burns GitHub's default 6 hours. The suite runs ~40 test files in
     # parallel against one gateway, and a file waiting on a contended port
@@ -166,15 +184,28 @@ jobs:
         # before a single assertion is reached (it did, on every push to
         # main, for 3 straight runs on 2026-11-25).
         run: python -m pip install --quiet pytest pyyaml
-      - name: Boot a local-mode gateway
+      - name: Fresh schema for the LIVE suites
+        # The same from-scratch gate migrations.yml runs, kept (--keep) so
+        # the gateway below connects to a complete, current schema.
+        env:
+          PGHOST: 127.0.0.1
+          PGPORT: "5432"
+          PGUSER: postgres
+          PGPASSWORD: postgres
+        run: HIVV_MIG_DB=hivv_ci ./scripts/check-migrations.sh --keep
+      - name: Boot a gateway for the LIVE suites
         # K5.2 (HIVV_BACKLOG §K5): 18 test files check gatewayUp() on :3011
         # and SKIP when it is absent — so "CI green" meant "the offline tests
         # are green", the blind spot that hid the browser-sign bug until
-        # production. Local mode: no database, no network, no secrets (the
-        # local-first law), and health-gated so a boot that never comes up
-        # FAILS the job instead of quietly restoring the old blind spot.
+        # production. NOT local mode: the LIVE suites were written against
+        # gateways WITH a database (pool=null fails every DB-backed door —
+        # found on the first-ever run), so this boots production-like: real
+        # Postgres, hive join still off (HIVV_HIVE_JOIN never set here) —
+        # and health-gated, so a boot that never comes up FAILS the job
+        # instead of quietly restoring the old blind spot.
         run: |
-          HIVV_MODE=local HIVV_DB_REQUIRED=0 node api/server.js > gateway.log 2>&1 &
+          DB_HOST=127.0.0.1 DB_PORT=5432 DB_NAME=hivv_ci DB_USER=postgres \
+            HIVV_DB_PASSWORD=postgres node api/server.js > gateway.log 2>&1 &
           echo $! > gateway.pid
           for i in $(seq 1 90); do
             if curl -fsS http://127.0.0.1:3011/api/health >/dev/null 2>&1; then

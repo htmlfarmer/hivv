@@ -38,33 +38,51 @@ def test_workflow_parses_and_the_unit_job_exists():
 
 
 def test_the_gateway_boots_before_the_node_pass():
-    """Order IS the contract: boot first, then the one node run — LIVE
+    """Order IS the contract: schema → boot → the one node run — LIVE
     tests execute in the SAME pass (booting after would double the job)."""
     doc = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
     names = [str(s.get("name", "")) for s in _steps(doc)]
-    i_boot = next(i for i, n in enumerate(names) if n.startswith("Boot a local-mode gateway"))
+    i_schema = next(i for i, n in enumerate(names) if n.startswith("Fresh schema"))
+    i_boot = next(i for i, n in enumerate(names) if n.startswith("Boot a gateway"))
     i_node = next(i for i, n in enumerate(names) if n.startswith("Node tests"))
-    assert i_boot < i_node, names
+    assert i_schema < i_boot < i_node, names
 
 
-def test_the_boot_is_local_mode_and_health_gated():
+def test_the_boot_is_database_backed_and_health_gated():
     """A boot that never comes up must FAIL the job — a silent skip here
-    would restore the exact blind spot this step exists to close."""
-    step = _step_named(yaml.safe_load(WORKFLOW.read_text(encoding="utf-8")),
-                       "Boot a local-mode gateway")
+    would restore the exact blind spot this step exists to close.
+
+    NOT local mode: the first-ever gateway boot in CI ran pool=null and
+    failed every DB-backed LIVE test — they were written against gateways
+    WITH a database. The hive stays out (HIVV_HIVE_JOIN never set)."""
+    doc = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    step = _step_named(doc, "Boot a gateway for the LIVE suites")
     script = step["run"]
-    assert "HIVV_MODE=local" in script, "no database, no hive — local-first"
-    assert "HIVV_DB_REQUIRED=0" in script
+    assert "HIVV_DB_PASSWORD=" in script, "pool forms only with a password"
+    assert "DB_NAME=hivv_ci" in script, "the schema the step before created"
+    assert "HIVV_HIVE_JOIN" not in script, "a CI runner must never join the hive"
     assert "::error::gateway never became healthy" in script
     assert "exit 1" in script, "health-gated: no healthy gateway = red job"
     assert "api/health" in script
+
+
+def test_postgres_is_a_service_and_the_schema_is_fresh():
+    """The unit job carries its own postgres (same shape as migrations.yml)
+    and applies EVERY migration from scratch before the boot — the K4.2
+    gate reused, not reimplemented."""
+    doc = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    svc = doc["jobs"]["unit"]["services"]["postgres"]
+    assert svc["image"].startswith("postgres:")
+    step = _step_named(doc, "Fresh schema for the LIVE suites")
+    assert "check-migrations.sh --keep" in step["run"], "reuse the gate"
+    assert "HIVV_MIG_DB=hivv_ci" in step["run"]
 
 
 def test_the_boot_url_is_the_one_the_live_tests_probe():
     """The LIVE suites check http://127.0.0.1:3011/api/health — the boot
     must serve exactly that, or the tests skip just the same."""
     step = _step_named(yaml.safe_load(WORKFLOW.read_text(encoding="utf-8")),
-                       "Boot a local-mode gateway")
+                       "Boot a gateway for the LIVE suites")
     assert "127.0.0.1:3011/api/health" in step["run"]
     # The probe URL is usually split (BASE = 'http://localhost:3011' plus
     # '/api/health'), so count by the port every gatewayUp family uses.
