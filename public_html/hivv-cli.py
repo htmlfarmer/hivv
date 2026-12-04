@@ -69,6 +69,94 @@ from pathlib import Path
 # ── configuration ──────────────────────────────────────────────────────
 APP       = "hivv"
 HUB       = os.environ.get("HIVV_HUB",  "https://hivv.org")
+
+# ── private (company) installs — C2, HIVV_PRIVATE_PLAN ────────────────────
+# A company install's env lives in a FILE (the installers write
+# /etc/hivv/hivv.env or $HIVV_DATA_DIR/hivv.env), not in this process's
+# environment — so detection reads the files. BOTH contracts count
+# (HIVV_PRIVATE=1 or HIVV_EDITION=company — the D9 alias: one policy, two
+# spellings). When private, HUB is rewritten to the LOCAL gateway: every
+# hub-facing call now lands on this box's own kept-or-404'd doors, so
+# nothing reaches hivv.org even on a path that forgets the refusal below
+# (the belt); the refusal in main() is the braces.
+def _load_private_install_env() -> dict:
+    from pathlib import Path
+    candidates = []
+    dd = os.environ.get("HIVV_DATA_DIR")
+    if dd:
+        candidates.append(os.path.join(dd, "hivv.env"))
+    candidates.append(str(Path.home() / ".local" / "share" / "hivv" / "hivv.env"))
+    candidates.append("/etc/hivv/hivv.env")
+    candidates.append(str(Path.home() / ".config" / "hivv" / "hivv.env"))
+    for p in candidates:
+        try:
+            with open(p, "r", encoding="utf-8", errors="replace") as fh:
+                txt = fh.read()
+        except OSError:
+            continue
+        env = {}
+        for line in txt.splitlines():
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, _, v = line.partition("=")
+            env[k.strip()] = v.strip().strip('"').strip("'")
+        is_private = env.get("HIVV_PRIVATE", "").lower() in ("1", "true", "yes", "on")
+        if is_private or env.get("HIVV_EDITION", "").lower() == "company":
+            return env
+    return {}
+
+
+_PRIVATE_INSTALL_ENV = _load_private_install_env()
+if _PRIVATE_INSTALL_ENV:
+    _priv_port = (_PRIVATE_INSTALL_ENV.get("HIVV_PORT")
+                  or _PRIVATE_INSTALL_ENV.get("PORT") or "3011")
+    HUB = f"http://127.0.0.1:{_priv_port}"
+    # The file IS the contract: export its HIVV_* keys (an explicit shell
+    # value wins) so every reader — privacy-mode.current() and therefore
+    # "hivv company status" — sees the SAME truth the gateway runs under.
+    # Without this the status command reported edition=global on a company
+    # install, because the file never reached os.environ.
+    for _k, _v in _PRIVATE_INSTALL_ENV.items():
+        if _k.startswith("HIVV_") and _k not in os.environ:
+            os.environ[_k] = _v
+
+# Commands whose PURPOSE is hive membership/coordination: on a private
+# install they cannot work, and must say so instead of surfacing a raw
+# 404 from a dropped door. Deliberately NOT refused: chat/ask (with HUB
+# local they talk to THIS box — the point of a company gateway),
+# node/details (offline roster), company/health/doctor (local). upgrade
+# is already an alias of update before dispatch sees it.
+_HIVE_ONLY_COMMANDS = {
+    "start", "restart",   # fork the agent: register + heartbeat with the hub
+    "volunteer",          # relay volunteering — jobs from strangers
+    "nodes",              # the roster table (singular node/details stay: offline)
+    "support",            # posts diagnostics to the hub
+    "update",             # pulls the CLI from hivv.org — R5: manual updates only
+    "hive-mind",          # fan-out across bees via the hub
+    "honey", "feed", "whatsup", "share",   # hive ledger / social
+    "rate", "iq",         # the public brain board
+}
+
+
+def _refuse_if_private(what: str) -> None:
+    """C2: print the private-install reason and exit 3 (no-op when not private).
+
+    Shared by main()'s dispatch refusal and the install-tailscale branch —
+    the install alias block runs BEFORE dispatch, so a check placed only in
+    main() would miss "install tailscale" (found live: it ran to completion).
+    """
+    if not _PRIVATE_INSTALL_ENV:
+        return
+    print(f"  X disabled — this is a private install: {APP} {what} contacts")
+    print("    the public hive, and a company instance never does.")
+    if what == "update":
+        print("    updates are manual here: replace the files from your mirror.")
+    elif what in ("start", "restart"):
+        print("    this install runs the gateway as a service — no agent, no heartbeat.")
+    else:
+        print(f"    see what this install DOES do: {APP} company status")
+    sys.exit(3)
 HUB_NAME  = "HIVV.org"
 # HIVV_CLI_VERSION: 0.3.0 — used by /api/version to sync CLI + API versions
 # Bumped WITH the release tag (v0.3.0 binaries must report 0.3.0; the first
@@ -37567,6 +37655,7 @@ def main(argv: list[str]) -> None:
             argv = ["llm", "install"] + ([] if wants_help else ["--auto"]) + rest
             cmd_name = "llm install"
         elif len(argv) > 1 and argv[1] in ("tailscale", "vpn"):
+            _refuse_if_private("install tailscale")  # C2: this branch runs before dispatch
             # Tailscale, three tiers (2026-11-27). tailscale.com own
             # installer cases only on ID= from /etc/os-release and exits 1
             # on anything it does not know - ID=boss (BOSS GNU/Linux, a
@@ -37631,6 +37720,21 @@ def main(argv: list[str]) -> None:
             and _cached_bee(cmd_name)):
         argv = ["node"] + argv
         cmd_name = "node"
+
+    # ── C2: a private install refuses hive-contacting commands ──────────
+    # HUB was rewritten to the LOCAL gateway at import time (the belt: no
+    # code path can reach hivv.org), so this refusal is the braces:
+    # membership commands print a clear reason instead of a raw 404 from a
+    # dropped door. Deliberately NOT refused — chat/ask (with HUB local
+    # they talk to THIS box: the point of a company gateway), node/details
+    # (offline roster), company/health/doctor (local). Placement matters:
+    # AFTER every alias rewrite (upgrade -> proposal -> khoji...) so the
+    # refusal sees the resolved name, and BEFORE dispatch.
+    if cmd_name in _HIVE_ONLY_COMMANDS:
+        _refuse_if_private(cmd_name)
+    if (cmd_name == "install" and len(argv) > 1
+            and argv[1] in ("tailscale", "vpn")):
+        _refuse_if_private("install tailscale")
 
     # Smart default: if argv[0] doesn't match a known subcommand and isn't a flag,
     # treat the whole argv as a chat message to hivv.org. So:
