@@ -17819,7 +17819,9 @@ def cmd_keys_access(args) -> None:
         err = resp.get("error") if isinstance(resp, dict) else resp
         die(f"the hub refused the change (HTTP {code}: {err})")
     rec["access_scope"] = scope
-    rec["share_to"] = resp.get("share_to") or granted
+    # The WHO only means anything for the list scope — so the local record
+    # drops it too, or it reads like a permission the key no longer has.
+    rec["share_to"] = (resp.get("share_to") or granted) if scope == "list" else []
     _key_write(rec)
     print(f"  \033[32mOK\033[0m {name}: {scope}")
     if scope == "owner":
