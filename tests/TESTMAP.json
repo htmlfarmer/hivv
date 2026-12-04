@@ -102,7 +102,8 @@
    "api/tests/egress-guard.test.js"
   ],
   "api/lib/egress-policy.js": [
-   "api/tests/privacy-mode.test.js"
+   "api/tests/privacy-mode.test.js",
+   "tests/test_company_privacy.py"
   ],
   "api/lib/embed.js": [
    "api/tests/match.test.js"
@@ -284,7 +285,8 @@
    "api/tests/polite.test.js"
   ],
   "api/lib/privacy-mode.js": [
-   "api/tests/privacy-mode.test.js"
+   "api/tests/privacy-mode.test.js",
+   "tests/test_company_privacy.py"
   ],
   "api/lib/private-mode.js": [
    "api/tests/privacy-mode.test.js",
@@ -341,6 +343,7 @@
    "api/tests/traffic-count.test.js",
    "api/tests/warm-cache.test.js",
    "tests/test_chat_attachments.py",
+   "tests/test_company_privacy.py",
    "tests/test_key_spend_controls.py",
    "tests/test_ship_event.py"
   ],
@@ -551,6 +554,7 @@
    "tests/test_api_contract.py",
    "tests/test_board.py",
    "tests/test_chat_attachments.py",
+   "tests/test_company_privacy.py",
    "tests/test_contribution.py",
    "tests/test_eval_bench.py",
    "tests/test_feedback_triage.py",
@@ -644,6 +648,9 @@
   ],
   "public_html/companies/AGENTS.md": [
    "tests/test_private_docs.py"
+  ],
+  "public_html/companies/install-hivv.sh": [
+   "tests/test_company_privacy.py"
   ],
   "public_html/control.html": [
    "tests/test_chat_attachments.py"
@@ -1307,6 +1314,13 @@
    "api/lib/relay.js",
    "api/routes/code-routes.js",
    "public_html/hivv-cli.py"
+  ],
+  "tests/test_company_privacy.py": [
+   "api/lib/egress-policy.js",
+   "api/lib/privacy-mode.js",
+   "api/lib/router.js",
+   "api/server.js",
+   "public_html/companies/install-hivv.sh"
   ],
   "tests/test_console_noise.py": [
    "api/routes/guard-routes.js",
