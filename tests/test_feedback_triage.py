@@ -207,11 +207,6 @@ class TestWatcherModule(unittest.TestCase):
             "const pool={query:async(sql)=>{"
             "  const s=String(sql);"
             "  if(s.includes('GROUP BY 1, 2')) return {rows:[{status:'open',type:'bug',n:2}]};"
-            # The module filters on ->>'cls' (the triage CLASSIFICATION) in BOTH
-            # of its waiting-count queries. It used to be ->>'at' (a timestamp);
-            # the rename reached the module but not this mock, so the branch
-            # never fired, the query returned nothing, and waiting read 0
-            # instead of 2 — a green-looking test asserting the wrong thing.
             "  if(s.includes(\"metadata->'triage'->>'cls' IS NULL\")&&s.includes('count(*)')) return {rows:[{n:2}]};"
             "  if(s.includes('LIMIT $4 OFFSET $5')) return {rows:[{id:1,type:'bug',status:'open',created_at:new Date().toISOString()}]};"
             "  return {rows:[]};"
@@ -268,6 +263,54 @@ class TestServerWiring(unittest.TestCase):
         self.assertIn("review_notes", select)
         self.assertIn("updated_at", select)
 
+
+class TestCliRenders(unittest.TestCase):
+    """The operator view must RENDER.
+
+    The first version of `hivv feedback --all` had a format string with ten
+    placeholders and nine arguments — so the command CRASHED with a
+    TypeError instead of showing the queue. Rendering is behaviour, and a
+    crash is a bug nobody sees until a human runs it.
+    """
+
+    def _run(self, argv, http_stub):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("hivv_cli_render", CLI)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        mod.http = http_stub
+        import io
+        import contextlib
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            try:
+                mod.COMMANDS["feedback"](type("A", (), {"all": True, "reply_id": None,
+                                                     "triage": False, "stats": False,
+                                                     "q": None, "limit": 0})())
+            except SystemExit:
+                pass
+        return buf.getvalue()
+
+    def test_the_queue_view_renders_without_crashing(self):
+        payload = {
+            "total": 1, "waiting": 0,
+            "summary": {"by_status": {"reviewed": 1}, "by_type": {"bug": 1}},
+            "items": [{"id": 7, "type": "bug", "status": "reviewed",
+                       "subject": "a subject", "message": "a message",
+                       "review_notes": "a reply", "age_days": 1,
+                       "triage": {"cls": "code-fix", "severity": "high"}}],
+        }
+        calls = []
+
+        def stub(method, path, **kw):
+            calls.append((method, path))
+            return 200, payload
+
+        out = self._run(None, stub)
+        self.assertIn("feedback queue", out)
+        self.assertIn("a subject", out)
+        self.assertIn("a reply", out)
+        self.assertTrue(calls, "the operator view never asked for the queue")
 
 class TestCli(unittest.TestCase):
     """`hivv feedback` — the same command the submitters use."""
