@@ -332,6 +332,126 @@ class TestThePrivacyGate(unittest.TestCase):
         self.assertEqual(out["built"], 1, "only the privacy:'any' call built candidates")
 
 
+class TestTheOwnersKeyComesFirst(unittest.TestCase):
+    """The caller who brought the key answers first."""
+
+    def test_the_owner_is_detected_and_a_donation_is_not(self):
+        out = _node("""
+          const AIRouter = require('./lib/router');
+          const r = Object.create(AIRouter.prototype);
+          const owned = {key: {id: 1, userId: 5, principal: 'user:5', sharePct: 0,
+            model: '*', priority: 50, weight: 1, isShared: false,
+            maxRequestsPerHour: null, maxTokensPerDay: null,
+            isAvailable: () => true, keyName: 'mine'}};
+          const donated = {key: {id: 2, userId: null, principal: null, sharePct: 0,
+            model: '*', priority: 50, weight: 1, isShared: false,
+            maxRequestsPerHour: null, maxTokensPerDay: null,
+            isAvailable: () => true, keyName: 'donated'}};
+          r.keysByProvider = new Map([[7, [owned]]]);
+          const isOwner = r._callerOwnsACloudKey({userId: 5, keyScopes: ['user:5']});
+          const isStranger = r._callerOwnsACloudKey({userId: 9, keyScopes: ['user:9']});
+          r.keysByProvider = new Map([[7, [donated]]]);
+          const donation = r._callerOwnsACloudKey({userId: 5, keyScopes: ['user:5']});
+          console.log(JSON.stringify({isOwner, isStranger, donation}));
+        """)
+        self.assertTrue(out["isOwner"])
+        self.assertFalse(out["isStranger"])
+        self.assertFalse(out["donation"],
+                         "a donation is nobody's key — the free bees still serve everyone")
+
+    def test_the_owner_answers_before_the_local_tier(self):
+        out = _node("""
+          const AIRouter = require('./lib/router');
+          const r = Object.create(AIRouter.prototype);
+          const order = [];
+          r.keysByProvider = new Map([[7, [{key: {id: 1, userId: 5, principal: 'user:5',
+            sharePct: 0, model: '*', priority: 50, weight: 1, isShared: false,
+            maxRequestsPerHour: null, maxTokensPerDay: null,
+            isAvailable: () => true, keyName: 'mine'}}]]]);
+          r._tryCloudTier = async () => { order.push('cloud'); return {ok: true}; };
+          r.tryLocalAI = async () => { order.push('local'); return {ok: false}; };
+          r._localSaturated = () => false;
+          r._tryRelay = async () => { order.push('relay'); return {ok: false}; };
+          r.routeWithFailover([{role: 'user', content: 'hi'}], {
+            userId: 5, keyScopes: ['user:5'], privacy: 'any', route: {},
+          }).then(() => console.log(JSON.stringify({order})));
+        """)
+        self.assertEqual(out["order"][0], "cloud",
+                         "the caller's OWN key answers first — the free bees serve everyone else")
+
+    def test_the_privacy_gate_still_wins_over_the_owner(self):
+        out = _node("""
+          const AIRouter = require('./lib/router');
+          const r = Object.create(AIRouter.prototype);
+          const order = [];
+          r.keysByProvider = new Map([[7, [{key: {id: 1, userId: 5, principal: 'user:5',
+            sharePct: 0, model: '*', priority: 50, weight: 1, isShared: false,
+            maxRequestsPerHour: null, maxTokensPerDay: null,
+            isAvailable: () => true, keyName: 'mine'}}]]]);
+          r._tryCloudTier = async () => { order.push('cloud'); return {ok: true}; };
+          r.tryLocalAI = async () => { order.push('local'); return {ok: true, provider: 'a-bee'}; };
+          r._localSaturated = () => false;
+          r._tryRelay = async () => { order.push('relay'); return {ok: false}; };
+          r.routeWithFailover([{role: 'user', content: 'hi'}], {
+            userId: 5, keyScopes: ['user:5'], privacy: 'hive', route: {},
+          }).then(() => console.log(JSON.stringify({order})));
+        """)
+        self.assertNotIn("cloud", out["order"],
+                         "privacy 'hive' forbids the cloud even for the owner's own key")
+
+
+class TestTheReceiptNamesTheWinner(unittest.TestCase):
+    """A reply that cannot name its provider is a reply nobody can trust."""
+
+    def test_the_cloud_tier_names_itself(self):
+        out = _node("""
+          const AIRouter = require('./lib/router');
+          const r = Object.create(AIRouter.prototype);
+          r.maxRetries = 1;
+          r._cloudCandidates = () => ({candidates: [
+            {name: 'minimax', provider: {id: 4, name: 'minimax', is_cloud: true}},
+          ]});
+          r.selectKey = () => ({key: {id: 1, keyName: 'mine'}});
+          r._clientFor = () => ({makeRequest: async () => ({ok: true, latency: 5,
+            data: {choices: [{message: {content: 'hi'}}]}})});
+          r._noteProviderSpend = () => {};
+          r._tryCloudTier([{role: 'user', content: 'hi'}], null,
+            {privacy: 'any'}, null, null).then(res =>
+            console.log(JSON.stringify({ok: res.ok, provider: res.provider,
+              answeredBy: res.answeredBy, servedModel: res.servedModel})));
+        """)
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["provider"], "minimax")
+        self.assertEqual(out["answeredBy"], "minimax/auto (cloud)",
+                         "the receipt must NAME the provider that answered")
+
+
+class TestTheChatPath(unittest.TestCase):
+    """A BASE url is not a CHAT url."""
+
+    def test_a_base_url_gets_the_chat_path(self):
+        out = _node("""
+          const {resolveChatEndpoint} = require('./lib/providers');
+          const base = (over) => Object.assign({
+            providerName: 'minimax', keyEndpoint: null, providerDefault: null,
+            pool: null, model: 'x', format: 'openai'}, over || {});
+          console.log(JSON.stringify({
+            keyBase: resolveChatEndpoint(base({keyEndpoint: 'https://api.minimax.io/v1'})),
+            providerBase: resolveChatEndpoint(base({providerDefault: 'https://token-plan-sgp.xiaomimimo.com/v1'})),
+            full: resolveChatEndpoint(base({keyEndpoint: 'https://api.minimax.io/v1/chat/completions'})),
+            anthropic: resolveChatEndpoint(base({providerName: 'anthropic',
+              providerDefault: 'https://api.anthropic.com', format: 'anthropic'})),
+            none: resolveChatEndpoint(base({})),
+          }));
+        """)
+        self.assertEqual(out["keyBase"], "https://api.minimax.io/v1/chat/completions")
+        self.assertEqual(out["providerBase"],
+                         "https://token-plan-sgp.xiaomimimo.com/v1/chat/completions")
+        self.assertEqual(out["full"], "https://api.minimax.io/v1/chat/completions")
+        self.assertEqual(out["anthropic"], "https://api.anthropic.com/v1/messages")
+        self.assertIsNone(out["none"], "no url is still no url — never a guess")
+
+
 class TestProviderDefaults(unittest.TestCase):
     """PROVIDER_DEFAULTS is a literal — a duplicate key is invisible at runtime."""
 

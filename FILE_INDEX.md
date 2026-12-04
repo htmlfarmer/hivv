@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**812 files** · **773 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**818 files** · **779 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -453,6 +453,7 @@ _live-gateway test suite (node:test — needs a running gateway)_
 - `api/tests/obs-correlate.test.js` — api/tests/obs-correlate.test.js — THE CORRELATION ENGINE (K3.2/K3.3).
 - `api/tests/observatory.test.js` — api/tests/observatory.test.js — HIVV-OBSERVATORY's five capability doors.
 - `api/tests/oprf.test.js` — api/tests/oprf.test.js — the PSI blind-fingerprint math (lib/oprf.js).
+- `api/tests/owner-first.test.js` — node:test suite — a caller's OWN key answers before donated or shared ones
 - `api/tests/place-tz.test.js` — ── place → timezone, and the clock that must never lie ─────────────────────
 - `api/tests/polite.test.js` — api/tests/polite.test.js — the responsible-fetch layer.
 - `api/tests/privacy-mode.test.js` — api/tests/privacy-mode.test.js — THE PRIVACY CONTRACT, pinned.
@@ -463,6 +464,7 @@ _live-gateway test suite (node:test — needs a running gateway)_
 - `api/tests/proposal-sign.test.js` — api/tests/proposal-sign.test.js — the BROWSER must sign like the CLI.
 - `api/tests/proposal.test.js` — api/tests/proposal.test.js — THE PROPOSAL STATE MACHINE.
 - `api/tests/provenance-schema.test.js` — api/tests/provenance-schema.test.js — SQL/schema contract checks.
+- `api/tests/provider-endpoint.test.js` — api/tests/provider-endpoint.test.js — a BASE url is not a CHAT url.
 - `api/tests/provider-mgmt.test.js` — api/tests/provider-mgmt.test.js — Epic 4: the provider & bee management
 - `api/tests/pulse.test.js` — api/tests/pulse.test.js — HIVV-PULSE loader + routes (plan §6, §11).
 - `api/tests/quarantine-recovery.test.js` — THE FAILURE THIS GUARDS AGAINST
@@ -737,10 +739,13 @@ _the advanced chat UI — shell, theme, app logic (3 files on purpose)_
 - `public_html/companies/API.md` — HIVV Company Private — API reference
 - `public_html/companies/ARCHITECTURE.md` — HIVV Company Private — architecture
 - `public_html/companies/PRIVACY.md` — HIVV Company Private — the privacy architecture
+- `public_html/companies/README.md` — HIVV Company Private — directory index
+- `public_html/companies/checksums.txt` — 250fe859247cfdc3c7db45528455d9196ce1165c6565e1fec5957e8d65452227 AGENTS.md
 - `public_html/companies/index.html` — Private Company HIVV — 100% Local, 100% Private
 - `public_html/companies/install-hivv.ps1` — install-hivv.ps1 — install a PRIVATE, COMPANY-OWNED HIVV on Windows.
 - `public_html/companies/install-hivv.sh` — companies/install-hivv.sh — install a PRIVATE, COMPANY-OWNED HIVV.
 - `public_html/companies/manifest.json` — A 100% local, 100% private HIVV instance owned and operated by one company. Company data never leaves company-controlled infrastructure.
+- `public_html/companies/quickstart.json` — Install the company edition
 
 ## `public_html/css/`
 
@@ -1032,6 +1037,7 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_cli_install.py` — Regression tests: the `hivv` COMMAND must exist, and `hivv update` must
 - `tests/test_cli_link.py` — Tests for `hivv link` / `hivv unlink` — WHICH copy runs, chosen explicitly.
 - `tests/test_cli_parser.py` — Regression tests for the CLI argument parser.
+- `tests/test_cli_private_refusal.py` — tests/test_cli_private_refusal.py — C2: the CLI on a private install.
 - `tests/test_cli_spinner.py` — The CLI's waiting screen — an animated line on STDERR, never on stdout.
 - `tests/test_codemem.py` — hivv learn / hivv recall — CODEMEM v0, the shared engineering memory.
 - `tests/test_company_privacy.py` — tests/test_company_privacy.py — the network-isolation suite.

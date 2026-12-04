@@ -137,6 +137,15 @@
     }
   ],
   "supportsAuthenticatedExtendedCard": false,
+  "private_install": {
+    "note": "A COMPANY that wants a 100% local, 100% private HIVV uses the COMPANY installer, not the public hive endpoints in this card. The two have opposite goals.",
+    "installer": "https://hivv.org/companies/install-hivv.sh",
+    "installer_windows": "https://hivv.org/companies/install-hivv.ps1",
+    "guide_for_agents": "https://hivv.org/companies/AGENTS.md",
+    "page": "https://hivv.org/companies/",
+    "discovery": "https://hivv.org/.well-known/hivv-company.json",
+    "inference_endpoint": "http://<company-server>:3011/v1 — NEVER https://hivv.org/v1 for company data"
+  },
   "x-hivv": {
     "hive": "hivv.org",
     "protocol": "open-hives/0.1",

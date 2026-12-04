@@ -501,11 +501,40 @@ class StreamCapture {
  * Returns null when a placeholder could not be filled: a half-built URL is
  * worse than no URL.
  */
-function resolveChatEndpoint({ providerName, keyEndpoint, providerDefault, pool, model }) {
+// A BASE url is not a CHAT url.
+//
+// The provider rows carry the BASE ('https://api.minimax.io/v1'), a key's own
+// api_endpoint carries whatever the operator typed (also usually a base), and
+// the free-pool registry carries the FULL url. Posting to a base as-is 404s —
+// and it 404s SILENTLY, inside the failover chain, so the caller never learns
+// that their own key was never even asked.
+//
+// Found live 2026-12-04: a personal MiniMax key answered with HTTP 404
+// ("404 page not found") and the hive quietly fell through to another
+// provider — because the key's endpoint was a base and the chat path was
+// never appended.
+function _looksLikeChatUrl(u) {
+    return /(\/chat\/completions|\/completions|\/messages|\/responses|:generateContent|\/generateContent)$/.test(String(u || ''));
+}
+
+// The chat path for a dialect, aware of a base that already ends in /v1
+// (the Anthropic dialect would otherwise get /v1/v1/messages).
+function _chatPathFor(format, base) {
+    const b = String(base || '').replace(/\/+$/, '');
+    if (format === 'anthropic') return /\/v1$/.test(b) ? '/messages' : '/v1/messages';
+    if (format === 'google') return '/models/{model}:generateContent';
+    return '/chat/completions';
+}
+
+function resolveChatEndpoint({ providerName, keyEndpoint, providerDefault, pool, model, format }) {
     let tmpl = keyEndpoint || null;
     if (!tmpl && pool) tmpl = pool.baseUrl + pool.chatPath;
     if (!tmpl) tmpl = providerDefault || null;
     if (!tmpl) return null;
+    // THE CHAT PATH — appended when the url is a BASE.
+    if (!_looksLikeChatUrl(tmpl)) {
+        tmpl = String(tmpl).replace(/\/+$/, '') + _chatPathFor(format, tmpl);
+    }
     // A REQUIRED placeholder with no value is a HALF-BUILT url: Cloudflare
     // without an account id would post to .../accounts//ai/run/... — a URL
     // that looks fine and is not. Refuse it instead.
@@ -753,6 +782,8 @@ class ProviderClient {
         // override, and it must keep winning.
         const endpoint = resolveChatEndpoint({
             providerName: this.provider.name,
+            // The DIALECT decides the chat path (openai vs anthropic vs google).
+            format: this.provider.format || 'openai',
             // AIKey exposes it as apiEndpoint (camelCase). Reading
             // api_endpoint found undefined, so a key's OWN endpoint was
             // ignored and every request went to the provider row's default -

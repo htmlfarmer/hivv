@@ -29,9 +29,11 @@ Run:
 
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -289,6 +291,105 @@ class TestSetupScripts:
         assert "detected environment" in p.stdout
         assert "Where should HIVV be installed?" not in p.stdout, (
             "--check must never ask anything (nothing may change)"
+        )
+
+
+    # ── 17. I4: a private (company) box is never asked to join ───────
+    # The join prompt's non-TTY default is "y", so a piped run on a
+    # company machine silently registered it with hivv.org. Detection
+    # honours BOTH D9 spellings from the env AND the installer's file.
+
+    def test_private_detection_helper_is_shared(self):
+        """One helper in deps.sh, called by BOTH setup scripts — the
+        prompt gate must not be able to drift between them."""
+        deps = read(DEPS)
+        assert "d_is_private_install()" in deps, "the helper must exist"
+        for p in (SETUP, SETUP_LOCAL):
+            body = p.read_text()
+            assert "d_is_private_install" in body, (
+                f"{p.name} must gate the join prompt on private detection"
+            )
+
+    def test_join_prompt_sits_behind_the_private_gate(self):
+        """The gate must come BEFORE the yes/no, or the box is already
+        being asked (and the non-TTY default answers yes for it)."""
+        for p in (SETUP, SETUP_LOCAL):
+            body = p.read_text()
+            gate = body.index("d_is_private_install")
+            ask = body.index('d_ask_yesno "Join the hive now?"')
+            assert gate < ask, (
+                f"{p.name}: d_is_private_install must precede the join prompt"
+            )
+
+    def test_helper_detects_both_contracts_and_the_env_file(self):
+        """D9: HIVV_PRIVATE=1, HIVV_EDITION=company, and the installer's
+        env file all mean private — the shell running setup may never
+        have seen the installer's variables, so the FILE counts too."""
+        script = f'. "{DEPS}" && d_is_private_install'
+
+        def rc(extra):
+            env = {k: v for k, v in os.environ.items()
+                   if not k.startswith("HIVV_")}
+            env.update(extra)
+            return subprocess.run(["bash", "-c", script], env=env,
+                                  capture_output=True, text=True,
+                                  timeout=60).returncode
+
+        assert rc({"HIVV_PRIVATE": "1"}) == 0, "env contract"
+        assert rc({"HIVV_EDITION": "company"}) == 0, "edition contract"
+        with tempfile.TemporaryDirectory() as td:
+            Path(td, "hivv.env").write_text("HIVV_EDITION=company\n")
+            assert rc({"HIVV_DATA_DIR": td}) == 0, "env FILE contract"
+            # control: an empty data dir + fresh HOME is not private —
+            # unless this machine really IS a company install (/etc),
+            # where the control does not apply and we say so.
+            if Path("/etc/hivv/hivv.env").exists() and "company" in Path(
+                    "/etc/hivv/hivv.env").read_text(errors="replace"):
+                import pytest
+                pytest.skip("this machine IS a private install — control n/a")
+            Path(td, "hivv.env").unlink()
+            assert rc({"HIVV_DATA_DIR": td, "HOME": td}) == 1, (
+                "no markers anywhere must NOT read as private"
+            )
+
+    def test_join_hive_flag_is_refused_on_a_private_install(self):
+        """--join-hive on a private box must fail CLOSED before any work
+        (L2's law, one layer earlier): exit 2, name the conflict, and
+        never reach platform detection — writing HIVV_HIVE_JOIN=1 under
+        strict only hands the gateway a config it must reject."""
+        env = {k: v for k, v in os.environ.items()
+               if not k.startswith("HIVV_")}
+        env["HIVV_PRIVATE"] = "1"
+        p = subprocess.run(["bash", str(SETUP_LOCAL), "--join-hive"],
+                           env=env, capture_output=True, text=True,
+                           timeout=120, cwd=str(ROOT))
+        out = p.stdout + p.stderr
+        assert p.returncode == 2, f"must exit 2, got {p.returncode}:\n{out}"
+        assert "contradicts this private install" in out, out
+        assert "Checking platform" not in out, (
+            "the refusal must fire BEFORE any setup work runs"
+        )
+
+    def test_private_box_is_never_promised_hivv_start(self):
+        """"to join later: hivv start" is advice C2 will refuse — a
+        private install must not be handed a command it cannot run."""
+        for p in (SETUP, SETUP_LOCAL):
+            body = p.read_text()
+            assert "d_is_private_install || info \"to join later" in body or (
+                'if ! d_is_private_install; then' in body
+                and "hivv start" in body
+            ), f"{p.name}: the join-later hint must be gated on not-private"
+
+    def test_ps1_twin_refuses_joinhive_on_a_private_install(self):
+        """Windows parity: -JoinHive + private must exit 2 the same way.
+        Source-shape only (no pwsh in the gate)."""
+        body = SETUP_PS1.read_text(encoding="utf-8", errors="replace")
+        assert "Test-PrivateInstall" in body, "the ps1 needs detection"
+        assert "if ($JoinHive -and (Test-PrivateInstall))" in body, (
+            "the refusal must gate -JoinHive"
+        )
+        assert "HIVV_EDITION" in body and "HIVV_PRIVATE" in body, (
+            "both D9 spellings"
         )
 
 

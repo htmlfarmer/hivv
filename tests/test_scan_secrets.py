@@ -171,6 +171,43 @@ class TestPlaceholdersAreNotSecrets:
         assert scan.scan_text("const GH = 'ghp_" + "A" * 36 + "'", "api/x.js")
 
 
+class TestAKeywordMustBeAWholeWord:
+    """A checksum is not a seed because of what its FILENAME contains.
+
+    Found 2026-12-04: public_html/companies/checksums.txt line 4 is
+    "<sha256>  PRIVACY.md" — a perfectly ordinary sha256sum line. The
+    ed25519 pattern looked for (seed|priv|secret) anywhere within 40 chars
+    AFTER the hex, so PRIVACY.md supplied the "priv" and the line read as a
+    private-key seed. scan_history() still carries that blob even though the
+    file was later deleted from the tree, so the warning fired on every
+    deploy and rolled one back.
+
+    \b around the keyword keeps every real annotation and drops only the
+    one hiding inside a longer word.
+    """
+
+    def test_a_checksum_of_a_file_named_privacy_is_not_a_seed(self):
+        line = ("c6361ebf1e8e403ec6d6c84ab08a7cb80705fff373219c816e30d810b45e8073"
+                "  PRIVACY.md")
+        # scan_text is a GENERATOR — the suite's other assertions wrap it.
+        assert list(scan.scan_text(line, "checksums.txt")) == []
+
+    def test_whole_word_annotations_still_warn(self):
+        # NO '#' anywhere: _blank_prose erases from '#' to end of line by
+        # design (a MENTION in a comment is not a credential), so a commented
+        # annotation would be blanked before the pattern ever saw it.
+        for tail in ("seed", "private key material", "secret for the box"):
+            line = "a" * 64 + " " + tail
+            hits = [f for f in scan.scan_text(line, "x.txt") if f[0] == "WARN"]
+            assert hits, f"must still warn on {tail!r}"
+
+    def test_private_as_a_word_is_still_caught(self):
+        # \bpriv\b alone would miss "private key"; the alternation backtracks
+        # to the longer keyword, so the precision fix costs no recall.
+        line = "b" * 64 + " private key"
+        assert any("ed25519" in f[1] for f in scan.scan_text(line, "x.txt"))
+
+
 class TestShippedFilesAreClean:
     """The repo's own tree must scan clean — the scanner dogfoods itself."""
 
