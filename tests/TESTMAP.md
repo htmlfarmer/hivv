@@ -88,7 +88,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/lib/private-mode.js` | `api/tests/privacy-mode.test.js`, `api/tests/private-mode.test.js`, `tests/test_private_routes.py` |
 | `api/lib/proposal-funnel.js` | `api/tests/proposal-funnel.test.js` |
 | `api/lib/proposal.js` | `api/tests/proposal-funnel.test.js`, `api/tests/proposal.test.js` |
-| `api/lib/providers.js` | `api/tests/cloud-tier.test.js`, `api/tests/free-pools.test.js`, `api/tests/key-share.test.js`, `api/tests/provider-endpoint.test.js`, `tests/test_chat_attachments.py`, `tests/test_key_spend_controls.py` |
+| `api/lib/providers.js` | `api/tests/cloud-tier.test.js`, `api/tests/free-pools.test.js`, `api/tests/key-share.test.js`, `api/tests/provider-endpoint.test.js`, `api/tests/stream-usage.test.js`, `tests/test_chat_attachments.py`, `tests/test_key_spend_controls.py` |
 | `api/lib/rate-limiter.js` | `api/tests/provider-mgmt.test.js` |
 | `api/lib/relay.js` | `api/tests/observatory.test.js`, `tests/test_codemem.py` |
 | `api/lib/request-provenance.js` | `api/tests/provenance-schema.test.js`, `api/tests/request-provenance.test.js`, `api/tests/route-verdict.test.js` |
@@ -319,6 +319,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/tests/route-verdict.test.js` | `api/lib/request-provenance.js`, `api/lib/route-factors.js`, `api/lib/router.js` |
 | `api/tests/route-wisdom.test.js` | `api/lib/route-wisdom.js` |
 | `api/tests/salah.test.js` | `api/lib/attendance.js`, `api/lib/salah.js` |
+| `api/tests/stream-usage.test.js` | `api/lib/providers.js` |
 | `api/tests/suggestions.test.js` | `api/lib/suggestions.js` |
 | `api/tests/system-metrics.test.js` | `api/lib/system-metrics.js` |
 | `api/tests/tailscale-transport.test.js` | *(no static source reference — part of the full suite)* |
