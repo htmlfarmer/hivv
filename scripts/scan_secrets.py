@@ -80,7 +80,14 @@ PATTERNS = [
     ("hivv control token",     r"HIVV_CONTROL_TOKEN[ \t]*[=:][ \t]*(?!process\.env\b)(?!require\b)['\"]?[A-Za-z0-9][^\s'\"]{15,}", "WARN"),
     ("hivv scan key",          r"HIVV_SCAN_KEY[ \t]*[=:][ \t]*['\"]?[0-9a-f]{32,}", "BLOCK"),
     ("hivv donor salt",        r"HIVV_DONOR_SALT[ \t]*[=:][ \t]*(?!process\.env\b)(?!require\b)['\"]?[A-Za-z0-9][^\s'\"]{15,}", "WARN"),
-    ("ed25519 hex seed (32B)", r"(?i)\b[0-9a-f]{64}\b(?=[^\n]{0,40}(?:seed|priv|secret))", "WARN"),
+    # WORD-BOUNDARY the keyword. Without it a SHA256 CHECKSUM of a file whose
+    # name contains "priv" reads as a private seed: checksums.txt line 4 is
+    # "<sha256>  PRIVACY.md", and PRIVACY supplied the "priv" — a warning
+    # that rolled back a deploy (2026-12-04) for a file that was not even a
+    # key. \b also still catches "private key" (alternation backtracks past
+    # the shorter "priv"), so nothing real is lost — only whole-word uses
+    # count, which is what an annotation always is.
+    ("ed25519 hex seed (32B)", r"(?i)\b[0-9a-f]{64}\b(?=[^\n]{0,40}\b(?:seed|priv|private|secret)\b)", "WARN"),
 ]
 
 # Host / infra layout — not credentials, but publishes the box's map to anyone.
