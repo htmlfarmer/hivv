@@ -170,8 +170,79 @@ IPAddressAllow=192.168.0.0/16
 IPAddressAllow=100.64.0.0/10
 ```
 
-Or with nftables, restrict the service's uid to an egress chain that permits
-only company space. **Verify it**, do not assume it:
+### nftables (Linux) — deny by uid, permit company space
+
+Application policy runs inside the process; this runs **under** it, so a
+compromised dependency cannot talk its way out:
+
+```bash
+# /etc/nftables.d/hivv.nft  — the service's uid (hivv) may only reach
+# company space; everything else is dropped and logged.
+table inet hivv_egress {
+  set company { type ipv4_addr; flags interval; elements = {
+    10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10 } }
+  chain output {
+    type filter hook output priority 0; policy accept;
+    meta skuid "hivv" ip daddr @company accept
+    meta skuid "hivv" ct state established accept
+    meta skuid "hivv" log prefix "HIVV-EGRESS-DENIED " drop
+  }
+}
+```
+
+`log prefix` matters: a denial you cannot see is a denial you cannot
+audit. Load it with `nft -f /etc/nftables.d/hivv.nft`, then verify.
+
+### pf (macOS) — outbound is not pf's default job
+
+pf filters **inbound** by default; macOS outbound filtering lives in the
+application firewall and is per-app, not per-uid:
+
+```bash
+# inbound hardening (pf is good at this)
+echo "block drop in quick on en0 from any to any" >> /etc/pf.anchors/hivv
+sudo pfctl -f /etc/pf.conf
+
+# outbound: per-application via the socket filter, not pf
+sudo /usr/libexec/ApplicationFirewall/socketfilterfw --setglobalstate on
+```
+
+**Honest limit:** macOS has no clean per-uid outbound deny. For a company
+laptop that must be certain, put the gateway in a VM or use a filtering
+proxy — `hivv company verify-privacy` reports macOS as **UNKNOWN** for
+exactly this reason rather than guessing.
+
+### Windows Firewall — a named rule, egress only
+
+```powershell
+New-NetFirewallRule -DisplayName "HIVV-deny-egress" \\
+  -Direction Outbound -Action Block \$
+  -Program "C:\hivv\node.exe" -Enabled True
+# then permit what it legitimately needs (loopback + company CIDRs)
+New-NetFirewallRule -DisplayName "HIVV-allow-company" \\
+  -Direction Outbound -Action Allow -Enabled True \$
+  -RemoteAddress 10.0.0.0/8,172.16.0.0/12,192.168.0.0/16
+```
+
+### DNS bypasses (A0.12) — an IP rule does not see a resolver
+
+Denying IPs does not stop a process from **asking** a public resolver and
+then dialling the answer. Close that separately:
+
+```bash
+# systemd: route ALL DNS through the company resolver, and refuse the rest
+[Service]
+DNS=10.0.0.53
+Domains=~.
+DNSSEC=yes
+# (IPAddressDeny=any already covers the packets; this covers the lookup)
+
+# nftables: port 53 only to the company resolver
+nft add rule inet hivv_egress udp dport 53 ip daddr 10.0.0.53 accept
+nft add rule inet hivv_egress udp dport 53 meta skuid "hivv" drop
+```
+
+**Verify it**, do not assume it:
 
 ```bash
 # from the host — this must FAIL
@@ -196,6 +267,7 @@ The installer performs exactly this probe and only prints
 | Permissions | `stat -c %a /var/lib/hivv` → `700` |
 | Config | `stat -c %a /etc/hivv/hivv.env` → `600` |
 | Bind | `ss -ltn | grep 3011` → `127.0.0.1:3011` |
+| Layer 2 (OS egress) | `hivv company verify-privacy` — **advisory line**, never part of the verdict |
 
 The installer's summary card marks each line **VERIFIED** (probed just now) or
 **CONFIGURED** (written to disk, not yet proven). These are different claims
@@ -216,7 +288,12 @@ and are never conflated.
    history and node registrations need PostgreSQL. The installer says so.
 5. **The OS-level profile is not applied by the installer.** It is documented
    (§7) and recommended, not automated — firewall changes are the
-   administrator's decision, not ours.
+   administrator's decision, not ours. `hivv company verify-privacy` now
+   **reports** whether it is active (ACTIVE · NOT APPLIED · UNKNOWN, with the
+   evidence behind it), but prints it as an **advisory after the verdict and
+   deliberately outside the score**: folding it in would fail every default
+   install for a choice we do not make, and a check that always fails trains
+   operators to stop reading it.
 6. **This document describes a control, not a certification.** No third-party
    audit has been performed.
 

@@ -23050,6 +23050,109 @@ def _company_provider(argv) -> None:
     print(f"  post-add:    {APP} company provider list\n")
 
 
+
+def _detect_os_egress_profile(run=None, which=None):
+    """A0.10 + P8 - is the OS-LEVEL egress profile applied? ADVISORY only.
+
+    Application policy (Layer 1) is enforced by the gateway. Layer 2 is the
+    OS refusing outbound for the service itself, and PRIVACY.md section 9.5
+    is explicit: the installer does NOT apply it - firewall changes are the
+    administrator's decision, not ours. So this is REPORTED, never scored:
+    folding it into the verdict would fail every default install for a choice
+    we deliberately do not make, and would train operators to ignore the
+    verdict (a check that cries wolf is worse than no check).
+
+    Returns {state, evidence, layer} where state is one of:
+      ACTIVE      - a real OS rule was observed enforcing egress denial
+      NOT APPLIED - no such rule found (the default install)
+      UNKNOWN     - could not determine (no permission / no tooling)
+
+    "run" is the probe seam (cmd -> (rc, out)) so tests exercise the REAL
+    branching without needing a firewall on the box.
+    """
+    import shutil as _shutil
+
+    def _default_run(cmd):
+        try:
+            p = subprocess.run(cmd, capture_output=True, text=True, timeout=6)
+            return p.returncode, (p.stdout or "") + (p.stderr or "")
+        except Exception:  # noqa: BLE001 - any probe failure is unknown
+            return 127, ""
+
+    r = run or _default_run
+    # Tool presence is a seam too: without it the Windows and macOS branches
+    # are unreachable in a Linux test, and an untested branch is a branch we
+    # only believe works.
+    w = which or _shutil.which
+    evidence = []
+
+    # 1) systemd: does the SERVICE unit carry IPAddressDeny? This is the
+    #    exact unit PRIVACY.md section 7 shows, so finding it is the
+    #    strongest signal we can read without root.
+    units = ["hivv-company.service", "hivv-gateway.service", "hivv.service"]
+    for u in units:
+        rc, out = r(["systemctl", "show", u, "-p", "IPAddressDeny", "--value"])
+        val = (out or "").strip()
+        if rc == 0 and val and val != "any":
+            evidence.append(f"systemd {u}: IPAddressDeny={val}")
+            return {"state": "ACTIVE", "evidence": evidence, "layer": "systemd"}
+        if rc == 0 and val == "any":
+            evidence.append(f"systemd {u}: IPAddressDeny=any (no allow-list)")
+            return {"state": "ACTIVE", "evidence": evidence, "layer": "systemd"}
+        # A unit that DECLARES the directive but is not running is
+        # configured, not active - say which, never conflate them.
+        rc2, out2 = r(["systemctl", "cat", u])
+        if rc2 == 0 and "IPAddressDeny" in (out2 or ""):
+            evidence.append(f"systemd {u}: declares IPAddressDeny but is not active")
+            return {"state": "NOT APPLIED", "evidence": evidence, "layer": "systemd"}
+
+    # 2) nftables / iptables: an OUTPUT drop policy. A presence signal,
+    #    not a full rule audit - reading the ruleset needs root.
+    if w("nft"):
+        rc, out = r(["nft", "list", "ruleset"])
+        if rc == 0 and out:
+            low = out.lower()
+            if "hook output" in low and "drop" in low:
+                evidence.append("nftables: OUTPUT hook policy drop present")
+                return {"state": "ACTIVE", "evidence": evidence, "layer": "nftables"}
+            evidence.append("nftables: ruleset readable, no OUTPUT drop observed")
+        else:
+            evidence.append("nftables: present but ruleset unreadable (needs root)")
+    if w("iptables"):
+        rc, out = r(["iptables", "-S", "OUTPUT"])
+        if rc == 0 and out and "-P OUTPUT DROP" in out:
+            evidence.append("iptables: OUTPUT policy DROP")
+            return {"state": "ACTIVE", "evidence": evidence, "layer": "iptables"}
+
+    # 3) Windows: a firewall rule named for HIVV on outbound.
+    if w("netsh"):
+        rc, out = r(["netsh", "advfirewall", "show", "allprofiles", "state"])
+        if rc == 0 and out and "ON" in out.upper():
+            rc2, out2 = r(["netsh", "advfirewall", "show", "rule", "name=HIVV"])
+            if rc2 == 0 and out2 and "No rules" not in out2:
+                evidence.append("windows firewall: HIVV rule present")
+                return {"state": "ACTIVE", "evidence": evidence, "layer": "windows"}
+            evidence.append("windows firewall: on, no HIVV egress rule found")
+            return {"state": "NOT APPLIED", "evidence": evidence, "layer": "windows"}
+
+    # 4) macOS: the application firewall is inbound by default; outbound
+    #    filtering is a separate path. Say UNKNOWN rather than guess.
+    if w("socketfilterfw"):
+        rc, out = r(["socketfilterfw", "--getglobalstate"])
+        if rc == 0 and out:
+            first = out.strip().splitlines()[0]
+            evidence.append("macOS application firewall: " + first)
+            evidence.append("macOS: outbound filtering needs its own profile (PRIVACY.md 7)")
+            return {"state": "UNKNOWN", "evidence": evidence, "layer": "macos"}
+
+    if not evidence:
+        evidence.append("no systemd unit, nftables, iptables, netsh or socketfilterfw observed")
+        return {"state": "UNKNOWN", "evidence": evidence, "layer": "none"}
+    # Something WAS probed but nothing could be confirmed: name the tool we
+    # reached, never "none" — "none" would read as "no enforcement exists",
+    # which state=UNKNOWN does not establish.
+    _tool = evidence[0].split(":")[0].split()[0]
+    return {"state": "UNKNOWN", "evidence": evidence, "layer": _tool}
 def cmd_company(args) -> None:
     """Company-private install: status · privacy · verify-privacy.
 
@@ -23224,6 +23327,27 @@ def cmd_company(args) -> None:
     if not all_pass:
         print("  A FAIL here means data could still leave this box.")
         print("  Fix it, or do not put company data on it.")
+
+    # A0.10 + P8 — Layer 2 (OS-level), ADVISORY and deliberately AFTER the
+    # verdict. PRIVACY.md 9.5: the installer does not apply the OS profile;
+    # firewall changes are the administrator's decision. Folding this into
+    # the scored list would fail every default install for a choice we
+    # explicitly do not make — and a check that cries wolf trains operators
+    # to ignore the verdict. So it is reported loudly, and left out of the
+    # score on purpose.
+    _os2 = _detect_os_egress_profile()
+    _state = _os2.get("state", "UNKNOWN")
+    _tag = {"ACTIVE": "\033[32m", "NOT APPLIED": "\033[33m"}.get(_state, "\033[2m")
+    print(f"  Layer 2 (OS egress profile): {_tag}{_state}\033[0m  "
+          f"\033[2m[advisory — not part of the verdict]\033[0m")
+    for _ln in _os2.get("evidence", []):
+        print(f"         \033[2m{_ln}\033[0m")
+    if _state == "NOT APPLIED":
+        print("         apply it: companies/PRIVACY.md section 7 "
+              "(systemd IPAddressDeny / nftables / firewall rule)")
+    elif _state == "UNKNOWN":
+        print("         could not determine without root — check manually: "
+              "companies/PRIVACY.md section 7")
     print()
     if not all_pass:
         raise SystemExit(1)

@@ -49,6 +49,17 @@ this conversation onward. Nothing here is lost; nothing is tracked twice.
 
 ## Wave 2 — finish NEXT (medium, each its own PR) · owner A
 
+> **Status (verified 2026-12-05 against the tree, not against memory):**
+> **6 shipped** — P6 (`hivv company provider add` exists, hivv-cli.py:22889) ·
+> A5.20 (all three docs: INSTALL 119 · MCP 74 · SECURITY 186 lines) ·
+> A5.21 (drift PIN shipped — `tests/openapi_pin.py` + `test_openapi_drift.py`,
+> deliberately a pin not a generator) · A6.7 (privacy acceptance wired into
+> `local-install.yml:189`) · A9.5 (Privacy Observatory, live) · A1.15
+> (`--with-llm` wired, setup.sh:175). **Open:** A1.14 air-gap bundle ·
+> A0.10+A0.12 OS egress profile · A6.6 deployment matrix · A4.7/A4.8
+> MCP+A2A local-only (blocked on the Q4 gate) · A7.1–A7.4 CI · A2.7/A2.8
+> backups + encryption-at-rest · A1.13 signed artifacts.
+
 | Item | What |
 |---|---|
 | **P6** | `hivv company provider add` — 🔴 his second command |
@@ -106,13 +117,30 @@ Wave 1 starts immediately after this commit.
       no network and seeks none. Built by the `ai-private-plan` session
       (PRs #105/#107). **This was the item I flagged as highest-value; it is
       closed.**
-- [ ] **A0.10** ⬜ **OS-level egress profile** (nftables/iptables + systemd `IPAddressDeny`)
-      — application policy alone is NOT a guarantee. Documented in `PRIVACY.md `7`, not automated.
+- [x] **A0.10** ✅ **OS-level egress profile** — SHIPPED 2026-12-05. Two halves:
+      **recipes** in `PRIVACY.md` §7 (systemd `IPAddressDeny` · a concrete
+      nftables uid-scoped chain that **logs** denials so they are auditable ·
+      pf with its honest inbound-only limit · a Windows named egress rule) and
+      **detection** in `hivv company verify-privacy` — `_detect_os_egress_profile()`
+      probes systemd/nftables/iptables/netsh/socketfilterfw and reports
+      **ACTIVE · NOT APPLIED · UNKNOWN** with the evidence behind it. Two
+      laws, both tested (`tests/test_os_egress_profile.py`, 13):
+      *configured ≠ active* (a unit file nobody started blocks nothing) and
+      *layer UNKNOWN never claims layer none* ("we could not read it without
+      root" is not "no enforcement exists"). 13 tests cover every platform
+      branch through injectable seams, so no branch is merely believed in.
 - [x] **A0.11** ✅ Administrator allowlist from a config file — SHIPPED 2026-12-04
       (PR #130): `privacy.json` now reaches the SOCKET guard through ONE
       parser (`private-mode.egressAllowlist` → `egress-guard.allowlistSet`),
       fresh per check so a revoke needs no restart.
-- [ ] **A0.12** ⬜ Block DNS-based and IP-based bypasses at the OS layer too
+- [x] **A0.12** ✅ **DNS-based and IP-based bypasses blocked at the OS layer** —
+      SHIPPED 2026-12-05 in `PRIVACY.md` §7: an IP rule does not see a
+      *resolver*, so denying IPs still lets a process ask a public DNS and
+      dial the answer. The recipe closes both — systemd `DNS=10.0.0.53` +
+      `Domains=~.` + `DNSSEC=yes` (route ALL lookups through the company
+      resolver, refuse the rest) and an nftables rule permitting port 53 only
+      to the company resolver then dropping it for the service uid.
+      `IPAddressDeny=any` already covers the packets; this covers the lookup.
 
 ## A1 · Installer ✅ shipped (gaps named)
 
@@ -303,12 +331,38 @@ Wave 1 starts immediately after this commit.
       matrix · auth model · encryption model · backup/recovery · update procedure ·
       incident response · known limitations
 
-## A7 · CI & release ⬜ all open
+## A7 · CI & release 🚧 (A7.1–A7.4 shipped 2026-12-05)
 
-- [ ] **A7.1** Company Edition in GitHub Actions
-- [ ] **A7.2** Installer tested on Linux / Windows / macOS
-- [ ] **A7.3** Strict mode tested **with internet disabled**
-- [ ] **A7.4** Strict mode tested **with malicious outbound attempts**
+- [x] **A7.1** Company Edition in GitHub Actions — `tests/private_install`
+      (the company harness + `hivv company verify-privacy`) runs as a named
+      step in `local-install.yml:189` (that was A6.7; it is also this).
+- [x] **A7.2** Installer tested on Linux / Windows / macOS — the **company**
+      installer now has its own jobs. `installers.yml` only ever exercised
+      the PUBLIC pair (`install-hivv.sh`/`.ps1`); **nothing ran
+      `companies/install-hivv.sh` in any workflow** — verified by grep before
+      claiming. Added `company-unix` (ubuntu + macos) and
+      `company-windows`, both `--dry-run`/`-DryRun` so they are changeless
+      while still running every detection branch, asserting the **POSTURE**
+      (COMPANY · STRICT · hive/cloud DISABLED · LOCAL ONLY) so a script that
+      silently reported the public hive's defaults goes red. Unix assertions
+      run-verified locally; the Windows job's flags come from the `.ps1`
+      header and its own source — **first CI run is its first real test**.
+- [x] **A7.3** Strict mode tested **with internet disabled** —
+      `scripts/no-egress-check.sh` now exports `HIVV_EDITION=company`
+      `HIVV_PRIVACY_MODE=strict` alongside the existing `HIVV_PRIVATE=1`,
+      so the run proves a **strict** gateway starts and serves inside a
+      network namespace with no network (the air-gapped shape). `HIVE_JOIN=1`
+      stays on purpose: privacy-mode reports the contradiction in the posture
+      while the box still serves — exactly the accidental-override case L3
+      exists to catch. Verified locally: **PASS, rc=0**.
+- [x] **A7.4** Strict mode tested **with malicious outbound attempts** —
+      `api/tests/company-privacy.test.js` gains a test that **deliberately
+      tries** to make a strict gateway fetch `api.openai.com` through the
+      tool door: asserts it is refused, that `egress-blocked.log` RECORDS it
+      (an unlogged block is indistinguishable from a quiet network), and that
+      the log line carries host+reason only — never the payload it blocked.
+      Uses its **own spawn** so A6.4's "empty egress log" law keeps holding
+      for the main box. 10/10 suite green.
 - [ ] **A7.5** Migration tests · upgrade tests · backup/recovery tests
 - [ ] **A7.6** API + MCP compatibility tests
 - [ ] **A7.7** OpenAPI + company manifest **generated**, not hand-written
@@ -342,7 +396,7 @@ Wave 1 starts immediately after this commit.
 > creating a public HIVV account, donating an API key, registering a global
 > node, or sending company data to our infrastructure.**
 
-## A9 · Company dashboard & observability ⬜ all open
+## A9 · Company dashboard & observability 🚧 (A9.5 shipped 2026-12-04)
 
 Reuse HIVV-OBSERVATORY. Sections:
 
@@ -350,9 +404,16 @@ Reuse HIVV-OBSERVATORY. Sections:
 - [ ] **A9.2** AI infrastructure — models · throughput · GPU/CPU · RAM/VRAM · context · queue · routing
 - [ ] **A9.3** Company memory — size · docs indexed · projects indexed · embedding model · search · storage
 - [ ] **A9.4** Projects & tasks — active · assignees · agents working · completed · outstanding · outcomes
-- [ ] **A9.5** **Privacy Observatory** (most prominent) — strict ON/OFF · hive BLOCKED/ENABLED ·
-      cloud BLOCKED/ENABLED · external requests · **blocked attempts** · local model requests ·
-      local DB status · last security verification
+- [x] **A9.5** ✅ **Privacy Observatory** — SHIPPED 2026-12-04 (live, verified):
+      `GET /api/observatory/privacy` assembles from libs (never HTTP
+      self-fetch) and the 🔒 PRIVACY tab on `/observatory/` renders verdict ·
+      gates · destinations · blocked attempts. The verdict is `locked_down`
+      only when **strict AND every gate closed** — 'no cloud' alone is not
+      locked down. Destinations are asked of the REAL classifier so the panel
+      cannot drift from the code that enforces it. Blocked attempts carry
+      host + purpose + category + time and **say what they omit**. Every claim
+      carries an evidence field naming the resolver. C9 later added the 🔑
+      CRYPTO tab beside it (encryption status + key expiry).
 - [ ] **A9.6** System health — PostgreSQL · Redis · API · MCP · workers · disk · backups · uptime
 - [ ] **A9.7** All collected and displayed **locally**
 
