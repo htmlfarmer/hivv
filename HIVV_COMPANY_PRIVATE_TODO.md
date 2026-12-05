@@ -193,7 +193,22 @@ Wave 1 starts immediately after this commit.
 
 - [x] **A2.1** Company edition requires a real PostgreSQL (`HIVV_DB_REQUIRED=1`)
 - [x] **A2.2** `GET /api/company/manifest` — instance identity, ownership, endpoints
-- [ ] **A2.3** ⬜ **`api/lib/company-instance.js`** — `instance_id`, `company_name`, `data_owner`
+- [x] **A2.3** ✅ **`api/lib/company-instance.js`** — `instance_id`,
+      `company_name`, `data_owner` — SHIPPED 2026-12-05. **The gap was
+      half-wired config**: both installers already write `HIVV_COMPANY_NAME`
+      into `hivv.env` (`--company` / `-CompanyName`) and **nothing in the
+      gateway ever read it** — the operator named the company and the
+      manifest reported nothing; `data_owner` was hardcoded `'self'` at the
+      one call site, so it could never say anything else. The module is now
+      the single reader, with three laws pinned by 7 tests:
+      **I1 absent is NULL** (never a placeholder that reads as set) ·
+      **I2 read-only** (no env mutation, and the posture file stays
+      byte-identical after a read — the other side of A7.9) ·
+      **I3 identity only** (`describe()` returns exactly three keys and
+      carries no credential even when one is in the env). Manifest now
+      reports `instance_id` + `company_name` + `data_owner` from the module;
+      a source pin fails if `'self'` is hardcoded again. Verified:
+      company-privacy 10/10 · plane 9/9 · privacy docs 38.
 - [x] **A2.4** ✅ **`HIVV_BIND_HOST` honoured by `server.js`** + posture reports
       the effective bind — shipped in `2c677de`, live in production
 - [x] **A2.5** ✅ Credentials never exposed through API responses — SHIPPED
@@ -403,7 +418,17 @@ Wave 1 starts immediately after this commit.
 - [ ] **A7.6** API + MCP compatibility tests
 - [ ] **A7.7** OpenAPI + company manifest **generated**, not hand-written
 - [ ] **A7.8** Published docs verified against the release
-- [ ] **A7.9** **No upgrade silently changes privacy settings**
+- [x] **A7.9** ✅ **No upgrade silently changes privacy settings** —
+      SHIPPED 2026-12-05, `tests/test_upgrade_privacy.py` (4 tests). Three
+      pins, strongest first: the CLI has **no write path** to `hivv.env`
+      (no write-mode open anywhere in 30k lines); `cmd_update` touches only
+      the CLI binary itself (never `hivv.env` / `privacy.json` /
+      `gateway_config`); and **no code path ASSIGNS** any of the nine posture
+      vars — an upgrade cannot change what the CLI never sets. Plus the
+      behavioural proof: the real reader runs against a real company env and
+      the file is **byte-identical** afterwards, while still reporting
+      edition=company, strict, join=0 (a reader that writes is an upgrade
+      that can rewrite the posture).
 - [ ] **A7.10** Signed release bundles + release notes + migration instructions
 
 ## A8 · Acceptance criteria (from the original plan)
@@ -421,10 +446,22 @@ Wave 1 starts immediately after this commit.
 - [ ] **A8.11** ✅ Global hive disabled
 - [ ] **A8.12** ✅ Cloud AI disabled
 - [ ] **A8.13** ✅ Telemetry disabled
-- [ ] **A8.14** ⬜ **External network access blocked at the OS level** — *A0.10*
+- [ ] **A8.14** 🚧 **External network access blocked at the OS level** — *A0.10*
+      **shipped 2026-12-05** (recipes for systemd/nftables/pf/Windows + the
+      DNS-bypass close, and `verify-privacy` now REPORTS Layer 2 as
+      ACTIVE/NOT APPLIED/UNKNOWN with evidence). The criterion itself stays
+      open on purpose: PRIVACY.md 9.5 says the installer does **not** apply
+      firewall rules — that is the administrator's decision at deployment.
+      Tick this when a real install has Layer 2 applied and
+      `verify-privacy` reports **ACTIVE**.
 - [ ] **A8.15** 🚧 Privacy verification suite passes — *A6.4–A6.7*
+      **A6.4 ✅ · A6.7 ✅** (both shipped, suite green in CI). **A6.5 open**
+      (database-isolation tests) — so the criterion is not yet met, and this
+      stays open rather than riding the two that are done.
 - [ ] **A8.16** ⬜ Backups and recovery work — *A2.7*
-- [ ] **A8.17** ⬜ Updates do not compromise privacy — *A7.9*
+- [x] **A8.17** ✅ Updates do not compromise privacy — *A7.9* shipped
+      2026-12-05: the update path has no write to the posture file and no
+      assignment to a privacy var, pinned by 4 tests.
 - [ ] **A8.18** ✅ **An external AI can discover and explain the whole install from hivv.org**
 
 > **Definition of success:** he installs HIVV, opens his browser, connects his

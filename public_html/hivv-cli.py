@@ -207,6 +207,11 @@ _ANSI_RE = re.compile(r"\033\[[0-9;]*[A-Za-z]")
 # Runtime flags (set from CLI args)
 PLAIN_OUTPUT = False
 NO_THINK = False
+# Phase 2 (HIVV_FAILOVER_PLAN): the degraded ladder runs when the hub is
+# unreachable — --no-degrade keeps the old hard failure, --key pins which
+# local key the ladder may use (default: every key on this box, in order).
+NO_DEGRADE = False
+DEGRADE_KEY = ""
 
 # ── the waiting screen ───────────────────────────────────────────────────
 # A chat spends ~0.8s on the roster + perf fetch + TCP/ctx probes before the
@@ -7270,6 +7275,12 @@ def _systemctl(scope: str, action: str, unit: str = "") -> int:
     started (the file existed) but was never ENABLED, so the box looked
     fixed and silently lost its LLM on reboot (yalla, 2026-11-19)."""
     cmd = ["systemctl"] + (["--user"] if scope == "--user" else []) +           [action] + ([unit] if unit else [])
+    # A SYSTEM unit belongs to root. `sudo -n` (never a prompt — a password
+    # question would hang the agent and CI, the repo's own rule) lets
+    # `hivv stop llm` work on a box with passwordless sudo, and fails fast
+    # with a real rc everywhere else. User units are untouched by this.
+    if scope != "--user" and not _llm_is_root() and shutil.which("sudo"):
+        cmd = ["sudo", "-n"] + cmd
     try:
         return subprocess.run(cmd, capture_output=True, text=True, timeout=30).returncode
     except Exception:
@@ -20755,12 +20766,12 @@ def _split_local_chat(message: list) -> tuple[bool, str]:
     return False, " ".join(parts)
 
 
-def _chat_local_only(msg: str, *, stream: bool = True, think_off: bool = True) -> None:
-    """Chat ONLY with this machine's LLM(s) — no peers, no hub, no network.
+def _local_chat_ports() -> list:
+    """The local LLM ports worth trying: the detector + HIVV_LOCAL_ENDPOINTS
+    (localhost only) + the common four, keyed (locked) servers skipped.
 
-    `hivv chat --local` (alias `hivv chat local …`): candidates come from the
-    local detector + HIVV_LOCAL_ENDPOINTS (localhost only) + the common ports;
-    the first server that streams real content wins. Works fully offline."""
+    Shared by `hivv chat --local` and the degraded ladder (Phase 2) so the
+    two can never disagree about what 'local' means."""
     ports: list = []
     for m in _detect_local_ai() or []:
         if m.get("locked"):
@@ -20784,6 +20795,16 @@ def _chat_local_only(msg: str, *, stream: bool = True, think_off: bool = True) -
     for p in (8080, 8090, 11434, 1234):
         if p not in ports:
             ports.append(p)
+    return ports
+
+
+def _chat_local_only(msg: str, *, stream: bool = True, think_off: bool = True) -> None:
+    """Chat ONLY with this machine's LLM(s) — no peers, no hub, no network.
+
+    `hivv chat --local` (alias `hivv chat local …`): candidates come from the
+    local detector + HIVV_LOCAL_ENDPOINTS (localhost only) + the common ports;
+    the first server that streams real content wins. Works fully offline."""
+    ports = _local_chat_ports()
 
     tried = []
     for port in ports:
@@ -20910,6 +20931,99 @@ def _chat_local_only(msg: str, *, stream: bool = True, think_off: bool = True) -
         f"    garbage output earlier = likely corrupt file: {APP} llm pull-gguf gemma-4:e2b"
         f" (resumes + verifies) then {APP} llm setup\n"
         f"    or chat with the hive: {APP} chat \"{msg[:40]}\"")
+
+
+def _degrade_chat(msg: str, *, stream: bool, think_off: bool,
+                  reason: str) -> None:
+    """THE LADDER — `hivv chat` when the HUB is unreachable (Phase 2).
+
+    1. this machine's LLM (the same probe as `hivv chat --local`)
+    2. the provider keys stored on THIS box — straight to the provider,
+       never through hivv.org (L2: the key never leaves this machine)
+    3. an honest report of every door tried (L1: degrade, never brick ·
+       L3: always say WHO answered) — never a hang, never silence.
+
+    Prints an answer and returns on success (exit 0); exits 1 after the
+    report. `--no-degrade` never reaches here — the caller keeps the old
+    hard failure instead."""
+    _spin_off()
+    notes: list = []
+
+    # ── rung 1: this machine's own LLM ─────────────────────────────
+    # Pre-probe first: _chat_local_only() dies (sys.exit) with a big
+    # "nothing listening" message when no port is open, and that noise
+    # must not precede a key that is about to answer.
+    open_ports = [p for p in _local_chat_ports()
+                  if _tcp_ok("127.0.0.1", p, timeout=0.4)]
+    if open_ports:
+        try:
+            _chat_local_only(msg, stream=stream, think_off=think_off)
+            return                      # answered (or printed its own truth)
+        except SystemExit as e:
+            if not e.code:
+                return
+            notes.append(f"local LLM ({', '.join(str(p) for p in open_ports)}): "
+                         "listening but gave nothing usable")
+    else:
+        notes.append("local LLM: none listening")
+
+    # ── rung 2: the keys on THIS box, direct to the provider ───────
+    keys = _key_list()
+    if DEGRADE_KEY:
+        keys = [k for k in keys
+                if str(k.get("name") or "").lower() == DEGRADE_KEY.lower()]
+        if not keys:
+            notes.append(f"key {DEGRADE_KEY!r}: not on this box")
+    elif not keys:
+        notes.append(f"keys: none on this box ({APP} keys add <provider> …)")
+    max_tok = int(os.environ.get("HIVV_DEGRADE_MAX_TOKENS", "1024"))
+    for rec in keys:
+        label = str(rec.get("name") or "key")
+        base = str(rec.get("api_endpoint") or "")
+        api_key = str(rec.get("api_key") or "")
+        if not base or not api_key:
+            notes.append(f"{label}: file has no endpoint or no key")
+            continue
+        dialect = str(rec.get("format") or "openai")
+        model = (str(rec.get("model") or "")
+                 or (_key_default_model(rec.get("provider")) or ""))
+        body = {"messages": [{"role": "user", "content": msg}],
+                "stream": False, "max_tokens": max_tok}
+        if model:
+            body["model"] = model
+        # _key_request talks ONLY to the provider — hivv.org is not involved.
+        cstatus, craw, _ms = _key_request(_key_chat_url(base, dialect), api_key,
+                                          dialect, method="POST", body=body,
+                                          timeout=60)
+        if cstatus == 200:
+            answer = _key_answer(craw)
+            if answer:
+                if not PLAIN_OUTPUT:
+                    print(f"\033[2m{HUB.rstrip('/')} unreachable — answering "
+                          f"from your {label} key (direct, no hub)\033[0m")
+                print(answer)
+                if (not PLAIN_OUTPUT and model
+                        and os.environ.get("HIVV_RECEIPTS", "on").lower()
+                        not in ("off", "0", "no")):
+                    print(f"\033[2m  — answered by "
+                          f"{rec.get('provider') or label}/{model} "
+                          f"(direct, local-key)\033[0m")
+                return
+            notes.append(f"{label}: HTTP 200 but no answer in the body")
+            continue
+        # Never the body, never the key (L2): status is the whole story here.
+        notes.append(f"{label}: "
+                     + ("network error" if cstatus == 0
+                        else f"HTTP {cstatus}"))
+
+    # ── rung 3: the honest report (L3) ─────────────────────────────
+    print(f"\033[33m✗ {HUB.rstrip('/')} unreachable — "
+          f"nothing local could answer\033[0m")
+    print(f"  hub:   {reason}")
+    for n in notes:
+        print(f"  · {n}")
+    print(f"  next:  {APP} keys status · {APP} chat --local · {APP} fallback")
+    sys.exit(1)
 
 
 # ── hivv exam — first-boot quality check for a new node's brain ─────────────
@@ -22747,16 +22861,21 @@ def _do_chat(msg: str, stream: bool = True, mode: str | None = None,
             print(f"  \033[1;33m→\033[0m or check the network:  \033[1m{APP} nodes\033[0m")
         print()
 
-    # ── circuit breaker: a hub we already KNOW is down must not cost a
-    #    60s hang — fail fast and honestly (Phase 1A). Phase 2 swaps this
-    #    block for the degraded ladder (local LLM → your own keys). ─────
+    # ── circuit breaker → THE LADDER (HIVV_FAILOVER_PLAN Phase 2): a hub
+    #    we already KNOW is down must not cost a 60s hang — degrade to
+    #    this machine's LLM, then the keys on this box, then say so.
+    #    --no-degrade keeps the Phase 1A fast failure instead. ──────────
     _hb, _hb_left = _hub_health_state()
     if _hb == "down":
         _spin_off()
-        print(f"\033[33m✗ {HUB.rstrip('/')} unreachable\033[0m — failing fast "
-              f"(circuit open, retry in {int(_hb_left) + 1}s)")
-        print(f"  probe now: {APP} health · offline chat: {APP} chat --local")
-        sys.exit(1)
+        if NO_DEGRADE:
+            print(f"\033[33m✗ {HUB.rstrip('/')} unreachable\033[0m — failing fast "
+                  f"(circuit open, retry in {int(_hb_left) + 1}s)")
+            print(f"  probe now: {APP} health · offline chat: {APP} chat --local")
+            sys.exit(1)
+        return _degrade_chat(msg, stream=direct_stream, think_off=think_off,
+                             reason=f"{HUB.rstrip('/')} unreachable — circuit "
+                                    f"open, retry in {int(_hb_left) + 1}s")
 
     if not hub_stream:
         _spin("🌐 asking hivv.org…")
@@ -22777,6 +22896,11 @@ def _do_chat(msg: str, stream: bool = True, mode: str | None = None,
             _print_no(p)
             return
         if not (200 <= code < 300):
+            if code == 0 and not NO_DEGRADE:
+                # code 0 = the hub NEVER answered (breaker fast-fail or a
+                # socket error) → THE LADDER (Phase 2).
+                return _degrade_chat(msg, stream=direct_stream,
+                                     think_off=think_off, reason=str(p))
             print(f"Error {code}: {p}")
             _print_tips(f"{p}")
             return
@@ -22931,7 +23055,13 @@ def _do_chat(msg: str, stream: bool = True, mode: str | None = None,
             _spin_off()
             err_msg = str(e)
             _hub_health_note_netfail(err_msg)
-            # Show exactly what was tried
+            # THE LADDER (Phase 2): the hub never answered — try this
+            # machine's LLM, then the keys on this box, then say so.
+            if not NO_DEGRADE:
+                return _degrade_chat(msg, stream=direct_stream,
+                                     think_off=think_off,
+                                     reason=f"network error: {err_msg}")
+            # Show exactly what was tried (--no-degrade: the old failure)
             route_path = f"{HUB}/api/chat"
             if provider:
                 route_path += f" → {provider}"
@@ -28786,10 +28916,199 @@ def _gguf_for_tag(tag: str):
     cands = [k for k in _GGUF_MODELS if k.split(":")[0] == fam]
     return sorted(cands)[0] if cands else None
 
+# ── install SCOPE: this user's home, or the WHOLE MACHINE ──────────────────
+# `hivv llm setup --scope system` builds llama.cpp and downloads the GGUF ONCE
+# under _LLM_SYSTEM_ROOT and serves it from a SYSTEM boot unit, so every account
+# on the box shares one copy and the model comes up at boot with nobody logged
+# in. `--scope user` (the default) is the old behaviour: files under the
+# invoking user's home, starting at their login.
+#
+# The scope is RESOLVED, never assumed: an explicit --scope wins, then
+# HIVV_LLM_SCOPE, then the unit FILE on disk (a system unit HIVV wrote carries
+# _LLM_UNIT_MARKER), then "user". Reading the file rather than a setting is
+# what keeps `hivv llm status` looking at the tree that is actually installed.
+_LLM_SYSTEM_ROOT = os.environ.get("HIVV_SYSTEM_LLM_DIR") or (
+    os.path.join(os.environ.get("PROGRAMDATA", r"C:\ProgramData"), "hivv")
+    if sys.platform == "win32" else
+    "/Library/Application Support/hivv" if sys.platform == "darwin" else
+    "/var/lib/hivv")
+# Overridable so a test can point at a temp dir instead of /etc — a test
+# suite that writes real unit files would be a test suite with root.
+_LLM_SYSTEM_UNIT_DIR = os.environ.get("HIVV_SYSTEM_UNIT_DIR") or "/etc/systemd/system"
+_LLM_SYSTEM_USER = "hivv"
+_LLM_SYSTEM_PLIST = Path("/Library/LaunchDaemons/org.hivv.llm.plist")
+# Written into every system-scope unit we create. It is what lets
+# `_llm_boot_probe` tell OUR unit from a system unit somebody else installed —
+# the old code called every system unit `foreign` and refused to touch it,
+# which was right for theirs and would have been wrong for ours.
+_LLM_UNIT_MARKER = "# hivv: scope=system"
+_LLM_SCOPE = "user"
+
+
+def _llm_unit_is_ours(path) -> bool:
+    """Does this boot-unit file carry our marker? Never raises."""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return _LLM_UNIT_MARKER in f.read()
+    except OSError:
+        return False
+
+
+def _llm_system_unit_file(unit: str = "llama.service") -> str:
+    return os.path.join(_LLM_SYSTEM_UNIT_DIR, unit)
+
+
+def _llm_detect_scope() -> str:
+    """Which scope is this box actually running: 'user' | 'system'.
+
+    Never raises — an unreadable box answers 'user', the historical default."""
+    env = (os.environ.get("HIVV_LLM_SCOPE") or "").strip().lower()
+    if env in ("user", "system"):
+        return env
+    if sys.platform.startswith("linux") and _llm_unit_is_ours(
+            _llm_system_unit_file()):
+        return "system"
+    # darwin: the path is a constant here because this runs at import, before
+    # `_llm_launchd_plist` exists — one constant, no drift (see _LLM_SYSTEM_PLIST).
+    if sys.platform == "darwin" and _llm_unit_is_ours(_LLM_SYSTEM_PLIST):
+        return "system"
+    return "user"
+
+
+def _llm_config_path_for(scope: str) -> str:
+    """Config lives WITH the install: a shared model has one shared config,
+    or `hivv llm status` as a second user reports a model that is not there."""
+    return (os.path.join(_LLM_SYSTEM_ROOT, "llm-config.json")
+            if scope == "system" else os.path.join(STATE_DIR, "llm-config.json"))
+
+
+def _llm_paths_for(scope: str) -> tuple[str, str, str, str]:
+    """(llama.cpp dir, build/bin, models, models-index) for a scope.
+
+    user   → the INVOKING user's home (sudo-aware, as always)
+    system → _LLM_SYSTEM_ROOT, shared by every account on the box"""
+    root = _LLM_SYSTEM_ROOT if scope == "system" else _LLM_HOME
+    d = os.path.join(root, "llama.cpp")
+    idx = (os.path.join(_LLM_SYSTEM_ROOT, "models-index.json")
+           if scope == "system" else os.path.join(STATE_DIR, "models", "index.json"))
+    return d, os.path.join(d, "build", "bin"), os.path.join(d, "models"), idx
+
+
+def _llm_set_scope(scope: str) -> str:
+    """Point every llama.cpp path at `scope`. Returns the scope actually set.
+
+    Called once at import (from the unit file on disk) and again whenever
+    `--scope` is passed. Rebinding the globals — instead of threading a scope
+    argument through ~60 call sites — keeps every existing caller and every
+    test that monkeypatches `_LLAMA_CPP_DIR` working unchanged."""
+    global _LLM_SCOPE, _LLAMA_CPP_DIR, _LLAMA_CPP_BIN, _LLAMA_CPP_MODELS
+    global _MODELS_INDEX, _LLM_CONFIG_FILE
+    scope = "system" if scope == "system" else "user"
+    _LLM_SCOPE = scope
+    (_LLAMA_CPP_DIR, _LLAMA_CPP_BIN,
+     _LLAMA_CPP_MODELS, _MODELS_INDEX) = _llm_paths_for(scope)
+    # _LLM_CONFIG_FILE does not exist yet at the import-time call; the
+    # assignment at its own definition site picks _LLM_SCOPE up instead.
+    if "_LLM_CONFIG_FILE" in globals():
+        _LLM_CONFIG_FILE = _llm_config_path_for(scope)
+    return scope
+
+
 _LLAMA_CPP_DIR  = os.path.join(_LLM_HOME, "llama.cpp")   # sudo-aware: the INVOKING user's home
 _LLAMA_CPP_BIN = os.path.join(_LLAMA_CPP_DIR, "build", "bin")
 _LLAMA_CPP_MODELS = os.path.join(_LLAMA_CPP_DIR, "models")
 _MODELS_INDEX = os.path.join(STATE_DIR, "models", "index.json")
+_llm_set_scope(_llm_detect_scope())   # a system install is visible to EVERY user
+
+
+def _llm_ask_scope(want: str | None, *, yes: bool = False) -> str:
+    """Resolve the install scope for this run, ASKING when a human is present.
+
+    Order: an explicit --scope · then the saved/detected scope · then, only
+    on a real TTY, the menu · then "user". `--yes` and a piped run both take
+    the default silently — a scripted install must never grow a prompt, and
+    answering "system-wide" for somebody who did not choose it would hand
+    their machine a root-owned service they never asked for.
+
+    Returns 'user' or 'system' (already applied via _llm_set_scope)."""
+    if want:
+        w = str(want).strip().lower()
+        if w not in ("user", "system"):
+            die(f"unknown --scope {want!r} — use --scope user or --scope system")
+        _llm_scope_supported(w)
+        return _llm_set_scope(w)
+    # No explicit flag: the scope already on disk IS the answer. Never ask
+    # again and risk downgrading a box someone set up system-wide.
+    cur = _llm_detect_scope()
+    if cur == "system" or yes or not sys.stdin.isatty():
+        return _llm_set_scope(cur)
+    # Offer the menu on any Linux box — root is needed to ACCEPT "system",
+    # not to be asked about it. Gating the menu on root would hide the
+    # choice from exactly the people it is for (everyone who is not root).
+    if not sys.platform.startswith("linux"):
+        return _llm_set_scope(cur)
+    print("  \033[1mWhere should the model live?\033[0m")
+    print("    \033[36m1)\033[0m Just for me   — files in your home, starts when you log in (no password)")
+    print("    \033[36m2)\033[0m System-wide   — ONE shared copy in " + _LLM_SYSTEM_ROOT + ",")
+    print("                     starts at boot for everyone (asks for sudo)")
+    try:
+        ans = input("  \033[36m?\033[0m choice [1]: ").strip()
+    except EOFError:
+        ans = ""
+    scope = "system" if ans == "2" else "user"
+    # Answered 2 without root → say so NOW, before a 2 GB download lands in
+    # a directory this user cannot write.
+    _llm_scope_supported(scope)
+    return _llm_set_scope(scope)
+
+
+def _llm_is_root() -> bool:
+    """Running elevated? root on POSIX, an admin token on Windows.
+
+    `os.geteuid` does not exist on Windows — calling it there is an
+    AttributeError, which is why every privilege check in this file goes
+    through a helper instead of testing euid inline."""
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            return bool(ctypes.windll.shell32.IsUserAnAdmin())
+        except Exception:
+            return False
+    if not hasattr(os, "geteuid"):
+        return False
+    return os.geteuid() == 0
+
+
+def _llm_scope_supported(scope: str, *, boot: bool = False,
+                         quiet: bool = False, cmd: str = "llm setup") -> bool:
+    """Can this box do "scope" AT ALL? Refuses loudly rather than half-installing.
+
+    System-wide writes outside $HOME, so it needs elevation on every
+    platform. The MACHINE-BOOT half additionally needs systemd: on macOS and
+    Windows the files still go shared, but nothing starts them at boot, and
+    promising otherwise would be the lie this repo refuses to tell — so
+    `boot=True` refuses there with the exact reason.
+
+    `quiet=True` answers the question without dying (used to decide whether
+    a menu option should be offered at all)."""
+    if scope != "system":
+        return True
+    why = ""
+    if boot and not sys.platform.startswith("linux"):
+        why = (f"auto-start at boot needs systemd (linux) — this is {sys.platform}. "
+               f"The files are shared, but start it yourself: {APP} start llm")
+    elif not _llm_is_root():
+        _cmd = "sudo " if sys.platform != "win32" else ""
+        # Name the command the user ACTUALLY ran — telling someone who typed
+        # `llm boot on` to run `llm setup` sends them somewhere else entirely.
+        why = (f"system-wide needs administrator access — re-run: "
+               f"{_cmd}{APP} {cmd} --scope system")
+    if not why:
+        return True
+    if quiet:
+        return False
+    die(why)
+
 
 def _read_models_index():
     try:
@@ -30301,7 +30620,11 @@ def _llm_switch_model(key: str, *, yes: bool = False) -> tuple[bool, str]:
             if okb and bstate == "disabled":
                 # We only REWROTE the file: boot was off before this switch
                 # and must stay off (`_llm_boot_enable` always enables).
-                _systemctl("--user", "disable", bunit)
+                # The disable must target the SAME scope we just wrote —
+                # `--user` against a SYSTEM unit is a silent no-op and would
+                # leave boot on when it was off before.
+                _sys = _llm_unit_is_ours(_llm_system_unit_file(bunit))
+                _systemctl("" if _sys else "--user", "disable", bunit)
             if not okb:
                 warn(f"boot unit not rewritten: {msg}")
     _did, msg = _llm_component("llm", "start")
@@ -32072,7 +32395,7 @@ def cmd_llm_install_llama(args):
 # One JSON file tunes every launcher: GPU layers (Metal on your odd Radeon!),
 # slots, ctx, threads, port/host, api key, raw escape-hatch args + ollama env.
 # Nothing applies until `hivv restart llm` — show always states that.
-_LLM_CONFIG_FILE = os.path.join(STATE_DIR, "llm-config.json")
+_LLM_CONFIG_FILE = _llm_config_path_for(_LLM_SCOPE)   # scope-aware: a system install has ONE shared config
 _LLM_CFG_SPEC = {   # key: (type, min_for_ints)
     "ngl": (int, 0), "np": (int, 1), "ctx": (int, 1), "threads": (int, 1),
     "port": (int, 1), "model": (str, None), "host": (str, None),
@@ -32092,22 +32415,82 @@ def _llm_config() -> dict:
     try:
         with open(_LLM_CONFIG_FILE) as f:
             d = json.load(f)
-        return d if isinstance(d, dict) else {}
+        d = d if isinstance(d, dict) else {}
     except (OSError, ValueError):
-        return {}
+        d = {}
+    # The secret lives in its own 0600 file for a SHARED config (see
+    # _llm_secret_file). Merge it back so `--api-key` still reaches the
+    # unit — a peeled-and-forgotten key would silently drop authentication.
+    # Unreadable by a non-root user: they get config without the secret,
+    # which is exactly right — they were never meant to hold it.
+    if _LLM_SCOPE == "system":
+        try:
+            with open(_llm_secret_file()) as f:
+                s = json.load(f)
+            if isinstance(s, dict):
+                d.update(s)
+        except (OSError, ValueError):
+            pass
+    return d
+
+
+def _llm_secret_file() -> str:
+    """Where a SHARED config keeps its secret (system scope only).
+
+    Split out because the two requirements are opposite: every user must be
+    able to READ the shared config (or `hivv llm status` as a second user
+    reports a model that is not there), and nobody but root may read an
+    api_key. One file cannot be both 0644 and 0600."""
+    return (os.path.join(_LLM_SYSTEM_ROOT, "llm-secrets.json")
+            if _LLM_SCOPE == "system"
+            else os.path.join(STATE_DIR, "llm-secrets.json"))
 
 
 def _llm_config_save(cfg: dict) -> None:
+    cfg = dict(cfg)
+    secret = {}
+    if _LLM_SCOPE == "system":
+        # peel the secret OUT before the world-readable write
+        for k in ("api_key",):
+            if k in cfg:
+                secret[k] = cfg.pop(k)
     try:
-        os.makedirs(os.path.dirname(_LLM_CONFIG_FILE), exist_ok=True)
+        _dir = os.path.dirname(_LLM_CONFIG_FILE)
+        os.makedirs(_dir, exist_ok=True)
+        if _LLM_SCOPE == "system":
+            # The FILE being 0644 is not enough if root's umask made the
+            # DIRECTORY 0700 — every other account would still get EACCES
+            # and report "no model configured" over a serving model.
+            try:
+                os.chmod(_dir, 0o755)
+            except OSError:
+                pass
         with open(_LLM_CONFIG_FILE, "w") as f:
             json.dump(cfg, f, indent=2)
         try:
-            os.chmod(_LLM_CONFIG_FILE, 0o600)   # api_key may live here
+            # SHARED config must be readable by the users it is shared with;
+            # per-user keeps 0600 because api_key used to live inline.
+            os.chmod(_LLM_CONFIG_FILE,
+                     0o644 if _LLM_SCOPE == "system" else 0o600)
         except OSError:
             pass
+        if secret:
+            with open(_llm_secret_file(), "w") as f:
+                json.dump(secret, f, indent=2)
+            try:
+                os.chmod(_llm_secret_file(), 0o600)
+            except OSError:
+                pass
     except OSError as e:
-        print(f"  \033[33mcould not save config: {e}\033[0m")
+        # A SHARED config lives outside $HOME, so a non-root user on a
+        # system-wide box hits this. Name the fix instead of just EACCES.
+        if _LLM_SCOPE == "system" and not _llm_is_root():
+            _cmd = "sudo " if sys.platform != "win32" else ""
+            print(f"  \033[33mcould not save config: {e}\033[0m")
+            print(f"  \033[33mthe shared config is root-owned — re-run: "
+                  f"{_cmd}{APP} llm config --set ...\033[0m")
+        else:
+            print(f"  \033[33mcould not save config: {e}\033[0m")
 
 
 def _llm_config_set(pairs: list) -> list:
@@ -32709,13 +33092,28 @@ def _llm_unit_enabled(unit: str) -> bool:
     llama-gpu1.service ENABLED and llama.service DISABLED — but after a
     restart the CPU one was RUNNING, so an is-active sort put it first
     and `hivv restart llm` restarted the CPU server on a GPU box.
+
+    BOTH scopes are probed: a system-wide install has no user unit, so a
+    `--user`-only answer returns False for it and `hivv start llm` would
+    skip the box's actual install as "the OTHER mode".
+
+    The system probe runs ONLY when our own system unit file exists — a
+    file read, not a subprocess. Probing unconditionally would double the
+    calls in a loop, and a FOREIGN system unit is deliberately not counted:
+    we do not manage units we did not write.
     """
-    try:
-        r = subprocess.run(["systemctl", "--user", "is-enabled", unit],
-                           capture_output=True, text=True, timeout=8)
+    def _enabled(argv: list) -> bool:
+        try:
+            r = subprocess.run(argv, capture_output=True, text=True, timeout=8)
+        except Exception:
+            return False
         return r.returncode == 0 and (r.stdout or "").strip() == "enabled"
-    except Exception:
-        return False
+
+    if _enabled(["systemctl", "--user", "is-enabled", unit]):
+        return True
+    if _llm_unit_is_ours(_llm_system_unit_file(unit)):
+        return _enabled(["systemctl", "is-enabled", unit])
+    return False
 
 
 def _llm_active_units() -> list:
@@ -32873,8 +33271,13 @@ def _llm_launchd_enable(parts: list, port: int) -> tuple[bool, str]:
 def _llm_boot_probe() -> tuple[str, str]:
     """(state, unit) of this box's llama boot unit:
 
-    enabled · disabled · foreign (a SYSTEM-scope unit we don't own) ·
-    none · unsupported (no systemd / not Linux)."""
+    enabled · disabled · foreign (a SYSTEM-scope unit we DON'T own) ·
+    none · unsupported (no systemd / not Linux).
+
+    A system-scope unit carrying _LLM_UNIT_MARKER is OURS and reports
+    enabled/disabled like any other — the old code called every system unit
+    `foreign`, which was right when hivv only ever wrote user units and
+    would have made a system-wide install unmanageable from its own CLI."""
     if sys.platform == "darwin":
         # The LaunchAgent IS the boot unit on macOS — same words as the
         # agent's own `hivv boot` probe. RunAtLoad in the plist is the
@@ -32891,9 +33294,14 @@ def _llm_boot_probe() -> tuple[str, str]:
         return ("enabled" if auto else "disabled", "LaunchAgent org.hivv.llm")
     if sys.platform != "linux" or not shutil.which("systemctl"):
         return "unsupported", ""
+    # On a system-wide box the SYSTEM unit is the install; a leftover user
+    # unit from before must not shadow it, or `boot off` would disable the
+    # wrong file and leave the shared copy still starting at boot.
+    _first = ("system", "--user") if _llm_detect_scope() == "system" \
+        else ("--user", "system")
     for unit in ("llama.service", "llama-server.service") + tuple(
             u for u in _llm_unit_names() if u.startswith("llama-gpu")):
-        for scope in ("--user", "system"):
+        for scope in _first:
             cmd = ["systemctl"] + (["--user"] if scope == "--user" else []) + \
                   ["show", unit, "-p", "LoadState,UnitFileState", "--no-pager"]
             try:
@@ -32904,7 +33312,10 @@ def _llm_boot_probe() -> tuple[str, str]:
             if "LoadState=" not in out or "LoadState=not-found" in out:
                 continue                     # this scope has no such unit
             if scope == "system":
-                return "foreign", unit       # someone else's — never touch
+                # Ours (marker) is a real install; anything else belongs to
+                # somebody else and is never touched.
+                if not _llm_unit_is_ours(_llm_system_unit_file(unit)):
+                    return "foreign", unit
             if "UnitFileState=enabled" in out:
                 return "enabled", unit
             return "disabled", unit
@@ -32938,13 +33349,26 @@ def _llm_boot_probe() -> tuple[str, str]:
 def _llm_boot_enable(model: str, port: int, host: str, ctx: int,
                      gpu: int | None = None,
                      unit: str = "",
-                     np: int | None = None) -> tuple[bool, str]:
-    """Install + ENABLE a systemd USER unit for llama-server (start at login).
+                     np: int | None = None,
+                     scope: str = "") -> tuple[bool, str]:
+    """Install + ENABLE the boot unit for llama-server.
 
-    Deliberately `enable` WITHOUT `--now`: `llm setup` already has a server on
-    the port, and a second spawn would fight it for the bind. The unit name is
+    scope "" (default) = whatever this box already is — _llm_detect_scope(),
+    so re-running `boot on` on a system-wide box keeps it system-wide instead
+    of quietly adding a second, per-user unit beside it. "user" and "system"
+    force the choice.
+
+    USER scope: a systemd USER unit (start at login), deliberately `enable`
+    WITHOUT `--now` — `llm setup` already has a server on the port, and a
+    second spawn would fight it for the bind. The unit name is
     `llama.service` on purpose — start/stop/restart already know these names
-    (one owner, both directions). Refuses to touch a system-scope unit."""
+    (one owner, both directions).
+
+    SYSTEM scope hands off to _llm_boot_enable_system (shared tree, machine
+    boot). Refuses to touch a system-scope unit we did NOT write."""
+    scope = (scope or _llm_detect_scope()).strip().lower()
+    if scope == "system":
+        return _llm_boot_enable_system(model, port, host, ctx, unit=unit, np=np)
     if _LLM_HOME_OWNER:
         # A "sudo hivv llm setup" run reaches here at the boot question: a
         # root shell has no --user session for the logged-in user, so
@@ -33018,10 +33442,171 @@ WantedBy=default.target
     return True, f"{unit} enabled — the LLM now starts automatically on boot (unit: {svc_path})"
 
 
-def _llm_boot_disable() -> tuple[bool, str]:
+def _llm_boot_enable_system(model: str, port: int, host: str, ctx: int,
+                             unit: str = "",
+                             np: int | None = None) -> tuple[bool, str]:
+    """Install + ENABLE the SYSTEM-scope unit — the shared, machine-wide LLM.
+
+    One copy of llama.cpp and one GGUF under _LLM_SYSTEM_ROOT, served by a
+    unit in /etc/systemd/system that runs as the unprivileged `hivv` user
+    and comes up at boot with nobody logged in. Every account on the box then
+    reaches the same server on 127.0.0.1:PORT.
+
+    Needs root — it writes outside $HOME — so a non-root run refuses with
+    the exact command rather than half-installing.
+
+    Linux only, deliberately: a SYSTEM LaunchDaemon on macOS and a Windows
+    service are different pieces of work with different privilege models,
+    and untested boot code that silently fails to boot is exactly the lie
+    this repo refuses to tell. Elsewhere the FILES are still shared
+    (_LLM_SYSTEM_ROOT); only the auto-start half is missing, and saying so
+    beats inventing a service manager."""
+    if sys.platform != "linux":
+        return False, (f"system-wide boot is wired for systemd (linux) — this "
+                       f"is {sys.platform}. The model IS shared in "
+                       f"{_LLM_SYSTEM_ROOT}; start it with: {APP} start llm")
+    if not _llm_is_root():
+        return False, (f"system-wide needs root — run: sudo {APP} llm "
+                       f"boot on --scope system")
+    import shlex
+    if not unit:
+        unit = "llama.service"
+    # TWO UNITS, ONE PORT. A box going from per-user to system-wide would
+    # end up with both enabled, and at the next reboot they race for the
+    # bind — one loses every time, systemd restart-storms it, and the
+    # operator sees a model that is sometimes there. Refuse rather than
+    # install a race ("one owner, both directions" — same rule the
+    # start/stop paths keep).
+    try:
+        r = subprocess.run(["systemctl", "--user", "is-enabled", unit],
+                           capture_output=True, text=True, timeout=8)
+        if r.returncode == 0 and (r.stdout or "").strip() == "enabled":
+            return False, (
+                f"a per-user {unit} is already enabled — it and a system "
+                f"unit would fight for :{port} at boot. Turn the per-user "
+                f"one off first: {APP} llm boot off")
+    except Exception:
+        pass
+    info = _GGUF_MODELS.get(model)
+    model_path = os.path.join(_LLAMA_CPP_MODELS, info["file"]) if info else ""
+    srv_bin = _llama_server_bin()
+    if not info or not os.path.exists(model_path):
+        return False, f"model file for {model} is missing — {APP} llm pull-gguf {model}"
+    if not os.access(srv_bin, os.X_OK):
+        return False, f"llama-server missing — {APP} llm install-llama --auto"
+
+    # The service user: unprivileged on purpose. A model server that parses
+    # downloaded files must not run as root; `hivv` owns its own tree so the
+    # unit can read it and nothing else on the box can be written by it.
+    svc_user = _LLM_SYSTEM_USER
+    if not _llm_user_exists(svc_user):
+        # FileNotFoundError here would be a traceback mid-install — the exact
+        # failure this repo bans (Alpine ships adduser, not useradd). Every
+        # branch ends in a verdict, never an exception.
+        made = False
+        for argv in (
+                ["useradd", "--system", "--home-dir", _LLM_SYSTEM_ROOT,
+                 "--no-create-home", "--shell", "/usr/sbin/nologin", svc_user],
+                ["adduser", "-S", "-H", "-D", "-h", _LLM_SYSTEM_ROOT,
+                 "-s", "/sbin/nologin", svc_user]):
+            try:
+                r = subprocess.run(argv, capture_output=True, text=True,
+                                   timeout=30)
+            except (OSError, subprocess.SubprocessError):
+                continue                      # this tool is not on this box
+            if r.returncode == 0 or _llm_user_exists(svc_user):
+                made = True
+                break
+        if not made:
+            return False, (
+                f"could not create the {svc_user} service user "
+                f"(need useradd or adduser) — create it, then re-run: "
+                f"sudo {APP} llm boot on --scope system")
+    # root built the tree; the service user must be able to READ it.
+    for p in (_LLM_SYSTEM_ROOT, _LLAMA_CPP_DIR, _LLAMA_CPP_BIN, _LLAMA_CPP_MODELS):
+        if os.path.isdir(p):
+            try:
+                subprocess.run(["chown", "-R", f"{svc_user}:{svc_user}", p],
+                               capture_output=True, timeout=60)
+            except (OSError, subprocess.SubprocessError):
+                # chown is best-effort: world-readable perms still let the
+                # unit serve. Never abort an install over it.
+                pass
+
+    _cfg = _llm_config()
+    if np is not None:
+        _cfg = dict(_cfg)
+        _cfg["np"] = int(np)
+    parts = [srv_bin, "-m", model_path, "-c", str(ctx),
+             "--host", host, "--port", str(port)] + _llm_extra_args(_cfg)
+    cmdline = " ".join(shlex.quote(p.replace("%", "%%")) for p in parts)
+    gpu_env = _llm_gpu_env({})
+    env_lines = "".join(f"Environment={k}={v}\n" for k, v in gpu_env.items())
+    svc_path = Path(_llm_system_unit_file(unit))
+    content = f"""[Unit]
+Description=hivv local LLM — llama-server ({model}) — shared by every user
+After=network.target
+# crash-loop bound: 3 starts / 5 min then failed, not an endless restart storm
+StartLimitIntervalSec=300
+StartLimitBurst=3
+{_LLM_UNIT_MARKER}
+
+[Service]
+Type=simple
+User={svc_user}
+Group={svc_user}
+{env_lines}ExecStart={cmdline}
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
+"""
+    try:
+        svc_path.parent.mkdir(parents=True, exist_ok=True)
+        svc_path.write_text(content)
+    except OSError as e:
+        return False, f"could not write {svc_path}: {e}"
+    if _systemctl("", "daemon-reload") != 0:
+        return False, "systemctl daemon-reload failed"
+    if _systemctl("", "enable", unit) != 0:
+        return False, f"systemctl enable {unit} failed — see: systemctl status {unit}"
+    if not _llm_alive_port(port):
+        _systemctl("", "start", unit)
+        for _ in range(60):          # 30s — a big GGUF cold-loads slowly
+            if _llm_alive_port(port):
+                break
+            time.sleep(0.5)
+    if not _llm_alive_port(port):
+        return False, (f"{unit} enabled but not answering on :{port} "
+                       f"— see: journalctl -u {unit} -n 50")
+    _llm_set_scope("system")   # paths now point at the shared tree
+    return True, (f"{unit} enabled (system-wide) — the LLM starts at boot for "
+                  f"EVERY user, served as {svc_user} (unit: {svc_path})")
+
+
+def _llm_user_exists(name: str) -> bool:
+    try:
+        import pwd
+        pwd.getpwnam(name)
+        return True
+    except Exception:
+        return False
+
+
+def _llm_boot_disable(scope: str = "") -> tuple[bool, str]:
     """Turn boot auto-start OFF. The RUNNING server is left alone (it stops at
-    reboot); `boot on` re-enables the same unit file."""
+    reboot); `boot on` re-enables the same unit file.
+
+    scope "" (default) = whatever this box's unit actually is, so one plain
+    `hivv llm boot off` works on both a per-user and a system-wide install."""
     state, unit = _llm_boot_probe()
+    # Scope follows THE UNIT the probe found, not a separate detection: one
+    # source of truth, and `boot off` can never disable one file while the
+    # other one is what actually starts. An explicit --scope still wins.
+    _is_system = bool(unit) and _llm_unit_is_ours(_llm_system_unit_file(unit))
+    if (scope or ("system" if _is_system else "")) == "system":
+        return _llm_boot_disable_system(unit)
     if sys.platform == "darwin":
         plist = _llm_launchd_plist()
         if not plist.exists():
@@ -33050,6 +33635,41 @@ def _llm_boot_disable() -> tuple[bool, str]:
         return False, f"systemctl --user disable {unit} failed"
     return True, (f"{unit} disabled — boot start OFF; the RUNNING server keeps "
                   f"serving until reboot (stop it: {APP} stop llm)")
+
+
+def _llm_boot_disable_system(unit: str = "") -> tuple[bool, str]:
+    """Remove the SYSTEM-scope boot unit — the shared, machine-wide install.
+
+    The unit FILE is the authority here, not `_llm_boot_probe()`: the probe
+    may have found the per-user unit sitting on the same box, and acting on
+    that would disable the wrong file while the shared copy kept starting at
+    boot. Disables it and DELETES it (a disabled-but-present unit is still a
+    unit, and `boot status` would keep reporting it). The running server is
+    left alone, same promise as user scope: it stops at reboot."""
+    if sys.platform != "linux" or not shutil.which("systemctl"):
+        return False, "no systemd here — nothing to disable"
+    if not unit:
+        unit = "llama.service"
+    path = _llm_system_unit_file(unit)
+    if not os.path.exists(path):
+        return False, "no system-wide LLM boot unit installed"
+    if not _llm_unit_is_ours(path):
+        return False, (f"{unit} is system-scope but was not written by hivv — "
+                       f"disable it where it was made (sudo systemctl disable {unit})")
+    if not _llm_is_root():
+        _cmd = "sudo " if sys.platform != "win32" else ""
+        return False, (f"system-wide needs root — run: "
+                       f"{_cmd}{APP} llm boot off --scope system")
+    if _systemctl("", "disable", unit) != 0:
+        return False, f"systemctl disable {unit} failed"
+    try:
+        os.remove(path)
+        _systemctl("", "daemon-reload")
+    except OSError as e:
+        return False, f"could not remove {path}: {e}"
+    _llm_set_scope("user")   # this box is per-user again
+    return True, (f"{unit} removed (system-wide) — boot start OFF; the RUNNING "
+                  f"server keeps serving until reboot (stop it: {APP} stop llm)")
 
 
 def cmd_llm_serve_llama(args):
@@ -33175,26 +33795,38 @@ def cmd_llm_boot(args) -> None:
     """Boot persistence for the LOCAL LLM — the third leg of the flow
     (install → run → boot), kept as its own tool so each step works alone:
 
-      hivv llm boot          report   (default)
-      hivv llm boot on       install + enable the systemd user unit
-      hivv llm boot off      disable it (the RUNNING server keeps serving)
+      hivv llm boot                 report   (default)
+      hivv llm boot on              install + enable the boot unit
+      hivv llm boot off             disable it (the RUNNING server keeps serving)
+      hivv llm boot on --scope system   the SHARED install: one copy for every
+                                        user, starts at boot (needs sudo)
 
     Mirrors `hivv boot` (the agent's) on purpose: same words, same meaning."""
     action = str(getattr(args, "action", None) or "status").lower()
+    scope = str(getattr(args, "scope", None) or "").strip().lower()
+    if scope and scope not in ("user", "system"):
+        die(f"unknown --scope {scope!r} — use --scope user or --scope system")
+    # Refuse an impossible scope BEFORE the model check, or a box without a
+    # configured model gets "no LLM configured" and never learns that the
+    # real blocker is root. boot=True: this IS the boot command, so a box
+    # with no service manager must say that rather than ask for elevation
+    # it cannot use.
+    if action in ("on", "yes", "enable", "enabled") and scope:
+        _llm_scope_supported(scope, boot=True, cmd="llm boot on")
     model, port, host, ctx = _llm_effective()
     state, unit = _llm_boot_probe()
 
     if action in ("on", "yes", "enable", "enabled"):
         if not model:
             die(f"no LLM configured — set one up first: {APP} llm setup")
-        okb, msg = _llm_boot_enable(model, port, host, ctx)
+        okb, msg = _llm_boot_enable(model, port, host, ctx, scope=scope)
         print(("  \033[32m✓\033[0m " if okb else "  \033[31m✗\033[0m ") + msg)
-        if okb and sys.platform.startswith("linux"):
+        if okb and scope != "system" and sys.platform.startswith("linux"):
             print(f"  hint: headless box? start without any login: sudo loginctl enable-linger $USER")
         sys.exit(0 if okb else 1)
 
     if action in ("off", "no", "disable", "disabled"):
-        okb, msg = _llm_boot_disable()
+        okb, msg = _llm_boot_disable(scope=scope)
         print(("  \033[32m✓\033[0m " if okb else "  \033[31m✗\033[0m ") + msg)
         sys.exit(0 if okb else 1)
 
@@ -33203,8 +33835,11 @@ def cmd_llm_boot(args) -> None:
 
     # status (default)
     print(f"\033[1m{APP} llm boot\033[0m — start the local LLM automatically at boot")
+    _is_system = (state in ("enabled", "disabled")
+                  and _llm_unit_is_ours(_llm_system_unit_file(unit)))
+    _when = "at boot, for EVERY user" if _is_system else "at login, for you"
     if state == "enabled":
-        print(f"  boot:  \033[32m✓ {unit} enabled\033[0m — starts automatically at login")
+        print(f"  boot:  \033[32m✓ {unit} enabled\033[0m — starts {_when}")
     elif state == "disabled":
         print(f"  boot:  \033[33m! {unit} installed but NOT enabled\033[0m   turn on: {APP} llm boot on")
     elif state == "foreign":
@@ -33213,6 +33848,7 @@ def cmd_llm_boot(args) -> None:
         print(f"  boot:  \033[33mno boot unit\033[0m — the LLM dies on reboot   fix: {APP} llm boot on")
     else:
         print(f"  boot:  (no systemd on this OS — start it by hand: {APP} llm serve-llama)")
+    print(f"  copy:  {'SHARED in ' + _LLM_SYSTEM_ROOT if _is_system else 'yours in ' + _LLM_HOME}")
     now = f"serving on :{port}" if _llm_alive_port(port) else "not running"
     print(f"  now:   {now}   model: {model or '(none configured)'}")
     if not model:
@@ -33410,9 +34046,16 @@ def cmd_llm_setup_multi(args, report: bool = True) -> None:
     # ── boot: one systemd user unit per card ───────────────────────────
     if yes and sys.platform == "linux" and shutil.which("systemctl"):
         print("  \033[1mboot\033[0m")
+        # Pass the RESOLVED scope, not the raw flag: `args.scope` is None when
+        # the choice came from the interactive menu, and _llm_boot_enable()
+        # would then re-detect from a unit file that does not exist yet —
+        # writing per-user units for a system-wide `--multi`. Files shared,
+        # boot not: half of what was asked for. _LLM_SCOPE is what
+        # _llm_ask_scope() already settled on for this run.
+        _scope = _LLM_SCOPE
         for p, _pid, _log in started:
             okb, bmsg = _llm_boot_enable(p["model"], p["port"], host, _ctx,
-                                         gpu=p["gpu"], np=1,
+                                         gpu=p["gpu"], np=1, scope=_scope,
                                          unit=f"llama-gpu{p['gpu']}.service")
             # Hoisted OUT of the f-string: a backslash inside an f-string
             # EXPRESSION is a SyntaxError before Python 3.12, and this line
@@ -33453,14 +34096,21 @@ def cmd_llm_setup(args) -> None:
     build llama.cpp (if missing) → download the GGUF (if missing) → serve it
     in the background → ASK about boot auto-start → print exactly what to run
     next. Each step is skipped when it's already done, so re-running is cheap
-    and safe."""
+    and safe.
+
+    SCOPE comes first, because it decides WHERE every later step lands:
+    --scope system builds once under _LLM_SYSTEM_ROOT and serves from a
+    SYSTEM boot unit, so the whole box shares one copy and it comes back at
+    reboot with nobody logged in."""
+    yes = bool(getattr(args, "yes", False))
+    fg = bool(getattr(args, "fg", False))
+    scope = _llm_ask_scope(getattr(args, "scope", None), yes=yes)
+
     _cfg = _llm_config()
     model = str(getattr(args, "model", None) or _cfg.get("model") or "gemma-4:e2b")
     port = int(getattr(args, "port", None) or _cfg.get("port") or 8080)
     ctx = int(getattr(args, "ctx", None) or _cfg.get("ctx") or 4096)
     host = str(getattr(args, "host", None) or _cfg.get("host") or "127.0.0.1")
-    yes = bool(getattr(args, "yes", False))
-    fg = bool(getattr(args, "fg", False))
 
     if getattr(args, "multi", False):
         cmd_llm_setup_multi(args)
@@ -33496,7 +34146,9 @@ def cmd_llm_setup(args) -> None:
             return False
 
     print(f"\033[1m{APP} llm setup\033[0m — one-shot local LLM ({model} via llama.cpp)")
-    if _LLM_HOME_OWNER:
+    if scope == "system":
+        print(f"  \033[33msystem-wide — ONE shared copy in {_LLM_SYSTEM_ROOT}, served as {_LLM_SYSTEM_USER}\033[0m")
+    elif _LLM_HOME_OWNER:
         print(f"  \033[33mvia sudo — everything installs for {_LLM_HOME_OWNER} ({_LLM_HOME}), not root\033[0m")
     print(f"  \033[2mchoices (<3B): {_gguf_menu(compact=True)}\033[0m")
     if (sys.platform == "darwin" and _llm_gpu_offload_default()
@@ -33554,6 +34206,41 @@ def cmd_llm_setup(args) -> None:
         cmd_llm_pull_gguf(_ArgNamespace(model=model))
         if not os.path.exists(model_path):
             die("download failed — see output above")
+
+    if scope == "system" and sys.platform.startswith("linux"):
+        # SYSTEM scope on systemd: the unit owns the server, so there is no
+        # background process for us to spawn — a root-owned llama-server
+        # would be one the logged-in user could not stop. Write the unit,
+        # enable it, let IT start the model. Boot persistence is not a
+        # question here: a system unit IS the boot persistence.
+        print(f"  \033[1m[3/3]\033[0m handing the server to systemd (system-wide, as {_LLM_SYSTEM_USER})")
+        okb, bmsg = _llm_boot_enable_system(model, port, host, ctx)
+        mark = "\033[32m✓\033[0m " if okb else "\033[31m✗\033[0m "
+        print(f"  boot:    {mark}{bmsg}")
+        if not okb:
+            die(bmsg)
+        # Record it in the SHARED config, not just per-user state: state.json
+        # lives in each user's STATE_DIR, so a second account would read its
+        # OWN empty state and report "no model configured" while the shared
+        # copy serves. Config beats state in _llm_effective(), so this is
+        # the record every user is meant to see.
+        _shared = dict(_llm_config())
+        _shared.update({"model": model, "port": port,
+                        "host": host, "ctx": ctx})
+        _llm_config_save(_shared)
+        _llm_state_set(model=model, port=port, host=host, ctx=ctx, pid=0)
+        print()
+        print(f"  \033[32m✓ {model} is live on http://{host}:{port}\033[0m")
+        print(f"  \033[2msystem-wide: every user on this box shares it; it starts at boot.\033[0m")
+        print(f"  \033[2mcopy: {_LLM_SYSTEM_ROOT}   ·   config: {_LLM_CONFIG_FILE}\033[0m")
+        print()
+        print(f"  \033[1m→ next commands:\033[0m")
+        print(f"    {APP} chat \"hi\"          # ask it — receipt shows answered-by")
+        print(f"    {APP} llm status         # detect + bench + suggest")
+        print(f"    {APP} llm boot off --scope system   # back to per-user")
+        print()
+        print(f"  manage:  {APP} stop llm · {APP} restart llm · {APP} llm boot status")
+        return
 
     if _llama_alive(port):
         print(f"  \033[32m[3/3]\033[0m ✓ already serving on :{port} — reusing it")
@@ -33634,6 +34321,19 @@ def cmd_llm_setup(args) -> None:
     # --- boot: an installed LLM should survive a reboot. ASK (AGENTS rule),
     # default yes — but never hang: --yes answers it, no TTY skips with the
     # exact command (yalla 2026-11-18).
+    if scope == "system" and not sys.platform.startswith("linux"):
+        # Do not ask a question this box cannot say yes to: there is no
+        # systemd here, so the answer would be a refusal we already know.
+        print(f"  boot:    (system-wide auto-start is linux/systemd only — "
+              f"the shared copy in {_LLM_SYSTEM_ROOT} starts with: {APP} start llm)")
+        print()
+        print(f"  \033[1m→ next commands:\033[0m")
+        print(f"    {APP} chat \"hi\"          # ask it — receipt shows answered-by")
+        print(f"    {APP} llm status         # detect + bench + suggest")
+        print(f"    {APP} start llm          # start the shared copy")
+        print()
+        print(f"  manage:  {APP} stop llm · {APP} restart llm")
+        return
     bstate, bunit = _llm_boot_probe()
     if bstate == "enabled":
         print(f"  boot:    \033[32m✓ {bunit} enabled — auto-starts at boot\033[0m")
@@ -33654,7 +34354,10 @@ def cmd_llm_setup(args) -> None:
         else:
             print(f"  boot:    skipped (not a TTY) — enable later: {APP} llm boot on")
         if want:
-            okb, bmsg = _llm_boot_enable(model, port, host, ctx)
+            # Pass the scope we resolved: leaving it to _llm_detect_scope()
+            # would re-derive it, and on a box that used to be system-wide
+            # `--scope user` would silently write the SYSTEM unit back.
+            okb, bmsg = _llm_boot_enable(model, port, host, ctx, scope=scope)
             mark = "\033[32m✓\033[0m " if okb else "\033[31m✗\033[0m "
             print(f"  boot:    {mark}{bmsg}")
             if okb and sys.platform.startswith("linux"):
@@ -37620,6 +38323,10 @@ def build_parser() -> argparse.ArgumentParser:
                     help="routing strategy: smart=best model · cheap=free compute · fast=lowest latency · private=no cloud")
     sp.add_argument("--local", action="store_true",
                     help="ONLY this machine's LLM — no peers, no hub (works offline); alias: hivv chat local MSG")
+    sp.add_argument("--no-degrade", action="store_true",
+                    help="when the hub is unreachable, FAIL instead of falling back to this machine's LLM / stored keys")
+    sp.add_argument("--key", default=None, metavar="NAME",
+                    help="degraded path: answer from THIS stored key only (hivv keys list)")
     sp.add_argument("message", nargs=argparse.REMAINDER)
     sp = sub.add_parser("completions", help="POST /v1/chat/completions (OpenAI-compatible)")
     sp.add_argument("message", nargs=argparse.REMAINDER)
@@ -37847,12 +38554,20 @@ def build_parser() -> argparse.ArgumentParser:
                             "per card (pinned). See `hivv llm gpu`")
     sp_su.add_argument("--fg", action="store_true",
                        help="serve in the foreground (default: background + print log path)")
+    sp_su.add_argument("--scope", choices=["user", "system"], default=None,
+                       help="user = files in your home, starts at YOUR login (default). "
+                            "system = ONE shared copy for every user on this box, "
+                            "starts at boot (asks for sudo) — prompt when on a TTY")
 
     sp_bt = sp_llm.add_parser("boot",
-                              help="auto-start the local LLM on boot (systemd user unit)")
+                              help="auto-start the local LLM on boot (user or system scope)")
     sp_bt.add_argument("action", nargs="?", default="status",
                        choices=["on", "off", "yes", "no", "status"],
                        help="on/yes=install+enable · off/no=disable · status=show (default)")
+    sp_bt.add_argument("--scope", choices=["user", "system"], default=None,
+                       help="which install to act on: user (per-login) or "
+                            "system (shared, machine-wide, needs sudo); "
+                            "default = whichever this box already has")
 
     sp_ld = sp_llm.add_parser("doctor",
                               help="diagnose the local LLM — what's wrong, and --fix what's safe to fix")
@@ -42164,6 +42879,8 @@ def main(argv: list[str]) -> None:
     global PLAIN_OUTPUT, NO_THINK
     PLAIN_OUTPUT = bool(getattr(args, "plain", False))
     NO_THINK = bool(getattr(args, "no_think", False))
+    NO_DEGRADE = bool(getattr(args, "no_degrade", False))
+    DEGRADE_KEY = str(getattr(args, "key", None) or "")
     # apply --hub override
     if getattr(args, "hub", None):
         HUB = args.hub
@@ -42643,7 +43360,8 @@ def _print_sub_help(cmd: str) -> None:
         "report":    "alias: send a problem report to the hub → hivv_feedback (humans read these)\n  usage: hivv report \"<what's wrong>\" [--subject S] [--json]",
         "suggest":   "alias: send a suggestion/idea to the hub (same queue as hivv request)\n  usage: hivv suggest \"<idea>\" [--subject S] [--json]   ·  model picks: hivv llm suggest",
         "selftest":  "full node health battery — local or REMOTELY on a bee\n  usage: hivv selftest [bee] [--wait N] [--json]\n  remote = signed allowlisted op; result rides the heartbeat back",
-        "llm setup": "ONE-SHOT local LLM: build llama.cpp → download GGUF → serve in background\n  usage: hivv llm setup [--model KEY] [--port N] [--ctx N] [--yes] [--fg]\n  alias: hivv install llm   · default model: gemma4:e2b",
+        "llm setup": "ONE-SHOT local LLM: build llama.cpp → download GGUF → serve in background\n  usage: hivv llm setup [--model KEY] [--port N] [--ctx N] [--yes] [--fg] [--scope user|system]\n  alias: hivv install llm   · default model: gemma4:e2b\n  --scope system = ONE shared copy for every user, starts at boot (sudo; asks on a TTY)",
+        "llm boot":  "auto-start the local LLM at boot — per-user login, or machine-wide\n  usage: hivv llm boot [on|off|status] [--scope user|system]\n  default scope = whichever this box already has; system needs sudo",
         "llm upgrade": "a MORE capable model than the one running — suggest, or --yes switch\n  usage: hivv llm upgrade [--to KEY] [--yes] [--json]\n  the ladder is size-ranked: bigger file = smarter AND slower",
         "llm downgrade": "a FASTER model than the one running — suggest, or --yes switch\n  usage: hivv llm downgrade [--to KEY] [--yes] [--json]\n  skips near-ties (within 10% of the current size) — those are not a step",
         "llm revert": "back to the model this box ran before the last switch\n  usage: hivv llm revert [--yes] [--json]\n  reads the prev_model every switch records",

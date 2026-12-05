@@ -23,6 +23,7 @@
 const express = require('express');
 const router = express.Router();
 const privacyMode = require('../lib/privacy-mode');
+const companyInstance = require('../lib/company-instance');  // A2.3
 const egressPolicy = require('../lib/egress-policy');
 
 // ── GET /api/privacy/status ────────────────────────────────────────────────
@@ -128,7 +129,12 @@ router.get('/manifest', (req, res) => {
         type: isCompany ? 'private' : 'shared',
         owner: isCompany ? 'company' : 'operator',
         deployment: 'self_hosted',
-        data_owner: 'self',
+        // A2.3: read from the same hivv.env the installers WRITE (--company /
+        // -CompanyName) — nothing read it before, so the manifest could only
+        // ever say 'self'. Absent company_name is null, never fabricated (I1).
+        instance_id: companyInstance.instanceId(),
+        company_name: companyInstance.companyName(),
+        data_owner: companyInstance.dataOwner(),
         storage_location: isCompany ? 'company_controlled' : 'operator_controlled',
       },
       privacy: {

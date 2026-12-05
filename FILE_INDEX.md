@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**857 files** · **818 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**862 files** · **823 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -168,6 +168,7 @@ _the engines — router, policy gate, toolkit, honey, telemetry, task queue, cli
 - `api/lib/circuit-breaker.js` — fault tolerance — stops hammering a provider that is failing, probes half-open
 - `api/lib/code-analysis.js` — api/lib/code-analysis.js — deterministic, signed source-analysis metadata.
 - `api/lib/code-store.js` — api/lib/code-store.js — the hub's shared engineering state (CODEMEM v0).
+- `api/lib/company-instance.js` — api/lib/company-instance.js — WHO owns this box, said once.
 - `api/lib/compute.js` — api/lib/compute.js — discovery, capability and accounting that cannot leak.
 - `api/lib/context-manager.js` — api/lib/context-manager.js — Context window manager for max-safe LLM operation
 - `api/lib/contributors.js` — api/lib/contributors.js — who is helping, published.
@@ -429,6 +430,7 @@ _live-gateway test suite (node:test — needs a running gateway)_
 - `api/tests/cloud-tier.test.js` — api/tests/cloud-tier.test.js — the cloud tier's two newest laws:
 - `api/tests/code-store.test.js` — api/tests/code-store.test.js — the shared-memory door (CODEMEM Stage 1).
 - `api/tests/command-theme.test.js` — api/tests/command-theme.test.js — the shared design system, and the
+- `api/tests/company-instance.test.js` — api/tests/company-instance.test.js — A2.3: who owns this box, said once.
 - `api/tests/company-privacy.test.js` — api/tests/company-privacy.test.js — A6.4: THE NETWORK-ISOLATION SUITE.
 - `api/tests/compute.test.js` — api/tests/compute.test.js — C4, discovery that cannot leak.
 - `api/tests/context-budget.test.js` — api/tests/context-budget.test.js — the prompt-too-big path.
@@ -1075,6 +1077,7 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_boot_command.py` — Tests for `hivv boot` — the auto-start-at-login toggle — and for the
 - `tests/test_bridge.py` — Bridge tests — the kwaai <-> hivv.org hive-to-hive link (open-hives/0.1).
 - `tests/test_chat_attachments.py` — Chat attachments — the laws, pinned.
+- `tests/test_chat_degrade.py` — The degraded chat ladder — HIVV_FAILOVER_PLAN Phase 2.
 - `tests/test_cli_chat_diagnostics.py` — Regression tests for the CLI's chat-silence diagnostic + volunteer copy.
 - `tests/test_cli_discovery.py` — Discovery + surgery: `hivv help <anything>` (fuzzy search) and `hivv remove`.
 - `tests/test_cli_install.py` — Regression tests: the `hivv` COMMAND must exist, and `hivv update` must
@@ -1128,6 +1131,7 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_identity_cli.py` — Regression tests: the bee's Ed25519 identity (Phase 1) in hivv-cli.py.
 - `tests/test_inline_handlers.py` — Inline handlers — the repo-wide guard, after database.html broke twice.
 - `tests/test_install_handoff.py` — The install must leave you ABLE to run `hivv` — and SAY SO (2026-12-03).
+- `tests/test_install_scope.py` — Regression tests: install SCOPE — user-only vs system-wide, asked not assumed.
 - `tests/test_installer_ci.py` — CI must run the ONE-LINE installers on every OS we ship them for.
 - `tests/test_installer_path.py` — The installer must leave `hivv` working in the NEXT terminal, not this one.
 - `tests/test_isolation_fixes.py` — The cross-user isolation fixes — pinned where the deploy gate can see them.
@@ -1193,6 +1197,7 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_tools_test_cmd.py` — tests/test_tools_test_cmd.py — `hivv tools test` / `hivv test [all|tools]`.
 - `tests/test_traffic_count.py` — The SERVED-TRAFFIC accounting — why `hivv stats` showed REQS 0.
 - `tests/test_trust_proxy.py` — `trust proxy` must trust LOOPBACK ONLY — the admin bypass stays closed.
+- `tests/test_upgrade_privacy.py` — A7.9 + A8.17 - an upgrade must never silently change privacy settings.
 - `tests/test_upgrade_review.py` — Regression tests for the hivv CLI upgrade-review machinery + display helpers.
 - `tests/test_user_install_cmd.py` — Tests for the ONE no-sudo command: root-owned installs, regular users.
 - `tests/test_verify_drift.py` — Tests for `hivv verify` (run the shipped suite against YOUR changes) and
