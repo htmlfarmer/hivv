@@ -135,13 +135,17 @@ Wave 1 starts immediately after this commit.
       systemd, USER-scope env instead of a service file, same VERIFIED vs
       CONFIGURED checks including the real outbound probe. Pinned by a test
       asserting every installer the docs advertise actually ships.
-- [ ] **A1.12** ⬜ `companies/README.md` · `checksums.txt`
+- [x] **A1.12** ✅ `companies/README.md` · `checksums.txt` — SHIPPED (#126): the
+      index lists every file, checksums verified both ways by test
 - [ ] **A1.13** ⬜ **Signed release artifacts** + pinned versions + signature verification
       (currently: sha256 when published, warn when not)
 - [ ] **A1.14** ⬜ Downloadable **air-gap bundle** actually produced and published
       — **docs no longer advertise a URL that 404s** (they now show how to BUILD
       the bundle from a checkout); publishing signed bundles is still open
-- [ ] **A1.15** ⬜ `--with-llm` implemented (flag parses, body not wired)
+- [x] **A1.15** ✅ `--with-llm` wired — SHIPPED 2026-12-04: the prompt's
+      default flips 3 (No) → 1 (llama.cpp) when the flag is set, so a
+      scripted `curl … | bash -s -- --with-llm` actually installs (the
+      offer still appears interactively — the help line says so).
 - [ ] **A1.16** ⬜ Encrypted backups + documented restoration
 - [x] **A1.17** ✅ **`HIVV_BIND_HOST` reaches the socket** — SHIPPED by the
       `ai-private-plan` session (`2c677de fix(private): bind truth`), and it is
@@ -156,7 +160,9 @@ Wave 1 starts immediately after this commit.
 - [ ] **A2.3** ⬜ **`api/lib/company-instance.js`** — `instance_id`, `company_name`, `data_owner`
 - [x] **A2.4** ✅ **`HIVV_BIND_HOST` honoured by `server.js`** + posture reports
       the effective bind — shipped in `2c677de`, live in production
-- [ ] **A2.5** ⬜ Credentials never exposed through API responses (audit the response shapes)
+- [x] **A2.5** ✅ Credentials never exposed through API responses — SHIPPED
+      (#121): A6.4's battery sweeps every kept door's response for credential
+      shapes (placeholder law inherited from scan_secrets)
 - [ ] **A2.6** ⬜ Separate application DB credentials from administrator credentials
 - [ ] **A2.7** ⬜ Automatic, configurable backups
 - [ ] **A2.8** ⬜ Encryption at rest (documented OS/storage encryption)
@@ -196,14 +202,16 @@ Wave 1 starts immediately after this commit.
 - [x] **A4.4** OpenAPI documents all four + a private-install section
 - [ ] **A4.5** ⬜ `GET /api/company/{config,users,storage,backup/status,models,agents,projects}`
       (admin-authenticated)
-- [ ] **A4.6** ⬜ **Partner surface describes the installed edition** —
-      `/api/partner/manifest` still says `local_first` but not `edition`;
-      a company instance must not advertise itself as a global hive participant
+- [x] **A4.6** ✅ **Partner surface describes the installed edition** — SHIPPED
+      (#121): the manifest carries `edition` + `privacy_mode` from the one
+      resolver (unknown on failed posture, never a guess) + two stable feature
+      keys; contrast-tested personal-vs-company
 - [ ] **A4.7** ⬜ **MCP works cleanly against a local-only node** with no hub connectivity —
       verify, and gate per-tool permissions + the policy verdict
 - [ ] **A4.8** ⬜ **A2A works locally** without hivv.org
-- [ ] **A4.9** ⬜ **`/api/public/status` must not leak internal company topology**
-      when run privately (it currently publishes node/hardware shape)
+- [x] **A4.9** ✅ **`/api/public/status` must not leak internal company topology**
+      — SHIPPED (#121): closed by the private route gate (DROP → 404
+      disabled_in_private_mode) and PINNED by A6.4's dropped-doors test
 
 ## A5 · Website & AI discovery 🚧 — the "point your AI at it" ask
 
@@ -243,13 +251,25 @@ Wave 1 starts immediately after this commit.
       shipped, linked from the page and the agent guide, and covered by a
       dead-link guard that now scans **all** of `public_html` (the two dead
       links found earlier both lived in files nobody had listed)
-- [ ] **A5.21** ⬜ **`/openapi.yaml` auto-generated** from the routes (stops drift)
-      — **no generator exists**; `scripts/audit.py` only DETECTS drift and says
-      "regenerate from the route table". Hand-rolling one is a real project:
-      the spec is curated and `tests/test_api_contract.py` pins that every
-      documented endpoint is genuinely registered, so a naive generator would
-      either emit phantom routes or drop curated descriptions. Do it properly,
-      not as a drive-by.
+- [x] **A5.21** ✅ **drift stopped — but as a PIN, not a generator, and here is
+      why.** Measured 2026-12-04: **504 registered routes, 39 documented,
+      465 undocumented, 0 phantoms.** `openapi.yaml` is a curated PUBLIC
+      surface (its own docstring: *"not an inventory"*). Generating all 504
+      would explode a 39-path surface, bury the endpoints an integrator
+      needs, and contradict `test_api_contract.py`, which asserts
+      documented ⇒ registered *precisely because the spec is a subset*. The
+      reverse direction is no better: *"documented or exempt"* needs a
+      **465-entry exemption list** — unmaintainable by construction and
+      rubber-stamped on every PR.
+      **What actually rots silently is neither direction — it is SHRINKAGE:**
+      an endpoint quietly dropped while the code still serves it, so an
+      integrator following yesterday's docs gets a 404 and nobody notices.
+      Shipped `tests/test_openapi_drift.py` + `tests/openapi_pin.py` (3 tests,
+      canaried): the documented set is an explicit, reviewable pin; changing
+      it must be a deliberate diff. Plus a subset guard (≤25% of routes) that
+      fails loudly if anyone mistakes the spec for an inventory.
+      **If the team ever WANTS full generation**, that is a design decision to
+      make deliberately — not a drive-by.
 - [x] **A5.22** ✅ Homepage explore-grid door for `/companies/` (added)
 
 ## A6 · Security verification & testing 🚧
@@ -258,7 +278,10 @@ Wave 1 starts immediately after this commit.
       the clamp · company space · egress · DNS-proof · audit fields · discovery surfaces · installer contract
 - [x] **A6.2** `hivv company verify-privacy` — probes the RUNNING gateway, never trusts the config
 - [x] **A6.3** `PRIVACY.md` — threat notes, egress matrix, **known limits stated honestly**
-- [ ] **A6.4** ⬜ **`api/tests/company-privacy.test.js`** — the network-isolation suite:
+- [x] **A6.4** ✅ **`api/tests/company-privacy.test.js`** — the network-isolation
+      suite — SHIPPED (#121): spawns real gateways (company + forced-join +
+      personal contrast), zero fake-hub connections across the whole battery,
+      empty egress log, bearer matrix, runs in every CI cycle. Original:
       · does not contact hivv.org · GitHub · cloud AI · external embeddings · analytics
       · does not register a node · does not send prompts/documents/memory outward
       · no external model fallback · **keeps operating with NO internet**
@@ -267,7 +290,15 @@ Wave 1 starts immediately after this commit.
       no public credentials present · none exposed via API · user permissions ·
       employee isolation · document + memory access control · backup restore
 - [ ] **A6.6** ⬜ **Deployment matrix** — Ubuntu · Debian · Windows · macOS · Docker · air-gapped
-- [ ] **A6.7** ⬜ **Automated privacy acceptance** as a suite (the CLI command exists; wire to CI)
+- [x] **A6.7** ✅ **Automated privacy acceptance wired to CI** — SHIPPED
+      2026-12-04: `tests/private_install` has NO test_* functions, so
+      pytest collected NOTHING from it — it is now INVOKED by a named
+      CI step (local-install.yml, Linux), and the harness gained §11b:
+      a CLEAN second company spawn (the main one carries HIVV_HIVE_JOIN=1
+      ON PURPOSE, so its posture is rightly FAILED) runs
+      `hivv company verify-privacy` — which exits 1 on any FAIL. The
+      CLI's env-file search gained $HIVV_DATA_DIR/hivv.env (where
+      setup-local.sh writes it), so a data-dir install verifies too.
 - [ ] **A6.8** ⬜ **Security documentation**: threat model · data-flow diagram · network egress
       matrix · auth model · encryption model · backup/recovery · update procedure ·
       incident response · known limitations
@@ -358,7 +389,7 @@ HIVV_ALLOWED_PEERS=node2.corp,node3.corp,10.0.0.5,node:9f3a…
 | **HIVV-MEMORY** | private knowledge and distributed memory | ⬜ Phase 5 |
 | **HIVV-TRUST** | node identity, reputation and permissions | ⬜ Phase 6 |
 
-## C0 · Mesh config (the part that ships first) ⬜
+## C0 · Mesh config (the part that ships first) ✅ shipped 2026-12-03 — all 9 ticked
 
 - [x] **C0.1** ✅ **`HIVV_MESH_MODE`** — `strict-local` (default) · `private-mesh` · `public-hive`
 - [x] **C0.2** ✅ **`HIVV_ALLOWED_PEERS`** — parsed once in `privacy-mode.js`, lowercased, deduped
@@ -394,7 +425,20 @@ HIVV_ALLOWED_PEERS=node2.corp,node3.corp,10.0.0.5,node:9f3a…
 - [ ] NAT traversal · relay · CGNAT · outbound-only connections
 - [ ] private company networks AND public distributed networks
 - [ ] capability discovery · network health · revocation · reconnect · graceful shutdown
-- [ ] **company-private nodes invisible to public discovery**
+- [x] **company-private nodes invisible to public discovery** — built and
+      pinned (verified 2026-12-04, `tests/test_cli_private_refusal.py` 9/9):
+      **the belt** — a private install rewrites `HUB` to
+      `http://127.0.0.1:<port>`, so every hub-facing call lands on THIS
+      box's kept-or-404'd doors and nothing reaches hivv.org even on a path
+      that forgets the refusal; **the braces** — `_HIVE_ONLY_COMMANDS`
+      refuses `start`/`restart` (the agent that registers + heartbeats),
+      `volunteer`, `nodes`, `support`, `update` with exit 3 and a reason
+      ("this install runs the gateway as a service — no agent, no
+      heartbeat"). The company installer starts `server.js` as its systemd
+      unit — never the agent. A control test proves a non-private install is
+      untouched. Detection reads BOTH contracts (`HIVV_PRIVATE=1` or
+      `HIVV_EDITION=company`) from the env file, and exports the file's
+      `HIVV_*` so every reader sees one truth.
 
 ## C2 · HIVV-CRYPT 🚧 (job envelope shipped 2026-12-04)
 
@@ -412,14 +456,58 @@ HIVV_ALLOWED_PEERS=node2.corp,node3.corp,10.0.0.5,node:9f3a…
 - [x] **signed job manifests** · replay protection · **expiration**
 - [x] **authenticated result envelopes** — the worker signs the RESULT hash
 - [x] **encryption happens BEFORE data leaves its owner** · **private keys never leave**
-- [ ] authenticated key exchange · **X25519** (signing exists; key EXCHANGE does not)
-- [ ] revocation · secure secret storage (OS keyring / TPM) · **key rotation**
-- [ ] key recovery + backup documented
-- [ ] *Use established libraries. Never invent primitives.* ✅ followed — Node crypto only
-- [ ] **encryption happens BEFORE data leaves its owner**
-- [ ] **private keys never leave owner-controlled environment**
-- [ ] key recovery + backup documented · **interoperability tests**
-- [ ] *Use established libraries. Never invent primitives.*
+- [x] **authenticated key exchange · X25519** — SHIPPED in `api/lib/crypto/key-exchange.js`:
+      X25519 ECDH, HKDF-SHA-256 spread into **per-direction** keys, RFC 8410 DER
+      wrapping (Node rejects a bare JWK on this runtime), refuse on an all-zero
+      peer point. **9 tests, canaried.** The ordering law: peer-auth must run
+      FIRST — an unauthenticated key exchange is a textbook MITM.
+- [x] **revocation** — already shipped in `identity.js` (verifySelfRevocation
+      · revokeByOperator, both exported); **key rotation** — already shipped
+      (Phase 2: the current bound key signs its successor, freshness FATAL so
+      a replayed rotation can never roll a node backwards; hw_id/secret stays
+      the lost-key recovery path). Verified before building: 19 revoke
+      mentions + 17 rotation test mentions already in tree.
+- [x] **secure secret storage** — `api/lib/crypto/secret-store.js`:
+      keyring-first (OS's own CLIs — secret-tool / macOS security, zero new
+      dependencies) with the 0600 atomic file floor beneath. **S1 is the law:
+      never claim a store that isn't holding the key** — a refused/crashing
+      keyring falls back to the file AND RECORDS the reason per-key
+      (`meta()`), `HIVV_SECRET_STORE=keyring` with no CLI refuses to pretend
+      at config time, and reports carry backends+reasons never values (S4).
+      `del()` clears BOTH stores. 13 tests via an injectable CLI runner —
+      the real detection/fallback logic runs in CI with no keyring present.
+- [ ] *wiring*: `identity.js:hubSigningKey()` still reads/writes
+      `.keys/identity-key` DIRECTLY (L338/L344), bypassing secret-store —
+      the one key that most deserves the keyring. Not done in the same pass
+      ON PURPOSE: the store's floor is `$HIVV_DATA_DIR/secrets.json`, so
+      wiring it needs a **read-legacy-then-migrate** path (existing installs
+      hold the seed at the old path; a naive switch orphans it and mints a
+      NEW identity, breaking every receipt chain that trusted the old key).
+      Own commit, identity.test.js green, migration tested both directions.
+- [x] **key recovery + backup documented** — `companies/SECURITY.md` §5 now
+      carries: where keys actually live (keyring-first + file floor, with the
+      honest-reporting rule), a backup table (bearer token · keystore file ·
+      keyring-held keys — keyrings are NOT in file backups, said out loud),
+      and the **three recovery paths in order**: (1) rotation — current key
+      signs successor, freshness fatal; (2) rebind — node secret + hw_id, the
+      same legacy credentials authorisation already trusts; (3) revoke-first
+      when compromised. Plus the honest fourth case: all three impossible →
+      no backdoor by design, re-enrol as new. Also fixed §6's now-stale
+      claim that `/api/privacy/*` is blanket-exempt (C7 wiring: posture
+      doors answer, `/api/privacy/audit` demands the bearer). checksums.txt
+      re-signed; test_private_docs 21/21.
+- [x] *Use established libraries. Never invent primitives.* ✅ Node crypto
+      only (Ed25519/X25519/HKDF/AES-GCM) + the OS's own keyring CLIs —
+      credential storage is never hand-rolled.
+- [x] **encryption happens BEFORE data leaves its owner** — job-envelope
+      seals before dispatch; peer payloads sealed by X25519 session keys.
+- [x] **private keys never leave owner-controlled environment** —
+      `establish()` exports only per-direction session keys; the identity
+      seed never appears in any response (pinned by A2.5 credential-shape
+      scans + the S4 no-value-in-reports test).
+- [ ] **interoperability tests** — cross-language: a Python client must
+      verify a Node-signed envelope (the HMAC canonical-parity pin exists;
+      a full envelope round-trip does not yet)
 
 ## C3 · HIVV-WORK 🚧 (engine + dispatch shipped 2026-12-04)
 
@@ -461,15 +549,51 @@ HIVV_ALLOWED_PEERS=node2.corp,node3.corp,10.0.0.5,node:9f3a…
 > inspect it. Never advertise distributed inference as confidential because
 > the transport is encrypted.
 
-## C4 · HIVV-COMPUTE ⬜
+## C4 · HIVV-COMPUTE 🚧 (the privacy half shipped 2026-12-04)
 
-- [ ] discover local **and remote-authorized** models
-- [ ] measure GPU/CPU · RAM/VRAM · context · throughput · latency
-- [ ] capability advertisements · worker health · scheduling
+> **Note for session M:** `api/lib/compute.js` is SHIPPED. The insight it
+> encodes: **an endpoint list is attacker-influenced input.** Point
+> `HIVV_LOCAL_ENDPOINTS` at a public host and a naive discovery pass connects
+> to it, announcing which models this box was looking for. Discovery is
+> egress, so it is governed like egress — do not add a probe that skips
+> `classifyTarget()`.
+
+- [x] **discover local AND remote-authorized models** — `allowedEndpoints()`
+      FILTERS `HIVV_LOCAL_ENDPOINTS` through `egress-policy` before anything
+      is dialled. Loopback and company LAN pass; cloud and unknown public
+      hosts are refused with a category and a reason.
+- [x] **prevent external fallback in company-private mode** —
+      `assertNoExternalFallback()` is the single place a company request stops
+      being a company request, and its refusal names what the CALLER sees
+      (`LOCAL_ONLY_VIOLATION`), not merely that we said no. A public hive
+      instance keeps its fallback — that is what it is for.
+- [x] **capability advertisements** — `capabilitiesFor()` describes CAPACITY
+      only (D4: capability is not authorisation — no allow/grant/permission
+      word may appear in a capability).
+- [x] **scheduling** — `orderBackends()` puts allowed first, then measured
+      throughput; a forbidden-but-fast backend sorts LAST. A weight must never
+      buy back a gate.
+- [x] **resource contribution accounting** — `createLedger()` is a LOCAL
+      ledger with **no send/report/flush/post/publish/upload method at all**
+      (D3). A usage counter that reports outward is telemetry with extra steps.
+- [x] **measure GPU/CPU · RAM/VRAM · throughput · latency** —
+      `capacity()` joins the two sticks that ALREADY measure (perf.js EWMA
+      + system-metrics rowFor) in one call; `orderBackends()` now reads
+      `perf.ranking()` by default so scheduling orders on EVIDENCE, not a
+      config claim. Two laws, both pinned: **D6 measured-beats-claimed with
+      the join on its own key** (a node-named backend NEVER borrows a
+      sibling's row — the sibling-borrowing bug the router already learned;
+      every weaker join is labelled `model` / `model_fragment`) and
+      **D7 capacity reports null, never zero** (GPU probe throws →
+      `available:false` with a reason, never utilization 0; empty
+      measurements carry a note). Input rows are never mutated. 9 new
+      tests → compute suite 16/16.
+- [ ] **context window** per model — not wired: neither stick records it
+      (perf measures speed, system-metrics measures the BOX). Needs a
+      source decision (model registry? probe?) before it can be honest.
 - [ ] whole-model inference first, then investigate **block-sharded inference**
 - [ ] session pinning · failover · local fallback
-- [ ] **prevent external fallback in company-private mode**
-- [ ] resource contribution accounting
+- [ ] worker health checks
 - [ ] evaluate exposing prompts/activations/intermediate state to remote providers
 
 ## C5 · HIVV-MEMORY NETWORK ⬜ — **RAG stays client/company-side**
@@ -485,23 +609,67 @@ HIVV_ALLOWED_PEERS=node2.corp,node3.corp,10.0.0.5,node:9f3a…
 - [ ] **original documents stay with their owners · company memory local by default**
 - [ ] evaluate real leakage properties of any searchable-encryption scheme before shipping
 
-## C6 · HIVV-TRUST ⬜
+## C6 · HIVV-TRUST 🚧 (much already built — verified before claiming)
 
-- [ ] persistent identities · signed credentials · organization identities
-- [ ] verified resources · peer endorsements
-- [ ] uptime · successful completion · reliability · failed jobs · malicious reports
-- [ ] **local** trust scoring · thresholds · revocation · **private trust lists**
-- [ ] **never treat reputation as proof of confidentiality**
+> **Honest inventory (2026-12-04):** most of C6 predates this plan. Verify,
+> don't re-build — and don't tick what isn't there.
 
-## C7 · Control plane / data plane separation ⬜ — *the key idea*
+- [x] persistent identities · signed credentials — `identity.js` (Ed25519,
+      statement + signature, verifyStandalone/verifyIncoming)
+- [x] peer endorsements — `identity.js` Phase 4 `verifyEndorsement`
+      (23 test mentions already in tree)
+- [x] uptime · completion · reliability · failed jobs — GUARD's seven
+      detectors + `hivv_guard_trust` (Welford/EWMA baselines, hub-observed
+      evidence only, `trust:null/unproven` when no data)
+- [x] **local** trust scoring · thresholds · revocation — `trust.js`
+      (computeTrust + five dimensions + routerTrustScore demote-only) ·
+      revocation via `identity.js` (key-level, does not delete the node)
+- [x] **never treat reputation as proof of confidentiality** — pinned TWICE:
+      the law in `guard.js` header + `guard.test.js`, AND structurally:
+      `policy.js` requires neither guard nor honey (the policy gate reads
+      nothing from reputation — enforced, not conventional)
+- [ ] **private trust lists** (org-scoped allow/deny the operator owns) —
+      genuinely missing: nothing in `trust.js` reads an operator-maintained
+      list, and no door writes one. This is C6's real remainder.
+- [ ] organization identities (an org principal above a single bee's key)
 
-- [ ] **C7.1** ⬜ **Control plane** — nodes · capabilities · performance · trust ·
-      availability. **Must never need private documents, prompts or memory.**
-- [ ] **C7.2** ⬜ **Data plane** — encrypted payloads · compute · intermediate results ·
-      encrypted outputs · storage. **Follows each job's classification.**
-- [ ] **C7.3** ⬜ **The public discovery API must never become a backdoor into a
-      private company instance** (enforced + tested)
-- [ ] **C7.4** ⬜ Control plane may be relatively public; data plane is classified
+## C7 · Control plane / data plane separation ✅ shipped 2026-12-04 — *the key idea*
+
+> **Note for session M:** `api/lib/plane.js` is SHIPPED. It is a pure
+> classifier with a safe default — wire it into any door that needs to know
+> which side of the line it sits on, rather than writing a second classifier.
+
+- [x] **C7.1 Control plane** — nodes · capabilities · performance · trust ·
+      availability. **Must never need private documents, prompts or memory** —
+      enforced by `assertNoPrivateContent()`: a control handler that touches
+      memory/prompt/document/embedding/secret/key/credential is REFUSED with a
+      message saying it is misclassified.
+- [x] **C7.2 Data plane** — classified per job. `classify()` returns
+      `control` or `data` for any path; content-carrying routes are data by
+      rule, not by convention.
+- [x] **C7.3 The public discovery API must never become a backdoor into a
+      private company instance** — pinned as an invariant: *no data-plane path
+      is ever public-safe*. Canary-proved: reclassifying `/v1/` as control
+      fails two tests immediately.
+- [x] **C7.4 Control plane may be relatively public; data plane is classified**
+      — and **P1: unknown ⇒ data**, because the person adding the next route
+      has not read this file. Defaulting to "probably public" is the choice
+      that leaks.
+- [x] **P4: a company instance is not a hive node** — discovery must never
+      advertise membership of a network the box deliberately did not join.
+- [x] *wiring* — **shipped 2026-12-04**: the private-mode bearer exemption
+      now consults `plane.classify(req.path).publicSafe`. The gap was real:
+      `AUTH_EXEMPT` matched by **prefix**, and `/api/privacy/*` covers four
+      doors of which `/api/privacy/audit` is DATA by rule (a behavioural log
+      of attempted destinations) — served **tokenless** to anyone who could
+      reach the socket. The prefix is now a filter; classify() is the
+      exemption (can only tighten: publicSafe is a subset of the prefix set).
+      Also fixed the map: `/api/company/{status,egress,manifest}` are the
+      SAME handlers as their `/api/privacy/*` twins, so they are control
+      under either prefix.
+      Proof: `api/tests/company-privacy.test.js` (real spawned gateway —
+      control doors 200 tokenless · audit tokenless **401** · audit+bearer
+      200) + source pin in `tests/test_private_routes.py` + plane lists.
 
 ## C8 · Work API groups ⬜
 
@@ -515,12 +683,34 @@ HIVV_ALLOWED_PEERS=node2.corp,node3.corp,10.0.0.5,node:9f3a…
 - [ ] rate-limit job creation · replay prevention · local audit · versioning
 - [ ] OpenAPI generated
 
-## C9 · Observatory ⬜
+## C9 · Observatory 🚧 (every signal mapped; encryption/key-expiry shipped 2026-12-04)
 
-[ ] topology · peers · compute · active jobs · task execution · GPU/CPU · RAM/VRAM ·
-throughput · peer latency · trust scores · encryption status · key expiry · worker
-reliability · job completion · contributions · **privacy violations** · blocked requests
-— **live, without transmitting private job payloads**
+- [x] **the signals, mapped and verified (2026-12-04)** — every C9 item now has
+      a live home, and each was checked rather than assumed:
+      topology/peers/worker-reliability → `/network` · compute/GPU/CPU/RAM/VRAM
+      → `/system` (29 RAM mentions) · throughput/latency → `/measure` (18) ·
+      trust → `/understand` (11) · active jobs/task execution/completion →
+      `/workflow` · contributions → `/see` · **privacy violations + blocked
+      requests → `/privacy`** (23/7) · **encryption status + key expiry →
+      `/crypto` (NEW)**.
+- [x] **encryption status · key expiry** — the only two with no home, now
+      `GET /api/observatory/crypto` + a CRYPTO tab. Fills the actual gap
+      rather than re-reporting what exists. Three laws, all pinned by LIVE
+      tests (the A9.5 lesson: a door read but never called can be broken
+      indefinitely — all three call it over HTTP):
+      **law 6** — `identity.hubKeyInfo()` is NOT called unconditionally
+      because `hubSigningKey()` **generates and writes** a key when absent;
+      the door checks existence read-only first, and a test asserts calling
+      it does not mint a key · **S4** — reports backend + COUNTS, never key
+      names/paths/material, and a test greps the response for a path and a
+      64-hex value · **S1 inherited** — a keyring that refused a write is
+      *counted as a fallback, never hidden*.
+      Also states the honest model: **keys rotate, they do not expire** —
+      freshness is fatal (±300s), only signed *artifacts* carry `expires_at`.
+      Saying "no expiry" alone would read as "no control".
+- [ ] *drill-down*: the tab renders backend/counts/algorithms/rotation — a
+      per-key list is deliberately absent (S4); the CLI is where an operator
+      asks "which key fell back?"
 
 ## C10 · Security testing ⬜
 

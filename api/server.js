@@ -359,10 +359,19 @@ app.use(express.static(path.join(__dirname, '..', 'public_html')));
 //      configuration, never data, and session B's installer + hivv company
 //      probe them before a token exists. No cookie sessions in M1, so CSRF
 //      does not apply to the bearer path.
+//   C7.3: THE PREFIX IS A FILTER, classify() IS THE EXEMPTION. AUTH_EXEMPT
+//      matches by PREFIX — and /api/privacy/* also covers /api/privacy/audit,
+//      a behavioural log of attempted destinations (DATA by rule). Prefix-only
+//      exemption served it tokenless to anyone who could reach the socket.
+//      Now the check is prefix AND plane.classify(path).publicSafe: control
+//      doors stay open, data doors under the same prefix demand the bearer.
+//      The change can only TIGHTEN — publicSafe is a subset of the prefix
+//      set, never a widening of it.
 // INERT unless company mode: hosted behavior is byte-identical.
 if (privateMode.isPrivate()) {
     const AUTH_EXEMPT = ['/api/health', '/api/privacy', '/api/company'];
     const cryptoPriv = require('crypto');
+    const planeLib = require('./lib/plane');
     app.use((req, res, next) => {
         if (!privateMode.isKeptPath(req.path)) {
             return res.status(404).json({ error: 'disabled_in_private_mode' });
@@ -370,7 +379,8 @@ if (privateMode.isPrivate()) {
         const isApiData = req.path === '/api' || req.path.startsWith('/api/')
             || req.path === '/v1' || req.path.startsWith('/v1/');
         if (!isApiData) return next();
-        if (AUTH_EXEMPT.some((p) => req.path === p || req.path.startsWith(p + '/'))) {
+        if (AUTH_EXEMPT.some((p) => req.path === p || req.path.startsWith(p + '/'))
+            && planeLib.classify(req.path).publicSafe) {
             return next();
         }
         const expected = String(process.env.HIVV_ADMIN_TOKEN || '');

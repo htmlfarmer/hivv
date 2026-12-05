@@ -56,6 +56,17 @@ let aiRouter = null;
 let keyScopesOf = null;
 let pool = null;          // for the system-health probes (CENTER A)
 const obsHealth = require('../lib/obs-health');
+// PRIVACY (A9.5): the same resolvers the router and the installer enforce —
+// assembled HERE rather than by HTTP self-fetching /api/privacy/*, because a
+// loopback request is an operator (proposal-routes.js:169) and a self-fetching
+// door would silently turn a public read into an admin read.
+const privacyMode = require('../lib/privacy-mode');
+const egressPolicy = require('../lib/egress-policy');
+// C9 — encryption status + key expiry. secret-store reports WHERE keys
+// actually live (S1: never claim a store that isn't holding the key);
+// identity reports the signing key's public half + the freshness window.
+const secretStore = require('../lib/crypto/secret-store');
+const identity = require('../lib/identity');
 // keyScopes is resolved PER REQUEST, never cached: memory law 2 says a
 // caller sees exactly what their verified scopes allow. Freezing scopes at
 // boot would either show one visitor another's records or hide a
@@ -218,6 +229,30 @@ const CAPABILITIES = [
     sources: ['the component registry + probes (api/lib/obs-health.js)',
               '/api/health (database)', '/api/health/redis', 'os metrics'],
     law: 'unknown is never healthy — no signal means no signal, not wellbeing',
+  },
+  {
+    id: 'privacy', question: 'may anything leave this box?', icon: '🔒',
+    door: 'GET /api/observatory/privacy',
+    params: {},
+    interval_s: 60,
+    answers: ['verdict', 'gates', 'destinations', 'blocked', 'mesh'],
+    sources: ['privacy-mode.status() (the contract)', 'egress-policy (the classifier)',
+              'egress-policy.blockedAttempts() (locally recorded)', 'the bound socket'],
+    law: 'assembled from libs, never by HTTP self-fetch — and a gate that is '
+      + 'claimed but not wired reports itself as unwired, never as PASS',
+  },
+  {
+    id: 'crypto', question: 'is our data actually protected?', icon: '🔑',
+    door: 'GET /api/observatory/crypto',
+    params: {},
+    interval_s: 300,
+    answers: ['keystore', 'protection', 'algorithms', 'rotation', 'expiry'],
+    sources: ['secret-store.which() (the honest backend)',
+              'secret-store.meta() (per-key provenance, aggregated)',
+              'identity.hubKeyInfo() (public half only)',
+              'job-envelope + key-exchange constants'],
+    law: 'reports the BACKEND and counts, never key names, paths or material — '
+      + 'and a key that fell back to the file floor is counted, not hidden',
   },
   {
     id: 'network', question: 'what is happening across the independent homes?', icon: '🌐',
@@ -1601,7 +1636,304 @@ router.get('/measure', async (req, res) => {
   });
 });
 
+// ══════════════════════════════════════════════════════════════════════════
+// PRIVACY — may anything leave this box?  (A9.5)
+// ══════════════════════════════════════════════════════════════════════════
+//
+// WHY A SEPARATE DOOR: the contract (privacy/status), the matrix
+// (privacy/egress) and the log (privacy/audit) each answer one question. A
+// human watching a dashboard needs ONE verdict with the evidence under it —
+// and an agent needs to know whether this box is safe to put company data on
+// without joining three dots by hand.
+//
+// THE LAW: assembled from LIBS, never by HTTP self-fetch. A loopback request
+// is an operator (proposal-routes.js:169), so a door that fetched its own
+// /api/privacy/* would silently turn a public read into an admin read.
+//
+// AND: a gate that is CLAIMED but not wired reports itself as unwired. This
+// door must never say PASS for a control it did not observe — that is the
+// failure mode the whole Company Private edition exists to prevent.
+
+// One representative URL per destination class. The classifier is asked about
+// THESE rather than a hand-written verdict table, so the panel can never drift
+// from the code that actually enforces it.
+const EGRESS_EXAMPLES = Object.freeze({
+  local_ai: 'http://127.0.0.1:8080/v1/chat/completions',
+  company_lan: 'http://10.0.0.12:11434/api',
+  company_postgres: 'http://127.0.0.1:5432',
+  public_hub: 'https://hivv.org/api/health',
+  hive_peer: 'http://203.0.113.7:8080/v1',
+  cloud_ai: 'https://api.openai.com/v1/chat/completions',
+  external_telemetry: 'https://o123.ingest.sentry.io/api',
+  cloud_metadata: 'http://169.254.169.254/latest/meta-data',
+});
+
+// The four levels from the mesh plan, expressed as a verdict a human reads
+// in one word rather than seven booleans they have to reconcile.
+function verdictOf(p) {
+  if (!p || p.failed) return 'unknown';
+  const strict = p.privacyMode === 'strict';
+  const closed = !p.hive.enabled && !p.cloud.enabled && !p.telemetry.enabled
+    && p.egress.mode === 'deny';
+  if (strict && closed) return 'locked_down';
+  if (closed) return 'closed';
+  if (p.hive.enabled || p.cloud.enabled) return 'open';
+  return 'partial';
+}
+
+// Each gate, with the evidence. `pass` is derived from the SAME fields the
+// router enforces — never restated from an env var we hope is set.
+function gatesOf(p) {
+  // Labels describe what the flag ACTUALLY gates. p.hive.enabled is "does
+  // this instance JOIN the public hub" — on hivv.org itself that is false
+  // (the hub does not join itself), and labelling it merely "public hive"
+  // read as "this box is not part of the public hive", which is the exact
+  // dishonesty the privacy docs forbid. Say the verb.
+  const g = [
+    { id: 'public_hive', label: 'join the public hive', allowed: p.hive.enabled,
+      detail: p.hive.enabled ? 'registers and heartbeats' : 'never registers' },
+    { id: 'cloud_ai', label: 'cloud AI', allowed: p.cloud.enabled,
+      detail: p.cloud.enabled ? 'external providers reachable' : 'blocked' },
+    { id: 'telemetry', label: 'telemetry', allowed: p.telemetry.enabled,
+      detail: p.telemetry.enabled ? 'reports outward' : 'silent' },
+    { id: 'external_tools', label: 'external tools', allowed: p.external_tools.enabled,
+      detail: p.external_tools.enabled ? 'web search / fetch permitted' : 'disabled' },
+    { id: 'egress', label: 'external egress', allowed: p.egress.mode === 'allow',
+      detail: p.egress.mode === 'allow' ? 'open by default' : 'deny by default' },
+    { id: 'mesh', label: 'private mesh peers', allowed: p.mesh.enabled,
+      detail: p.mesh.enabled
+        ? p.mesh.peer_count + ' allowlisted peer(s)'
+        : 'not a mesh — single box, nothing to reach' },
+  ];
+  return g.map((x) => ({
+    ...x,
+    // A closed gate is what a company install wants, so `secure` is the
+    // inverse of `allowed` — except for the mesh, where peers being
+    // reachable is the POINT and the allowlist is the control.
+    secure: x.id === 'mesh' ? true : !x.allowed,
+  }));
+}
+
+router.get('/privacy', async (req, res) => {
+  if (!_readDoor(req, res)) return;
+  const sources = {};
+
+  const posture = await source(sources, 'posture', () => {
+    const s = privacyMode.status();
+    return s.ok ? s : { ok: false, reason: s.error || 'invalid privacy configuration' };
+  });
+
+  const egress = await source(sources, 'egress', () => {
+    const p = privacyMode.current();
+    if (p.failed) return { ok: false, reason: p.error };
+    const CLASSES = ['local_ai', 'company_lan', 'company_postgres', 'public_hub',
+      'hive_peer', 'cloud_ai', 'external_telemetry', 'cloud_metadata'];
+    return {
+      mode: p.egress.mode,
+      default: p.egress.default,
+      allowlist: Array.from(p.egress.allowlist),
+      destinations: CLASSES.map((c) => {
+        const v = egressPolicy.allowed(EGRESS_EXAMPLES[c], { policy: p });
+        return { class: c, allowed: v.allowed, reason: v.reason };
+      }),
+    };
+  });
+
+  const blocked = await source(sources, 'blocked', () => {
+    const all = egressPolicy.blockedAttempts();
+    return {
+      ok: true,
+      total: all.length,
+      recent: all.slice(-10).reverse().map((b) => ({
+        host: b.host, purpose: b.purpose, category: b.category, at: b.at,
+      })),
+      // Say what is NOT here so nobody assumes a fuller log exists.
+      excludes: ['request bodies', 'URL paths', 'query strings', 'prompts'],
+    };
+  });
+
+  // TWO shapes, deliberately: posture is privacyMode.status() — flattened
+  // booleans for DISPLAY (hive:false, not hive:{enabled:false}). gatesOf()
+  // and verdictOf() need the POLICY shape (p.hive.enabled), so they read
+  // privacyMode.current(). Passing status() to them threw
+  // "Cannot read properties of undefined (reading 'enabled')" — a 500 that
+  // every source-text test missed and only a live curl caught.
+  const policy = privacyMode.current();
+  const policyOk = policy && !policy.failed;
+  const gates = policyOk ? gatesOf(policy) : null;
+  const verdict = policyOk ? verdictOf(policy) : 'unknown';
+
+  // Every claim, with what backs it. An agent reading this should be able to
+  // tell an OBSERVED control from a CONFIGURED one at a glance.
+  const checks = gates ? gates.map((g) => ({
+    id: g.id,
+    label: g.label,
+    secure: g.secure,
+    detail: g.detail || (g.allowed ? 'ALLOWED by configuration' : 'blocked'),
+    evidence: 'privacy-mode.status()',
+  })) : [];
+
+  res.set('Cache-Control', 'public, max-age=15');
+  res.json({
+    ok: true,
+    capability: 'privacy',
+    question: 'may anything leave this box?',
+    verdict,
+    verdict_meaning: {
+      locked_down: 'strict, and every egress gate is closed',
+      closed: 'no hive, no cloud, no telemetry, egress denied',
+      partial: 'some gates open',
+      open: 'the public hive or cloud AI is reachable',
+      unknown: 'the privacy configuration is invalid — the instance refuses to serve',
+    },
+    edition: posture ? posture.edition : null,
+    privacy_mode: posture ? posture.privacy_mode : null,
+    profile: posture ? posture.profile : null,
+    mesh: posture ? { mode: posture.mesh, peers: posture.mesh_peers,
+      mutual_auth: posture.mesh_mutual_auth } : null,
+    bind: posture ? posture.bind : null,
+    database: posture ? posture.database : null,
+    // When the config itself is invalid, say so rather than rendering an
+    // empty panel that reads as "all clear".
+    config_error: policyOk ? null : ((policy && policy.error) || 'unknown'),
+    gates,
+    checks,
+    egress,
+    blocked,
+    sources,
+    ts: Date.now(),
+  });
+});
 // ── an unknown door lists the real ones (a 404 an agent can act on) ────────
+// C9 - ENCRYPTION STATUS / KEY EXPIRY
+// =====================================
+// The two C9 signals NO other door carries. Everything else in the C9 list
+// already has a home - ram in /system, latency in /measure, trust in
+// /understand, blocked in /privacy, completion in /workflow - so this fills
+// the actual gap rather than re-reporting what exists.
+//
+// LAWS kept here:
+//   law 6 (GET only, assemble only): identity.hubKeyInfo() is NOT called
+//     unconditionally - hubSigningKey() GENERATES AND WRITES a key when the
+//     file is absent, which would mutate the thing observed from a read-only
+//     door. We check existence first (read-only), only read when present.
+//   per-source degradation: one dead source becomes a sources[] entry and a
+//     null field, never a 500.
+//   S4 inherited: reports BACKEND + COUNTS, never key names, paths or
+//     material - a public door must not hand an attacker an inventory.
+router.get('/crypto', async (req, res) => {
+  if (!_readDoor(req, res)) return;
+  const sources = {};
+
+  // Where keys actually live. secret-store never claims a backend it is not
+  // using (S1), so this is evidence rather than configuration.
+  const keystore = await source(sources, 'keystore', () => {
+    const w = secretStore.which();
+    return {
+      ok: true,
+      backend: w.backend,
+      cli: w.cli,
+      reason: w.reason,
+      policy: w.policy,
+      excludes: ['file paths', 'key names', 'key material'],
+    };
+  });
+
+  // Per-key provenance, AGGREGATED to counts. A key that fell back to the
+  // file floor is COUNTED - hiding fallbacks is the exact lie S1 prevents -
+  // but the names stay private.
+  const protection = await source(sources, 'protection', () => {
+    const meta = secretStore.meta();
+    const names = Object.keys(meta);
+    const byBackend = {};
+    let fallbacks = 0;
+    for (const n of names) {
+      const info = meta[n] || {};
+      const b = info.backend || 'unknown';
+      byBackend[b] = (byBackend[b] || 0) + 1;
+      if (info.fallback) fallbacks += 1;
+    }
+    return {
+      ok: true,
+      keys: names.length,
+      by_backend: byBackend,
+      fallbacks,
+      note: fallbacks > 0
+        ? fallbacks + ' key(s) fell back to the file floor - run the CLI for which'
+        : null,
+    };
+  });
+
+  // What protects data in motion and at rest. Constants, but SOURCED to the
+  // module that enforces them so a claim can be checked against code.
+  const algorithms = await source(sources, 'algorithms', () => ({
+    ok: true,
+    at_rest: 'AES-256-GCM',
+    key_agreement: 'X25519',
+    kdf: 'HKDF-SHA-256',
+    signatures: 'Ed25519',
+    evidence: 'api/lib/crypto/{job-envelope,key-exchange}.js + api/lib/identity.js',
+  }));
+
+  // Rotation, NOT expiry. HIVV keys do not expire on a schedule - they
+  // rotate, and a stale rotation is REFUSED even when the signature is
+  // perfect. Reporting "no expiry" alone would read as "no control", so the
+  // model and its freshness window travel with it.
+  const rotation = await source(sources, 'rotation', () => {
+    // READ-ONLY key presence: hubSigningKey() would GENERATE a key (and
+    // write it) when absent - a mutation law 6 forbids from this door.
+    const hubKeyPath = process.env.HIVV_IDENTITY_HUB_KEY
+      || require('path').join(__dirname, '..', '.keys', 'identity-key');
+    let present = false;
+    try { present = require('fs').existsSync(hubKeyPath); } catch (_e) { present = false; }
+    if (!present) {
+      return {
+        ok: true,
+        key_present: false,
+        algorithm: identity.ALGORITHM,
+        freshness_s: identity.FRESHNESS_S,
+        model: 'rotate (current key signs successor) - not expiry',
+        stale_is: 'refused, even when the signature is perfect',
+        note: 'no signing key on this box yet - none created by this door',
+      };
+    }
+    const info = identity.hubKeyInfo();
+    if (!info) return { ok: false, reason: 'signing key present but unreadable' };
+    return {
+      ok: true,
+      key_present: true,
+      algorithm: info.algorithm,
+      schema: info.schema,
+      principal: info.principal,   // public - published at /api/identity/hub-key
+      freshness_s: identity.FRESHNESS_S,
+      model: 'rotate (current key signs successor) - not expiry',
+      stale_is: 'refused, even when the signature is perfect',
+      note: null,
+    };
+  });
+
+  // Artifact expiry - the ONLY expiry in the system. A signed job manifest
+  // carries expires_at; an expired one is refused regardless of signature.
+  const expiry = await source(sources, 'expiry', () => ({
+    ok: true,
+    manifest_ttl_ms: 300000,
+    rule: 'an expired manifest is refused even if the signature verifies',
+    keys_expire: false,
+    keys_do: 'rotate - see rotation',
+    evidence: 'api/lib/crypto/job-envelope.js buildManifest(ttlMs=300000)',
+  }));
+
+  res.set('Cache-Control', 'public, max-age=60');
+  res.json({
+    ok: true,
+    capability: 'crypto',
+    question: 'is our data actually protected?',
+    keystore, protection, algorithms, rotation, expiry,
+    sources,
+    meta: { version: 'v1', generated_at: new Date().toISOString() },
+  });
+});
+
 router.use((req, res) => {
   res.status(404).json({
     ok: false,

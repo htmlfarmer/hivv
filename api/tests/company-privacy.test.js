@@ -269,6 +269,30 @@ test('A6.4: bearer matrix — no token 401 · wrong 401 · right passes', async 
   }
 });
 
+// ── C7.3: the prefix is a filter, classify() is the exemption ──────────────
+// AUTH_EXEMPT matches by PREFIX — and /api/privacy/* also covers
+// /api/privacy/audit, a behavioural log of attempted destinations (DATA by
+// rule). Prefix-only exemption served it tokenless to anyone who could reach
+// the socket. The installer and `hivv company` probe only CONTROL doors;
+// those must stay open, and the data door under the same prefix must now
+// demand the bearer. (Inert on the public hive — this gate is mode-scoped.)
+
+test('C7.3: exempt prefix, classified path — audit demands the token', async () => {
+  for (const p of ['/api/health', '/api/privacy/status',
+                   '/api/privacy/egress', '/api/company/manifest']) {
+    const r = await probe(priv.base, p);
+    assert.equal(r.status, 200,
+      `${p} is control-plane — must stay tokenless, got ${r.status}: ${r.text.slice(0, 120)}`);
+  }
+  const noTok = await probe(priv.base, '/api/privacy/audit');
+  assert.equal(noTok.status, 401,
+    `audit is DATA — tokenless must be 401, got ${noTok.status}: ${noTok.text.slice(0, 160)}`);
+  const withTok = await probe(priv.base, '/api/privacy/audit',
+    { headers: { Authorization: `Bearer ${TOKEN}` } });
+  assert.equal(withTok.status, 200,
+    `kept door + valid bearer must answer: ${withTok.status} ${withTok.text.slice(0, 200)}`);
+});
+
 // ── A2.5: no secret material in ANY response we collected ──────────────────
 
 test('A2.5: no credential shapes in any response', () => {

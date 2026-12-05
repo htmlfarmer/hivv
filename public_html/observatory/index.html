@@ -188,6 +188,8 @@
       <button data-tab="improve">🛠 IMPROVE <span class="q">what should change?</span></button>
       <button data-tab="measure">📊 MEASURE <span class="q">how fast, how much, how reliable?</span></button>
       <button data-tab="system">🩺 SYSTEM <span class="q">is it healthy?</span></button>
+      <button data-tab="privacy">🔒 PRIVACY <span class="q">may anything leave?</span></button>
+      <button data-tab="crypto">🔑 CRYPTO <span class="q">is our data protected?</span></button>
       <button data-tab="network">🌐 NETWORK <span class="q">the homes?</span></button>
       <button data-tab="code">🧬 CODE <span class="q">what is being built?</span></button>
       <button data-tab="workflow">⚙️ WORKFLOW <span class="q">how is work moving?</span></button>
@@ -429,7 +431,81 @@
       </div>
     </div>
 
+    <!-- PRIVACY — the one panel that says whether this box is safe for
+         company data. Deliberately beside SYSTEM: "is it healthy?" and
+         "may anything leave?" are the two questions you ask before you
+         put anything on a machine. -->
+    <div class="obs-tabpanel" data-panel="privacy">
+      <div class="obs-grid">
+        <section class="obs-panel span12" id="obs-privacy-verdict"
+                 title="source: /api/observatory/privacy (privacy-mode.status() + egress-policy)">
+          <h2>🔒 MAY ANYTHING LEAVE? <span class="obs-badge">the verdict, with the evidence under it</span>
+            <span class="obs-badge" id="obs-privacy-verdict-badge"></span></h2>
+          <div class="obs-note">
+            <b>locked_down</b> = strict and every egress gate closed ·
+            <b>closed</b> = no hive, no cloud, no telemetry, egress denied ·
+            <b>open</b> = the public hive or cloud AI is reachable.
+            Every line names the resolver that produced it — a claim without
+            evidence is indistinguishable from a guess.
+          </div>
+          <div id="obs-privacy-gates"><div class="obs-empty">loading…</div></div>
+        </section>
+
+        <section class="obs-panel span6" id="obs-privacy-dest"
+                 title="source: /api/observatory/privacy (egress-policy classifier — live verdicts)">
+          <h2>🧭 DESTINATIONS <span class="obs-badge">allowed or refused</span></h2>
+          <div class="obs-note">
+            asked of the REAL classifier, so this cannot drift from the code
+            that enforces it.
+          </div>
+          <div id="obs-privacy-dest-body"><div class="obs-empty">loading…</div></div>
+        </section>
+
+        <section class="obs-panel span6" id="obs-privacy-blocked"
+                 title="source: /api/observatory/privacy (egress-policy.blockedAttempts — host + time only)">
+          <h2>⛔ BLOCKED ATTEMPTS <span class="obs-badge">what tried to leave</span></h2>
+          <div class="obs-note">
+            <b>host · purpose · time only.</b> Never a path, a query string,
+            a body or a prompt — an audit containing what it protected is
+            worse than none.
+          </div>
+          <div id="obs-privacy-blocked-body"><div class="obs-empty">loading…</div></div>
+        </section>
+      </div>
+    </div>
     <!-- ══════════════ CENTER B · NETWORK ══════════════ -->
+    <!-- C9 - CRYPTO -->
+    <div class="obs-tabpanel" data-panel="crypto">
+      <div class="obs-grid">
+        <section class="obs-panel span12" id="obs-crypto-keystore"
+                 title="source: /api/observatory/crypto (secret-store.which() + meta())">
+          <h2>&#128273; THE KEYSTORE <span class="obs-badge">where keys actually live - evidence, not config</span>
+            <span class="obs-badge" id="obs-crypto-backend"></span></h2>
+          <div class="obs-note">
+            <b>S1: a store never claims it is not holding the key.</b> A keyring
+            that refused a write falls back to the 0600 file floor and the
+            fallback is <b>counted below, never hidden</b>. Counts only - key
+            names, paths and material never leave this door.
+          </div>
+          <div id="obs-crypto-keystore-body"><div class="obs-empty">loading...</div></div>
+        </section>
+        <section class="obs-panel span6" id="obs-crypto-algorithms"
+                 title="source: /api/observatory/crypto (crypto module constants)">
+          <h2>&#129525; WHAT PROTECTS IT <span class="obs-badge">each claim sourced to the code that enforces it</span></h2>
+          <div id="obs-crypto-algo-body"><div class="obs-empty">loading...</div></div>
+        </section>
+        <section class="obs-panel span6" id="obs-crypto-rotation"
+                 title="source: /api/observatory/crypto (identity freshness + job-envelope TTL)">
+          <h2>&#128260; ROTATION &amp; EXPIRY <span class="obs-badge">keys rotate - artifacts expire</span></h2>
+          <div class="obs-note">
+            HIVV keys do <b>not</b> expire on a schedule: the current key signs
+            its successor, and a <b>stale rotation is refused even when the
+            signature is perfect</b>. Only signed artifacts carry an expiry.
+          </div>
+          <div id="obs-crypto-rotation-body"><div class="obs-empty">loading...</div></div>
+        </section>
+      </div>
+    </div>
     <div class="obs-tabpanel" data-panel="network">
       <div class="obs-grid">
         <section class="obs-panel span7" id="obs-network" title="source: /api/observatory/network (roster + bridge registry + real edges)">

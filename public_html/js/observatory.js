@@ -1473,6 +1473,158 @@
   }
 
   // ══════════════════════════════════════════════════════════════════════
+  // ════════════════════════════════════════════════════════════════════
+  // PRIVACY — /api/observatory/privacy
+  //
+  // One verdict with the evidence under it. The three doors it draws from
+  // (privacy/status, privacy/egress, privacy/audit) each answer one
+  // question; a human needs them joined, and an agent needs to know whether
+  // this box is safe for company data without joining them by hand.
+  //
+  // Every row carries the resolver that produced it. A check with no source
+  // is indistinguishable from a guess — and a privacy panel full of
+  // unattributed PASSes is exactly the marketing this edition exists to avoid.
+  const PRIVACY_VERDICT = {
+    locked_down: ['🔒', 'locked down'], closed: ['🟢', 'closed'],
+    partial: ['🟡', 'partly open'], open: ['🟠', 'open'],
+    unknown: ['⚪', 'unknown'],
+  };
+
+  function renderCrypto(d, entry) {
+    if (!d || d.ok !== true) {
+      panelError('obs-crypto-keystore-body', '/api/observatory/crypto');
+      return;
+    }
+    clearError('obs-crypto-keystore-body');
+    markSources('obs-crypto-keystore', d.sources);
+
+    const ks = d.keystore || {};
+    const pr = d.protection || {};
+    setText('obs-crypto-backend', (ks.backend === 'keyring' ? 'KEYRING' : 'FILE FLOOR')
+      + (ks.cli ? ' / ' + ks.cli : ''));
+
+    // Keystore: backend + WHY, then the counts. Never a name, path or value.
+    let kh = '<div style="display:flex;justify-content:space-between;gap:12px;'
+      + 'padding:6px 0;border-bottom:1px solid rgba(255,255,255,.06)">'
+      + '<span>backend</span><span style="color:#00ff88">' + esc(ks.backend || 'unknown')
+      + '</span></div>';
+    kh += '<div style="display:flex;justify-content:space-between;gap:12px;'
+      + 'padding:6px 0;border-bottom:1px solid rgba(255,255,255,.06)"'
+      + ' title="' + esc(ks.policy || '') + '"><span>why</span>'
+      + '<span style="color:#94a3b8;font-size:.82rem;text-align:right">'
+      + esc(ks.reason || '') + '</span></div>';
+    kh += '<div style="display:flex;justify-content:space-between;gap:12px;'
+      + 'padding:6px 0;border-bottom:1px solid rgba(255,255,255,.06)">'
+      + '<span>keys in store</span><span title="tracked by secret-store - '
+      + 'the signing key is reported under ROTATION, not here">'
+      + num(pr.keys) + '</span></div>';
+    const fb = Number(pr.fallbacks) || 0;
+    kh += '<div style="display:flex;justify-content:space-between;gap:12px;'
+      + 'padding:6px 0;border-bottom:1px solid rgba(255,255,255,.06)">'
+      + '<span>keyring fallbacks</span><span style="color:'
+      + (fb > 0 ? '#ffb020' : '#00ff88') + '">' + num(fb)
+      + (fb > 0 ? ' (counted, not hidden)' : '') + '</span></div>';
+    if (pr.note) {
+      kh += '<div style="color:#ffb020;font-size:.82rem;padding-top:6px">'
+        + esc(pr.note) + '</div>';
+    }
+    if (Array.isArray(ks.excludes) && ks.excludes.length) {
+      kh += '<div style="color:#94a3b8;font-size:.78rem;padding-top:6px">omits: '
+        + esc(ks.excludes.join(' / ')) + '</div>';
+    }
+    setHtml('obs-crypto-keystore-body', kh);
+
+    // Algorithms: four rows, each with its evidence.
+    const al = d.algorithms || {};
+    const rows = [
+      ['at rest', al.at_rest, 'payloads'],
+      ['key agreement', al.key_agreement, 'session establishment'],
+      ['KDF', al.kdf, 'per-task key derivation'],
+      ['signatures', al.signatures, 'identities + receipts'],
+    ];
+    setHtml('obs-crypto-algo-body', rows.map(function (r) {
+      if (!r[1]) return '';
+      return '<div style="display:flex;justify-content:space-between;gap:10px;'
+        + 'padding:6px 0;border-bottom:1px solid rgba(255,255,255,.06)"'
+        + ' title="' + esc(al.evidence || '') + '">'
+        + '<span style="color:#94a3b8">' + esc(r[0]) + ' / ' + esc(r[2]) + '</span>'
+        + '<span style="color:#00ff88">' + esc(r[1]) + '</span></div>';
+    }).join('') || mEmpty('no algorithms reported'));
+
+    // Rotation + expiry: the window, the model, the artifact TTL.
+    const ro = d.rotation || {};
+    const ex = d.expiry || {};
+    let rh = '<div style="display:flex;justify-content:space-between;gap:12px;'
+      + 'padding:6px 0;border-bottom:1px solid rgba(255,255,255,.06)">'
+      + '<span>signing key</span><span style="color:'
+      + (ro.key_present === true ? '#00ff88' : '#94a3b8') + '">'
+      + (ro.key_present === true ? esc(ro.principal || 'present') : 'not present yet')
+      + '</span></div>';
+    rh += '<div style="display:flex;justify-content:space-between;gap:12px;'
+      + 'padding:6px 0;border-bottom:1px solid rgba(255,255,255,.06)">'
+      + '<span>rotation freshness</span><span>' + num(ro.freshness_s) + 's window</span></div>';
+    rh += '<div style="display:flex;justify-content:space-between;gap:12px;'
+      + 'padding:6px 0;border-bottom:1px solid rgba(255,255,255,.06)"'
+      + ' title="' + esc(ro.stale_is || '') + '"><span>model</span>'
+      + '<span style="color:#94a3b8;font-size:.82rem">' + esc(ro.model || '') + '</span></div>';
+    rh += '<div style="display:flex;justify-content:space-between;gap:12px;'
+      + 'padding:6px 0;border-bottom:1px solid rgba(255,255,255,.06)">'
+      + '<span>manifest TTL</span><span>' + num(ex.manifest_ttl_ms) + ' ms</span></div>';
+    if (ro.note) {
+      rh += '<div style="color:#94a3b8;font-size:.8rem;padding-top:6px">'
+        + esc(ro.note) + '</div>';
+    }
+    setHtml('obs-crypto-rotation-body', rh);
+  }
+
+  function renderPrivacy(d, entry) {
+    if (!d || d.ok !== true) {
+      panelError('obs-privacy-gates', '/api/observatory/privacy');
+      return;
+    }
+    clearError('obs-privacy-gates');
+    markSources('obs-privacy-gates', d.sources);
+
+    const v = PRIVACY_VERDICT[d.verdict] || PRIVACY_VERDICT.unknown;
+    setText('obs-privacy-verdict-badge', v[0] + ' ' + v[1]
+      + (d.profile ? ' · ' + d.profile : ''));
+
+    const gates = Array.isArray(d.gates) ? d.gates : [];
+    setHtml('obs-privacy-gates', gates.map(function (g) {
+      const ok = g.secure === true;
+      return '<div style="display:flex;justify-content:space-between;gap:12px;'
+        + 'padding:6px 0;border-bottom:1px solid rgba(255,255,255,.06)">'
+        + '<span>' + (ok ? '🔒' : '⚠️') + ' ' + esc(g.label) + '</span>'
+        + '<span style="color:' + (ok ? '#00ff88' : '#ffb020') + '">'
+        + esc(g.detail || (g.allowed ? 'ALLOWED' : 'blocked')) + '</span></div>';
+    }).join('') || mEmpty('no privacy posture to report'));
+
+    const eg = d.egress && Array.isArray(d.egress.destinations) ? d.egress.destinations : [];
+    setHtml('obs-privacy-dest-body', eg.map(function (x) {
+      const yes = x.allowed === true;
+      return '<div style="display:flex;justify-content:space-between;gap:10px;'
+        + 'padding:5px 0;border-bottom:1px solid rgba(255,255,255,.06)"'
+        + ' title="' + esc(x.reason || '') + '">'
+        + '<span>' + esc(x.class) + '</span>'
+        + '<span style="color:' + (yes ? '#00ff88' : '#ff4d5e') + '">'
+        + (yes ? 'ALLOWED' : 'refused') + '</span></div>';
+    }).join('') || mEmpty('no destination matrix'));
+
+    const bk = d.blocked || {};
+    const rows = Array.isArray(bk.recent) ? bk.recent : [];
+    let bh = '<div style="color:#94a3b8;font-size:.82rem;margin-bottom:6px">'
+      + 'total blocked: ' + num(bk.total) + '</div>';
+    bh += rows.map(function (b) {
+      return '<div style="display:flex;justify-content:space-between;gap:10px;'
+        + 'padding:4px 0;border-bottom:1px solid rgba(255,255,255,.06)"'
+        + ' title="' + esc(b.purpose || '') + ' · ' + esc(b.category || '') + '">'
+        + '<span style="color:#ff4d5e">' + esc(b.host) + '</span>'
+        + '<span style="color:#94a3b8;font-size:.78rem">' + esc(b.at || '') + '</span></div>';
+    }).join('');
+    if (!rows.length) bh += mEmpty('nothing has tried to leave — a measured zero, not missing data');
+    setHtml('obs-privacy-blocked-body', bh);
+  }
+
   // wiring — tabs, hour switcher, polling
   // ══════════════════════════════════════════════════════════════════════
   let hours = 24;
@@ -1481,7 +1633,8 @@
     improve: 'improve', measure: 'measure', system: 'system',
     network: 'network', code: 'code',
     workflow: 'workflow', governance: 'governance',
-    intelligence: 'intelligence', control: 'control',
+    intelligence: 'intelligence', control: 'control', privacy: 'privacy',
+    crypto: 'crypto',
   };
 
   function showTab(name) {
@@ -1545,6 +1698,17 @@
     // you, and a stale green is worse than no green.
     add('/api/observatory/system', 30000, renderSystem,
       { target: 'obs-sysmap', name: 'system' });
+    // PRIVACY sits beside SYSTEM: 'is it healthy?' and 'may anything leave?'
+    // are the two questions you ask before putting anything on a machine.
+    // 60s — the posture changes when an operator changes config, not when
+    // traffic does, so it does not need the 30s SYSTEM cadence.
+    add('/api/observatory/privacy', 60000, renderPrivacy,
+      { target: 'obs-privacy-gates', name: 'privacy' });
+    // C9 — key protection changes when an operator rotates or a keyring
+    // refuses a write, not when traffic does: 300s, the slowest cadence
+    // here (law 7: a posture panel does not twitch).
+    add('/api/observatory/crypto', 300000, renderCrypto,
+      { target: 'obs-crypto-keystore-body', name: 'crypto' });
     add('/api/observatory/control', 120000, renderControl,
       { target: 'obs-actions', name: 'control' });
     // The roadmap centres. Health and work twitch fastest; intelligence

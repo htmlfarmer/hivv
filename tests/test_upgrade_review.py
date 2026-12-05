@@ -2084,6 +2084,30 @@ class TestLauncherAndCatalog:
         assert "llm gpu" in body
         assert "_llama_gpu_backend_present()" in body
 
+    def test_the_doctor_asks_about_a_DEVICE_not_a_library_file(self):
+        """The false confidence this exists to prevent: a box whose
+        /dev/dri render nodes are unreadable (no `render` group, or an ACL
+        reset by a reboot) has libggml-vulkan.so AND no usable device — and
+        the doctor said '✓ models run on the GPU' about it while
+        `llama-server --list-devices` printed '(none)'.
+
+        The library file and a working device are DIFFERENT questions, and
+        the doctor must ask the second one."""
+        src = CLI_PATH.read_text()
+        assert "def _llama_usable_devices(" in src
+        # both doctors ask about devices now
+        for fn in ("cmd_doctor", "cmd_llm_doctor"):
+            body = src.split(f"def {fn}(")[1].split("\ndef ")[0]
+            assert "_llama_usable_devices()" in body, f"{fn} never asks"
+            assert "NO usable device" in body, f"{fn} never says so"
+        # and the helper PROBES THE BINARY — running --list-devices is the
+        # only thing that distinguishes "the library exists" from "a device
+        # comes up", and the whole point is that they are different.
+        helper = src.split("def _llama_usable_devices(")[1].split("\ndef ")[0]
+        assert '"--list-devices"' in helper
+        assert "_llama_server_bin()" in helper
+        assert "capture_output=True" in helper
+
     def test_stop_falls_back_to_known_ports_without_state(self):
         src = CLI_PATH.read_text()
         assert 'for p in (8080, 8090, 8081, 8082):' in src

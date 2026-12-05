@@ -22931,6 +22931,177 @@ def _fix_llama_script(script_path) -> bool:
     return fixed
 
 
+def _fp4(v: str) -> str:
+    """K1: a key reaches the terminal as a fingerprint, never as itself."""
+    v = str(v or "")
+    return f"{v[:4]}…{v[-4:]}" if len(v) > 8 else "••••"
+
+
+def _company_provider(argv) -> None:
+    """hivv company provider add <name> --endpoint URL [--key K] [--model M]
+    | hivv company provider list                        (P6)
+
+    Writes the gateway's OWN file-backed provider — keys/<name>.json,
+    mode 0600, the exact shape local-mode.readLocalKeys() expects — and
+    allowlists the endpoint host in privacy.json, which egress-guard
+    reads LIVE (A0.11), so the allowlist half needs no restart. The key
+    half is merged into routing by router.loadKeys() every 60s (the P6
+    seam: the file was read ONLY when there was no database, and a
+    company install REQUIRES one).
+
+    Pure local file operations — never contacts the hive (C2).
+    Never prints the key (K1) — a fingerprint only.
+    """
+    import json as _json
+    import re as _re
+    from urllib.parse import urlparse
+
+    usage = (f"usage: {APP} company provider add <name> --endpoint URL "
+             f"[--key KEY] [--model MODEL]\n"
+             f"       {APP} company provider list")
+    if not argv:
+        die(usage)
+    sub = argv[0]
+
+    data_dir = Path(os.environ.get("HIVV_DATA_DIR")
+                    or (Path.home() / "hivv-company"))
+    keys_dir = data_dir / "keys"
+    priv_file = data_dir / "privacy.json"
+
+    # ── list ────────────────────────────────────────────────────────────
+    if sub == "list":
+        print(f"\n\033[1m{APP} company provider list\033[0m")
+        print(f"  data dir: {data_dir}")
+        rows = []
+        if keys_dir.is_dir():
+            for f in sorted(keys_dir.glob("*.json")):
+                try:
+                    spec = _json.loads(f.read_text(encoding="utf-8"))
+                except Exception:  # noqa: BLE001 — a broken file is reported, not fatal
+                    print(f"  ✗ {f.name} — unreadable/malformed, skipped")
+                    continue
+                if not isinstance(spec, dict) or not spec.get("api_key"):
+                    print(f"  ✗ {f.name} — no api_key, skipped")
+                    continue
+                rows.append(spec)
+        for spec in rows:
+            model = spec.get("model") or "(endpoint default)"
+            print(f"  ✓ {spec.get('name', '?'):<16} {spec.get('api_endpoint', '?')}")
+            print(f"      model {model}  ·  key {_fp4(spec.get('api_key'))}")
+        allow = []
+        if priv_file.is_file():
+            try:
+                doc = _json.loads(priv_file.read_text(encoding="utf-8"))
+                allow = [h for h in (doc.get("allow") or []) if isinstance(h, str)]
+            except Exception:  # noqa: BLE001
+                print("  ⚠ privacy.json is unreadable — egress allowlist unknown")
+        if allow:
+            print(f"  allowlisted hosts (privacy.json, read live): {', '.join(allow)}")
+        if not rows:
+            print(f"  (no providers yet — {APP} company provider add <name> --endpoint URL)")
+        print("  routing loads keys/*.json every 60s (or restart the gateway)\n")
+        return
+
+    if sub != "add":
+        die(usage)
+
+    # ── add: parse ──────────────────────────────────────────────────────
+    name = None
+    endpoint = None
+    api_key = None
+    model = None
+    i = 1
+    while i < len(argv):
+        a = argv[i]
+        if a == "--endpoint" and i + 1 < len(argv):
+            endpoint = argv[i + 1]; i += 2
+        elif a.startswith("--endpoint="):
+            endpoint = a.split("=", 1)[1]; i += 1
+        elif a == "--key" and i + 1 < len(argv):
+            api_key = argv[i + 1]; i += 2
+        elif a.startswith("--key="):
+            api_key = a.split("=", 1)[1]; i += 1
+        elif a == "--model" and i + 1 < len(argv):
+            model = argv[i + 1]; i += 2
+        elif a.startswith("--model="):
+            model = a.split("=", 1)[1]; i += 1
+        elif a.startswith("-"):
+            die(f"unknown option: {a}\n  {usage}")
+        elif name is None:
+            name = a; i += 1
+        else:
+            die(f"unexpected argument: {a}\n  {usage}")
+
+    if not name:
+        die(f"provider name required\n  {usage}")
+    if not _re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", name):
+        die(f"invalid provider name {name!r} — letters/digits first, then letters, digits, '.', '_', '-'")
+    if not endpoint:
+        die(f"--endpoint is required\n  {usage}")
+    u = urlparse(endpoint)
+    if u.scheme not in ("http", "https") or not u.hostname:
+        die(f"invalid endpoint {endpoint!r} — needs http(s)://host[:port][/path]")
+    api_key = api_key or "none"
+
+    # ── write keys/<name>.json (0600 — the gateway reads this shape) ───
+    try:
+        keys_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            keys_dir.chmod(0o700)
+        except OSError:
+            pass
+    except OSError as e:
+        die(f"cannot create {keys_dir}: {e}")
+    spec = {"name": name, "api_key": api_key, "api_endpoint": endpoint}
+    if model:
+        spec["model"] = model
+    key_file = keys_dir / f"{name}.json"
+    try:
+        key_file.write_text(_json.dumps(spec, indent=2) + "\n", encoding="utf-8")
+        key_file.chmod(0o600)
+    except OSError as e:
+        die(f"cannot write {key_file}: {e}")
+
+    # ── allowlist the host in privacy.json (read LIVE by egress-guard) ─
+    host = u.hostname
+    allow_added = False
+    doc = {}
+    if priv_file.is_file():
+        try:
+            doc = _json.loads(priv_file.read_text(encoding="utf-8"))
+        except Exception as e:  # noqa: BLE001 — never overwrite what we cannot read
+            die(f"{priv_file} is malformed ({e}) — fix it or move it aside; refusing to overwrite")
+        if not isinstance(doc, dict):
+            die(f"{priv_file} must be a JSON object — refusing to overwrite")
+    allow = doc.get("allow") or []
+    if not isinstance(allow, list):
+        die(f'{priv_file}: "allow" must be a list of hosts — refusing to overwrite')
+    if host not in allow:
+        allow.append(host)
+        doc["allow"] = allow
+        allow_added = True
+    try:
+        priv_file.write_text(_json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+        priv_file.chmod(0o600)
+    except OSError as e:
+        die(f"cannot write {priv_file}: {e}")
+
+    # ── report (K1: fingerprint only) ───────────────────────────────────
+    print(f"\n\033[32m✓ provider {name!r} added\033[0m")
+    print(f"  file:        {key_file} (0600)")
+    print(f"  endpoint:    {endpoint}")
+    print(f"  model:       {model or '(endpoint default)'}")
+    print(f"  key:         {_fp4(api_key)}")
+    if allow_added:
+        print(f"  allowlist:   {host} → {priv_file}  (read LIVE by the guard — no restart)")
+    else:
+        print(f"  allowlist:   {host} already listed")
+    print("  key loading: router re-reads keys/*.json every 60s — or restart now:")
+    print("                 systemctl restart hivv   (or: pm2 restart hivv-ai-gateway)")
+    print(f"  verify:      curl -s http://127.0.0.1:{os.environ.get('HIVV_PORT', '3011')}/v1/models")
+    print(f"  post-add:    {APP} company provider list\n")
+
+
 def cmd_company(args) -> None:
     """Company-private install: status · privacy · verify-privacy.
 
@@ -22945,6 +23116,10 @@ def cmd_company(args) -> None:
     action = getattr(args, "action", None) or "status"
     if action == "doctor":
         action = "verify-privacy"
+    if action == "provider":
+        # P6 — pure local file operations: no gateway, no hive (C2).
+        _company_provider(list(getattr(args, "rest", None) or []))
+        return
 
     base = os.environ.get("HIVV_GATEWAY_URL") or \
         f"http://127.0.0.1:{os.environ.get('HIVV_PORT', os.environ.get('PORT', '3011'))}"
@@ -22958,8 +23133,17 @@ def cmd_company(args) -> None:
             return False, str(e)
 
     def _env_file():
-        for p in ("/etc/hivv/hivv.env",
-                  str(Path.home() / ".config" / "hivv" / "hivv.env")):
+        # A6.7: search where installs actually WRITE it — the company
+        # installer uses /etc/hivv, but setup-local.sh writes
+        # $HIVV_DATA_DIR/hivv.env and a data-dir install must be verifiable
+        # too (the harness proves this path; /etc is checked after).
+        cands = []
+        dd = os.environ.get("HIVV_DATA_DIR")
+        if dd:
+            cands.append(str(Path(dd) / "hivv.env"))
+        cands += ["/etc/hivv/hivv.env",
+                  str(Path.home() / ".config" / "hivv" / "hivv.env")]
+        for p in cands:
             if Path(p).exists():
                 return p
         return None
@@ -23055,7 +23239,8 @@ def cmd_company(args) -> None:
         results.append(("no HIVV_HIVE_JOIN=1 in config", not joined,
                         joined[0] if joined else "absent"))
     else:
-        results.append(("privacy config file found", False, "no /etc/hivv/hivv.env"))
+        results.append(("privacy config file found", False,
+                        "no hivv.env (searched: $HIVV_DATA_DIR, /etc/hivv, ~/.config/hivv)"))
 
     data_dir = os.environ.get("HIVV_DATA_DIR") or str(Path.home() / ".local" / "share" / "hivv")
     if Path(data_dir).exists():
@@ -23245,9 +23430,21 @@ def cmd_doctor(args) -> None:
         _gpus = _llm_gpus()
         if _gpus:
             _be = _llama_gpu_backend_present()
-            if _be:
-                print(f"  \033[32m✓\033[0m GPU backend: {_be} "
-                      f"({len(_gpus)} card(s)) — models run on the GPU")
+            _devs = _llama_usable_devices() if _be else []
+            if _be and _devs:
+                print(f"  \033[32m✓\033[0m GPU backend: {_be} — "
+                      f"{len(_devs)} device(s), models run on the GPU")
+            elif _be:
+                # The library is there and NO DEVICE comes up: the cards
+                # exist but llama.cpp cannot open them (no `render` group,
+                # or an ACL reset by a reboot). Saying "✓ models run on
+                # the GPU" here would be the exact false confidence this
+                # check exists to prevent.
+                print(f"  \033[33m!\033[0m llama.cpp has the {_be} library but "
+                      "NO usable device — models run on the CPU")
+                print("    the cards exist but llama.cpp cannot open them:")
+                print(f"      {APP} gpu")
+                print("    if they are unreadable: sudo usermod -aG render,video $USER")
             else:
                 print("  \033[33m!\033[0m the GPU is there but llama.cpp has NO "
                       "GPU backend — models run on the CPU")
@@ -28419,10 +28616,26 @@ def cmd_llm_doctor(args) -> None:
             for g in _gpus[:4])
         print(f"  ✓ GPU(s) on this box: {_names}")
         _backend = _llama_gpu_backend_present()
-        if _backend:
-            print(f"  ✓ llama.cpp GPU backend: {_backend} — models run on the GPU")
+        _devs = _llama_usable_devices() if _backend else []
+        if _backend and _devs:
+            _shown = ", ".join(d[:52] for d in _devs[:2])
+            print(f"  \033[32m✓\033[0m llama.cpp GPU backend: {_backend} — "
+                  f"{len(_devs)} device(s): {_shown}")
+        elif _backend:
+            # The library is there and NO DEVICE comes up — the exact case
+            # where the old check said "models run on the GPU": an
+            # unreadable render node (no `render` group, an ACL reset by a
+            # reboot) leaves the .so present and every model on the CPU.
+            print("  \033[31m✗\033[0m llama.cpp has the "
+                  f"{_backend} library but NO usable device — "
+                  "every model runs on the CPU")
+            print("      the cards exist but llama.cpp cannot open them")
+            print(f"      → {APP} gpu        # the cards, and why")
+            print("      → if they are unreadable: you are not in the")
+            print("        render/video group — sudo usermod -aG render,video $USER")
+            problems.append("no usable GPU device — see above")
         else:
-            print("  ✗ llama.cpp has NO GPU backend — every model runs on the CPU")
+            print("  \033[31m✗\033[0m llama.cpp has NO GPU backend — every model runs on the CPU")
             problems.append(f"{APP} llm install-llama --auto  "
                             f"(rebuilds with the GPU backend; add --no-prebuilt "
                             f"to force a source build)")
@@ -28435,10 +28648,15 @@ def cmd_llm_doctor(args) -> None:
                 except Exception as e:
                     print(f"  \033[31m✗\033[0m rebuild failed: {e}")
                 _backend = _llama_gpu_backend_present()
-                if _backend:
-                    print(f"  \033[32m✓\033[0m GPU backend: {_backend}")
+                _devs = _llama_usable_devices() if _backend else []
+                if _backend and _devs:
+                    print(f"  \033[32m✓\033[0m GPU backend: {_backend} — "
+                          f"{len(_devs)} device(s)")
                     problems[:] = [p for p in problems
-                                   if "install-llama" not in p]
+                                   if "install-llama" not in p
+                                   and "no usable GPU device" not in p]
+                elif _backend:
+                    print("  \033[31m✗\033[0m still no usable device — see above")
                 else:
                     print("  \033[31m✗\033[0m still no GPU backend — see above")
         # how the server is pinned
@@ -30565,6 +30783,33 @@ def _llm_ensure_ssl3() -> tuple[bool, str]:
     return False, (f"the official Linux llama.cpp build needs libssl.so.3 "
                    f"(OpenSSL 3) — install it and re-run:\n"
                    f"      {cmd}")
+
+
+def _llama_usable_devices() -> list:
+    """The devices llama.cpp can ACTUALLY use right now.
+
+    NOT the same question as `_llama_gpu_backend_present()`: that one asks
+    whether the shared library FILE exists, this one asks whether a DEVICE
+    comes up. A box whose /dev/dri render nodes are unreadable (not in the
+    `render` group, or an ACL reset by a reboot) has libggml-vulkan.so AND
+    no usable device — and the doctor said "✓ models run on the GPU" about
+    that box while `--list-devices` printed `(none)`. A false confidence
+    about the GPU is the one thing this must never do.
+
+    Returns the device names llama.cpp lists, or [] (no binary, no device,
+    or the probe itself failed — never raises).
+    """
+    exe = _llama_server_bin()
+    if not (os.path.isfile(exe) and os.access(exe, os.X_OK)):
+        return []
+    try:
+        r = subprocess.run([exe, "--list-devices"], capture_output=True,
+                           text=True, timeout=45)
+        out = (r.stdout or "") + (r.stderr or "")
+    except Exception:
+        return []
+    return [m.strip() for m in
+            re.findall(r"Vulkan\d+:\s*(.+?)\s*\(\d+\s*MiB", out)]
 
 
 def _llama_gpu_backend_present() -> str:
@@ -36524,11 +36769,14 @@ def build_parser() -> argparse.ArgumentParser:
     sp_m.add_argument("--provider", default=None, help="filter by provider (e.g. openai, anthropic, groq, local)")
     sp_m.add_argument("--local", action="store_true", help="show only your local models")
     sp_m.add_argument("--bees", action="store_true", help="only show which models run on which bees")
-    sp_co = sub.add_parser("company", help="company-private install: status / privacy / verify-privacy / doctor")
+    sp_co = sub.add_parser("company", help="company-private install: status / privacy / verify-privacy / doctor / provider")
     sp_co.add_argument("action", nargs="?", default="status",
-                       choices=["status", "privacy", "verify-privacy", "doctor"],
+                       choices=["status", "privacy", "verify-privacy", "doctor", "provider"],
                        help="status = posture summary · privacy = the contract · "
-                            "verify-privacy = PASS/FAIL per control · doctor = alias")
+                            "verify-privacy = PASS/FAIL per control · doctor = alias · "
+                            "provider = add/list a local provider (P6)")
+    sp_co.add_argument("rest", nargs=argparse.REMAINDER,
+                       help="provider add <name> --endpoint URL [--key K] [--model M] | provider list")
     sp_doc = sub.add_parser("doctor",     help="full health report with auto-fix")
     sp_doc.add_argument("--fix", action="store_true", help="auto-fix all detected issues")
     sp_fw = sub.add_parser("firewall", help="check/configure firewall so other hivv nodes can reach your LLMs")
