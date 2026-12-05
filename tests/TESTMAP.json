@@ -88,6 +88,9 @@
   "api/lib/code-store.js": [
    "api/tests/code-store.test.js"
   ],
+  "api/lib/compute.js": [
+   "api/tests/compute.test.js"
+  ],
   "api/lib/contributors.js": [
    "tests/test_contributors.py"
   ],
@@ -312,6 +315,7 @@
    "api/tests/polite.test.js"
   ],
   "api/lib/privacy-mode.js": [
+   "api/tests/compute.test.js",
    "api/tests/local-mode.test.js",
    "api/tests/peer-auth.test.js",
    "api/tests/privacy-mode.test.js",
@@ -1021,6 +1025,10 @@
   ],
   "api/tests/command-theme.test.js": [],
   "api/tests/company-privacy.test.js": [],
+  "api/tests/compute.test.js": [
+   "api/lib/compute.js",
+   "api/lib/privacy-mode.js"
+  ],
   "api/tests/context-budget.test.js": [],
   "api/tests/control-metrics.test.js": [
    "api/lib/orchestrator.js",

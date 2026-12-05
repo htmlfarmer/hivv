@@ -27,6 +27,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/lib/capabilities.js` | `api/tests/embed-model.test.js`, `api/tests/feedback-ledger.test.js`, `api/tests/match.test.js`, `tests/test_chat_attachments.py`, `tests/test_hivv_net.py` |
 | `api/lib/circuit-breaker.js` | `api/tests/circuit-breaker.test.js` |
 | `api/lib/code-store.js` | `api/tests/code-store.test.js` |
+| `api/lib/compute.js` | `api/tests/compute.test.js` |
 | `api/lib/contributors.js` | `tests/test_contributors.py` |
 | `api/lib/conversation-affinity.js` | `api/tests/cloud-tier.test.js` |
 | `api/lib/crypto-utils.js` | `api/tests/crypto-utils.test.js` |
@@ -88,7 +89,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/lib/plane.js` | `api/tests/plane.test.js` |
 | `api/lib/policy.js` | `api/tests/github-relay.test.js`, `api/tests/proposal-funnel.test.js`, `tests/test_chat_attachments.py` |
 | `api/lib/polite.js` | `api/tests/polite.test.js` |
-| `api/lib/privacy-mode.js` | `api/tests/local-mode.test.js`, `api/tests/peer-auth.test.js`, `api/tests/privacy-mode.test.js`, `api/tests/work-dispatch.test.js`, `tests/test_company_privacy.py` |
+| `api/lib/privacy-mode.js` | `api/tests/compute.test.js`, `api/tests/local-mode.test.js`, `api/tests/peer-auth.test.js`, `api/tests/privacy-mode.test.js`, `api/tests/work-dispatch.test.js`, `tests/test_company_privacy.py` |
 | `api/lib/private-mode.js` | `api/tests/privacy-mode.test.js`, `api/tests/private-mode.test.js`, `tests/test_private_routes.py` |
 | `api/lib/proposal-funnel.js` | `api/tests/proposal-funnel.test.js` |
 | `api/lib/proposal.js` | `api/tests/proposal-funnel.test.js`, `api/tests/proposal.test.js` |
@@ -254,6 +255,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/tests/code-store.test.js` | `api/lib/code-store.js`, `api/routes/code-routes.js` |
 | `api/tests/command-theme.test.js` | *(no static source reference — part of the full suite)* |
 | `api/tests/company-privacy.test.js` | *(no static source reference — part of the full suite)* |
+| `api/tests/compute.test.js` | `api/lib/compute.js`, `api/lib/privacy-mode.js` |
 | `api/tests/context-budget.test.js` | *(no static source reference — part of the full suite)* |
 | `api/tests/control-metrics.test.js` | `api/lib/orchestrator.js`, `api/routes/control-routes.js` |
 | `api/tests/crypto-utils.test.js` | `api/lib/crypto-utils.js` |

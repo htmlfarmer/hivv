@@ -477,15 +477,38 @@ HIVV_ALLOWED_PEERS=node2.corp,node3.corp,10.0.0.5,node:9f3a…
 > inspect it. Never advertise distributed inference as confidential because
 > the transport is encrypted.
 
-## C4 · HIVV-COMPUTE ⬜
+## C4 · HIVV-COMPUTE 🚧 (the privacy half shipped 2026-12-04)
 
-- [ ] discover local **and remote-authorized** models
+> **Note for session M:** `api/lib/compute.js` is SHIPPED. The insight it
+> encodes: **an endpoint list is attacker-influenced input.** Point
+> `HIVV_LOCAL_ENDPOINTS` at a public host and a naive discovery pass connects
+> to it, announcing which models this box was looking for. Discovery is
+> egress, so it is governed like egress — do not add a probe that skips
+> `classifyTarget()`.
+
+- [x] **discover local AND remote-authorized models** — `allowedEndpoints()`
+      FILTERS `HIVV_LOCAL_ENDPOINTS` through `egress-policy` before anything
+      is dialled. Loopback and company LAN pass; cloud and unknown public
+      hosts are refused with a category and a reason.
+- [x] **prevent external fallback in company-private mode** —
+      `assertNoExternalFallback()` is the single place a company request stops
+      being a company request, and its refusal names what the CALLER sees
+      (`LOCAL_ONLY_VIOLATION`), not merely that we said no. A public hive
+      instance keeps its fallback — that is what it is for.
+- [x] **capability advertisements** — `capabilitiesFor()` describes CAPACITY
+      only (D4: capability is not authorisation — no allow/grant/permission
+      word may appear in a capability).
+- [x] **scheduling** — `orderBackends()` puts allowed first, then measured
+      throughput; a forbidden-but-fast backend sorts LAST. A weight must never
+      buy back a gate.
+- [x] **resource contribution accounting** — `createLedger()` is a LOCAL
+      ledger with **no send/report/flush/post/publish/upload method at all**
+      (D3). A usage counter that reports outward is telemetry with extra steps.
 - [ ] measure GPU/CPU · RAM/VRAM · context · throughput · latency
-- [ ] capability advertisements · worker health · scheduling
+      (measurement lives in `perf.js` / `system-metrics.js` — needs wiring here)
 - [ ] whole-model inference first, then investigate **block-sharded inference**
 - [ ] session pinning · failover · local fallback
-- [ ] **prevent external fallback in company-private mode**
-- [ ] resource contribution accounting
+- [ ] worker health checks
 - [ ] evaluate exposing prompts/activations/intermediate state to remote providers
 
 ## C5 · HIVV-MEMORY NETWORK ⬜ — **RAG stays client/company-side**

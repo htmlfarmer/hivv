@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**843 files** · **804 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**845 files** · **806 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -164,6 +164,7 @@ _the engines — router, policy gate, toolkit, honey, telemetry, task queue, cli
 - `api/lib/circuit-breaker.js` — fault tolerance — stops hammering a provider that is failing, probes half-open
 - `api/lib/code-analysis.js` — api/lib/code-analysis.js — deterministic, signed source-analysis metadata.
 - `api/lib/code-store.js` — api/lib/code-store.js — the hub's shared engineering state (CODEMEM v0).
+- `api/lib/compute.js` — api/lib/compute.js — discovery, capability and accounting that cannot leak.
 - `api/lib/context-manager.js` — api/lib/context-manager.js — Context window manager for max-safe LLM operation
 - `api/lib/contributors.js` — api/lib/contributors.js — who is helping, published.
 - `api/lib/conversation-affinity.js` — api/lib/conversation-affinity.js — ONE AI per conversation.
@@ -424,6 +425,7 @@ _live-gateway test suite (node:test — needs a running gateway)_
 - `api/tests/code-store.test.js` — api/tests/code-store.test.js — the shared-memory door (CODEMEM Stage 1).
 - `api/tests/command-theme.test.js` — api/tests/command-theme.test.js — the shared design system, and the
 - `api/tests/company-privacy.test.js` — api/tests/company-privacy.test.js — A6.4: THE NETWORK-ISOLATION SUITE.
+- `api/tests/compute.test.js` — api/tests/compute.test.js — C4, discovery that cannot leak.
 - `api/tests/context-budget.test.js` — api/tests/context-budget.test.js — the prompt-too-big path.
 - `api/tests/control-metrics.test.js` — api/tests/control-metrics.test.js — pins the Command Center's numbers.
 - `api/tests/crypto-utils.test.js` — node:test suite for key encryption
