@@ -226,15 +226,6 @@ def _ignored(source: str, lineno: int) -> bool:
     return False
 
 
-# Values that are PROVABLY not credentials (see the note in scan_text).
-_DEAD_CANARIES = frozenset({
-    # the pre-rename canary, live in the pushed history of
-    # tests/test_chat_degrade.py — the current file uses an xxx-shape
-    # value that the placeholder rule above already skips.
-    "sk-SENTINEL-do-not-print-me-ever",
-})
-
-
 def scan_text(text: str, source: str):
     """Yield (severity, kind, lineno, source) for every match."""
     code_only = _blank_prose(text)
@@ -258,15 +249,6 @@ def scan_text(text: str, source: str):
             matched = m.group(0)
             if ("..." in matched or "…" in matched
                     or re.search(r"xxx+", matched, re.IGNORECASE)):
-                continue
-            # DEAD CANARY, not a credential: the exact value the degraded-
-            # chat test asserts is never printed (it must LOOK key-shaped
-            # for that test to mean anything). It entered git history
-            # before the scanner saw it (2026-12-05), and history cannot
-            # be renamed without force-pushing shared main. EXACT value
-            # only — if this literal appears anywhere, it IS the canary;
-            # a line-number ignore would rot the moment the file moved.
-            if any(c.startswith(matched) for c in _DEAD_CANARIES):
                 continue
             lineno = text.count("\n", 0, m.start()) + 1
             if _ignored(source, lineno):
