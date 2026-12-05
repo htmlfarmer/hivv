@@ -325,7 +325,35 @@ Wave 1 starts immediately after this commit.
 - [ ] **A6.5** ⬜ **Database isolation tests** — all company data in the company DB ·
       no public credentials present · none exposed via API · user permissions ·
       employee isolation · document + memory access control · backup restore
-- [ ] **A6.6** ⬜ **Deployment matrix** — Ubuntu · Debian · Windows · macOS · Docker · air-gapped
+- [x] **A6.6** ✅ **Deployment matrix** — SHIPPED 2026-12-05 as
+      `companies/DEPLOYMENT.md`: six platforms with **what CI proves** kept
+      separate from **what is documented** (a matrix with six earned ticks it
+      never ran is worse than one with four honest ones). Air-gapped column
+      rides I3's bundle (another session's PR #144). **Docker column is
+      built AND tested, not claimed**: a `Dockerfile` at the repo root bakes
+      the posture into ENV so a container that starts is already strict, and
+      it was run — `HEALTH 200` in ~2s with **no** `HIVV_EGRESS_ALLOW`,
+      reporting `edition=company · privacy=strict · hive=False · cloud=False`.
+      Publish is `127.0.0.1` only; non-loopback needs a 32+ char
+      `HIVV_ADMIN_TOKEN` or the gateway **refuses to start** (verified:
+      bare run exits 1 with the exact fix message — fails closed, not open).
+      Honest limits stated in the doc: no Debian runner (inferred from the
+      ubuntu job), Docker Desktop paths untested, image CI job not wired yet.
+
+- [x] **BUG FOUND BY BUILDING IT (2026-12-05)** — the egress-guard blocked
+      the gateway's own **bind**. Node resolves a BIND host through the same
+      `dns.lookup` the guard patches, and `isPrivateIp('0.0.0.0')` returned
+      false — so a private gateway with `HIVV_BIND=0.0.0.0` (the Docker
+      image, and any `--bind` install) logged *"running on 0.0.0.0:3011"*,
+      fired the listen callback, and then **served nothing — no error, no
+      crash**. A guard that blocks the socket it protects is worse than no
+      guard: it fails silently behind a healthy-looking start.
+      **Fixed** in `egress-guard.js`: `0.0.0.0/8` ("this network", RFC 1122)
+      and `::` cannot leave the host, so they are not egress — as a connect
+      target `0.0.0.0` means localhost. 3 new tests (23/23 green) incl. the
+      regression itself (a server must LISTEN on 0.0.0.0 under the guard) and
+      the anti-hole check (`1.1.1.1` still throws). The workaround
+      `HIVV_EGRESS_ALLOW=0.0.0.0` was a config crutch for a wrong answer.
 - [x] **A6.7** ✅ **Automated privacy acceptance wired to CI** — SHIPPED
       2026-12-04: `tests/private_install` has NO test_* functions, so
       pytest collected NOTHING from it — it is now INVOKED by a named

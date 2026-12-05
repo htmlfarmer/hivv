@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**854 files** · **815 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**855 files** · **816 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -774,6 +774,7 @@ _the advanced chat UI — shell, theme, app logic (3 files on purpose)_
 - `public_html/companies/AGENTS.md` — HIVV Company Private — setup guide for AI agents
 - `public_html/companies/API.md` — HIVV Company Private — API reference
 - `public_html/companies/ARCHITECTURE.md` — HIVV Company Private — architecture
+- `public_html/companies/DEPLOYMENT.md` — Deployment matrix — where this runs, and what is actually tested
 - `public_html/companies/INSTALL.md` — Installing HIVV Company Private
 - `public_html/companies/MCP.md` — MCP against a company-private HIVV
 - `public_html/companies/PRIVACY.md` — HIVV Company Private — the privacy architecture
