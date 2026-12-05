@@ -26,6 +26,13 @@ EVERY push. `git pull` delivers it, exactly like MOVES.
 
 ## Entries (newest first)
 
+### 2026-12-05 — ai-hub-failover (feat(ux): Phase 6 — fallback/doctor/status now answer OFFLINE; HIVV_FAILOVER_PLAN fully executed)
+
+- **Shipping:** the plan's last phase. **hivv fallback** gains *CHAT WHILE HIVV.ORG IS DOWN* — every ladder rung with LIVE local data (local LLM ports listening · N keys ready by name · locked keys + the passphrase way out · the shim's one-URL story · the direct probe command), fed by a new _fallback_chat() that reads NOTHING but this box — and it rides the --json door too. **hivv doctor** opens with the two offline facts: breaker state (closed / OPEN with retry / half-open) and *N local keys ready — chat degrades to them*. **hivv keys status** shows the per-key **backup** state (ready 0600 · present-but-insecure · SEALED · MISSING) in text and JSON. **opencode-hivv.jsonc** documents the three tiers behind its one URL. Tests: 3 pins appended to test_fallback.py — placed AFTER the opt-in live check's decorator (my first insert landed between the decorator and its function, silently detaching it: the live test started running unbound and my pins skipped — a decorator is part of the function it precedes).
+- **Touching:** public_html/hivv-cli.py (_fallback_chat · fallback section · doctor breaker/fallback lines · _key_backup_state + status) · public_html/opencode-hivv.jsonc · tests/test_fallback.py (+3) · HIVV_FAILOVER_PLAN.md (status log: FULLY EXECUTED).
+- **Heads-up:** fallback/keys/chat/breaker 157/157 · scanner exit=0. This closes HIVV_FAILOVER_PLAN — 1A/1B/2/3/4A/4B/4C/5/6 all live.
+- **Learned:** never insert a test between a decorator and its decorated def — the decorator silently adopts whatever comes next, and BOTH sides look fine (the live test runs unbound; the new pins skip).
+
 ### 2026-12-05 — ai-curl-free-install (chore(generated): regenerate TESTMAP + FILE_INDEX — test_key_encryptio)
 
 - **Shipping:** Shipping: regenerate the three frozen artifacts (TESTMAP.json/.md, FILE_INDEX.md, HIVV_DATA_CATALOG.md). `tests/test_key_encryption.py` (ai-hub-failover's P7 work) was committed WITHOUT running `scripts/refresh-generated.sh`, so all 6 freshness tests were red — `test_testmap.py` (3) and `test_file_index.py` (3) — and EVERY deploy would have rolled back, not just mine. My deploy hit exactly that: gate 6 failed + the test_verify_drift cascade, rolled back to a93a13a. Mapping added: `tests/test_key_encryption.py` -> `api/lib/local-mode.js`, `public_html/hivv-cli.py`.

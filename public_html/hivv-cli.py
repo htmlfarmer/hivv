@@ -13294,10 +13294,37 @@ def _fallback_guard_ok(force: bool = False, url: str = "") -> tuple[bool, str]:
     return (True, "")
 
 
+def _fallback_chat() -> dict:
+    """What still ANSWERS when the hub is down — every read is local.
+
+    The offline half of the escape hatch: the ladder's rungs (local LLM ·
+    stored keys · the shim) plus the breaker's state, so `hivv fallback`
+    can say what works right now instead of only where to download from."""
+    hb, hb_left = _hub_health_state()
+    keys = _key_list()
+    ready = [str(k.get("name") or "?") for k in keys
+             if not k.get("_locked") and k.get("api_key")
+             and k.get("api_endpoint")]
+    locked = [str(k.get("name") or "?") for k in keys if k.get("_locked")]
+    open_ports = []
+    for p in _local_chat_ports():
+        if _tcp_ok("127.0.0.1", p, timeout=0.25):
+            open_ports.append(p)
+    return {
+        "hub": ("down" if hb == "down"
+                else ("probing" if hb == "probe" else "up")),
+        "hub_retry_in_s": (int(hb_left) + 1) if hb == "down" else None,
+        "local_llm_ports": open_ports,
+        "keys_ready": ready,
+        "keys_locked": locked,
+    }
+
+
 def _fallback_report() -> dict:
     """The escape hatch, as data. No network — this is what you read when
     there is no network."""
     return {
+        "chat": _fallback_chat(),
         "repo": FALLBACK_REPO,
         "branch": FALLBACK_BRANCH,
         "raw_base": FALLBACK_RAW_BASE,
@@ -13333,6 +13360,35 @@ def cmd_fallback(args) -> None:
     print(f"    update    {info['update']}")
     print(f"    help      {info['help']}")
     print(f"    report    {info['issues']}   (not the hub — the hub is the thing that is down)")
+    chat = info.get("chat") or {}
+    print(f"\n  \033[1mCHAT WHILE HIVV.ORG IS DOWN\033[0m")
+    print(f"    \033[2mthe ladder engages by itself — this is what it can reach:\033[0m")
+    if chat.get("hub") == "down":
+        print(f"    hub       \033[33mdown\033[0m — already failing fast, retry in "
+              f"{chat.get('hub_retry_in_s')}s ({APP} health probes through it)")
+    else:
+        print(f"    hub       {chat.get('hub')} — the moment it is not, the ladder runs")
+    ports = chat.get("local_llm_ports") or []
+    if ports:
+        print(f"   1 local    \033[32mlistening on {', '.join(str(p) for p in ports)}\033[0m"
+              f" — {APP} chat --local")
+    else:
+        print(f"   1 local    none listening — {APP} llm setup")
+    ready = chat.get("keys_ready") or []
+    if ready:
+        print(f"   2 keys     \033[32m{len(ready)} ready\033[0m ({', '.join(ready)})"
+              f" — {APP} chat falls back to them; the banner names WHO answered")
+    else:
+        print(f"   2 keys     none yet — {APP} keys add <provider> <key>"
+              f"  \033[2m(keeps a local copy, works offline)\033[0m")
+    locked = chat.get("keys_locked") or []
+    if locked:
+        print(f"             \033[33m{len(locked)} locked\033[0m ({', '.join(locked)})"
+              f" — set HIVV_KEY_PASSPHRASE to open them")
+    print(f"   3 opencode  the dial shim keeps ONE baseURL alive from your keys"
+          f" — 127.0.0.1:{_dial_port()}/v1")
+    print(f"             probe one: {APP} keys probe <name>"
+          f"  \033[2m(direct to the provider — the hub is never involved)\033[0m")
     print(f"\n  \033[1mIF YOU SUSPECT HIVV.ORG IS COMPROMISED\033[0m")
     print(f"    \033[2mDo NOT use your installed hivv binary to fix it — it may be the")
     print(f"    thing that is compromised. Three steps, in this order:\033[0m")
@@ -17774,6 +17830,25 @@ def _key_effective_model(rec: dict) -> str:
     return "provider default"
 
 
+def _key_backup_state(rec: dict) -> str:
+    """Phase 6 (HIVV_FAILOVER_PLAN): is this key a real BACKUP — offline,
+    hub-free? 'ready' = the file is here, mode 0600, openable ·
+    'locked' = sealed, no/wrong HIVV_KEY_PASSPHRASE · 'missing' = the
+    record is gone · 'ready-insecure' = present but world-readable."""
+    if rec.get("_locked"):
+        return "locked"
+    p = rec.get("_path")
+    if not p:
+        return "missing"
+    try:
+        mode = os.stat(p).st_mode & 0o777
+    except OSError:
+        return "missing"
+    if mode != 0o600:
+        return "ready-insecure"
+    return "ready"
+
+
 def _key_status_once(name: str, rec: dict) -> str:
     """The live numbers for one key, as text. One door, one answer."""
     provider = str(rec.get("provider") or "?")
@@ -17811,6 +17886,12 @@ def _key_status_once(name: str, rec: dict) -> str:
 
     out = []
     out.append(f"[1m{APP} keys status {name}[0m - {provider} - {model} - {privacy}")
+    _bk = _key_backup_state(rec)
+    _bk_line = {"ready": "ready on this box (file, mode 0600)",
+                "ready-insecure": "present but mode is NOT 0600 — fix it",
+                "locked": "SEALED — set HIVV_KEY_PASSPHRASE to open it",
+                "missing": "MISSING — the file is gone from this box"}.get(_bk, _bk)
+    out.append(f"  backup:  {_bk_line}")
     out.append(f"  access: {str(rec.get('access_scope') or 'owner')}"
                + (f"  (who: {', '.join(rec.get('share_to') or [])})"
                   if rec.get("share_to") else ""))
@@ -17874,6 +17955,7 @@ def _key_status_json(name: str, rec: dict) -> dict:
         "ceiling": ceiling,
         "left": left,
         "hub_key_id": rec.get("hub_key_id"),
+        "backup": _key_backup_state(rec),
         "source": "/api/keys/usage (the hub live window)",
         "unavailable": door_error,
     }
@@ -24003,6 +24085,34 @@ def cmd_doctor(args) -> None:
                       # broke the very command that repairs a broken install.
     print(f"\033[1m{APP} doctor\033[0m — {time.strftime('%Y-%m-%d %H:%M:%S')}")
     print(f"hub = {HUB}   client = {VERSION}")
+
+    # --- the two OFFLINE facts (Phase 6, HIVV_FAILOVER_PLAN) ---------------
+    # Is the breaker open, and how many keys are ready if it is? Local
+    # reads only — doctor must answer these with the hub dead.
+    _hb, _hb_left = _hub_health_state()
+    if _hb == "down":
+        print("  breaker:  " + _warn(
+            f"OPEN — failing fast, retry in {int(_hb_left) + 1}s "
+            f"({APP} health probes through it)"))
+    elif _hb == "probe":
+        print("  breaker:  " + _warn("half-open — the next call probes the hub"))
+    else:
+        print("  breaker:  " + _ok("closed"))
+    _bk = _key_list()
+    _rdy = [k for k in _bk if not k.get("_locked") and k.get("api_key")
+            and k.get("api_endpoint")]
+    _lck = [k for k in _bk if k.get("_locked")]
+    if _rdy:
+        _names = ", ".join(str(k.get("name")) for k in _rdy[:4])
+        print("  fallback: " + _ok(
+            f"{len(_rdy)} local key(s) ready ({_names}"
+            f"{', …' if len(_rdy) > 4 else ''}) — chat degrades to them"))
+    else:
+        print("  fallback: " + _warn(
+            f"no local keys — hub-only until one is added ({APP} keys add)"))
+    if _lck:
+        print("  locked:   " + _warn(
+            f"{len(_lck)} sealed — set HIVV_KEY_PASSPHRASE to open them"))
 
     # --- install -----------------------------------------------------------
     print("\n\033[1minstall\033[0m")
