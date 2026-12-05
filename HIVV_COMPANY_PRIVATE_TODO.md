@@ -49,6 +49,13 @@ this conversation onward. Nothing here is lost; nothing is tracked twice.
 
 ## Wave 2 — finish NEXT (medium, each its own PR) · owner A
 
+> **✅ 10/11 shipped (2026-12-05).** P6 → #143 · A1.15 → #143 ·
+> A6.7 → #143 · I3/A1.14 → #144+#145 (bundle published) · A5.20 · A5.21 ·
+> A9.5 (other sessions) · A0.10+A0.12+P8 → `docs/PRIVATE-FIREWALL.md` ·
+> A6.6 → `companies/DEPLOYMENT.md` · A7.1–A7.4 ✅ · A1.13 ✅ (attestation
+> + in-CI verify) · A2.8 ✅ (SECURITY.md). **Open: A2.7 automatic backups**
+> · A4.7/A4.8 (blocked on Q4).
+
 | Item | What |
 |---|---|
 | **P6** | `hivv company provider add` — 🔴 his second command |
@@ -106,13 +113,19 @@ Wave 1 starts immediately after this commit.
       no network and seeks none. Built by the `ai-private-plan` session
       (PRs #105/#107). **This was the item I flagged as highest-value; it is
       closed.**
-- [ ] **A0.10** ⬜ **OS-level egress profile** (nftables/iptables + systemd `IPAddressDeny`)
+- [x] **A0.10** ✅ **OS-level egress profile** — SHIPPED 2026-12-05:
+      `docs/PRIVATE-FIREWALL.md` (systemd drop-in · nftables · ufw · pf ·
+      Windows · Docker internal network) + `verify-privacy` now reports the
+      `OS egress backstop` line (informational, never scored)
       — application policy alone is NOT a guarantee. Documented in `PRIVACY.md `7`, not automated.
 - [x] **A0.11** ✅ Administrator allowlist from a config file — SHIPPED 2026-12-04
       (PR #130): `privacy.json` now reaches the SOCKET guard through ONE
       parser (`private-mode.egressAllowlist` → `egress-guard.allowlistSet`),
       fresh per check so a revoke needs no restart.
-- [ ] **A0.12** ⬜ Block DNS-based and IP-based bypasses at the OS layer too
+- [x] **A0.12** ✅ Block DNS-based and IP-based bypasses at the OS layer —
+      SHIPPED 2026-12-05: DNS section of `docs/PRIVATE-FIREWALL.md` (nftables
+      udp/tcp-53 allow-internal-then-drop · stub resolver · Windows rule);
+      the app layer already fails closed on unresolvable names
 
 ## A1 · Installer ✅ shipped (gaps named)
 
@@ -137,7 +150,11 @@ Wave 1 starts immediately after this commit.
       asserting every installer the docs advertise actually ships.
 - [x] **A1.12** ✅ `companies/README.md` · `checksums.txt` — SHIPPED (#126): the
       index lists every file, checksums verified both ways by test
-- [ ] **A1.13** ⬜ **Signed release artifacts** + pinned versions + signature verification
+- [x] **A1.13** ✅ **Signed release artifacts** + pinned versions + signature
+      verification — SHIPPED 2026-12-05 WITHOUT a signing account (the table's
+      ⚠): GitHub artifact attestation signs the bundle, `gh attestation verify`
+      runs IN CI as a workflow step (a broken key fails there, not on the
+      air-gapped box), sha256 file pins content; published on release v0.3.0
       (currently: sha256 when published, warn when not)
 - [x] **A1.14** ✅ Downloadable **air-gap bundle** actually produced and published —
       SHIPPED 2026-12-05: `build-company-bundle.yml` (npm ci --omit=dev →
@@ -172,8 +189,19 @@ Wave 1 starts immediately after this commit.
       (#121): A6.4's battery sweeps every kept door's response for credential
       shapes (placeholder law inherited from scan_secrets)
 - [ ] **A2.6** ⬜ Separate application DB credentials from administrator credentials
-- [ ] **A2.7** ⬜ Automatic, configurable backups
-- [ ] **A2.8** ⬜ Encryption at rest (documented OS/storage encryption)
+- [x] **A2.7** ✅ Automatic, configurable backups — SHIPPED 2026-12-05:
+      `companies/backup-hivv.sh`: files (keys/memory/uploads/logs/redis) +
+      `pg_dump` when reachable + a sha256 manifest, all LOCAL-ONLY (no
+      outbound call — a backup that needs the internet is not one);
+      `--dest`/`--keep` retention, `--no-db` for local-mode; tested
+      round-trip by `tests/test_company_backups.py` (backup → extract →
+      restore → manifest sha256 matches, backups dir excluded, retention
+      prunes) — scheduling: cron line in the script header
+- [x] **A2.8** ✅ Encryption at rest (documented OS/storage encryption) —
+      SHIPPED 2026-12-05: companies/SECURITY.md "Encryption at rest" table
+      (AES-256-GCM key material · LUKS · fscrypt · FileVault · BitLocker ·
+      cloud volumes · backup targets) + the honest boundary (what disk
+      encryption does NOT protect)
 - [ ] **A2.9** ⬜ **User management**: local admin · employee accounts · RBAC · teams
 - [ ] **A2.10** ⬜ Modern password hashing · session expiry/revocation · scoped API tokens
 - [ ] **A2.11** ⬜ Audit trail for admin changes
@@ -297,7 +325,11 @@ Wave 1 starts immediately after this commit.
 - [ ] **A6.5** ⬜ **Database isolation tests** — all company data in the company DB ·
       no public credentials present · none exposed via API · user permissions ·
       employee isolation · document + memory access control · backup restore
-- [ ] **A6.6** ⬜ **Deployment matrix** — Ubuntu · Debian · Windows · macOS · Docker · air-gapped
+- [x] **A6.6** ✅ **Deployment matrix** — SHIPPED 2026-12-05:
+      `companies/DEPLOYMENT.md` — tested-vs-manual per platform with the CI
+      job named as evidence (Ubuntu full · macOS/Windows installer legs ·
+      Debian derived · Docker manual · air-gapped tested under unshare -n);
+      a row without evidence must say Manual — the table cannot over-claim
 - [x] **A6.7** ✅ **Automated privacy acceptance wired to CI** — SHIPPED
       2026-12-04: `tests/private_install` has NO test_* functions, so
       pytest collected NOTHING from it — it is now INVOKED by a named
@@ -313,10 +345,16 @@ Wave 1 starts immediately after this commit.
 
 ## A7 · CI & release ⬜ all open
 
-- [ ] **A7.1** Company Edition in GitHub Actions
-- [ ] **A7.2** Installer tested on Linux / Windows / macOS
-- [ ] **A7.3** Strict mode tested **with internet disabled**
-- [ ] **A7.4** Strict mode tested **with malicious outbound attempts**
+- [x] **A7.1** Company Edition in GitHub Actions — ✅ `company-bundle.yml`
+      (build/sign/verify/publish) + `local-install.yml` §privacy harness§
+- [x] **A7.2** Installer tested on Linux / Windows / macOS — ✅ `installers.yml`
+      legs (sh · ps1) pass every push
+- [x] **A7.3** Strict mode tested **with internet disabled** — ✅
+      `tests/test_airgap_bundle.py`: strict install under `unshare -rn`
+      (loopback only), gateway boots, verification passes
+- [x] **A7.4** Strict mode tested **with malicious outbound attempts** — ✅
+      the harness's "OUTBOUND to api.openai.com actually fails" + A6.4's
+      battery (zero fake-hub connections, egress-blocked.log self-test)
 - [ ] **A7.5** Migration tests · upgrade tests · backup/recovery tests
 - [ ] **A7.6** API + MCP compatibility tests
 - [ ] **A7.7** OpenAPI + company manifest **generated**, not hand-written

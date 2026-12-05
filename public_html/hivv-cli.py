@@ -23111,7 +23111,40 @@ def cmd_company(args) -> None:
     as a pass.
     """
     import json as _json
+    import shutil as _shutil
+    import subprocess as _subprocess
     import urllib.request as _urlreq
+
+    def _os_backstop():
+        """P8: is the KERNEL boundary up? (docs/PRIVATE-FIREWALL.md)
+
+        INFORMATIONAL by design — never a PASS/FAIL check: an install
+        without the drop-in is NORMAL (the application layer still holds),
+        and scoring it would fail verify-privacy on every box that has not
+        applied the recipe — including the CI harness.
+        Returns a short label, or None when no backstop is detected.
+        """
+        if _shutil.which("systemctl"):
+            try:
+                v = _subprocess.run(
+                    ["systemctl", "show", "hivv-company.service",
+                     "-p", "IPAddressDeny", "--value"],
+                    capture_output=True, text=True, timeout=3,
+                ).stdout.strip()
+                if v == "any":
+                    return "systemd IPAddressDeny=any (service drop-in)"
+            except Exception:  # noqa: BLE001 — no systemd (macOS/containers)
+                pass
+        if _shutil.which("nft"):
+            try:
+                out = _subprocess.run(["nft", "list", "ruleset"],
+                                      capture_output=True, text=True,
+                                      timeout=3).stdout
+                if "hivv_egress" in out:
+                    return "nftables table inet hivv_egress"
+            except Exception:  # noqa: BLE001 — no nftables / no perms
+                pass
+        return None
 
     action = getattr(args, "action", None) or "status"
     if action == "doctor":
@@ -23276,6 +23309,12 @@ def cmd_company(args) -> None:
     if not all_pass:
         print("  A FAIL here means data could still leave this box.")
         print("  Fix it, or do not put company data on it.")
+    # P8: the vault door, reported (never scored — see _os_backstop).
+    _bs = _os_backstop()
+    if _bs:
+        print(f"  OS egress backstop: {_bs}  \u00b7 verified")
+    else:
+        print("  OS egress backstop: not applied (optional \u2014 docs/PRIVATE-FIREWALL.md)")
     print()
     if not all_pass:
         raise SystemExit(1)

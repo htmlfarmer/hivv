@@ -347,6 +347,11 @@ fetch('http://203.0.113.7/')
                 check("hivv company verify-privacy PASSes against a clean company gateway",
                       v.returncode == 0,
                       f"rc={v.returncode}\n" + (v.stdout + v.stderr)[-1500:])
+                # P8: the OS backstop line must be REPORTED (informational —
+                # present or absent, it never changes the verdict above).
+                check("verify-privacy reports the OS egress backstop line",
+                      "OS egress backstop" in (v.stdout + v.stderr),
+                      (v.stdout + v.stderr)[-800:])
         finally:
             proc2.terminate()
             try:
