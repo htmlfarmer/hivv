@@ -448,13 +448,53 @@ HIVV_ALLOWED_PEERS=node2.corp,node3.corp,10.0.0.5,node:9f3a…
       wrapping (Node rejects a bare JWK on this runtime), refuse on an all-zero
       peer point. **9 tests, canaried.** The ordering law: peer-auth must run
       FIRST — an unauthenticated key exchange is a textbook MITM.
-- [ ] revocation · secure secret storage (OS keyring / TPM) · **key rotation**
-- [ ] key recovery + backup documented
-- [ ] *Use established libraries. Never invent primitives.* ✅ followed — Node crypto only
-- [ ] **encryption happens BEFORE data leaves its owner**
-- [ ] **private keys never leave owner-controlled environment**
-- [ ] key recovery + backup documented · **interoperability tests**
-- [ ] *Use established libraries. Never invent primitives.*
+- [x] **revocation** — already shipped in `identity.js` (verifySelfRevocation
+      · revokeByOperator, both exported); **key rotation** — already shipped
+      (Phase 2: the current bound key signs its successor, freshness FATAL so
+      a replayed rotation can never roll a node backwards; hw_id/secret stays
+      the lost-key recovery path). Verified before building: 19 revoke
+      mentions + 17 rotation test mentions already in tree.
+- [x] **secure secret storage** — `api/lib/crypto/secret-store.js`:
+      keyring-first (OS's own CLIs — secret-tool / macOS security, zero new
+      dependencies) with the 0600 atomic file floor beneath. **S1 is the law:
+      never claim a store that isn't holding the key** — a refused/crashing
+      keyring falls back to the file AND RECORDS the reason per-key
+      (`meta()`), `HIVV_SECRET_STORE=keyring` with no CLI refuses to pretend
+      at config time, and reports carry backends+reasons never values (S4).
+      `del()` clears BOTH stores. 13 tests via an injectable CLI runner —
+      the real detection/fallback logic runs in CI with no keyring present.
+- [ ] *wiring*: `identity.js:hubSigningKey()` still reads/writes
+      `.keys/identity-key` DIRECTLY (L338/L344), bypassing secret-store —
+      the one key that most deserves the keyring. Not done in the same pass
+      ON PURPOSE: the store's floor is `$HIVV_DATA_DIR/secrets.json`, so
+      wiring it needs a **read-legacy-then-migrate** path (existing installs
+      hold the seed at the old path; a naive switch orphans it and mints a
+      NEW identity, breaking every receipt chain that trusted the old key).
+      Own commit, identity.test.js green, migration tested both directions.
+- [x] **key recovery + backup documented** — `companies/SECURITY.md` §5 now
+      carries: where keys actually live (keyring-first + file floor, with the
+      honest-reporting rule), a backup table (bearer token · keystore file ·
+      keyring-held keys — keyrings are NOT in file backups, said out loud),
+      and the **three recovery paths in order**: (1) rotation — current key
+      signs successor, freshness fatal; (2) rebind — node secret + hw_id, the
+      same legacy credentials authorisation already trusts; (3) revoke-first
+      when compromised. Plus the honest fourth case: all three impossible →
+      no backdoor by design, re-enrol as new. Also fixed §6's now-stale
+      claim that `/api/privacy/*` is blanket-exempt (C7 wiring: posture
+      doors answer, `/api/privacy/audit` demands the bearer). checksums.txt
+      re-signed; test_private_docs 21/21.
+- [x] *Use established libraries. Never invent primitives.* ✅ Node crypto
+      only (Ed25519/X25519/HKDF/AES-GCM) + the OS's own keyring CLIs —
+      credential storage is never hand-rolled.
+- [x] **encryption happens BEFORE data leaves its owner** — job-envelope
+      seals before dispatch; peer payloads sealed by X25519 session keys.
+- [x] **private keys never leave owner-controlled environment** —
+      `establish()` exports only per-direction session keys; the identity
+      seed never appears in any response (pinned by A2.5 credential-shape
+      scans + the S4 no-value-in-reports test).
+- [ ] **interoperability tests** — cross-language: a Python client must
+      verify a Node-signed envelope (the HMAC canonical-parity pin exists;
+      a full envelope round-trip does not yet)
 
 ## C3 · HIVV-WORK 🚧 (engine + dispatch shipped 2026-12-04)
 
@@ -556,13 +596,29 @@ HIVV_ALLOWED_PEERS=node2.corp,node3.corp,10.0.0.5,node:9f3a…
 - [ ] **original documents stay with their owners · company memory local by default**
 - [ ] evaluate real leakage properties of any searchable-encryption scheme before shipping
 
-## C6 · HIVV-TRUST ⬜
+## C6 · HIVV-TRUST 🚧 (much already built — verified before claiming)
 
-- [ ] persistent identities · signed credentials · organization identities
-- [ ] verified resources · peer endorsements
-- [ ] uptime · successful completion · reliability · failed jobs · malicious reports
-- [ ] **local** trust scoring · thresholds · revocation · **private trust lists**
-- [ ] **never treat reputation as proof of confidentiality**
+> **Honest inventory (2026-12-04):** most of C6 predates this plan. Verify,
+> don't re-build — and don't tick what isn't there.
+
+- [x] persistent identities · signed credentials — `identity.js` (Ed25519,
+      statement + signature, verifyStandalone/verifyIncoming)
+- [x] peer endorsements — `identity.js` Phase 4 `verifyEndorsement`
+      (23 test mentions already in tree)
+- [x] uptime · completion · reliability · failed jobs — GUARD's seven
+      detectors + `hivv_guard_trust` (Welford/EWMA baselines, hub-observed
+      evidence only, `trust:null/unproven` when no data)
+- [x] **local** trust scoring · thresholds · revocation — `trust.js`
+      (computeTrust + five dimensions + routerTrustScore demote-only) ·
+      revocation via `identity.js` (key-level, does not delete the node)
+- [x] **never treat reputation as proof of confidentiality** — pinned TWICE:
+      the law in `guard.js` header + `guard.test.js`, AND structurally:
+      `policy.js` requires neither guard nor honey (the policy gate reads
+      nothing from reputation — enforced, not conventional)
+- [ ] **private trust lists** (org-scoped allow/deny the operator owns) —
+      genuinely missing: nothing in `trust.js` reads an operator-maintained
+      list, and no door writes one. This is C6's real remainder.
+- [ ] organization identities (an org principal above a single bee's key)
 
 ## C7 · Control plane / data plane separation ✅ shipped 2026-12-04 — *the key idea*
 

@@ -107,6 +107,9 @@
   "api/lib/crypto/key-exchange.js": [
    "api/tests/key-exchange.test.js"
   ],
+  "api/lib/crypto/secret-store.js": [
+   "api/tests/secret-store.test.js"
+  ],
   "api/lib/db-analysis.js": [
    "tests/test_database_analysis.py"
   ],
@@ -1311,6 +1314,9 @@
   "api/tests/salah.test.js": [
    "api/lib/attendance.js",
    "api/lib/salah.js"
+  ],
+  "api/tests/secret-store.test.js": [
+   "api/lib/crypto/secret-store.js"
   ],
   "api/tests/stream-usage.test.js": [
    "api/lib/providers.js"

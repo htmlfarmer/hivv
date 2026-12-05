@@ -83,11 +83,56 @@ Generated at install, written to `/etc/hivv/hivv.env` (`0600`, this user
 only) and exported to USER scope. Never committed. `scripts/scan_secrets.py`
 gates every push — working set **and** git history.
 
+**Where keys actually live.** Long-term keys are held by
+`api/lib/crypto/secret-store.js`: **keyring-first** (the OS's own facility —
+libsecret `secret-tool` on Linux, Keychain `security` on macOS) with a
+`0600` atomic file underneath as the floor. The store never *claims* a
+backend it isn't using: if the keyring refuses, the file takes the secret and
+**the fallback is recorded per-key** — `which()` and `meta()` will tell you
+the truth, and no report ever contains a key value. Force a floor with
+`HIVV_SECRET_STORE=file`; require a keyring with `HIVV_SECRET_STORE=keyring`
+(refuses to start claiming keyring when no CLI exists).
+
+**Backup.** Two things must survive a machine loss:
+
+| What | Where | How to back up |
+|---|---|---|
+| Admin bearer token | `/etc/hivv/hivv.env` | your existing secret manager — it is one line |
+| Identity/keystore file | `$HIVV_DATA_DIR/secrets.json` (or `api/.keys/`) | copy **offline**; it is `0600`, treat it like a private key |
+| Keyring-held keys | OS keyring | keyrings are **not** in file backups — export them first, or set `HIVV_SECRET_STORE=file` on a box you intend to image |
+
+Backups are **sensitive material**: encrypt them, and never commit them —
+the scanner will (correctly) block a pushed copy.
+
+**Recovery — three paths, in order of preference:**
+
+1. **Rotation (routine).** The current bound key signs a statement naming
+   its successor. Freshness is *fatal*: a rotation statement older than the
+   window is refused, so a captured rotation can never roll a node back to
+   an old key. No legacy proof needed.
+2. **Lost key, credentials intact (rebind).** Present the node secret **and**
+   `hw_id` — the same legacy credentials authorisation already trusts — and
+   the node binds a fresh keypair. This is the normal "reinstalled the box"
+   path.
+3. **Key compromised (revoke first).** `revokeByOperator` / self-revocation
+   publishes the revocation before any rebind, so a stolen key is dead even
+   if the attacker is faster than you. Revocation is key-level: it does not
+   delete the node, only the trust in that key.
+
+If **all three** are impossible (key lost *and* credentials lost *and* the
+hub unreachable), there is no backdoor — by design. Re-enrol the node as new;
+its old identity stays revoked.
+
 ### 6. Authentication
 
-Bearer token on private data routes; liveness and posture doors are exempt
-(`/api/health`, `/api/privacy/*`, `/api/company/*`) because they report
-configuration, never data. The installer does **not** mint a token — it is
+Bearer token on private data routes. The exemption is **classified, not
+prefix-based**: liveness and posture doors answer without a token
+(`/api/health`, `/api/privacy/status`, `/api/privacy/egress`,
+`/api/company/manifest` — configuration, never data), while **data-plane
+doors under the same prefixes demand the bearer** — notably
+`/api/privacy/audit`, which logs attempted destinations and is behavioural
+data. The installer and `hivv company` probe only the posture doors, so
+verification works pre-token. The installer does **not** mint a token — it is
 set when the administrator first authenticates.
 
 ### 7. Verification

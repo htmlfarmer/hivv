@@ -33,6 +33,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/lib/crypto-utils.js` | `api/tests/crypto-utils.test.js` |
 | `api/lib/crypto/job-envelope.js` | `api/tests/job-envelope.test.js`, `api/tests/work-dispatch.test.js` |
 | `api/lib/crypto/key-exchange.js` | `api/tests/key-exchange.test.js` |
+| `api/lib/crypto/secret-store.js` | `api/tests/secret-store.test.js` |
 | `api/lib/db-analysis.js` | `tests/test_database_analysis.py` |
 | `api/lib/degenerate.js` | `api/tests/degenerate.test.js` |
 | `api/lib/edge.js` | `api/tests/edge.test.js` |
@@ -334,6 +335,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/tests/route-verdict.test.js` | `api/lib/request-provenance.js`, `api/lib/route-factors.js`, `api/lib/router.js` |
 | `api/tests/route-wisdom.test.js` | `api/lib/route-wisdom.js` |
 | `api/tests/salah.test.js` | `api/lib/attendance.js`, `api/lib/salah.js` |
+| `api/tests/secret-store.test.js` | `api/lib/crypto/secret-store.js` |
 | `api/tests/stream-usage.test.js` | `api/lib/providers.js` |
 | `api/tests/suggestions.test.js` | `api/lib/suggestions.js` |
 | `api/tests/system-metrics.test.js` | `api/lib/system-metrics.js` |
