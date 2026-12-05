@@ -1,6 +1,7 @@
 {
  "sources": {
   "AGENTS.md": [
+   "tests/test_airgap_bundle.py",
    "tests/test_board.py",
    "tests/test_bridge.py",
    "tests/test_file_index.py",
@@ -21,6 +22,7 @@
    "tests/test_pushlog.py"
   ],
   "README.md": [
+   "tests/test_airgap_bundle.py",
    "tests/test_private_docs.py",
    "tests/test_repo_scripts.py",
    "tests/test_ship_event.py"
@@ -716,6 +718,7 @@
    "tests/test_private_docs.py"
   ],
   "public_html/companies/install-hivv.sh": [
+   "tests/test_airgap_bundle.py",
    "tests/test_company_privacy.py"
   ],
   "public_html/control.html": [
@@ -996,6 +999,7 @@
    "tests/test_repo_scripts.py"
   ],
   "setup.sh": [
+   "tests/test_airgap_bundle.py",
    "tests/test_cli_install.py",
    "tests/test_install_handoff.py",
    "tests/test_repo_scripts.py",
@@ -1375,6 +1379,12 @@
   ],
   "tests/test_add_personal.py": [
    "public_html/hivv-cli.py"
+  ],
+  "tests/test_airgap_bundle.py": [
+   "AGENTS.md",
+   "README.md",
+   "public_html/companies/install-hivv.sh",
+   "setup.sh"
   ],
   "tests/test_api_contract.py": [
    "api/server.js",

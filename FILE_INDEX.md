@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**850 files** · **811 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**854 files** · **815 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -41,12 +41,14 @@ Open work lives in **`HIVV_BACKLOG.md`**; the log of shipped features lives in
 
 _repository root — guides, plans, entry scripts_
 
+- `.dockerignore` — .dockerignore — what the company image does NOT need
 - `.gitignore` — HIVV — a distributed AI network (at home and around the world)
 - `.secret-guard-ignore` — .secret-guard-ignore — known false positives for scripts/scan_secrets.py
 - `.secret-guard-suppress` — .secret-guard-suppress — regex SUPPRESSIONS for the machine-wide guard hook
 - `056.sql` — 056_ai_key_access.sql — WHO may spend a key.
 - `AGENTS.md` — AGENTS.md — AI Guide for HIVV
 - `CONTRIBUTING.md` — Contributing to HIVV
+- `Dockerfile` — Dockerfile — HIVV Company Private edition
 - `FILE_INDEX.md` — FILE_INDEX.md — what every file in this repo is
 - `FUTURE_NOTES.md` — HIVV.org — Future Architecture Notes
 - `HIVV_ACCESS_PLAN.md` — HIVV Access Plan — free hive tier · private keys · sellable access · free-area controls
@@ -117,6 +119,7 @@ _issue templates_
 ## `.github/workflows/`
 
 - `.github/workflows/build-cli-binaries.yml` — HIVV_PLAN #3 — one-command installs on every OS, no Python required.
+- `.github/workflows/build-company-bundle.yml` — I3 / A1.14 — the air-gap bundle the guide promises.
 - `.github/workflows/installers.yml` — Runs the ONE-LINE installers for real, on every OS we ship them for.
 - `.github/workflows/local-install.yml` — Proves the "git clone https://github.com/htmlfarmer/hivv && run" path works on
 - `.github/workflows/migrations.yml` — migrations.yml — K4.2: every migration, applied to a FRESH database, in CI.
@@ -776,7 +779,7 @@ _the advanced chat UI — shell, theme, app logic (3 files on purpose)_
 - `public_html/companies/PRIVACY.md` — HIVV Company Private — the privacy architecture
 - `public_html/companies/README.md` — HIVV Company Private — directory index
 - `public_html/companies/SECURITY.md` — Security architecture — HIVV Company Private
-- `public_html/companies/checksums.txt` — af2c5b2bb0216556af7af5b47971c0c19d98bdd059e35ac667045adedadf466e AGENTS.md
+- `public_html/companies/checksums.txt` — 35a4b83e0849bccd25f37d6ccce7d938cd1e0488491b9daedc7c4461650fc877 AGENTS.md
 - `public_html/companies/index.html` — Private Company HIVV — 100% Local, 100% Private
 - `public_html/companies/install-hivv.ps1` — install-hivv.ps1 — install a PRIVATE, COMPANY-OWNED HIVV on Windows.
 - `public_html/companies/install-hivv.sh` — companies/install-hivv.sh — install a PRIVATE, COMPANY-OWNED HIVV.
@@ -1060,6 +1063,7 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/policy_scan.js` — tests/policy_scan.js — K3's no-bypass invariant, mechanically.
 - `tests/pty_drive.py` — Drive an interactive script through a pty and answer its prompts.
 - `tests/test_add_personal.py` — Tests for `hivv add --personal` + the honest donation messaging (K2).
+- `tests/test_airgap_bundle.py` — tests/test_airgap_bundle.py — I3/A1.14: the air-gap bundle installs
 - `tests/test_api_contract.py` — openapi.yaml PROMISES these endpoints — this proves they exist.
 - `tests/test_api_url_guard.py` — api_url is an SSRF door — close it without breaking the documented local use.
 - `tests/test_ask_flags.py` — Tests for the `hivv ask` output modes: --json · --quiet · --details.
