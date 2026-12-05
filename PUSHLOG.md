@@ -26,6 +26,13 @@ EVERY push. `git pull` delivers it, exactly like MOVES.
 
 ## Entries (newest first)
 
+### 2026-12-05 — ai-hub-failover (feat(keys): P7 — keys AT REST, sealed with scrypt+AES-GCM)
+
+- **Shipping:** HIVV_FAILOVER_PLAN Phase 5 = backlog **P7**, verbatim spec: **keys/*.json** sealed with scrypt (N=16384, r=8, p=1, dkLen=32) + AES-256-GCM, unlocked by **HIVV_KEY_PASSPHRASE** (company installs set it in hivv.env). Unset = today's plaintext byte-for-byte — a plain local install never gains a lock it has no key for. ONE envelope, TWO languages: the Python CLI writes, the gateway (local-mode.js readLocalKeys) opens it with node:crypto — and tests/test_key_encryption.py pins the parity by EXERCISING BOTH SIDES (python-sealed → node-opened; node refuses without the passphrase), because a KDF param that drifts on one side fails silently as "no keys loaded" on the other. _key_read_file is the single choke point: an unopenable envelope reads as **LOCKED** — named in keys list, died on _key_load, named in the fallback ladder's report — never silently vanished. Scope: the *.json records; the raw .key stays plaintext BY DESIGN (OpenCode points at it — an external tool cannot decrypt us).
+- **Touching:** public_html/hivv-cli.py (envelope + read/write wiring + locked messaging in list/load/ladder) · api/lib/local-mode.js (_unlockKeyRecord) · tests/test_key_encryption.py (NEW, 6).
+- **Heads-up:** encryption 6/6 (incl. cross-language) · python batch 185/185 · JS 19/19 · scanner exit=0 pre-push. Remaining: Phase 6 (fallback/doctor UX) then the plan is fully shipped.
+- **Learned:** sealed[-16] is an INT, sealed[-16:] is the slice — a TypeError in base64 is how a one-character typo announces itself; and the cross-language test is the ONLY thing that proves two KDF implementations agree.
+
 ### 2026-12-05 — ai-hub-failover (feat(cli): 4A — 'hivv add' now keeps a LOCAL copy before it donates)
 
 - **Shipping:** HIVV_FAILOVER_PLAN 4A. `hivv add` used to POST the key to the hub and keep NOTHING — a hub outage lost the key entirely. Now: **prove it DIRECTLY against the provider** (the K3 proof extracted from `hivv keys add` into the shared `_key_prove()` — the two can never prove differently) → **write the 0600 local copy** (record + raw `.key` for OpenCode) → **then** donate. K4 on every path: hub unreachable → `the key IS saved on this box`; hub refuses identity → the proven local copy stays and the hint still prints; provider has no endpoint known and no `--endpoint` given → the OLD hub-only path (an endpoint-less file could not call anyone — the success line names `hivv keys add <url>` instead of pretending).

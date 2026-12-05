@@ -17155,12 +17155,16 @@ def _key_write(rec: dict) -> Path:
     except OSError as e:
         die(f"cannot create the key directory {d}: {e}")
     body = {k: v for k, v in rec.items() if not str(k).startswith("_")}
+    # P7: with HIVV_KEY_PASSPHRASE set the RECORD goes to disk sealed
+    # (see the envelope above); without it this is today's plaintext —
+    # built BEFORE the temp file opens so a missing library dies cleanly.
+    payload = _key_encrypt_blob(body)
     path = _key_path(body.get("name") or "key")
     tmp = path.with_name(path.name + ".tmp")
     try:
         fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(json.dumps(body, indent=2) + "\n")
+            fh.write(json.dumps(payload, indent=2) + "\n")
         os.replace(str(tmp), str(path))
         os.chmod(str(path), 0o600)
     except OSError as e:
@@ -17188,8 +17192,81 @@ def _key_write(rec: dict) -> Path:
     return path
 
 
+# ── P7: keys AT REST (HIVV_FAILOVER_PLAN Phase 5) ─────────────────────────
+#
+# With HIVV_KEY_PASSPHRASE set, every key RECORD ($STATE_DIR/keys/*.json)
+# is stored as scrypt + AES-256-GCM — the passphrase is read from the env
+# (company installs put it in hivv.env, next to the posture it protects).
+# Unset = today's plaintext, byte for byte: encryption is opt-in, so a
+# plain local install never gains a lock it has no key for.
+#
+# The format is pinned so BOTH languages read it: Python writes, the
+# GATEWAY (api/lib/local-mode.js readLocalKeys) reads the same bytes with
+# node:crypto — same scrypt params (N=16384, r=8, p=1, dkLen=32), same
+# 12-byte nonce, ct and tag stored separately. Cross-language parity is a
+# test, not a hope (tests/test_key_encryption.py).
+#
+# Scope: the *.json RECORDS. The raw <name>.key file exists so OpenCode
+# can point at it ({file:...}) — an external tool cannot decrypt us, so it
+# stays plaintext BY DESIGN,0600, and is only a convenience beside the
+# record (the record is the truth).
+_KEY_ENC_VERSION = "scrypt-aes-256-gcm-v1"
+
+
+def _key_passphrase() -> str:
+    return str(os.environ.get("HIVV_KEY_PASSPHRASE") or "")
+
+
+def _key_encrypt_blob(obj: dict) -> dict:
+    """The on-disk envelope for a key record (see the header above)."""
+    if not _key_passphrase():
+        return obj
+    try:
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    except ImportError:
+        die("HIVV_KEY_PASSPHRASE is set but the 'cryptography' package is "
+            "missing — install it (pip install cryptography) or unset the "
+            "passphrase")
+    salt = os.urandom(16)
+    nonce = os.urandom(12)
+    key = hashlib.scrypt(_key_passphrase().encode("utf-8"), salt=salt,
+                         n=16384, r=8, p=1, dklen=32)
+    blob = json.dumps(obj, separators=(",", ":")).encode("utf-8")
+    sealed = AESGCM(key).encrypt(nonce, blob, None)   # ct || tag
+    return {"enc": _KEY_ENC_VERSION,
+            "salt": base64.b64encode(salt).decode("ascii"),
+            "nonce": base64.b64encode(nonce).decode("ascii"),
+            "ct": base64.b64encode(sealed[:-16]).decode("ascii"),
+            "tag": base64.b64encode(sealed[-16:]).decode("ascii")}
+
+
+def _key_decrypt_blob(data: dict, name: str = "") -> dict | None:
+    """The record inside an envelope — None when it cannot be opened
+    (wrong or missing passphrase, missing library, tampered file)."""
+    if not _key_passphrase():
+        return None
+    try:
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+        salt = base64.b64decode(str(data.get("salt") or ""))
+        nonce = base64.b64decode(str(data.get("nonce") or ""))
+        ct = base64.b64decode(str(data.get("ct") or ""))
+        tag = base64.b64decode(str(data.get("tag") or ""))
+        key = hashlib.scrypt(_key_passphrase().encode("utf-8"), salt=salt,
+                             n=16384, r=8, p=1, dklen=32)
+        blob = AESGCM(key).decrypt(nonce, ct + tag, None)
+        out = json.loads(blob.decode("utf-8"))
+        return out if isinstance(out, dict) else None
+    except Exception:
+        return None
+
+
 def _key_read_file(path) -> dict | None:
-    """Read one key file. A missing or malformed file is None — never a crash."""
+    """Read one key file. A missing or malformed file is None — never a crash.
+
+    An ENVELOPE is opened here — the one choke point every consumer goes
+    through (list · probe · the degraded ladder · the shim). An envelope
+    that cannot open (no/wrong HIVV_KEY_PASSPHRASE) reads as a LOCKED
+    record: named, unusable, never silently vanished."""
     try:
         raw = Path(path).read_text(encoding="utf-8", errors="replace")
     except (OSError, ValueError):
@@ -17198,7 +17275,14 @@ def _key_read_file(path) -> dict | None:
         data = json.loads(raw)
     except (json.JSONDecodeError, ValueError):
         return None
-    return data if isinstance(data, dict) else None
+    if not isinstance(data, dict):
+        return None
+    if data.get("enc"):
+        inner = _key_decrypt_blob(data, Path(path).stem)
+        if inner is None:
+            return {"_locked": True, "name": Path(path).stem}
+        return inner
+    return data
 
 
 def _key_load(name: str) -> dict:
@@ -17210,6 +17294,9 @@ def _key_load(name: str) -> dict:
     if not rec:
         die(f"the key file for {name!r} is unreadable or malformed: {path}\n"
             f"  it is a local file — move it aside and add the key again")
+    if rec.get("_locked"):
+        die(f"the key file for {name!r} is LOCKED — it is encrypted and "
+            f"this shell has no (or the wrong) HIVV_KEY_PASSPHRASE")
     rec.setdefault("name", _key_slug(name))
     rec["_path"] = str(path)
     return rec
@@ -17938,6 +18025,7 @@ def cmd_keys_list(args) -> None:
                 "models": r.get("models") or [],
                 "hub_key_id": r.get("hub_key_id"),
                 "fingerprint": _key_fingerprint(r.get("api_key")),
+                "locked": bool(r.get("_locked")),
                 "path": r.get("_path"),
             } for r in recs],
         }, indent=2))
@@ -17951,6 +18039,11 @@ def cmd_keys_list(args) -> None:
     print(f"\033[1m{APP} keys\033[0m — {len(recs)} on this box")
     print(f"  {'NAME':<16}{'PROVIDER':<12}{'PRIVACY':<9}{'SHARE':<7}{'HUB':<7}{'MODEL':<24}{'KEY':<15}MODELS")
     for r in recs:
+        if r.get("_locked"):
+            # P7: an envelope this shell cannot open — named, never vanished.
+            print(f"  {str(r.get('name',''))[:15]:<16}"
+                  f"\033[33mLOCKED\033[0m — encrypted; set HIVV_KEY_PASSPHRASE")
+            continue
         models = r.get("models") or []
         shown = ", ".join(str(m) for m in models[:2])
         if len(models) > 2:
@@ -21071,6 +21164,10 @@ def _degrade_chat(msg: str, *, stream: bool, think_off: bool,
     max_tok = int(os.environ.get("HIVV_DEGRADE_MAX_TOKENS", "1024"))
     for rec in keys:
         label = str(rec.get("name") or "key")
+        if rec.get("_locked"):
+            # P7: the fallback tier says WHY it cannot use this key.
+            notes.append(f"{label}: locked — set HIVV_KEY_PASSPHRASE")
+            continue
         base = str(rec.get("api_endpoint") or "")
         api_key = str(rec.get("api_key") or "")
         if not base or not api_key:
