@@ -105,7 +105,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/lib/system-metrics.js` | `api/tests/system-metrics.test.js` |
 | `api/lib/task-queue.js` | `api/tests/task-queue.test.js` |
 | `api/lib/telemetry.js` | `api/tests/edge.test.js`, `api/tests/telemetry.test.js`, `tests/test_obs_events.py` |
-| `api/lib/toolkit.js` | `api/tests/feedback-ledger.test.js`, `api/tests/place-tz.test.js`, `api/tests/polite.test.js`, `api/tests/tool-profiles.test.js`, `api/tests/warm-cache.test.js` |
+| `api/lib/toolkit.js` | `api/tests/feedback-ledger.test.js`, `api/tests/mcp-tool-registration.test.js`, `api/tests/place-tz.test.js`, `api/tests/polite.test.js`, `api/tests/tool-profiles.test.js`, `api/tests/warm-cache.test.js` |
 | `api/lib/trust.js` | `api/tests/trust.test.js` |
 | `api/lib/usage-shape.js` | `api/tests/usage-shape.test.js` |
 | `api/lib/version-date.js` | `api/tests/version-date.test.js` |
@@ -139,7 +139,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/routes/identity-routes.js` | `tests/test_policy_bypass.py` |
 | `api/routes/lyrz-routes.js` | `tests/test_policy_bypass.py` |
 | `api/routes/match-routes.js` | `tests/test_policy_bypass.py` |
-| `api/routes/mcp-routes.js` | `api/tests/feedback-ledger.test.js`, `tests/test_policy_bypass.py`, `tests/test_submission.py` |
+| `api/routes/mcp-routes.js` | `api/tests/feedback-ledger.test.js`, `api/tests/mcp-tool-registration.test.js`, `tests/test_policy_bypass.py`, `tests/test_submission.py` |
 | `api/routes/memory-routes.js` | `api/tests/memory.test.js` |
 | `api/routes/mind-routes.js` | `tests/test_contribution.py` |
 | `api/routes/music-routes.js` | `tests/test_policy_bypass.py` |
@@ -290,6 +290,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/tests/local-mode.test.js` | `api/lib/local-mode.js`, `api/lib/privacy-mode.js` |
 | `api/tests/locked-llm.test.js` | `api/lib/locked-llm.js` |
 | `api/tests/match.test.js` | `api/lib/capabilities.js`, `api/lib/embed.js`, `api/lib/match-ontology.js`, `api/lib/match.js`, `api/lib/mind.js` |
+| `api/tests/mcp-tool-registration.test.js` | `api/lib/toolkit.js`, `api/routes/mcp-routes.js` |
 | `api/tests/memory.test.js` | `api/lib/hivv-mem.js`, `api/routes/memory-routes.js` |
 | `api/tests/mind.test.js` | `api/lib/match.js`, `api/lib/mind.js` |
 | `api/tests/models-page.test.js` | `public_html/js/models.js` |
