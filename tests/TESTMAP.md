@@ -208,7 +208,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `public_html/models/index.html` | `tests/test_models_page.py` |
 | `public_html/observatory.html` | `tests/test_observatory.py` |
 | `public_html/observatory/index.html` | `tests/test_measure.py`, `tests/test_observatory.py` |
-| `public_html/openapi.yaml` | `tests/test_api_contract.py`, `tests/test_private_docs.py` |
+| `public_html/openapi.yaml` | `tests/test_api_contract.py`, `tests/test_openapi_drift.py`, `tests/test_private_docs.py` |
 | `public_html/panel.html` | `tests/test_panel_update.py` |
 | `public_html/rescue` | `tests/test_fallback.py`, `tests/test_rescue.py` |
 | `public_html/system.html` | `tests/test_system_activity.py` |
@@ -429,6 +429,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `tests/test_obs_events.py` | `api/lib/obs-event.js`, `api/lib/obs-store.js`, `api/lib/telemetry.js`, `api/migrations/043_hivv_events.sql` |
 | `tests/test_obs_health.py` | `api/lib/obs-health.js`, `api/routes/observatory-routes.js` |
 | `tests/test_observatory.py` | `api/routes/observatory-routes.js`, `public_html/js/hivv-nav.js`, `public_html/js/observatory.js`, `public_html/observatory.html`, `public_html/observatory/index.html` |
+| `tests/test_openapi_drift.py` | `public_html/openapi.yaml` |
 | `tests/test_packaging_manifests.py` | `github/workflows/build-cli-binaries.yml`, `packaging`, `packaging/homebrew/hivv.rb`, `packaging/winget` |
 | `tests/test_panel_update.py` | `public_html/panel.html` |
 | `tests/test_personas.py` | `public_html/chat/app.js`, `public_html/chat/index.html` |

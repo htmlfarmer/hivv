@@ -883,6 +883,7 @@
   ],
   "public_html/openapi.yaml": [
    "tests/test_api_contract.py",
+   "tests/test_openapi_drift.py",
    "tests/test_private_docs.py"
   ],
   "public_html/panel.html": [
@@ -1750,6 +1751,9 @@
    "public_html/js/observatory.js",
    "public_html/observatory.html",
    "public_html/observatory/index.html"
+  ],
+  "tests/test_openapi_drift.py": [
+   "public_html/openapi.yaml"
   ],
   "tests/test_packaging_manifests.py": [
    "github/workflows/build-cli-binaries.yml",
