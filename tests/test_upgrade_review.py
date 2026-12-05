@@ -2130,6 +2130,55 @@ class TestLlmLifecycleAliases:
         # "llm restart" as a COMMAND name must not exist (it's rewritten first)
         assert "llm restart" not in hivv.COMMANDS
 
+    def test_scoped_forms_actually_reach_the_command(self, monkeypatch):
+        # BEHAVIOUR, not spelling (ezra, 2026-12-05): `hivv llm start` must
+        # rewrite to `start llm` and dispatch with the scope as the argument.
+        # The old (_verb, _scope) unpack left argv as ["llm","start"], so the
+        # rewrite was a NO-OP and argparse died with `invalid choice: 'start'`
+        # — a command that looked parsed and never ran. The source-string pin
+        # above cannot see that; this dispatches it.
+        for verb in ("start", "stop", "restart"):
+            seen = []
+            monkeypatch.setitem(hivv.COMMANDS, verb, lambda a, _s=seen: _s.append(a))
+            hivv.main(["llm", verb])
+            assert len(seen) == 1, f"llm {verb} never dispatched to cmd_{verb}"
+            assert getattr(seen[0], "what", None) == "llm", f"llm {verb} lost its scope"
+
+
+# ── 40b. the die() footer — a support hint nobody can run (2026-12-05) ──────
+class TestDieFooterSupportHint:
+    """Every die() ends with `hivv support "…"` — but the old flat [:60]
+    slice cut the log path MID-WORD: `support "...see /home/asher/.local/sh"`
+    (ezra). The footer must be ONE line: the FIRST line of the message, the
+    "— see <path>" tail dropped, cut at a word boundary."""
+
+    @staticmethod
+    def _footer(capsys, monkeypatch, msg):
+        # stub the tips printer: it fires a fire-and-forget analytics thread
+        monkeypatch.setattr(hivv, "_print_tips", lambda *a, **k: None)
+        with pytest.raises(SystemExit):
+            hivv.die(msg)
+        lines = [l for l in capsys.readouterr().err.splitlines() if "need a human" in l]
+        assert len(lines) == 1, f"expected exactly one footer line, got {lines}"
+        return lines[0]
+
+    def test_footer_drops_the_see_path_tail(self, capsys, monkeypatch):
+        hint = self._footer(capsys, monkeypatch,
+                            "llama-server exited before serving (rc=1) — see /home/asher/.local/sh")
+        assert 'hivv support "llama-server exited before serving (rc=1)"' in hint
+        assert "— see" not in hint
+        assert "/home/asher" not in hint
+
+    def test_footer_takes_only_the_first_line_at_a_word_boundary(self, capsys, monkeypatch):
+        first = ("this first line is deliberately far longer than sixty characters "
+                 "so the cut has to happen at a word boundary")
+        hint = self._footer(capsys, monkeypatch, first + "\nsecond line must never leak into the footer")
+        assert "second line" not in hint
+        quoted = hint.split('"')[1]
+        assert quoted and len(quoted) <= 60, quoted
+        assert first.startswith(quoted)        # a word-boundary prefix, not a mid-word slice
+        assert "\n" not in quoted
+
 
 # ── 41. hivv llm config — persistent llama.cpp/ollama settings + GPU bisect ─
 class TestLlmConfig:
@@ -2242,8 +2291,10 @@ class TestModelChoiceAndSwap:
         assert "fits on the GPU (512 MiB)" in out, out
         assert "NOTHING" in out, out
         assert "runs on the CPU" in out, out
-        # and the tier it fell through to is a CPU tier, honestly explained:
-        assert "holds no model" in out, out
+        # and the tier it fell through to is a CPU tier, honestly explained —
+        # EITHER wording counts: the measured-zero note (ai-llm-ux, for a card
+        # under the KV floor) or "holds no model" (ai-llm-suggest, above it).
+        assert ("holds no model" in out) or ("runs from system RAM" in out), out
 
     def test_suggest_lists_what_a_big_card_can_hold(self, monkeypatch, capsys):
         """The same line must not cry wolf on hardware that fits things."""
