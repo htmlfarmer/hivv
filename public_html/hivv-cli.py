@@ -16561,7 +16561,7 @@ _KEY_PROVIDER_HOSTS = {
 # the only honest way to name those.
 _KEY_PROVIDER_DEFAULTS = {
     "openai":     ("https://api.openai.com/v1", "openai", "gpt-4o"),
-    "anthropic":  ("https://api.anthropic.com", "anthropic", "claude-sonnet-4-20250514"),
+    "anthropic":  ("https://api.anthropic.com/v1", "anthropic", "claude-sonnet-4-20250514"),
     "google":     ("https://generativelanguage.googleapis.com/v1beta", "openai", "gemini-flash-lite-latest"),
     "minimax":    ("https://api.minimax.io/v1", "openai", "MiniMax-M3.1-Flash"),
     "mimo":       ("https://token-plan-sgp.xiaomimimo.com/v1", "openai", "mimo-v2.6-pro"),
@@ -16695,17 +16695,27 @@ def _key_endpoint_for(url: str) -> tuple:
 
 
 def _key_chat_url(base: str, dialect: str) -> str:
-    """Where a completion goes for this dialect."""
+    """Where a completion goes for this dialect.
+
+    A base that ALREADY names a version keeps it: appending /v1 to a base
+    that ends in /v1 asks for a path that does not exist (/v1/v1/messages).
+    """
+    b = str(base or "").rstrip("/")
     if dialect == "anthropic":
-        return base.rstrip("/") + "/v1/messages"
-    return base.rstrip("/") + "/chat/completions"
+        return b + ("/messages" if b.endswith("/v1") else "/v1/messages")
+    return b + "/chat/completions"
 
 
 def _key_models_url(base: str, dialect: str) -> str:
-    """Where the model's list lives for this dialect."""
+    """Where the model's list lives for this dialect.
+
+    The same rule as the chat url: a base that already names a version
+    keeps it.
+    """
+    b = str(base or "").rstrip("/")
     if dialect == "anthropic":
-        return base.rstrip("/") + "/v1/models"
-    return base.rstrip("/") + "/models"
+        return b + ("/models" if b.endswith("/v1") else "/v1/models")
+    return b + "/models"
 
 
 def _key_auth_headers(api_key: str, dialect: str) -> dict:
@@ -16789,12 +16799,43 @@ def _key_path(name: str) -> Path:
     return _key_store_dir() / (f"{_key_slug(name)}.json")
 
 
+# The OpenCode package a provider's DIALECT needs.
+#
+# The openai-compatible package speaks /chat/completions with a Bearer
+# header. Anthropic speaks /v1/messages with x-api-key — pointed at
+# Anthropic with the openai-compatible package, the request 404s (the
+# path does not exist) even with a PERFECT key. So the package is chosen
+# by the DIALECT, never by a guess.
+_KEY_OPENCODE_PACKAGES = {
+    "openai": "@opencode/ai/providers/openai-compatible",
+    "anthropic": "@opencode/ai/providers/anthropic",
+    "google": "@opencode/ai/providers/google",
+}
+
+# The provider names OpenCode already has BUILT IN. Writing one of these
+# into the config would SHADOW the built-in provider (and its own
+# credential handling) — so a key for one of them is written under a
+# distinct name. "openai" becomes "openai-yours".
+_KEY_OPENCODE_RESERVED = frozenset(("openai", "anthropic", "google", "github-copilot"))
+
+
 def _key_opencode_providers() -> dict:
     """The OpenCode provider entries for the keys on THIS box.
 
     Each provider points at the RAW key file ({file:...}), so the config
     never contains a key and OpenCode reads it fresh. A key added here is
     one command away from being usable in OpenCode.
+
+    THE PACKAGE FOLLOWS THE DIALECT. The openai-compatible package speaks
+    /chat/completions with a Bearer header; Anthropic speaks /v1/messages
+    with x-api-key. Pointed at Anthropic with the openai-compatible
+    package, a PERFECT key gets a 404 — the path does not exist — which
+    looks exactly like a bad key and is not one.
+
+    THE NAME NEVER SHADOWS A BUILT-IN. OpenCode has its own openai,
+    anthropic and google providers; writing one of those names would
+    replace the built-in (and its credential handling), so a key for one
+    of them is written as "<name>-yours".
     """
     out = {}
     for rec in _key_list():
@@ -16806,9 +16847,20 @@ def _key_opencode_providers() -> dict:
         kf = _key_raw_path(name)
         if not kf.exists():
             continue   # the raw file is written with the record
+        dialect = str(rec.get("format") or "").strip().lower()
+        if not dialect:
+            row = _KEY_PROVIDER_DEFAULTS.get(provider)
+            dialect = (row[1] if row else "") or "openai"
+        package = _KEY_OPENCODE_PACKAGES.get(dialect,
+                                             "@opencode/ai/providers/openai-compatible")
+        # The config key: the provider, unless that would shadow a
+        # built-in OpenCode provider.
+        cfg_name = provider
+        if provider in _KEY_OPENCODE_RESERVED:
+            cfg_name = provider + "-yours"
         entry = {
             "name": provider.capitalize() + " (yours)",
-            "package": "@opencode/ai/providers/openai-compatible",
+            "package": package,
             "settings": {
                 "baseURL": endpoint,
                 "apiKey": "{file:" + str(kf) + "}",
@@ -16819,7 +16871,7 @@ def _key_opencode_providers() -> dict:
         ids = [m] + [str(x) for x in (rec.get("models") or []) if str(x) != m]
         for mid in ids[:6]:
             entry["models"][mid] = {"name": mid, "capabilities": {"tools": True}}
-        out[provider] = entry
+        out[cfg_name] = entry
     return out
 
 
