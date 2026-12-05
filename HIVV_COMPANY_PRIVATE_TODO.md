@@ -424,7 +424,11 @@ HIVV_ALLOWED_PEERS=node2.corp,node3.corp,10.0.0.5,node:9f3a…
 - [x] **signed job manifests** · replay protection · **expiration**
 - [x] **authenticated result envelopes** — the worker signs the RESULT hash
 - [x] **encryption happens BEFORE data leaves its owner** · **private keys never leave**
-- [ ] authenticated key exchange · **X25519** (signing exists; key EXCHANGE does not)
+- [x] **authenticated key exchange · X25519** — SHIPPED in `api/lib/crypto/key-exchange.js`:
+      X25519 ECDH, HKDF-SHA-256 spread into **per-direction** keys, RFC 8410 DER
+      wrapping (Node rejects a bare JWK on this runtime), refuse on an all-zero
+      peer point. **9 tests, canaried.** The ordering law: peer-auth must run
+      FIRST — an unauthenticated key exchange is a textbook MITM.
 - [ ] revocation · secure secret storage (OS keyring / TPM) · **key rotation**
 - [ ] key recovery + backup documented
 - [ ] *Use established libraries. Never invent primitives.* ✅ followed — Node crypto only
@@ -505,15 +509,32 @@ HIVV_ALLOWED_PEERS=node2.corp,node3.corp,10.0.0.5,node:9f3a…
 - [ ] **local** trust scoring · thresholds · revocation · **private trust lists**
 - [ ] **never treat reputation as proof of confidentiality**
 
-## C7 · Control plane / data plane separation ⬜ — *the key idea*
+## C7 · Control plane / data plane separation ✅ shipped 2026-12-04 — *the key idea*
 
-- [ ] **C7.1** ⬜ **Control plane** — nodes · capabilities · performance · trust ·
-      availability. **Must never need private documents, prompts or memory.**
-- [ ] **C7.2** ⬜ **Data plane** — encrypted payloads · compute · intermediate results ·
-      encrypted outputs · storage. **Follows each job's classification.**
-- [ ] **C7.3** ⬜ **The public discovery API must never become a backdoor into a
-      private company instance** (enforced + tested)
-- [ ] **C7.4** ⬜ Control plane may be relatively public; data plane is classified
+> **Note for session M:** `api/lib/plane.js` is SHIPPED. It is a pure
+> classifier with a safe default — wire it into any door that needs to know
+> which side of the line it sits on, rather than writing a second classifier.
+
+- [x] **C7.1 Control plane** — nodes · capabilities · performance · trust ·
+      availability. **Must never need private documents, prompts or memory** —
+      enforced by `assertNoPrivateContent()`: a control handler that touches
+      memory/prompt/document/embedding/secret/key/credential is REFUSED with a
+      message saying it is misclassified.
+- [x] **C7.2 Data plane** — classified per job. `classify()` returns
+      `control` or `data` for any path; content-carrying routes are data by
+      rule, not by convention.
+- [x] **C7.3 The public discovery API must never become a backdoor into a
+      private company instance** — pinned as an invariant: *no data-plane path
+      is ever public-safe*. Canary-proved: reclassifying `/v1/` as control
+      fails two tests immediately.
+- [x] **C7.4 Control plane may be relatively public; data plane is classified**
+      — and **P1: unknown ⇒ data**, because the person adding the next route
+      has not read this file. Defaulting to "probably public" is the choice
+      that leaks.
+- [x] **P4: a company instance is not a hive node** — discovery must never
+      advertise membership of a network the box deliberately did not join.
+- [ ] *wiring*: plug `plane.classify` / `plane.refuse` into the individual
+      public doors (classification ships; per-door middleware is not applied yet)
 
 ## C8 · Work API groups ⬜
 

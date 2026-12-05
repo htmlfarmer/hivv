@@ -101,6 +101,9 @@
    "api/tests/job-envelope.test.js",
    "api/tests/work-dispatch.test.js"
   ],
+  "api/lib/crypto/key-exchange.js": [
+   "api/tests/key-exchange.test.js"
+  ],
   "api/lib/db-analysis.js": [
    "tests/test_database_analysis.py"
   ],
@@ -296,6 +299,9 @@
   ],
   "api/lib/place-tz.js": [
    "api/tests/place-tz.test.js"
+  ],
+  "api/lib/plane.js": [
+   "api/tests/plane.test.js"
   ],
   "api/lib/policy.js": [
    "api/tests/github-relay.test.js",
@@ -1114,6 +1120,9 @@
    "api/lib/key-donation.js",
    "api/lib/ssrf.js"
   ],
+  "api/tests/key-exchange.test.js": [
+   "api/lib/crypto/key-exchange.js"
+  ],
   "api/tests/key-isolation.test.js": [
    "api/lib/key-donation.js",
    "api/lib/router.js"
@@ -1204,6 +1213,9 @@
   "api/tests/place-tz.test.js": [
    "api/lib/place-tz.js",
    "api/lib/toolkit.js"
+  ],
+  "api/tests/plane.test.js": [
+   "api/lib/plane.js"
   ],
   "api/tests/polite.test.js": [
    "api/lib/polite.js",
