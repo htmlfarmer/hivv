@@ -139,7 +139,15 @@ Wave 1 starts immediately after this commit.
       index lists every file, checksums verified both ways by test
 - [ ] **A1.13** ⬜ **Signed release artifacts** + pinned versions + signature verification
       (currently: sha256 when published, warn when not)
-- [ ] **A1.14** ⬜ Downloadable **air-gap bundle** actually produced and published
+- [x] **A1.14** ✅ Downloadable **air-gap bundle** actually produced and published —
+      SHIPPED 2026-12-05: `build-company-bundle.yml` (npm ci --omit=dev →
+      `hivv-company-<tag>.tar.gz` + .sha256 + GitHub attestation + release
+      assets on publish=true). The PROOF is `tests/test_airgap_bundle.py`:
+      installs the bundle under `unshare -rn` (loopback only) with the
+      gateway booting and all privacy verification passing — and it found
+      three real bugs on the way (the dev-checkout fallback silently
+      ignoring --bundle, tar chown EINVAL under a user namespace, and
+      npm ci deleting a vendored tree).
       — **docs no longer advertise a URL that 404s** (they now show how to BUILD
       the bundle from a checkout); publishing signed bundles is still open
 - [x] **A1.15** ✅ `--with-llm` wired — SHIPPED 2026-12-04: the prompt's

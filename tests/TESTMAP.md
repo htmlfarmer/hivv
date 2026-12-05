@@ -10,11 +10,11 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 
 | source | covers |
 |---|---|
-| `AGENTS.md` | `tests/test_board.py`, `tests/test_bridge.py`, `tests/test_file_index.py`, `tests/test_free_pools.py`, `tests/test_mind.py`, `tests/test_policy_bypass.py`, `tests/test_private_docs.py`, `tests/test_pushlog.py`, `tests/test_repo_scripts.py` |
+| `AGENTS.md` | `tests/test_airgap_bundle.py`, `tests/test_board.py`, `tests/test_bridge.py`, `tests/test_file_index.py`, `tests/test_free_pools.py`, `tests/test_mind.py`, `tests/test_policy_bypass.py`, `tests/test_private_docs.py`, `tests/test_pushlog.py`, `tests/test_repo_scripts.py` |
 | `FILE_INDEX.md` | `tests/test_file_index.py` |
 | `OWNERS.md` | `tests/test_board.py` |
 | `PUSHLOG.md` | `tests/test_pushlog.py` |
-| `README.md` | `tests/test_private_docs.py`, `tests/test_repo_scripts.py`, `tests/test_ship_event.py` |
+| `README.md` | `tests/test_airgap_bundle.py`, `tests/test_private_docs.py`, `tests/test_repo_scripts.py`, `tests/test_ship_event.py` |
 | `api` | `tests/test_contribution.py`, `tests/test_eval_bench.py`, `tests/test_eval_parity.py`, `tests/test_eval_routes.py`, `tests/test_feedback_triage.py`, `tests/test_free_pools.py`, `tests/test_graph.py`, `tests/test_hivv_key_share.py`, `tests/test_knowledge_observatory.py`, `tests/test_leaderboard.py`, `tests/test_memory.py`, `tests/test_mind.py`, `tests/test_system_activity.py`, `tests/test_telemetry_tasks_a2a.py`, `tests/test_toolkit.py` |
 | `api/ecosystem.config.js` | `tests/test_location_independence.py` |
 | `api/lib/a2a-client.js` | `api/tests/interop.test.js` |
@@ -185,7 +185,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `public_html/companies` | `tests/test_private_docs.py` |
 | `public_html/companies/AGENTS.md` | `tests/test_private_docs.py` |
 | `public_html/companies/README.md` | `tests/test_private_docs.py` |
-| `public_html/companies/install-hivv.sh` | `tests/test_company_privacy.py` |
+| `public_html/companies/install-hivv.sh` | `tests/test_airgap_bundle.py`, `tests/test_company_privacy.py` |
 | `public_html/control.html` | `tests/test_chat_attachments.py` |
 | `public_html/css/command.css` | `tests/test_console_noise.py` |
 | `public_html/database.html` | `tests/test_database_analysis.py`, `tests/test_database_page.py` |
@@ -238,7 +238,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `scripts/setup-local.ps1` | `tests/test_cli_install.py`, `tests/test_setup_scripts.py` |
 | `scripts/setup-local.sh` | `tests/test_cli_install.py`, `tests/test_dev_tools.py`, `tests/test_install_handoff.py`, `tests/test_setup_scripts.py` |
 | `scripts/sync-mirrors.sh` | `tests/test_repo_scripts.py` |
-| `setup.sh` | `tests/test_cli_install.py`, `tests/test_install_handoff.py`, `tests/test_repo_scripts.py`, `tests/test_scan_secrets.py`, `tests/test_setup_auto.py`, `tests/test_setup_prompts.py`, `tests/test_setup_scripts.py` |
+| `setup.sh` | `tests/test_airgap_bundle.py`, `tests/test_cli_install.py`, `tests/test_install_handoff.py`, `tests/test_repo_scripts.py`, `tests/test_scan_secrets.py`, `tests/test_setup_auto.py`, `tests/test_setup_prompts.py`, `tests/test_setup_scripts.py` |
 
 ## tests → sources
 
@@ -351,6 +351,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/tests/warm-cache.test.js` | `api/lib/hub-prompt.js`, `api/lib/perf.js`, `api/lib/router.js`, `api/lib/toolkit.js`, `api/lib/warmer.js` |
 | `api/tests/work-dispatch.test.js` | `api/lib/attest.js`, `api/lib/crypto/job-envelope.js`, `api/lib/privacy-mode.js`, `api/lib/work/job-manager.js`, `api/lib/work/task-dispatcher.js` |
 | `tests/test_add_personal.py` | `public_html/hivv-cli.py` |
+| `tests/test_airgap_bundle.py` | `AGENTS.md`, `README.md`, `public_html/companies/install-hivv.sh`, `setup.sh` |
 | `tests/test_api_contract.py` | `api/server.js`, `public_html/api.html`, `public_html/openapi.yaml` |
 | `tests/test_api_url_guard.py` | `public_html/api.html` |
 | `tests/test_ask_flags.py` | `public_html/hivv-cli.py` |
