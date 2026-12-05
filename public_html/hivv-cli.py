@@ -1870,10 +1870,121 @@ def _mark_auth_rejected(v: bool = True) -> None:
     except OSError:
         pass
 
+# ── hub circuit breaker ─────────────────────────────────────────────────
+# HIVV_FAILOVER_PLAN.md Phase 1A — "hub down, your keys still work" needs
+# to KNOW the hub is down before anything can degrade. The laws it keeps
+# (pinned by tests/test_hub_breaker.py):
+#   L1 degrade, never brick — a fast honest failure, never a 60s hang.
+#   L4 fail-open on our own state — a corrupt/missing file reads HEALTHY.
+#   L5 HTTP errors are NOT hub-down — 401/403/429/5xx mean "reachable but
+#      unhappy" and must never trip this (the 401 auto-degrade below
+#      depends on it). Only socket-level failures (dns/refused/timeout)
+#      count, and only for the HUB — a local-gateway call neither
+#      consults nor feeds the breaker.
+# Two consecutive network failures trip a 60s window: every hub call then
+# fast-fails in milliseconds instead of re-hanging the full timeout. The
+# first call after the window is a half-open probe (short timeout); one
+# more failure re-trips — but an attempt made DURING an open window never
+# EXTENDS it, or a probing shim would re-trip forever. One success clears.
+# The file carries counters only — never key material (L2).
+HUB_HEALTH_FILE = STATE_DIR / "hub-health.json"
+HUB_DOWN_MSG = "hub-down"          # marker so callers can branch on it
+_HUB_FAIL_THRESHOLD = 2
+_HUB_DOWN_SECONDS = 60.0
+_HUB_PROBE_TIMEOUT = 2.0           # a half-open probe fails fast, not at 15s
+
+
+def _hub_health_load() -> dict:
+    """Breaker state; missing/corrupt reads as HEALTHY (L4).
+
+    The state is KEYED TO THE HUB IT DESCRIBES: a file written while HUB
+    was some other target does not apply here — switching HIVV_HUB must
+    never inherit another target's breaker, and (the failure this pinned)
+    a dead fixture's record must never fast-fail a live one."""
+    try:
+        st = json.loads(HUB_HEALTH_FILE.read_text())
+        if not isinstance(st, dict):
+            return {}
+        keyed = st.get("hub")
+        if keyed and keyed != HUB.rstrip("/"):
+            return {}
+        return st
+    except (OSError, json.JSONDecodeError, ValueError):
+        return {}
+
+
+def _hub_health_save(st: dict) -> None:
+    """Atomic + 0600 (the same discipline as write_state). Bookkeeping
+    must never break a request — OSError is swallowed on purpose."""
+    try:
+        ensure_dirs()
+        tmp = HUB_HEALTH_FILE.with_name(HUB_HEALTH_FILE.name + ".tmp")
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            json.dump(st, f)
+        os.replace(tmp, HUB_HEALTH_FILE)
+    except OSError:
+        pass
+
+
+def _hub_health_note_ok() -> None:
+    """The hub answered. Only WRITES when there is something to clear —
+    a permanently healthy box keeps no file at all."""
+    st = _hub_health_load()
+    if int(st.get("failures") or 0) or float(st.get("down_until") or 0.0):
+        st["failures"] = 0
+        st["down_until"] = 0.0
+        st["last_ok"] = time.time()
+        st["hub"] = HUB.rstrip("/")
+        _hub_health_save(st)
+
+
+def _hub_health_note_netfail(err) -> None:
+    """Count a NETWORK-class hub failure. Callers pass only socket-level
+    errors (http() passes code==0, which _do() produces from nothing
+    else). An attempt during an OPEN window never extends it."""
+    st = _hub_health_load()
+    st["failures"] = int(st.get("failures") or 0) + 1
+    e = str(err or "").lower()
+    if "timed out" in e or "timeout" in e:
+        cls = "timeout"
+    elif "refused" in e:
+        cls = "refused"
+    elif "resolve" in e or "name or service" in e or "nodename" in e:
+        cls = "dns"
+    else:
+        cls = "conn"
+    st["last_error_class"] = cls
+    st["last_fail"] = time.time()
+    st["hub"] = HUB.rstrip("/")
+    now = time.time()
+    if st["failures"] >= _HUB_FAIL_THRESHOLD and float(st.get("down_until") or 0.0) <= now:
+        st["down_until"] = now + _HUB_DOWN_SECONDS
+    _hub_health_save(st)
+
+
+def _hub_health_state() -> tuple[str, float]:
+    """('up' | 'down' | 'probe', seconds_left).
+
+    down  = window still open → fast-fail, dial nothing.
+    probe = window expired with failures still ≥ threshold → attempt ONCE
+            with the short timeout; success clears, failure re-trips.
+    """
+    st = _hub_health_load()
+    down_until = float(st.get("down_until") or 0.0)
+    now = time.time()
+    if down_until > now:
+        return "down", down_until - now
+    if int(st.get("failures") or 0) >= _HUB_FAIL_THRESHOLD:
+        return "probe", 0.0
+    return "up", 0.0
+
+
 def http(method: str, path: str, *, body=None, token: str | None = None,
          timeout: float = 15.0, sign: bool = True,
          base_url: str | None = None,
-         with_headers: bool = False) -> tuple[int, dict | str] | tuple[int, dict | str, dict]:
+         with_headers: bool = False,
+         force: bool = False) -> tuple[int, dict | str] | tuple[int, dict | str, dict]:
     """Make an authenticated, signed request to the hub.
 
     Auto-degrades:
@@ -1881,11 +1992,26 @@ def http(method: str, path: str, *, body=None, token: str | None = None,
         without auth/signing and remember via state.auth_rejected=True so we
         don't re-send every request.
       • token is auto-loaded from AUTH_FILE if not passed explicitly.
+      • a hub the CIRCUIT BREAKER already knows is down fast-fails with
+        (0, "hub-down: …") WITHOUT opening a socket — callers branch on
+        the marker; force=True bypasses it (hivv health probes regardless
+        and a 200 there clears the breaker).
 
     `base_url` lets a command talk to a LOCAL gateway instead of the public
-    hub (used by `hivv fast-scan --hub http://127.0.0.1:3011`).
+    hub (used by `hivv fast-scan --hub http://127.0.0.1:3011`) — a non-hub
+    target neither consults nor feeds the breaker.
     """
-    url = (base_url or HUB).rstrip("/") + path
+    _target = (base_url or HUB).rstrip("/")
+    _is_hub = _target == HUB.rstrip("/")
+    if _is_hub and not force:
+        _hb, _hb_left = _hub_health_state()
+        if _hb == "down":
+            _msg = (f"{HUB_DOWN_MSG}: {HUB.rstrip('/')} unreachable "
+                    f"(circuit open, retry in {int(_hb_left) + 1}s)")
+            return (0, _msg, {}) if with_headers else (0, _msg)
+        if _hb == "probe":
+            timeout = min(timeout, _HUB_PROBE_TIMEOUT)
+    url = _target + path
     headers = {
         "user-agent": f"{APP}/{VERSION}",
         "accept": "application/json",
@@ -1979,6 +2105,14 @@ def http(method: str, path: str, *, body=None, token: str | None = None,
         # An EXPLICIT token WORKED — the hub accepts auth again, so the stale
         # flag goes away instead of silencing the next request.
         _mark_auth_rejected(False)
+
+    if _is_hub:
+        # code==0 comes ONLY from the socket-level branch in _do() — an
+        # HTTP status (even 5xx) proves the hub answered (L5).
+        if code == 0:
+            _hub_health_note_netfail(payload)
+        else:
+            _hub_health_note_ok()
 
     if with_headers:
         return code, payload, dict(_hdrs)
@@ -14125,7 +14259,9 @@ def cmd_sync(args) -> None:
 
 
 def cmd_health(args) -> None:
-    code, p = http("GET", "/api/health")
+    # force: `hivv health` is THE probe — it rings the door even when the
+    # breaker is open, and a 200 clears it (the manual recovery lever).
+    code, p = http("GET", "/api/health", force=True)
     print(json.dumps(p, indent=2) if isinstance(p, (dict, list)) else p)
     sys.exit(0 if code == 200 else 2)
 
@@ -16036,6 +16172,9 @@ def cmd_node_chat(args) -> None:
     # Find the bee
     code, p = http("GET", "/api/control/nodes")
     if code != 200 or not isinstance(p, dict):
+        if isinstance(p, str) and p.startswith(HUB_DOWN_MSG):
+            _fail("hivv.org is unreachable (circuit open) — pinning a bee "
+                  f"needs the hub; {APP} chat degrades automatically")
         _fail(f"failed to fetch nodes: {p}")
     nodes = p.get("nodes", [])
     match = _find_node(name, nodes)
@@ -16718,6 +16857,8 @@ def _key_models_url(base: str, dialect: str) -> str:
     return b + "/models"
 
 
+
+
 def _key_auth_headers(api_key: str, dialect: str) -> dict:
     """The auth headers of this dialect — the key rides nothing else."""
     if dialect == "anthropic":
@@ -16818,7 +16959,6 @@ _KEY_OPENCODE_PACKAGES = {
 # distinct name. "openai" becomes "openai-yours".
 _KEY_OPENCODE_RESERVED = frozenset(("openai", "anthropic", "google", "github-copilot"))
 
-
 def _key_opencode_providers() -> dict:
     """The OpenCode provider entries for the keys on THIS box.
 
@@ -16873,7 +17013,6 @@ def _key_opencode_providers() -> dict:
             entry["models"][mid] = {"name": mid, "capabilities": {"tools": True}}
         out[cfg_name] = entry
     return out
-
 
 def _key_wire_opencode(target=None, *, dry_run=False) -> dict:
     """Wire the keys on this box into the OpenCode config.
@@ -22588,6 +22727,17 @@ def _do_chat(msg: str, stream: bool = True, mode: str | None = None,
             print(f"  \033[1;33m→\033[0m or check the network:  \033[1m{APP} nodes\033[0m")
         print()
 
+    # ── circuit breaker: a hub we already KNOW is down must not cost a
+    #    60s hang — fail fast and honestly (Phase 1A). Phase 2 swaps this
+    #    block for the degraded ladder (local LLM → your own keys). ─────
+    _hb, _hb_left = _hub_health_state()
+    if _hb == "down":
+        _spin_off()
+        print(f"\033[33m✗ {HUB.rstrip('/')} unreachable\033[0m — failing fast "
+              f"(circuit open, retry in {int(_hb_left) + 1}s)")
+        print(f"  probe now: {APP} health · offline chat: {APP} chat --local")
+        sys.exit(1)
+
     if not hub_stream:
         _spin("🌐 asking hivv.org…")
         req_body["stream"] = False
@@ -22663,6 +22813,7 @@ def _do_chat(msg: str, stream: bool = True, mode: str | None = None,
                                               "x-visitor-id": _get_visitor_id()})
         try:
             with urllib.request.urlopen(req, timeout=60) as r:
+                _hub_health_note_ok()   # the hub answered — reachability (L5)
                 # Read provider info from headers
                 provider = r.headers.get("X-AI-Provider", "")
                 routed = r.headers.get("X-AI-Routed", "")
@@ -22728,6 +22879,7 @@ def _do_chat(msg: str, stream: bool = True, mode: str | None = None,
                 return  # Success
         except urllib.error.HTTPError as e:
             _spin_off()
+            _hub_health_note_ok()   # the hub ANSWERED — unhappy ≠ down (L5)
             body = e.read().decode("utf-8", errors="replace") if e.fp else ""
             if e.code in (202, 403):
                 try:
@@ -22751,6 +22903,7 @@ def _do_chat(msg: str, stream: bool = True, mode: str | None = None,
         except (urllib.error.URLError, socket.timeout, ConnectionError, OSError) as e:
             _spin_off()
             err_msg = str(e)
+            _hub_health_note_netfail(err_msg)
             # Show exactly what was tried
             route_path = f"{HUB}/api/chat"
             if provider:
@@ -34260,6 +34413,52 @@ def _dial_url(port: int | None = None) -> str:
     return f"http://127.0.0.1:{port or _dial_port()}/v1"
 
 
+# The shim's last-good route list, PERSISTED (HIVV_FAILOVER_PLAN Phase 1B).
+# It used to live only in memory, so a shim restart during a hub outage
+# forgot every route it knew and answered 502 on cold start. Saved on every
+# successful dial, loaded at startup: stale stick-tickets and dead bee
+# addresses are SAFE to load — the per-candidate rotation (5s connect,
+# rotate on ≥500) sheds whatever no longer answers. 0600: routes carry HMAC
+# tickets. A corrupt file is a clean cold start (L4), never a crash.
+DIAL_ROUTES_FILE = STATE_DIR / "dial-routes.json"
+
+
+def _dial_routes_save(routes: dict) -> None:
+    """Persist last_good atomically. No candidates → nothing to remember."""
+    try:
+        cands = routes.get("candidates") or []
+        if not cands:
+            return
+        payload = {"saved_at": int(time.time()),
+                   "dial_id": str(routes.get("dial_id") or ""),
+                   "candidates": list(cands)}
+        tmp = DIAL_ROUTES_FILE.with_name(DIAL_ROUTES_FILE.name + ".tmp")
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            json.dump(payload, f)
+        os.replace(tmp, DIAL_ROUTES_FILE)
+    except OSError:
+        pass   # remembering a route must never break the dial
+
+
+def _dial_routes_load() -> dict:
+    """{'dial_id', 'candidates'} from disk, or {} (absent/corrupt/empty —
+    L4: a broken file is a clean cold start, not a dead shim)."""
+    try:
+        st = json.loads(DIAL_ROUTES_FILE.read_text())
+        if not isinstance(st, dict):
+            return {}
+        cands = st.get("candidates")
+        if not isinstance(cands, list) or not cands:
+            return {}
+        good = [c for c in cands if isinstance(c, dict)]
+        if not good:
+            return {}
+        return {"dial_id": str(st.get("dial_id") or ""), "candidates": good}
+    except (OSError, json.JSONDecodeError, ValueError):
+        return {}
+
+
 def _dial_off_marker() -> Path:
     """`hivv dial off` leaves this file; `hivv dial on` removes it.
     While it exists setup must NOT auto-start the shim (the user said no)."""
@@ -35919,6 +36118,12 @@ def cmd_dial(args) -> None:
     cache_lock = threading.Lock()
     cache = {"dial_id": "", "candidates": [], "ts": 0.0}
     last_good = {"dial_id": "", "candidates": []}
+    # Phase 1B: a restart DURING an outage must not forget the routes the
+    # previous shim knew — load them (corrupt file = clean cold start).
+    _lg = _dial_routes_load()
+    if _lg:
+        last_good["dial_id"] = _lg["dial_id"]
+        last_good["candidates"] = _lg["candidates"]
     _refresh = {"on": False}
     created = int(time.time())
     models = [
@@ -35929,9 +36134,24 @@ def cmd_dial(args) -> None:
         ("private", "hivv private — local/hive only"),
     ]
 
-    def _dial_blocking(auth, prompt_est, tools, mode, model):
+    def _dial_blocking(auth, prompt_est, tools, mode, model, probe=False):
         """Synchronous dial: hub → else last_good → else (None, None).
-        Only the FIRST dial (or a heal after total failure) ever blocks."""
+        Only the FIRST dial (or a heal after total failure) ever blocks.
+
+        Hub circuit breaker (HIVV_FAILOVER_PLAN Phase 1A): a FOREGROUND
+        dial skips a hub the breaker already knows is dead and serves
+        last_good instantly — a hub outage must not kill the shim.
+        Background refreshes pass probe=True and ride THROUGH the window
+        so the shim detects recovery itself; after the window the state
+        is 'probe' and the first dial attempts again either way. Only the
+        PUBLIC hub is consulted — a --hub pin is someone else's health."""
+        _is_public_hub = hub.rstrip("/") == HUB.rstrip("/")
+        if _is_public_hub and not probe:
+            if _hub_health_state()[0] == "down":
+                with cache_lock:
+                    if last_good["candidates"]:
+                        return list(last_good["candidates"]), last_good["dial_id"]
+                return None, None
         payload = json.dumps({
             "prompt_est": int(prompt_est), "tools": bool(tools),
             "mode": mode or "balanced", "model": model,
@@ -35946,6 +36166,8 @@ def cmd_dial(args) -> None:
         try:
             with urllib.request.urlopen(req, timeout=6) as r:
                 data = json.loads(r.read().decode("utf-8", "replace"))
+            if _is_public_hub:
+                _hub_health_note_ok()
             cands = data.get("candidates") if isinstance(data, dict) else None
             if isinstance(cands, list) and cands:
                 with cache_lock:
@@ -35954,9 +36176,16 @@ def cmd_dial(args) -> None:
                     cache["ts"] = time.time()
                     last_good["dial_id"] = cache["dial_id"]
                     last_good["candidates"] = list(cands)
+                    _dial_routes_save(last_good)   # Phase 1B: survive a restart
                 return list(cands), cache["dial_id"]
+        except urllib.error.HTTPError:
+            # The hub ANSWERED (429 / 503 / 5xx / 404) — unhappy ≠ down (L5).
+            if _is_public_hub:
+                _hub_health_note_ok()
         except Exception:
-            pass   # 429 / 503 / 5xx / 404 / network → "hub unavailable"
+            # Socket-level only — this is what feeds the breaker (L5).
+            if _is_public_hub:
+                _hub_health_note_netfail("dial")
         with cache_lock:
             if last_good["candidates"]:
                 return list(last_good["candidates"]), last_good["dial_id"]
@@ -35978,7 +36207,10 @@ def cmd_dial(args) -> None:
         if have:
             def _bg():
                 try:
-                    _dial_blocking(auth, prompt_est, tools, mode, model)
+                    # probe=True: background refreshes ride THROUGH an open
+                    # breaker window so the shim detects recovery on its own.
+                    _dial_blocking(auth, prompt_est, tools, mode, model,
+                                   probe=True)
                 finally:
                     _refresh["on"] = False
             if kick:
