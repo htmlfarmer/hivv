@@ -29,8 +29,9 @@ test('every known control-plane door is public-safe', () => {
     '/.well-known/hivv.json', '/.well-known/hivv-company.json',
     '/ai.txt', '/openapi.yaml',
     '/api/hivv/stats', '/api/partner/manifest',
-    '/api/privacy/status', '/api/privacy/egress',
-    '/api/company/manifest', '/api/pulse/status',
+    '/api/privacy/status', '/api/privacy/egress', '/api/privacy/manifest',
+    '/api/company/manifest', '/api/company/status', '/api/company/egress',
+    '/api/pulse/status',
   ];
   for (const p of control) {
     const c = plane.classify(p);
@@ -42,7 +43,8 @@ test('every content-carrying door is DATA', () => {
   const data = [
     '/v1/chat/completions', '/api/chat', '/api/memory/search',
     '/api/mind/cards', '/api/auth/login', '/api/keys/donate',
-    '/api/privacy/audit', '/api/company/users', '/api/company/storage',
+    '/api/privacy/audit', '/api/company/audit',
+    '/api/company/users', '/api/company/storage',
     '/api/provenance/requests', '/api/files/upload',
     '/api/agents/register', '/api/a2a', '/mcp',
   ];

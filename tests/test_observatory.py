@@ -430,3 +430,69 @@ class RedirectStub(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RendererTargetsExist(unittest.TestCase):
+    """A renderer that writes to an id the page does not have leaves the
+    panel stuck at "loading..." forever — and NOTHING catches it.
+
+    The observatory's tests either execute the DOOR over HTTP (so a crash in
+    assembly is caught) or read the SOURCE of observatory.js (so a mutating
+    method is caught). Neither executes the render functions: they only run
+    in a browser. So a typo like writing 'obs-crypto-algo-body' when the
+    page ships 'obs-crypto-algos' is invisible to every existing test — the
+    door answers 200, the source looks fine, and a human sees loading.
+
+    This closes that gap statically: every id a render function WRITES to
+    must exist as id="..." in the page. Same lesson as A9.5's live-door
+    test, applied one layer down to the code that displays it.
+    """
+
+    WRITE_CALLS = ("setHtml", "setText", "panelError", "clearError", "markSources")
+
+    def _ids_written_by_renderer(self, js: str, fn_name: str) -> set:
+        # grab the function body: from its declaration to the next top-level
+        # "  function " at the same indent (renderers are 2-space indented).
+        start = js.find("function " + fn_name + "(")
+        if start < 0:
+            return set()
+        rest = js[start:]
+        # the body ends at the next line that starts with exactly two spaces
+        # + "function " (a sibling renderer) or the wiring comment block.
+        m = re.search(r"\n  function [a-zA-Z]", rest[1:])
+        body = rest[: m.start() + 1] if m else rest
+        ids = set()
+        for call in self.WRITE_CALLS:
+            for mm in re.finditer(re.escape(call) + r"\(\s*['\"]([a-zA-Z0-9_-]+)['\"]", body):
+                ids.add(mm.group(1))
+        return ids
+
+    def test_every_id_a_renderer_writes_to_exists_in_the_page(self):
+        js = _js()
+        page = _page()
+        page_ids = set(re.findall(r'id="([a-zA-Z0-9_-]+)"', page))
+
+        renderers = re.findall(r"function (render[A-Za-z]+)\(", js)
+        self.assertGreater(len(renderers), 5,
+            "expected the observatory's renderers to be discoverable")
+
+        missing = {}
+        for fn in renderers:
+            for target in self._ids_written_by_renderer(js, fn):
+                if target not in page_ids:
+                    missing.setdefault(fn, []).append(target)
+
+        self.assertEqual(missing, {},
+            "these renderers write to ids the page does not ship — the panel "
+            "would stay on 'loading...' with no error anywhere: " + json.dumps(missing))
+
+    def test_the_crypto_renderer_is_reached_by_its_panel(self):
+        """C9 specifically: the new door's renderer must be wired to the tab
+        it belongs to, or the tab shows a static page forever."""
+        js = _js()
+        self.assertIn("function renderCrypto(", js, "the renderer exists")
+        self.assertIn("crypto: 'crypto'", js, "TAB_DOOR maps the tab")
+        self.assertIn("/api/observatory/crypto", js, "REG pulls the door")
+        page = _page()
+        self.assertIn('data-tab="crypto"', page, "the tab button ships")
+        self.assertIn('data-panel="crypto"', page, "the panel container ships")

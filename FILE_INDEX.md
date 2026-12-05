@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**849 files** · **810 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**851 files** · **812 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -277,6 +277,7 @@ _the engines — router, policy gate, toolkit, honey, telemetry, task queue, cli
 
 - `api/lib/crypto/job-envelope.js` — api/lib/crypto/job-envelope.js — the signed, encrypted unit of distributed work.
 - `api/lib/crypto/key-exchange.js` — api/lib/crypto/key-exchange.js — X25519: the half C2 was missing.
+- `api/lib/crypto/secret-store.js` — api/lib/crypto/secret-store.js — where a secret actually lives, said honestly.
 
 ## `api/lib/network/`
 
@@ -505,6 +506,7 @@ _live-gateway test suite (node:test — needs a running gateway)_
 - `api/tests/route-verdict.test.js` — S12 — route verdict features (HIVV_BACKLOG.md §S): the factor vector was
 - `api/tests/route-wisdom.test.js` — api/tests/route-wisdom.test.js — p_wise's evidence store.
 - `api/tests/salah.test.js` — api/tests/salah.test.js — the salah SURFACE: attendance math + the route.
+- `api/tests/secret-store.test.js` — api/tests/secret-store.test.js — C2 secure secret storage.
 - `api/tests/stream-usage.test.js` — api/tests/stream-usage.test.js — a STREAM that reports its usage.
 - `api/tests/suggestions.test.js` — api/tests/suggestions.test.js — pins the ONE suggestions engine.
 - `api/tests/system-metrics.test.js` — api/tests/system-metrics.test.js — the hub box's own metric history.

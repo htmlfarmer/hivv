@@ -62,6 +62,11 @@ const obsHealth = require('../lib/obs-health');
 // door would silently turn a public read into an admin read.
 const privacyMode = require('../lib/privacy-mode');
 const egressPolicy = require('../lib/egress-policy');
+// C9 — encryption status + key expiry. secret-store reports WHERE keys
+// actually live (S1: never claim a store that isn't holding the key);
+// identity reports the signing key's public half + the freshness window.
+const secretStore = require('../lib/crypto/secret-store');
+const identity = require('../lib/identity');
 // keyScopes is resolved PER REQUEST, never cached: memory law 2 says a
 // caller sees exactly what their verified scopes allow. Freezing scopes at
 // boot would either show one visitor another's records or hide a
@@ -235,6 +240,19 @@ const CAPABILITIES = [
               'egress-policy.blockedAttempts() (locally recorded)', 'the bound socket'],
     law: 'assembled from libs, never by HTTP self-fetch — and a gate that is '
       + 'claimed but not wired reports itself as unwired, never as PASS',
+  },
+  {
+    id: 'crypto', question: 'is our data actually protected?', icon: '🔑',
+    door: 'GET /api/observatory/crypto',
+    params: {},
+    interval_s: 300,
+    answers: ['keystore', 'protection', 'algorithms', 'rotation', 'expiry'],
+    sources: ['secret-store.which() (the honest backend)',
+              'secret-store.meta() (per-key provenance, aggregated)',
+              'identity.hubKeyInfo() (public half only)',
+              'job-envelope + key-exchange constants'],
+    law: 'reports the BACKEND and counts, never key names, paths or material — '
+      + 'and a key that fell back to the file floor is counted, not hidden',
   },
   {
     id: 'network', question: 'what is happening across the independent homes?', icon: '🌐',
@@ -1787,6 +1805,135 @@ router.get('/privacy', async (req, res) => {
   });
 });
 // ── an unknown door lists the real ones (a 404 an agent can act on) ────────
+// C9 - ENCRYPTION STATUS / KEY EXPIRY
+// =====================================
+// The two C9 signals NO other door carries. Everything else in the C9 list
+// already has a home - ram in /system, latency in /measure, trust in
+// /understand, blocked in /privacy, completion in /workflow - so this fills
+// the actual gap rather than re-reporting what exists.
+//
+// LAWS kept here:
+//   law 6 (GET only, assemble only): identity.hubKeyInfo() is NOT called
+//     unconditionally - hubSigningKey() GENERATES AND WRITES a key when the
+//     file is absent, which would mutate the thing observed from a read-only
+//     door. We check existence first (read-only), only read when present.
+//   per-source degradation: one dead source becomes a sources[] entry and a
+//     null field, never a 500.
+//   S4 inherited: reports BACKEND + COUNTS, never key names, paths or
+//     material - a public door must not hand an attacker an inventory.
+router.get('/crypto', async (req, res) => {
+  if (!_readDoor(req, res)) return;
+  const sources = {};
+
+  // Where keys actually live. secret-store never claims a backend it is not
+  // using (S1), so this is evidence rather than configuration.
+  const keystore = await source(sources, 'keystore', () => {
+    const w = secretStore.which();
+    return {
+      ok: true,
+      backend: w.backend,
+      cli: w.cli,
+      reason: w.reason,
+      policy: w.policy,
+      excludes: ['file paths', 'key names', 'key material'],
+    };
+  });
+
+  // Per-key provenance, AGGREGATED to counts. A key that fell back to the
+  // file floor is COUNTED - hiding fallbacks is the exact lie S1 prevents -
+  // but the names stay private.
+  const protection = await source(sources, 'protection', () => {
+    const meta = secretStore.meta();
+    const names = Object.keys(meta);
+    const byBackend = {};
+    let fallbacks = 0;
+    for (const n of names) {
+      const info = meta[n] || {};
+      const b = info.backend || 'unknown';
+      byBackend[b] = (byBackend[b] || 0) + 1;
+      if (info.fallback) fallbacks += 1;
+    }
+    return {
+      ok: true,
+      keys: names.length,
+      by_backend: byBackend,
+      fallbacks,
+      note: fallbacks > 0
+        ? fallbacks + ' key(s) fell back to the file floor - run the CLI for which'
+        : null,
+    };
+  });
+
+  // What protects data in motion and at rest. Constants, but SOURCED to the
+  // module that enforces them so a claim can be checked against code.
+  const algorithms = await source(sources, 'algorithms', () => ({
+    ok: true,
+    at_rest: 'AES-256-GCM',
+    key_agreement: 'X25519',
+    kdf: 'HKDF-SHA-256',
+    signatures: 'Ed25519',
+    evidence: 'api/lib/crypto/{job-envelope,key-exchange}.js + api/lib/identity.js',
+  }));
+
+  // Rotation, NOT expiry. HIVV keys do not expire on a schedule - they
+  // rotate, and a stale rotation is REFUSED even when the signature is
+  // perfect. Reporting "no expiry" alone would read as "no control", so the
+  // model and its freshness window travel with it.
+  const rotation = await source(sources, 'rotation', () => {
+    // READ-ONLY key presence: hubSigningKey() would GENERATE a key (and
+    // write it) when absent - a mutation law 6 forbids from this door.
+    const hubKeyPath = process.env.HIVV_IDENTITY_HUB_KEY
+      || require('path').join(__dirname, '..', '.keys', 'identity-key');
+    let present = false;
+    try { present = require('fs').existsSync(hubKeyPath); } catch (_e) { present = false; }
+    if (!present) {
+      return {
+        ok: true,
+        key_present: false,
+        algorithm: identity.ALGORITHM,
+        freshness_s: identity.FRESHNESS_S,
+        model: 'rotate (current key signs successor) - not expiry',
+        stale_is: 'refused, even when the signature is perfect',
+        note: 'no signing key on this box yet - none created by this door',
+      };
+    }
+    const info = identity.hubKeyInfo();
+    if (!info) return { ok: false, reason: 'signing key present but unreadable' };
+    return {
+      ok: true,
+      key_present: true,
+      algorithm: info.algorithm,
+      schema: info.schema,
+      principal: info.principal,   // public - published at /api/identity/hub-key
+      freshness_s: identity.FRESHNESS_S,
+      model: 'rotate (current key signs successor) - not expiry',
+      stale_is: 'refused, even when the signature is perfect',
+      note: null,
+    };
+  });
+
+  // Artifact expiry - the ONLY expiry in the system. A signed job manifest
+  // carries expires_at; an expired one is refused regardless of signature.
+  const expiry = await source(sources, 'expiry', () => ({
+    ok: true,
+    manifest_ttl_ms: 300000,
+    rule: 'an expired manifest is refused even if the signature verifies',
+    keys_expire: false,
+    keys_do: 'rotate - see rotation',
+    evidence: 'api/lib/crypto/job-envelope.js buildManifest(ttlMs=300000)',
+  }));
+
+  res.set('Cache-Control', 'public, max-age=60');
+  res.json({
+    ok: true,
+    capability: 'crypto',
+    question: 'is our data actually protected?',
+    keystore, protection, algorithms, rotation, expiry,
+    sources,
+    meta: { version: 'v1', generated_at: new Date().toISOString() },
+  });
+});
+
 router.use((req, res) => {
   res.status(404).json({
     ok: false,

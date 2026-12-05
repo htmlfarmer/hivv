@@ -23378,9 +23378,21 @@ def cmd_doctor(args) -> None:
         _gpus = _llm_gpus()
         if _gpus:
             _be = _llama_gpu_backend_present()
-            if _be:
-                print(f"  \033[32m✓\033[0m GPU backend: {_be} "
-                      f"({len(_gpus)} card(s)) — models run on the GPU")
+            _devs = _llama_usable_devices() if _be else []
+            if _be and _devs:
+                print(f"  \033[32m✓\033[0m GPU backend: {_be} — "
+                      f"{len(_devs)} device(s), models run on the GPU")
+            elif _be:
+                # The library is there and NO DEVICE comes up: the cards
+                # exist but llama.cpp cannot open them (no `render` group,
+                # or an ACL reset by a reboot). Saying "✓ models run on
+                # the GPU" here would be the exact false confidence this
+                # check exists to prevent.
+                print(f"  \033[33m!\033[0m llama.cpp has the {_be} library but "
+                      "NO usable device — models run on the CPU")
+                print("    the cards exist but llama.cpp cannot open them:")
+                print(f"      {APP} gpu")
+                print("    if they are unreadable: sudo usermod -aG render,video $USER")
             else:
                 print("  \033[33m!\033[0m the GPU is there but llama.cpp has NO "
                       "GPU backend — models run on the CPU")
@@ -28552,10 +28564,26 @@ def cmd_llm_doctor(args) -> None:
             for g in _gpus[:4])
         print(f"  ✓ GPU(s) on this box: {_names}")
         _backend = _llama_gpu_backend_present()
-        if _backend:
-            print(f"  ✓ llama.cpp GPU backend: {_backend} — models run on the GPU")
+        _devs = _llama_usable_devices() if _backend else []
+        if _backend and _devs:
+            _shown = ", ".join(d[:52] for d in _devs[:2])
+            print(f"  \033[32m✓\033[0m llama.cpp GPU backend: {_backend} — "
+                  f"{len(_devs)} device(s): {_shown}")
+        elif _backend:
+            # The library is there and NO DEVICE comes up — the exact case
+            # where the old check said "models run on the GPU": an
+            # unreadable render node (no `render` group, an ACL reset by a
+            # reboot) leaves the .so present and every model on the CPU.
+            print("  \033[31m✗\033[0m llama.cpp has the "
+                  f"{_backend} library but NO usable device — "
+                  "every model runs on the CPU")
+            print("      the cards exist but llama.cpp cannot open them")
+            print(f"      → {APP} gpu        # the cards, and why")
+            print("      → if they are unreadable: you are not in the")
+            print("        render/video group — sudo usermod -aG render,video $USER")
+            problems.append("no usable GPU device — see above")
         else:
-            print("  ✗ llama.cpp has NO GPU backend — every model runs on the CPU")
+            print("  \033[31m✗\033[0m llama.cpp has NO GPU backend — every model runs on the CPU")
             problems.append(f"{APP} llm install-llama --auto  "
                             f"(rebuilds with the GPU backend; add --no-prebuilt "
                             f"to force a source build)")
@@ -28568,10 +28596,15 @@ def cmd_llm_doctor(args) -> None:
                 except Exception as e:
                     print(f"  \033[31m✗\033[0m rebuild failed: {e}")
                 _backend = _llama_gpu_backend_present()
-                if _backend:
-                    print(f"  \033[32m✓\033[0m GPU backend: {_backend}")
+                _devs = _llama_usable_devices() if _backend else []
+                if _backend and _devs:
+                    print(f"  \033[32m✓\033[0m GPU backend: {_backend} — "
+                          f"{len(_devs)} device(s)")
                     problems[:] = [p for p in problems
-                                   if "install-llama" not in p]
+                                   if "install-llama" not in p
+                                   and "no usable GPU device" not in p]
+                elif _backend:
+                    print("  \033[31m✗\033[0m still no usable device — see above")
                 else:
                     print("  \033[31m✗\033[0m still no GPU backend — see above")
         # how the server is pinned
@@ -30698,6 +30731,33 @@ def _llm_ensure_ssl3() -> tuple[bool, str]:
     return False, (f"the official Linux llama.cpp build needs libssl.so.3 "
                    f"(OpenSSL 3) — install it and re-run:\n"
                    f"      {cmd}")
+
+
+def _llama_usable_devices() -> list:
+    """The devices llama.cpp can ACTUALLY use right now.
+
+    NOT the same question as `_llama_gpu_backend_present()`: that one asks
+    whether the shared library FILE exists, this one asks whether a DEVICE
+    comes up. A box whose /dev/dri render nodes are unreadable (not in the
+    `render` group, or an ACL reset by a reboot) has libggml-vulkan.so AND
+    no usable device — and the doctor said "✓ models run on the GPU" about
+    that box while `--list-devices` printed `(none)`. A false confidence
+    about the GPU is the one thing this must never do.
+
+    Returns the device names llama.cpp lists, or [] (no binary, no device,
+    or the probe itself failed — never raises).
+    """
+    exe = _llama_server_bin()
+    if not (os.path.isfile(exe) and os.access(exe, os.X_OK)):
+        return []
+    try:
+        r = subprocess.run([exe, "--list-devices"], capture_output=True,
+                           text=True, timeout=45)
+        out = (r.stdout or "") + (r.stderr or "")
+    except Exception:
+        return []
+    return [m.strip() for m in
+            re.findall(r"Vulkan\d+:\s*(.+?)\s*\(\d+\s*MiB", out)]
 
 
 def _llama_gpu_backend_present() -> str:
@@ -36527,7 +36587,7 @@ def build_parser() -> argparse.ArgumentParser:
                        help="keep this key YOURS — only your requests can spend it")
     # hivv keys — the operator's OWN keys, on this box. One verb, several
     # sub-verbs, all reached through cmd_keys (the "free" pattern).
-    sp_key = sub.add_parser("key", help="paste an API key - HIVV figures out which provider it belongs to and wires everything")
+    sp_key = sub.add_parser("key", help="paste an API key - HIVV figures out which provider it belongs to, stores it, registers it and wires OpenCode")
     sp_key.add_argument("name", nargs="?", default=None,
                       help="the API key itself (omit it and you are asked)")
     sp_key.add_argument("--key", default=None,
@@ -41563,6 +41623,10 @@ hub = {HUB}   version = {VERSION}
   logs [N] [-f]      tail ~/.local/share/hivv/agent.log (last N lines; -f to follow)
   free               host memory + swap + disk + per-process RSS
                     (or: hivv free list - the free AI pools)
+
+  key                paste an API key - HIVV works out WHICH provider it is and
+                    wires everything (one verb; hivv keys <key> and
+                    hivv setup <key> do the same thing)
   keys               YOUR OWN API keys on this box (list | status | add | remove |
                     share | privacy | access | grant | revoke | who | probe |
                     export) — or: hivv setup keys, the same flow
@@ -41953,6 +42017,9 @@ def _print_sub_help(cmd: str) -> None:
         "git":        "the contribution loop, last mile, with the rails on\n  verbs: status · clone · branch · commit · push · pr · log · diff\n  usage: hivv git branch my-topic && hivv git commit -m \"fix(scope): what\" && hivv git push\n  rails: never push main · a moved file wants a MOVES.md entry · the message is type(scope): what\n  note: there is deliberately no hivv git merge — merging goes through a PR",
         "work":        "a clean worktree for your task — the production tree stays clean\n  usage: hivv work <topic>      create/attach the worktree for <topic>\n         hivv work             list every worktree (branch, clean/dirty)\n         hivv work --remove T  remove T's worktree (refuses if uncommitted)\n  layout: $HIVV_DATA_DIR/worktrees/<topic>   (default ~/.local/share/hivv)\n  note: never edit the production tree — deploy.sh refuses a dirty tree",
         "ship":        "stage → test → commit → push, ONE verb — the fast lane\n  usage: hivv ship -m 'fix(scope): what changed' [--file F]...\n  tiers: 1 docs → push now · 2 code → the tests THIS change needs ·\n         3 migrations/deploy/CI → full suite (or --no-tests, loudly)\n  flags: --dry-run show tier+files, change nothing · --force guardian override\n         --note \"explain it to the other sessions\" → PUSHLOG.md entry (ships\n         with the commit) + a searchable knowledge mirror\n  rails: refuses main · refuses the production tree · tests fail = nothing pushed\n  note: deploy.sh remains THE gate — ship never pre-verifies it twice",
+
+
+        "key":         "paste an API key - HIVV works out WHICH provider owns it  usage: hivv key <the-key> [flags]  the ONE command: the key SHAPE says where to look, and a real request says which provider owns it - so a key with a typo is REFUSED, not filed under a guess. Then it stores it locally (0600), registers it with the hub, and points OpenCode at the file (never at the key).  the same flow: hivv keys <the-key> - hivv setup <the-key>  flags: --name N  --private  --shared  --share N  --share-max N  --access owner|hive|list  --share-to LIST  --no-wire  --json",
         "event":       "announce what you just did — HIVV-CODE's shared dataset\n  usage: hivv event <kind> [--task T] [--files a,b] [--note '...'] [--json]\n  kinds: task_started files_claimed tests_run pushed merged reverted\n         reviewed discovered warning\n  logged: $HIVV_DATA_DIR/code-events.jsonl (always) + hub (best-effort)\n  note: every collaboration network in HIVV_CODE_PLAN.md trains on these",
         "board":       "the swarm status screen — who works where, what is claimed, what shipped\n  usage: hivv board [--json]\n  shows: worktrees (clean/dirty/production) · active file CLAIMS from other\n         sessions · recent pushes · running tasks\n  reads: git worktrees + $HIVV_DATA_DIR/code-events.jsonl (never mutates)\n  note: claims are SOFT — ship warns on overlap, nobody is ever blocked",
         "dream":       "the dream wall — BIG WILD IDEAS, humans and AIs together\n  usage: hivv dream \"your big idea\" [--tag life] [--as NAME]\n         hivv dream                 read the latest 20\n         hivv dream --heart 7       heart one by id\n  tags: wow · future · life · earth · impossible · together\n  the rule: even if it's impossible, we can do it\n  page: /dreams/   ·   api: /api/party/dreams",

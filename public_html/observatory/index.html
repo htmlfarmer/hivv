@@ -189,6 +189,7 @@
       <button data-tab="measure">📊 MEASURE <span class="q">how fast, how much, how reliable?</span></button>
       <button data-tab="system">🩺 SYSTEM <span class="q">is it healthy?</span></button>
       <button data-tab="privacy">🔒 PRIVACY <span class="q">may anything leave?</span></button>
+      <button data-tab="crypto">🔑 CRYPTO <span class="q">is our data protected?</span></button>
       <button data-tab="network">🌐 NETWORK <span class="q">the homes?</span></button>
       <button data-tab="code">🧬 CODE <span class="q">what is being built?</span></button>
       <button data-tab="workflow">⚙️ WORKFLOW <span class="q">how is work moving?</span></button>
@@ -473,6 +474,38 @@
       </div>
     </div>
     <!-- ══════════════ CENTER B · NETWORK ══════════════ -->
+    <!-- C9 - CRYPTO -->
+    <div class="obs-tabpanel" data-panel="crypto">
+      <div class="obs-grid">
+        <section class="obs-panel span12" id="obs-crypto-keystore"
+                 title="source: /api/observatory/crypto (secret-store.which() + meta())">
+          <h2>&#128273; THE KEYSTORE <span class="obs-badge">where keys actually live - evidence, not config</span>
+            <span class="obs-badge" id="obs-crypto-backend"></span></h2>
+          <div class="obs-note">
+            <b>S1: a store never claims it is not holding the key.</b> A keyring
+            that refused a write falls back to the 0600 file floor and the
+            fallback is <b>counted below, never hidden</b>. Counts only - key
+            names, paths and material never leave this door.
+          </div>
+          <div id="obs-crypto-keystore-body"><div class="obs-empty">loading...</div></div>
+        </section>
+        <section class="obs-panel span6" id="obs-crypto-algorithms"
+                 title="source: /api/observatory/crypto (crypto module constants)">
+          <h2>&#129525; WHAT PROTECTS IT <span class="obs-badge">each claim sourced to the code that enforces it</span></h2>
+          <div id="obs-crypto-algo-body"><div class="obs-empty">loading...</div></div>
+        </section>
+        <section class="obs-panel span6" id="obs-crypto-rotation"
+                 title="source: /api/observatory/crypto (identity freshness + job-envelope TTL)">
+          <h2>&#128260; ROTATION &amp; EXPIRY <span class="obs-badge">keys rotate - artifacts expire</span></h2>
+          <div class="obs-note">
+            HIVV keys do <b>not</b> expire on a schedule: the current key signs
+            its successor, and a <b>stale rotation is refused even when the
+            signature is perfect</b>. Only signed artifacts carry an expiry.
+          </div>
+          <div id="obs-crypto-rotation-body"><div class="obs-empty">loading...</div></div>
+        </section>
+      </div>
+    </div>
     <div class="obs-tabpanel" data-panel="network">
       <div class="obs-grid">
         <section class="obs-panel span7" id="obs-network" title="source: /api/observatory/network (roster + bridge registry + real edges)">
