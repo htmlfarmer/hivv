@@ -322,7 +322,11 @@ def scan_history():
             text = cat.stdout.decode("utf-8")
         except UnicodeDecodeError:
             continue
-        for sev, kind, lineno, _ in scan_text(text, name):
+        # Path-less objects (commits) report their sha in the finding, so the
+        # ignore lookup must see the SAME string — passing "" made every
+        # commit-object finding unignorable (the .secret-guard-ignore HISTORY
+        # section could never match one).
+        for sev, kind, lineno, _ in scan_text(text, name or sha[:8]):
             findings.append((sev, kind, name or sha[:8], lineno))
     return findings
 
