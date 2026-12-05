@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**863 files** · **824 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**862 files** · **823 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -45,7 +45,6 @@ _repository root — guides, plans, entry scripts_
 - `.gitignore` — HIVV — a distributed AI network (at home and around the world)
 - `.secret-guard-ignore` — .secret-guard-ignore — known false positives for scripts/scan_secrets.py
 - `.secret-guard-suppress` — .secret-guard-suppress — regex SUPPRESSIONS for the machine-wide guard hook
-- `.shipnote.txt` — install SCOPE — user-only vs system-wide, now ASKED everywhere it was hard-coded. || WHAT WAS MISSING: scripts/setup-local.sh and…
 - `056.sql` — 056_ai_key_access.sql — WHO may spend a key.
 - `AGENTS.md` — AGENTS.md — AI Guide for HIVV
 - `CONTRIBUTING.md` — Contributing to HIVV
