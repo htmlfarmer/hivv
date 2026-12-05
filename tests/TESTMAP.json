@@ -793,6 +793,7 @@
    "tests/test_hub_breaker.py",
    "tests/test_hw_fingerprint.py",
    "tests/test_identity_cli.py",
+   "tests/test_install_scope.py",
    "tests/test_installer_ci.py",
    "tests/test_llm_build_tools.py",
    "tests/test_llm_factory.py",
@@ -964,6 +965,7 @@
    "tests/test_cli_link.py",
    "tests/test_dev_tools.py",
    "tests/test_install_handoff.py",
+   "tests/test_install_scope.py",
    "tests/test_llm_build_tools.py",
    "tests/test_setup_prompts.py",
    "tests/test_setup_scripts.py",
@@ -993,12 +995,14 @@
   ],
   "scripts/setup-local.ps1": [
    "tests/test_cli_install.py",
+   "tests/test_install_scope.py",
    "tests/test_setup_scripts.py"
   ],
   "scripts/setup-local.sh": [
    "tests/test_cli_install.py",
    "tests/test_dev_tools.py",
    "tests/test_install_handoff.py",
+   "tests/test_install_scope.py",
    "tests/test_setup_scripts.py"
   ],
   "scripts/sync-mirrors.sh": [
@@ -1008,6 +1012,7 @@
    "tests/test_airgap_bundle.py",
    "tests/test_cli_install.py",
    "tests/test_install_handoff.py",
+   "tests/test_install_scope.py",
    "tests/test_repo_scripts.py",
    "tests/test_scan_secrets.py",
    "tests/test_setup_auto.py",
@@ -1686,6 +1691,13 @@
    "public_html/install-hivv.ps1",
    "public_html/install-hivv.sh",
    "scripts/lib/deps.sh",
+   "scripts/setup-local.sh",
+   "setup.sh"
+  ],
+  "tests/test_install_scope.py": [
+   "public_html/hivv-cli.py",
+   "scripts/lib/deps.sh",
+   "scripts/setup-local.ps1",
    "scripts/setup-local.sh",
    "setup.sh"
   ],

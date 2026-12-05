@@ -42,6 +42,36 @@ function Write-Warn($m) { if (-not $Quiet) { Write-Host "  [!] $m"  -ForegroundC
 function Write-Fail($m) { Write-Host "  [x] $m" -ForegroundColor Red }
 function Write-Cmd($m)  { if (-not $Quiet) { Write-Host "    `$ $m" -ForegroundColor Cyan } }
 
+# ── ask a numbered question, never hang ───────────────────────────────────
+# The bash twin is d_ask_choice in scripts/lib/deps.sh — same contract:
+# MENU to the host, INDEX back to the caller, and a piped/CI/-Check/-Quiet
+# run takes the DEFAULT silently instead of waiting for a keyboard that is
+# not there. Returns the 1-based index.
+function Read-Choice {
+    param([string]$Question, [string[]]$Options, [int]$Default = 1)
+    if ($Check -or $Quiet) { return $Default }
+    try { if ([Console]::IsInputRedirected) { return $Default } } catch { return $Default }
+    Write-Host ""
+    Write-Host "  $Question" -ForegroundColor White
+    for ($i = 0; $i -lt $Options.Count; $i++) {
+        Write-Host ("    {0}) {1}" -f ($i + 1), $Options[$i])
+    }
+    $a = ''
+    try { $a = Read-Host ("  ? choice [{0}]" -f $Default) } catch { return $Default }
+    if ([string]::IsNullOrWhiteSpace($a)) { return $Default }
+    $n = 0
+    if ([int]::TryParse($a.Trim(), [ref]$n) -and $n -ge 1 -and $n -le $Options.Count) { return $n }
+    return $Default
+}
+
+function Test-IsElevated {
+    try {
+        $id = [Security.Principal.WindowsIdentity]::GetCurrent()
+        return ([Security.Principal.WindowsPrincipal]$id).IsInRole(
+            [Security.Principal.WindowsBuiltInRole]::Administrator)
+    } catch { return $false }
+}
+
 # ── I4: a private (company) install never joins the public hive ──────────
 # Same law as the bash scripts: HIVV_HIVE_JOIN=1 under strict is a
 # STARTUP REFUSAL (privacy-mode L2), so refuse -JoinHive here instead of
@@ -236,7 +266,77 @@ foreach ($p in @(8080, 8081, 8082, 8090, 11434, 1234, 5000, 8000)) {
         if ($r.StatusCode -eq 200) { Write-Ok "model server on 127.0.0.1:$p"; $found = $true }
     } catch { }
 }
-if (-not $found) { Write-Warn "no local model server found — install llama.cpp or ollama (see README)" }
+if (-not $found) {
+    Write-Warn "no local model server found"
+    # The OFFER is gated on -not $Check, the same way setup-local.sh gates
+    # on CHECK_ONLY: -Check validates and changes nothing, so it must not
+    # even raise the question. (Read-Choice would take the default anyway —
+    # this keeps the output identical to the bash twin.)
+    if (-not $Check) {
+    Write-Host ""
+    Write-Host "  A local model is what makes this machine useful to the hive." -ForegroundColor White
+    Write-Host "  It stays on your computer — open weights, no big-tech, no API bill."
+    # Offer the install (skipped by -Check: nothing may change). The scope
+    # wording is Windows-honest: shared files YES, auto-start at boot NO —
+    # there is no service manager here, so the option does not promise one.
+    $LlmChoice = Read-Choice 'Install a local AI model?' @(
+        'Yes - install llama.cpp + a recommended open model (best fit for this CPU, ~1-2GB)'
+        'Yes - install Ollama instead (simpler, one session at a time)'
+        "No - I'll add a cloud API key later (no local model)"
+    ) 3
+    if ($LlmChoice -eq 1 -or $LlmChoice -eq 2) {
+        $LlmScope = Read-Choice 'Where should the model live?' @(
+            'Just for me - files in your home, starts when you run hivv start llm'
+            'System-wide - ONE shared copy for every user in ProgramData (needs admin)'
+        ) 1
+        # --scope is passed as SEPARATE tokens. A single '--scope user'
+        # string would reach argparse as one argv and be rejected; an array
+        # risks PowerShell binding it as one object. Bare tokens are exact.
+        $ScopeLabel = 'user'
+        if ($LlmScope -eq 2) {
+            $ScopeLabel = 'system'
+            if (-not (Test-IsElevated)) {
+                Write-Warn 'System-wide needs an elevated shell - installing for you only'
+                $ScopeLabel = 'user'
+            }
+        }
+        Write-Host ""
+        # NOTE the name: PowerShell variables are case-insensitive, so a
+        # local $Py would silently overwrite the $py resolved back in step 3.
+        $LlmPy = Get-Command python -ErrorAction SilentlyContinue
+        if (-not $LlmPy) { $LlmPy = Get-Command py -ErrorAction SilentlyContinue }
+        $CliScript = Join-Path $RepoRoot 'public_html\hivv-cli.py'
+        if ($LlmChoice -eq 1) {
+            Write-Step "Installing llama.cpp + a recommended model..."
+            if ($LlmPy) {
+                & $LlmPy.Source $CliScript llm setup --yes --scope $ScopeLabel
+                if ($LASTEXITCODE -eq 0) { Write-Ok "Local model installed (--scope $ScopeLabel)" }
+                else { Write-Warn "llama.cpp setup did not finish - retry with: hivv llm setup --scope $ScopeLabel" }
+            } else {
+                Write-Warn 'python not found — the local model CLI needs it:'
+                Write-Cmd 'winget install Python.Python.3.12'
+                Write-Cmd 'hivv llm setup'
+            }
+        } else {
+            Write-Step "Installing Ollama..."
+            if (Get-Command winget -ErrorAction SilentlyContinue) {
+                winget install --id Ollama.Ollama -e --accept-source-agreements --accept-package-agreements
+            } elseif (Get-Command choco -ErrorAction SilentlyContinue) {
+                choco install ollama -y
+            } else {
+                Write-Warn 'no package manager found - install Ollama from https://ollama.com/download'
+            }
+            if (Get-Command ollama -ErrorAction SilentlyContinue) { Write-Ok 'Ollama installed' }
+            else { Write-Warn 'Ollama install did not finish - retry from https://ollama.com/download' }
+        }
+    } else {
+        Write-Host "  Skipped — you can add one any time:"
+        Write-Cmd 'hivv llm setup'
+        Write-Cmd 'hivv add openai <your-key>'
+    }
+    Write-Host ""
+    }
+}
 
 # ── 5. data directory ───────────────────────────────────────────────────
 if (-not $DataDir) {
@@ -350,7 +450,27 @@ try {
 # In that layout `hivv update` updates the INSTALLED copy instead of
 # overwriting the source tree it was run from.
 Write-Step "Installing the hivv command"
+# ── install SCOPE — ASK, don't decide (the same law as setup.sh) ──────────
+# Just-for-me needs no elevation and touches nothing outside your profile;
+# system-wide puts the command in Program Files and on the MACHINE path so
+# every account gets `hivv`. A piped/-Check/-Quiet run takes the default.
 $CliPrefix = Join-Path $env:USERPROFILE '.local'
+$CliScope  = 'user'
+$ScopeChoice = Read-Choice 'Where should HIVV be installed?' @(
+    'Just for me (recommended to start) - lives in %USERPROFILE%\.local, no password, nothing to undo'
+    'System-wide (for everyone) - lives in Program Files, every user gets hivv (needs admin)'
+) 1
+if ($ScopeChoice -eq 2) {
+    if (Test-IsElevated) {
+        $CliScope = 'system'
+        $CliPrefix = Join-Path $env:ProgramFiles 'hivv'
+        Write-Ok 'Install scope: system-wide (all users on this machine)'
+    } else {
+        Write-Warn 'System-wide needs an elevated shell - installing for you only'
+    }
+} else {
+    Write-Ok "Install scope: just for you ($env:USERPROFILE)"
+}
 $CliBin    = Join-Path $CliPrefix 'bin'
 $CliLib    = Join-Path $CliPrefix 'lib\hivv'
 try {
@@ -368,11 +488,15 @@ try {
     Write-Ok "hivv installed -> $CliBin\hivv.cmd"
 
     # Make the bin dir reachable in FUTURE shells (registry PATH).
-    $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
-    if (-not $userPath) { $userPath = '' }
-    if ($userPath -notlike "*$CliBin*") {
-        [Environment]::SetEnvironmentVariable('Path', ($userPath.TrimEnd(';') + ';' + $CliBin), 'User')
-        Write-Ok "Added $CliBin to your PATH (new terminals)"
+    # USER scope writes the per-user PATH; SYSTEM scope writes the MACHINE
+    # path — the whole point of system-wide is that OTHER accounts resolve
+    # `hivv` too, and a User-scope entry would only ever reach you.
+    $pathScope = if ($CliScope -eq 'system') { 'Machine' } else { 'User' }
+    $regPath = [Environment]::GetEnvironmentVariable('Path', $pathScope)
+    if (-not $regPath) { $regPath = '' }
+    if ($regPath -notlike "*$CliBin*") {
+        [Environment]::SetEnvironmentVariable('Path', ($regPath.TrimEnd(';') + ';' + $CliBin), $pathScope)
+        Write-Ok "Added $CliBin to your PATH ($pathScope scope, new terminals)"
     }
     if ($env:Path -notlike "*$CliBin*") { $env:Path = $env:Path + ';' + $CliBin }
     if (Get-Command hivv.cmd -ErrorAction SilentlyContinue) {
