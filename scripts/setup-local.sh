@@ -52,6 +52,27 @@ warn()  { printf '  %s!%s %s\n' "$YLW" "$RST" "$1"; }
 fail()  { printf '  %s✗%s %s\n' "$RED" "$RST" "$1"; }
 info()  { printf '  %s→%s %s\n' "$DIM" "$RST" "$1"; }
 
+# which fetcher does THIS box have? advice we print must be runnable here —
+# a wget-only box told to `curl …` hits the very error we are fixing.
+entry_fetch() {
+    if command -v curl >/dev/null 2>&1; then printf 'curl -sSL'
+    elif command -v wget >/dev/null 2>&1; then printf 'wget -qO-'
+    else printf 'curl -sSL'; fi
+}
+
+# http_ok <url> [max-time] — true when the URL answers. curl OR wget, so a
+# wget-only box is never told its own healthy gateway or model server is
+# down. `curl -f` semantics: a 4xx/5xx is a FAILED probe, not a success.
+http_ok() {
+    if command -v curl >/dev/null 2>&1; then
+        curl -fsS --max-time "${2:-5}" "$1" >/dev/null 2>&1
+    elif command -v wget >/dev/null 2>&1; then
+        wget -q --timeout="${2:-5}" -O - "$1" >/dev/null 2>&1
+    else
+        return 1
+    fi
+}
+
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --join-hive) JOIN_HIVE=1; shift ;;
@@ -136,12 +157,10 @@ fi
 step "Probing for local model servers"
 FOUND_MODELS=0
 for port in 8080 8081 8082 8090 11434 1234 5000 8000; do
-    if command -v curl >/dev/null 2>&1; then
-        if curl -fsS --max-time 1 "http://127.0.0.1:$port/v1/models" >/dev/null 2>&1 \
-           || curl -fsS --max-time 1 "http://127.0.0.1:$port/api/tags" >/dev/null 2>&1; then
-            ok "model server on 127.0.0.1:$port"
-            FOUND_MODELS=1
-        fi
+    if http_ok "http://127.0.0.1:$port/v1/models" 1 \
+       || http_ok "http://127.0.0.1:$port/api/tags" 1; then
+        ok "model server on 127.0.0.1:$port"
+        FOUND_MODELS=1
     fi
 done
 [[ "$FOUND_MODELS" -eq 1 ]] || warn "no local model server found — install llama.cpp or ollama (see README)"
@@ -224,7 +243,9 @@ PID=$!
 echo "$PID" > "$DATA_DIR/hivv.pid"
 sleep 3
 
-if curl -fsS --max-time 5 "http://127.0.0.1:$PORT/api/health" >/dev/null 2>&1; then
+# curl OR wget — a wget-only box (Ubuntu Desktop, Debian) must not be told
+# its own healthy gateway is down.
+if http_ok "http://127.0.0.1:$PORT/api/health" 5; then
     ok "gateway is healthy on http://127.0.0.1:$PORT"
     info "health : http://127.0.0.1:$PORT/api/health"
     info "partner: http://127.0.0.1:$PORT/api/partner/manifest"
@@ -302,9 +323,18 @@ if curl -fsS --max-time 5 "http://127.0.0.1:$PORT/api/health" >/dev/null 2>&1; t
             HIVV_CLI="hivv"
         elif [ -f "$REPO_ROOT/public_html/hivv-cli.py" ] && command -v python3 >/dev/null 2>&1; then
             HIVV_CLI="python3 $REPO_ROOT/public_html/hivv-cli.py"
-        elif command -v curl >/dev/null 2>&1; then
-            if curl -fsSL --connect-timeout 15 --max-time 90 https://hivv.org/hivv-cli.py \
-                 -o "$DATA_DIR/hivv-cli.py" 2>/dev/null && [ -s "$DATA_DIR/hivv-cli.py" ]; then
+        elif command -v curl >/dev/null 2>&1 || command -v wget >/dev/null 2>&1; then
+            # curl OR wget — a wget-only box must still be able to fetch
+            # the client (Ubuntu Desktop, Debian/minimal ship no curl).
+            CLI_OK=0
+            if command -v curl >/dev/null 2>&1; then
+                curl -fsSL --connect-timeout 15 --max-time 90 https://hivv.org/hivv-cli.py \
+                     -o "$DATA_DIR/hivv-cli.py" 2>/dev/null && CLI_OK=1
+            else
+                wget -q --connect-timeout=15 --timeout=90 \
+                     -O "$DATA_DIR/hivv-cli.py" https://hivv.org/hivv-cli.py 2>/dev/null && CLI_OK=1
+            fi
+            if [ "$CLI_OK" -eq 1 ] && [ -s "$DATA_DIR/hivv-cli.py" ]; then
                 chmod 0755 "$DATA_DIR/hivv-cli.py"
                 HIVV_CLI="python3 $DATA_DIR/hivv-cli.py"
                 ok "CLI downloaded to $DATA_DIR/hivv-cli.py"
@@ -322,7 +352,7 @@ if curl -fsS --max-time 5 "http://127.0.0.1:$PORT/api/health" >/dev/null 2>&1; t
             info "opt out : hivv volunteer off"
         else
             warn "the agent did not start — try: hivv start"
-            warn "install the CLI first: curl -sSL https://hivv.org/install-hivv.sh | bash"
+            warn "install the CLI first: $(entry_fetch) https://hivv.org/install-hivv.sh | bash"
         fi
     else
         info "running local-only (not registered as a hive node)"
