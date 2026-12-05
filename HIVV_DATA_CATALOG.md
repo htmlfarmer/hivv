@@ -2,7 +2,7 @@
 
 > **Generated** by scripts/gen_data_catalog.py - the measured table is
 > not hand-edited. Regenerate after adding a table.
-> Measured: **2026-12-05 03:39 UTC**
+> Measured: **2026-12-05 03:40 UTC**
 
 ## Why this file exists
 
