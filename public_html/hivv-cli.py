@@ -35785,6 +35785,39 @@ def _dial_routes_load() -> dict:
         return {}
 
 
+def _local_key_candidates() -> list:
+    """The stored-keys tier of the shim's ladder (Phase 3, HIVV_FAILOVER_PLAN).
+
+    Built fresh from $STATE_DIR/keys/*.json on every request, so a deleted
+    key disappears at once. The candidates carry NAMES, endpoints and
+    dialects — NEVER key material (L2): the Authorization header is built
+    from the file itself at request time, not from any route cache. This is
+    what makes OpenCode survive a total outage with ONE baseURL: the shim
+    still answers when the hub and every bee are gone, from the keys the
+    user already has."""
+    out = []
+    for rec in _key_list():
+        base = str(rec.get("api_endpoint") or "")
+        api_key = str(rec.get("api_key") or "")
+        if not base or not api_key:
+            continue
+        dialect = str(rec.get("format") or "openai")
+        model = (str(rec.get("model") or "")
+                 or (_key_default_model(rec.get("provider")) or ""))
+        out.append({
+            "transport": "local-key",
+            "endpoint": _key_chat_url(base, dialect),
+            "node_id": f"key:{rec.get('name') or 'key'}",
+            "label": str(rec.get("name") or "key"),
+            "provider": str(rec.get("provider") or rec.get("name") or "key"),
+            "dialect": dialect,
+            "model": model,
+            "stick_key": None,
+            "ticket": "",
+        })
+    return out
+
+
 def _dial_off_marker() -> Path:
     """`hivv dial off` leaves this file; `hivv dial on` removes it.
     While it exists setup must NOT auto-start the shim (the user said no)."""
@@ -37565,6 +37598,8 @@ def cmd_dial(args) -> None:
     def _report(cand, ok, latency_ms):
         """Fire-and-forget: tell the hub how the forwarded request went."""
         transport = cand.get("transport")
+        if transport == "local-key":
+            return   # the hub did NOT route this — never claim it did (L3)
         if transport not in ("direct", "hub", "relay"):
             transport = "direct"
 
@@ -37623,7 +37658,8 @@ def cmd_dial(args) -> None:
                         age = int(time.time() - cache["ts"]) if cache["ts"] else 0
                     self._send_json(200, {"ok": True, "shim": "hivv-dial",
                                           "pid": os.getpid(),
-                                          "candidates": n, "cache_age_s": age})
+                                          "candidates": n, "cache_age_s": age,
+                                          "provider_keys": len(_key_list())})
                     return
                 if path == "/v1/models":
                     data = [{"id": mid, "object": "model", "created": created,
@@ -37674,6 +37710,12 @@ def cmd_dial(args) -> None:
                 # ── 2. dial the hub (cached 60s; last_good forever) ─
                 cands, _dial_id = _dial(auth, len(raw) // 4,
                                          bool(body.get("tools")), mode, model)
+                # Phase 3: the stored-keys tier — AFTER the bees/hub, so a key
+                # only speaks when the hive cannot, and present even when the
+                # dial came back empty (cold start + hub down). Never under
+                # --pin: a pin is an explicit choice of ONE target.
+                if not pin:
+                    cands = list(cands or []) + _local_key_candidates()
                 if not cands:
                     self._send_json(502, {"error": {
                         "message": "hivv dial: hub unreachable and no cached route",
@@ -37706,6 +37748,15 @@ def cmd_dial(args) -> None:
                 # NB: Content-Length is per-candidate — a direct bee may get
                 # the model field rewritten (_fwd_payload), which changes size.
 
+                # The stored-key records, read ONCE per request and only when
+                # a key candidate is actually in the list (L2: memory only —
+                # nothing here is written to disk or logs).
+                key_recs = None
+                if any(isinstance(c, dict) and c.get("transport") == "local-key"
+                       for c in cands):
+                    key_recs = {str(r.get("name") or ""): r
+                                for r in _key_list()}
+
                 chosen = None
                 status = 0
                 stream_err = None    # upstream transport error (no rotation once committed)
@@ -37720,6 +37771,20 @@ def cmd_dial(args) -> None:
                     fwd.pop("X-Hivv-Ticket", None)   # ticket is per-candidate
                     if cand.get("ticket"):
                         fwd["X-Hivv-Ticket"] = str(cand["ticket"])
+                    if cand.get("transport") == "local-key":
+                        # The client's HIVV credential means nothing to a
+                        # provider: the STORED key speaks for this box, in the
+                        # dialect the provider needs, read from the file at
+                        # request time. Key deleted since the dial → this
+                        # candidate is skipped (the ladder keeps rotating).
+                        krec = (key_recs or {}).get(str(cand.get("label") or ""))
+                        if not krec or not krec.get("api_key"):
+                            continue
+                        fwd.pop("Authorization", None)
+                        fwd.pop("x-api-key", None)
+                        fwd.update(_key_auth_headers(
+                            str(krec["api_key"]),
+                            str(cand.get("dialect") or "openai")))
                     payload = _fwd_payload(raw, body, cand)
                     fwd["Content-Length"] = str(len(payload))
                     conn = None
@@ -37746,6 +37811,14 @@ def cmd_dial(args) -> None:
                                     self.send_header(hk, hv.replace("\r", " ").replace("\n", " "))
                                 except Exception:
                                     pass   # skip an unencodable header, keep the stream
+                            if chosen.get("transport") == "local-key":
+                                # L3: say WHO answered — the provider never
+                                # sends this itself, and the hub was not in
+                                # the path at all.
+                                self.send_header(
+                                    "X-Hivv-Answered-By",
+                                    f"{chosen.get('provider')}/{chosen.get('model')}"
+                                    f" (direct, local-key)")
                             self.send_header("Cache-Control", "no-cache")
                             self.send_header("Connection", "close")
                             self.end_headers()
@@ -37799,7 +37872,7 @@ def cmd_dial(args) -> None:
                     return
                 ok = status < 500 and stream_err is None
                 transport = chosen.get("transport")
-                if transport not in ("direct", "hub", "relay"):
+                if transport not in ("direct", "hub", "relay", "local-key"):
                     transport = "direct"
                 print(f"[DIAL] {time.strftime('%H:%M:%S')} "
                       f"{chosen.get('node_id') or '?'} {chosen.get('model') or '?'} "

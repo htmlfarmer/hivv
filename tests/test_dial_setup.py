@@ -914,3 +914,153 @@ class TestShimRestartDuringOutage:
                 proc.kill()
             bee.shutdown()
             bee.server_close()
+
+
+# ── Phase 3 (HIVV_FAILOVER_PLAN): the stored-keys tier ────────────────────
+#
+# OpenCode keeps ONE baseURL (the shim). This tier is what makes that URL
+# survive a TOTAL outage: hub dead AND every bee dead → the shim still
+# answers from the keys on this box, straight to the provider. The law it
+# keeps (L2): candidates carry NAMES and endpoints — key material is read
+# from the file at request time and never written to a route cache, a log
+# line or healthz.
+
+class TestLocalKeyTier:
+    def test_candidates_carry_no_key_material(self, tmp_path, monkeypatch):
+        keys_dir = tmp_path / "keys"
+        keys_dir.mkdir()
+        (keys_dir / "mykey.json").write_text(json.dumps({
+            "api_key": "zz9", "api_endpoint": "http://10.0.0.9/v1",
+            "format": "openai", "model": "real-model", "provider": "mimo",
+        }), encoding="utf-8")
+        monkeypatch.setattr(cli, "_key_store_dir", lambda: keys_dir)
+        cands = cli._local_key_candidates()
+        assert len(cands) == 1
+        c = cands[0]
+        assert c["transport"] == "local-key"
+        assert c["node_id"] == "key:mykey"
+        assert c["endpoint"] == "http://10.0.0.9/v1/chat/completions"
+        assert c["model"] == "real-model"
+        assert c["dialect"] == "openai"
+        dumped = json.dumps(cands)
+        assert "zz9" not in dumped, "L2: a route candidate must never carry the key"
+
+    def test_keyless_files_are_skipped(self, tmp_path, monkeypatch):
+        keys_dir = tmp_path / "keys"
+        keys_dir.mkdir()
+        (keys_dir / "broken.json").write_text(json.dumps(
+            {"api_endpoint": "http://10.0.0.9/v1"}), encoding="utf-8")
+        monkeypatch.setattr(cli, "_key_store_dir", lambda: keys_dir)
+        assert cli._local_key_candidates() == []
+
+    def test_totally_dead_hub_serves_from_the_key_tier(self, tmp_path):
+        """Dead hub + dead bee + one stored key → the shim STILL answers."""
+        served = {"headers": {}, "body": None}
+
+        class Provider(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                n = int(self.headers.get("content-length") or 0)
+                served["body"] = json.loads(self.rfile.read(n) or b"{}")
+                served["headers"] = dict(self.headers)
+                out = json.dumps({
+                    "choices": [{"message": {"role": "assistant",
+                                             "content": "from-the-key-tier"}}]
+                }).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(out)))
+                self.end_headers()
+                self.wfile.write(out)
+
+            def log_message(self, *a):
+                pass
+
+        prov = http.server.HTTPServer(("127.0.0.1", 0), Provider)
+        prov_port = prov.server_address[1]
+        threading.Thread(target=prov.serve_forever, daemon=True).start()
+
+        state = tmp_path / "state"
+        (state / "keys").mkdir(parents=True)
+        (state / "keys" / "mykey.json").write_text(json.dumps({
+            "api_key": "zz9",
+            "api_endpoint": f"http://127.0.0.1:{prov_port}/v1",
+            "format": "openai", "model": "real-model", "provider": "mimo",
+        }), encoding="utf-8")
+        # a PRIOR session's routes: a bee that is now dead — the key tier
+        # must be tried AFTER it and still win (rotation order).
+        dead = _free_port()
+        (state / "dial-routes.json").write_text(json.dumps({
+            "saved_at": int(time.time()), "dial_id": "stale",
+            "candidates": [{"transport": "direct", "node_id": "deadbee",
+                            "model": "m", "stick_key": None,
+                            "endpoint": f"http://127.0.0.1:{dead}/v1/x"}],
+        }), encoding="utf-8")
+
+        dead_hub = _free_port()
+        shim_port = _free_port()
+        log = tmp_path / "shim.log"
+        env = dict(os.environ, PYTHONUNBUFFERED="1",
+                   HIVV_STATE_DIR=str(state),
+                   HIVV_HUB=f"http://127.0.0.1:{dead_hub}")
+
+        def _tail():
+            try:
+                return log.read_text(encoding="utf-8", errors="replace")[-1500:]
+            except OSError:
+                return "(no shim output captured)"
+
+        with open(log, "wb") as fh:
+            proc = subprocess.Popen(
+                [sys.executable, str(CLI), "dial", "--port", str(shim_port)],
+                stdout=fh, stderr=subprocess.STDOUT, env=env)
+        try:
+            deadline = time.time() + 10
+            while time.time() < deadline:
+                if cli._dial_health(shim_port, timeout=0.5):
+                    break
+                if proc.poll() is not None:
+                    pytest.fail(f"shim exited early rc={proc.returncode}\n"
+                                f"--- shim output ---\n{_tail()}")
+                time.sleep(0.2)
+            else:
+                pytest.fail("shim never became healthy\n"
+                            f"--- shim output ---\n{_tail()}")
+
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{shim_port}/v1/chat/completions",
+                data=json.dumps({"model": "auto", "stream": False,
+                                 "messages": [{"role": "user",
+                                               "content": "ping"}]}).encode(),
+                headers={"Content-Type": "application/json",
+                         "Authorization": "Bearer client-hivv-junk"},
+                method="POST")
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                assert resp.status == 200
+                answered_by = resp.headers.get("X-Hivv-Answered-By", "")
+                out = json.loads(resp.read().decode("utf-8", "replace"))
+            assert out["choices"][0]["message"]["content"] == "from-the-key-tier"
+            assert answered_by == "mimo/real-model (direct, local-key)", (
+                "L3: the receipt must name the provider and the path")
+
+            # the request that reached the provider: OUR key, OUR dialect,
+            # the REAL model — never the client's HIVV credential, never 'auto'
+            assert served["headers"].get("Authorization") == "Bearer zz9"
+            assert served["body"]["model"] == "real-model"
+            assert served["body"]["messages"][0]["content"] == "ping"
+
+            # healthz counts the tier (labels only) ...
+            with urllib.request.urlopen(
+                    f"http://127.0.0.1:{shim_port}/healthz", timeout=5) as h:
+                hz = json.loads(h.read().decode())
+            assert hz.get("provider_keys") == 1
+
+            # ... and the key value never appears in the log (L2)
+            assert "zz9" not in _tail(), "L2: the key must never reach the log"
+        finally:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+            prov.shutdown()
+            prov.server_close()
