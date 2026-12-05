@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**854 files** · **815 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**852 files** · **813 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -41,14 +41,12 @@ Open work lives in **`HIVV_BACKLOG.md`**; the log of shipped features lives in
 
 _repository root — guides, plans, entry scripts_
 
-- `.dockerignore` — .dockerignore — what the company image does NOT need
 - `.gitignore` — HIVV — a distributed AI network (at home and around the world)
 - `.secret-guard-ignore` — .secret-guard-ignore — known false positives for scripts/scan_secrets.py
 - `.secret-guard-suppress` — .secret-guard-suppress — regex SUPPRESSIONS for the machine-wide guard hook
 - `056.sql` — 056_ai_key_access.sql — WHO may spend a key.
 - `AGENTS.md` — AGENTS.md — AI Guide for HIVV
 - `CONTRIBUTING.md` — Contributing to HIVV
-- `Dockerfile` — Dockerfile — HIVV Company Private edition
 - `FILE_INDEX.md` — FILE_INDEX.md — what every file in this repo is
 - `FUTURE_NOTES.md` — HIVV.org — Future Architecture Notes
 - `HIVV_ACCESS_PLAN.md` — HIVV Access Plan — free hive tier · private keys · sellable access · free-area controls
