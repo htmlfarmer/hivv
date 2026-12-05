@@ -2711,10 +2711,14 @@ app.patch('/api/keys/:id/access', async (req, res) => {
             return res.status(403).json({ error: 'not your key', code: 'NOT_OWNER' });
         }
 
+        // The WHO only means anything for the list scope — so switching away
+        // from it CLEARS the list, or a key would carry a stale allowlist
+        // that reads like a permission it no longer has.
+        const who = scope === 'list' ? granted.join(',') : '';
         const upd = await pool.query(
             'UPDATE ai_keys SET access_scope = $1, share_to = $2 WHERE id = $3 '
             + 'RETURNING id, key_name, access_scope, share_to',
-            [scope, granted.join(','), id]);
+            [scope, who, id]);
         await router.loadKeys();
         res.json({
             success: true,
