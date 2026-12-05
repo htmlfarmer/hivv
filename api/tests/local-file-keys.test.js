@@ -137,7 +137,7 @@ test('P6: no-database mode refreshes file keys too (loadKeys, not just boot)', a
 test('4B: the file dialect reaches the provider — anthropic is not openai', async () => {
     await withDataDir(async ({ writeKey, stubPool }) => {
         // no endpoint on purpose: the default must come from PROVIDER_DEFAULTS
-        writeKey('anthropic', { api_key: 'fake-ant', format: 'anthropic' });
+        writeKey('anthropic', { api_key: 'fake', format: 'anthropic' });
         const r = new AIRouter(stubPool);
         await r.loadKeys();
         const entry = (r.keysByProvider.get('local:anthropic') || [])[0];
@@ -154,7 +154,7 @@ test('4B: the file dialect reaches the provider — anthropic is not openai', as
 
 test('4B: a bare PROVIDER_DEFAULTS file loads its own format and url', async () => {
     await withDataDir(async ({ writeKey, stubPool }) => {
-        writeKey('mimo', { api_key: 'fake-mimo' });
+        writeKey('mimo', { api_key: 'fake' });
         const r = new AIRouter(stubPool);
         await r.loadKeys();
         const entry = (r.keysByProvider.get('local:mimo') || [])[0];
@@ -170,7 +170,7 @@ test('4B: a bare PROVIDER_DEFAULTS file loads its own format and url', async () 
 test('4B: the FILE endpoint beats the provider default', async () => {
     await withDataDir(async ({ writeKey, stubPool }) => {
         writeKey('anthropic', {
-            api_key: 'fake-ant', format: 'anthropic',
+            api_key: 'fake', format: 'anthropic',
             api_endpoint: 'https://proxy.example/v1',
         });
         const r = new AIRouter(stubPool);
