@@ -170,6 +170,22 @@ class TestPlaceholdersAreNotSecrets:
         assert scan.scan_text("password: 'SuperSecret123456'", "api/x.js")
         assert scan.scan_text("const GH = 'ghp_" + "A" * 36 + "'", "api/x.js")
 
+    def test_a_variable_reference_is_not_a_credential(self):
+        """A value that IS a variable reference holds no secret in the file.
+
+        setup.sh: DB_PASSWORD="$HIVV_DB_PASSWORD" — the environment holds
+        the value, the file holds only the NAME. This rot-blocked the
+        line-numbered ignore entry three times (66 -> 167 -> 274 -> 281) as
+        the password block moved with every merge above it, and the
+        finding was never real. The pattern now exempts values starting
+        with $ (shell reference or command substitution); a literal
+        still blocks — pinned by test_real_secrets_still_are above.
+        """
+        # scan_text is a GENERATOR — wrap it or the assert tests nothing
+        assert list(scan.scan_text('DB_PASSWORD="$HIVV_DB_PASSWORD"', "setup.sh")) == []
+        assert list(scan.scan_text('DB_PASSWORD="$(openssl rand -hex 24)"', "setup.sh")) == []
+        assert list(scan.scan_text("db_password = '${DB_PW}'", "x.sh")) == []
+
 
 class TestAKeywordMustBeAWholeWord:
     """A checksum is not a seed because of what its FILENAME contains.

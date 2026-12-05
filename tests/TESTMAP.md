@@ -238,7 +238,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `scripts/setup-local.ps1` | `tests/test_cli_install.py`, `tests/test_setup_scripts.py` |
 | `scripts/setup-local.sh` | `tests/test_cli_install.py`, `tests/test_dev_tools.py`, `tests/test_install_handoff.py`, `tests/test_setup_scripts.py` |
 | `scripts/sync-mirrors.sh` | `tests/test_repo_scripts.py` |
-| `setup.sh` | `tests/test_cli_install.py`, `tests/test_install_handoff.py`, `tests/test_repo_scripts.py`, `tests/test_setup_auto.py`, `tests/test_setup_prompts.py`, `tests/test_setup_scripts.py` |
+| `setup.sh` | `tests/test_cli_install.py`, `tests/test_install_handoff.py`, `tests/test_repo_scripts.py`, `tests/test_scan_secrets.py`, `tests/test_setup_auto.py`, `tests/test_setup_prompts.py`, `tests/test_setup_scripts.py` |
 
 ## tests → sources
 
@@ -454,7 +454,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `tests/test_resume_not_reregister.py` | `api/lib/orchestrator.js`, `public_html/hivv-cli.py` |
 | `tests/test_rollback.py` | `public_html/hivv-cli.py` |
 | `tests/test_salah_cli.py` | `public_html/hivv-cli.py` |
-| `tests/test_scan_secrets.py` | `api/server.js`, `api/x.js`, `scripts/scan_secrets.py` |
+| `tests/test_scan_secrets.py` | `api/server.js`, `api/x.js`, `scripts/scan_secrets.py`, `setup.sh` |
 | `tests/test_set_command.py` | `api/lib/orchestrator.js`, `public_html/hivv-cli.py` |
 | `tests/test_setup_auto.py` | `public_html/hivv-cli.py`, `setup.sh` |
 | `tests/test_setup_prompts.py` | `scripts/lib/deps.sh`, `setup.sh` |

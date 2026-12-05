@@ -993,6 +993,7 @@
    "tests/test_cli_install.py",
    "tests/test_install_handoff.py",
    "tests/test_repo_scripts.py",
+   "tests/test_scan_secrets.py",
    "tests/test_setup_auto.py",
    "tests/test_setup_prompts.py",
    "tests/test_setup_scripts.py"
@@ -1886,7 +1887,8 @@
   "tests/test_scan_secrets.py": [
    "api/server.js",
    "api/x.js",
-   "scripts/scan_secrets.py"
+   "scripts/scan_secrets.py",
+   "setup.sh"
   ],
   "tests/test_set_command.py": [
    "api/lib/orchestrator.js",

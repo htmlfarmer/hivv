@@ -135,7 +135,8 @@ Wave 1 starts immediately after this commit.
       systemd, USER-scope env instead of a service file, same VERIFIED vs
       CONFIGURED checks including the real outbound probe. Pinned by a test
       asserting every installer the docs advertise actually ships.
-- [ ] **A1.12** ⬜ `companies/README.md` · `checksums.txt`
+- [x] **A1.12** ✅ `companies/README.md` · `checksums.txt` — SHIPPED (#126): the
+      index lists every file, checksums verified both ways by test
 - [ ] **A1.13** ⬜ **Signed release artifacts** + pinned versions + signature verification
       (currently: sha256 when published, warn when not)
 - [ ] **A1.14** ⬜ Downloadable **air-gap bundle** actually produced and published
@@ -156,7 +157,9 @@ Wave 1 starts immediately after this commit.
 - [ ] **A2.3** ⬜ **`api/lib/company-instance.js`** — `instance_id`, `company_name`, `data_owner`
 - [x] **A2.4** ✅ **`HIVV_BIND_HOST` honoured by `server.js`** + posture reports
       the effective bind — shipped in `2c677de`, live in production
-- [ ] **A2.5** ⬜ Credentials never exposed through API responses (audit the response shapes)
+- [x] **A2.5** ✅ Credentials never exposed through API responses — SHIPPED
+      (#121): A6.4's battery sweeps every kept door's response for credential
+      shapes (placeholder law inherited from scan_secrets)
 - [ ] **A2.6** ⬜ Separate application DB credentials from administrator credentials
 - [ ] **A2.7** ⬜ Automatic, configurable backups
 - [ ] **A2.8** ⬜ Encryption at rest (documented OS/storage encryption)
@@ -196,14 +199,16 @@ Wave 1 starts immediately after this commit.
 - [x] **A4.4** OpenAPI documents all four + a private-install section
 - [ ] **A4.5** ⬜ `GET /api/company/{config,users,storage,backup/status,models,agents,projects}`
       (admin-authenticated)
-- [ ] **A4.6** ⬜ **Partner surface describes the installed edition** —
-      `/api/partner/manifest` still says `local_first` but not `edition`;
-      a company instance must not advertise itself as a global hive participant
+- [x] **A4.6** ✅ **Partner surface describes the installed edition** — SHIPPED
+      (#121): the manifest carries `edition` + `privacy_mode` from the one
+      resolver (unknown on failed posture, never a guess) + two stable feature
+      keys; contrast-tested personal-vs-company
 - [ ] **A4.7** ⬜ **MCP works cleanly against a local-only node** with no hub connectivity —
       verify, and gate per-tool permissions + the policy verdict
 - [ ] **A4.8** ⬜ **A2A works locally** without hivv.org
-- [ ] **A4.9** ⬜ **`/api/public/status` must not leak internal company topology**
-      when run privately (it currently publishes node/hardware shape)
+- [x] **A4.9** ✅ **`/api/public/status` must not leak internal company topology**
+      — SHIPPED (#121): closed by the private route gate (DROP → 404
+      disabled_in_private_mode) and PINNED by A6.4's dropped-doors test
 
 ## A5 · Website & AI discovery 🚧 — the "point your AI at it" ask
 
@@ -270,7 +275,10 @@ Wave 1 starts immediately after this commit.
       the clamp · company space · egress · DNS-proof · audit fields · discovery surfaces · installer contract
 - [x] **A6.2** `hivv company verify-privacy` — probes the RUNNING gateway, never trusts the config
 - [x] **A6.3** `PRIVACY.md` — threat notes, egress matrix, **known limits stated honestly**
-- [ ] **A6.4** ⬜ **`api/tests/company-privacy.test.js`** — the network-isolation suite:
+- [x] **A6.4** ✅ **`api/tests/company-privacy.test.js`** — the network-isolation
+      suite — SHIPPED (#121): spawns real gateways (company + forced-join +
+      personal contrast), zero fake-hub connections across the whole battery,
+      empty egress log, bearer matrix, runs in every CI cycle. Original:
       · does not contact hivv.org · GitHub · cloud AI · external embeddings · analytics
       · does not register a node · does not send prompts/documents/memory outward
       · no external model fallback · **keeps operating with NO internet**
