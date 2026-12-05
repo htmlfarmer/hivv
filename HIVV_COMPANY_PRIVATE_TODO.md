@@ -389,7 +389,7 @@ HIVV_ALLOWED_PEERS=node2.corp,node3.corp,10.0.0.5,node:9f3a…
 | **HIVV-MEMORY** | private knowledge and distributed memory | ⬜ Phase 5 |
 | **HIVV-TRUST** | node identity, reputation and permissions | ⬜ Phase 6 |
 
-## C0 · Mesh config (the part that ships first) ⬜
+## C0 · Mesh config (the part that ships first) ✅ shipped 2026-12-03 — all 9 ticked
 
 - [x] **C0.1** ✅ **`HIVV_MESH_MODE`** — `strict-local` (default) · `private-mesh` · `public-hive`
 - [x] **C0.2** ✅ **`HIVV_ALLOWED_PEERS`** — parsed once in `privacy-mode.js`, lowercased, deduped
