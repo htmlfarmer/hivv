@@ -142,7 +142,10 @@ Wave 1 starts immediately after this commit.
 - [ ] **A1.14** ⬜ Downloadable **air-gap bundle** actually produced and published
       — **docs no longer advertise a URL that 404s** (they now show how to BUILD
       the bundle from a checkout); publishing signed bundles is still open
-- [ ] **A1.15** ⬜ `--with-llm` implemented (flag parses, body not wired)
+- [x] **A1.15** ✅ `--with-llm` wired — SHIPPED 2026-12-04: the prompt's
+      default flips 3 (No) → 1 (llama.cpp) when the flag is set, so a
+      scripted `curl … | bash -s -- --with-llm` actually installs (the
+      offer still appears interactively — the help line says so).
 - [ ] **A1.16** ⬜ Encrypted backups + documented restoration
 - [x] **A1.17** ✅ **`HIVV_BIND_HOST` reaches the socket** — SHIPPED by the
       `ai-private-plan` session (`2c677de fix(private): bind truth`), and it is
@@ -287,7 +290,15 @@ Wave 1 starts immediately after this commit.
       no public credentials present · none exposed via API · user permissions ·
       employee isolation · document + memory access control · backup restore
 - [ ] **A6.6** ⬜ **Deployment matrix** — Ubuntu · Debian · Windows · macOS · Docker · air-gapped
-- [ ] **A6.7** ⬜ **Automated privacy acceptance** as a suite (the CLI command exists; wire to CI)
+- [x] **A6.7** ✅ **Automated privacy acceptance wired to CI** — SHIPPED
+      2026-12-04: `tests/private_install` has NO test_* functions, so
+      pytest collected NOTHING from it — it is now INVOKED by a named
+      CI step (local-install.yml, Linux), and the harness gained §11b:
+      a CLEAN second company spawn (the main one carries HIVV_HIVE_JOIN=1
+      ON PURPOSE, so its posture is rightly FAILED) runs
+      `hivv company verify-privacy` — which exits 1 on any FAIL. The
+      CLI's env-file search gained $HIVV_DATA_DIR/hivv.env (where
+      setup-local.sh writes it), so a data-dir install verifies too.
 - [ ] **A6.8** ⬜ **Security documentation**: threat model · data-flow diagram · network egress
       matrix · auth model · encryption model · backup/recovery · update procedure ·
       incident response · known limitations

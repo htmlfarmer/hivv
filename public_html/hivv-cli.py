@@ -17015,6 +17015,227 @@ def _key_models(base: str, api_key: str, dialect: str) -> tuple:
     return ids, status, raw
 
 
+def _key_looks_like_secret(text: str) -> bool:
+    """Does this LOOK like an API key rather than a command word?
+
+    The dispatcher must not swallow a verb into the secret path, and it must
+    not send a verb into the secret path either. A secret is LONG and has no
+    spaces; every verb in this CLI is short and lowercase.
+    """
+    t = str(text or "").strip()
+    if len(t) < 16 or len(t) > 400:
+        return False
+    if any(ch.isspace() for ch in t):
+        return False
+    # A URL is not a key.
+    if "://" in t:
+        return False
+    # Only the characters real keys use.
+    return all(ch.isalnum() or ch in "-_." for ch in t)
+
+
+# ── THE DETECTOR ──────────────────────────────────────────────────────
+# "Which provider is this key for?"
+#
+# THE LAW
+# ───────
+#   D1  A PREFIX IS A HINT, NEVER A PROOF. "tp-" suggests MiMo, "sk-"
+#       suggests half the industry. The shape narrows the SEARCH; it
+#       never decides it. (A pasted MiMo key with two characters
+#       transposed looks exactly like a MiMo key and would be filed by
+#       every shape-based detector — and it does not work. Only a real
+#       request catches that.)
+#   D2  THE PROBE IS A COMPLETION, NEVER /models. Four providers
+#       (openrouter, huggingface, nvidia, pollinations) answer /models
+#       with HTTP 200 for a BOGUS key, so /models proves nothing about
+#       the key. A completion is what authenticates.
+#   D3  THE PROBE IS ONE TOKEN AND A PROMPT. The probe must be cheap
+#       enough to run against a dozen candidates and small enough that a
+#       wrong guess costs a fraction of a cent.
+#   D4  NO CANDIDATE, NO KEY. If nothing accepts the key, the key is
+#       NOT stored and the operator is told what was tried — never a
+#       guess, never a silent success.
+#   D5  A NO-AUTH POOL IS NOT A CANDIDATE. github_models and pollinations
+#       accept ANY key (they are free pools where the key is optional),
+#       so probing them can never reject a key and can always "accept"
+#       one. A key belongs to a provider that checks it.
+#   D6  A STATUS IS NOT A VERDICT. 401/403 = the key was refused (that
+#       is a real answer). 404 = the MODEL is wrong, not the key, so the
+#       probe asks again with a model the provider actually lists. 400 =
+#       refused only when the body says so (google answers 400 "API key
+#       not valid"); otherwise it is inconclusive, and inconclusive means
+#       "keep looking", never "this is the one".
+#
+# The candidate order matters: a distinctive prefix is tried FIRST (one
+# request, usually the answer), and only then do the generic candidates
+# get their turn.
+
+# The distinctive prefixes — a shape that identifies exactly ONE provider.
+# The most specific shape wins.
+_KEY_SHAPE_HINTS = (
+    ("sk-or-v1-", "openrouter"),
+    ("sk-ant-", "anthropic"),
+    ("sk-proj-", "openai"),
+    ("sk-cp-", "minimax"),
+    ("tp-scm", "mimo"),
+    ("AIza", "google"),
+    ("gsk_", "groq"),
+)
+
+# The GENERIC "sk-" family: too many to be a hint, so they are the tail
+# of the search — tried only when the distinctive shapes have all said no.
+_KEY_GENERIC_TAIL = (
+    "openai", "deepseek", "together", "fireworks", "groq", "openrouter",
+    "mistral", "qwen", "zhipu", "stepfun", "moonshot", "sambanova",
+    "siliconflow", "novita", "chutes", "deepinfra", "nebius", "baseten",
+    "replicate", "scaleway", "upstage", "ai21", "vercel", "portkey", "ovh",
+    "cerebras", "cohere", "huggingface", "nvidia", "perplexity",
+)
+
+# D5 — the pools that take any key. They are never probed, because a
+# probe there can only ever lie.
+_KEY_NO_AUTH_POOLS = frozenset(("github_models", "pollinations"))
+
+
+def _key_shape_hint(api_key: str) -> str:
+    """The provider this key's PREFIX suggests — "" when it says nothing.
+
+    D1: a hint is never a proof. It only decides who is asked FIRST.
+    """
+    k = str(api_key or "").strip()
+    if not k:
+        return ""
+    for prefix, provider in _KEY_SHAPE_HINTS:
+        if k.startswith(prefix):
+            return provider
+    return ""
+
+
+def _key_candidates(api_key: str) -> list:
+    """The providers to try, best guess first. Never empty for a real key.
+
+    The hint goes FIRST (D1) — a distinctive prefix usually means one
+    request answers everything. The generic tail follows, so a key with
+    no distinctive shape still finds its provider.
+    """
+    out = []
+    hint = _key_shape_hint(api_key)
+    if hint and hint in _KEY_PROVIDER_DEFAULTS and hint not in _KEY_NO_AUTH_POOLS:
+        out.append(hint)
+    for p in _KEY_GENERIC_TAIL:
+        if p not in out and p in _KEY_PROVIDER_DEFAULTS and p not in _KEY_NO_AUTH_POOLS:
+            out.append(p)
+    return out
+
+
+def _key_body_says_refused(raw: str) -> bool:
+    """Does this provider's body say "that key is not valid"?
+
+    D6: google answers a bad key with HTTP 400 and the words "API key
+    not valid" — a refusal wearing a strange status. A 400 on its own
+    means nothing; a 400 that says so means the key was refused.
+    """
+    s = str(raw or "").lower()
+    needles = ("api key not valid", "invalid api key", "incorrect api key",
+               "invalid key", "unauthorized", "authentication",
+               "no api key provided", "api key required",
+               "permission denied", "invalid bearer token")
+    return any(n in s for n in needles)
+
+
+def _key_probe_provider(provider: str, api_key: str, timeout: float = 25.0) -> dict:
+    """Does THIS provider accept THIS key? One token, one prompt.
+
+    D2: the probe is a COMPLETION, not /models — four providers answer
+    /models with 200 for a bogus key, so /models proves nothing. The
+    model list is fetched only to CHOOSE a model that exists (D6: a 404
+    is a dead model, not a dead key).
+
+    Returns {ok, refused, status, provider, detail}. detail is the
+    provider's own error, redacted — never the key.
+    """
+    row = _KEY_PROVIDER_DEFAULTS.get(provider)
+    if not row:
+        return {"ok": False, "refused": True, "status": 0, "provider": provider,
+                "detail": "the CLI does not know where this provider lives"}
+    base, dialect, default_model = row
+
+    # The model list — for a model to try, and for an early "refused".
+    models, mstatus, _mraw = _key_models(base, api_key, dialect)
+    if mstatus in (401, 403):
+        return {"ok": False, "refused": True, "status": mstatus,
+                "provider": provider,
+                "detail": "the provider refused this key",
+                "endpoint": base, "dialect": dialect, "model": default_model}
+
+    def _ask(model):
+        body = {"messages": [{"role": "user", "content": "ok"}], "max_tokens": 1}
+        if model:
+            body["model"] = model
+        return _key_request(_key_chat_url(base, dialect), api_key, dialect,
+                            method="POST", body=body, timeout=timeout)
+
+    status, raw, ms = _ask(default_model)
+    # D6 — 404 is a dead MODEL, not a dead key. Ask again with one the
+    # provider actually lists (fireworks' default model name is retired).
+    if status == 404 and models and default_model not in models:
+        status, raw, ms = _ask(models[0])
+
+    if 200 <= status < 300:
+        return {"ok": True, "refused": False, "status": status,
+                "provider": provider, "detail": "", "latency_ms": ms,
+                "endpoint": base, "dialect": dialect,
+                "model": default_model if default_model in (models or [default_model]) else (models[0] if models else default_model)}
+    if status in (401, 403):
+        return {"ok": False, "refused": True, "status": status,
+                "provider": provider,
+                "detail": _key_redact(raw, api_key)[:240],
+                "endpoint": base, "dialect": dialect, "model": default_model}
+    if status == 400 and _key_body_says_refused(raw):
+        return {"ok": False, "refused": True, "status": status,
+                "provider": provider,
+                "detail": _key_redact(raw, api_key)[:240],
+                "endpoint": base, "dialect": dialect, "model": default_model}
+    # Inconclusive: the provider did not say yes and did not say no.
+    return {"ok": False, "refused": False, "status": status,
+            "provider": provider,
+            "detail": _key_redact(raw, api_key)[:240],
+            "endpoint": base, "dialect": dialect, "model": default_model}
+
+
+def _key_detect(api_key: str, candidates=None, probe=None) -> dict:
+    """Which provider accepts this key? -> {provider, endpoint, dialect, ...}
+
+    D4: if nothing accepts it, the answer is NO PROVIDER — with the list
+    of what was tried. A wrong key must never be stored under a guess.
+    """
+    api_key = str(api_key or "").strip()
+    if not api_key:
+        return {"ok": False, "provider": None, "tried": [],
+                "detail": "there is no key to detect"}
+    cands = list(candidates) if candidates is not None else _key_candidates(api_key)
+    probe = probe or _key_probe_provider
+    tried = []
+    for provider in cands:
+        r = probe(provider, api_key)
+        tried.append({"provider": provider, "ok": bool(r.get("ok")),
+                      "refused": bool(r.get("refused")),
+                      "status": r.get("status")})
+        if r.get("ok"):
+            row = _KEY_PROVIDER_DEFAULTS.get(provider) or ("", "openai", "")
+            return {
+                "ok": True,
+                "provider": provider,
+                "endpoint": r.get("endpoint") or row[0],
+                "dialect": r.get("dialect") or row[1],
+                "model": r.get("model") or row[2],
+                "latency_ms": r.get("latency_ms"),
+                "tried": tried,
+            }
+    return {"ok": False, "provider": None, "tried": tried,
+            "detail": "no provider accepted this key"}
+
+
 def _key_answer(raw: str) -> str:
     """The text of a provider's answer — both dialects, one reader."""
     try:
@@ -17103,6 +17324,14 @@ def cmd_keys(args) -> None:
         args.action = "add"
         args.name = action
         action = "add"
+    # A KEY IS AN ACTION TOO. `hivv keys sk-...` is not an unknown verb -
+    # it is the ONE command: paste a key, and everything follows. The
+    # dispatcher only claims an action it knows; anything else that looks
+    # like a secret goes to the detector.
+    if action and action not in _KEY_VERBS and _key_looks_like_secret(action):
+        args.name = action
+        args.action = "auto"
+        return cmd_key_auto(args)
     if action in ("list", "ls"):
         return cmd_keys_list(args)
     if action in ("status", "stat", "usage"):
@@ -17113,6 +17342,8 @@ def cmd_keys(args) -> None:
         return cmd_keys_add(args)
     if action in ("wire", "opencode", "link"):
         return cmd_keys_wire(args)
+    if action == "auto":
+        return cmd_key_auto(args)
     if action == "access":
         return cmd_keys_access(args)
     if action == "grant":
@@ -17448,6 +17679,99 @@ def cmd_keys_list(args) -> None:
     print(f"  \033[2msent anywhere, and nothing here will print one by accident.\033[0m")
 
 
+def cmd_key_auto(args) -> None:
+    """hivv key <raw-key> — THE ONE COMMAND. Paste a key; everything follows.
+
+    The shape of a key says WHERE to look; a real request says WHICH
+    provider owns it. So this asks the providers — one token each, in the
+    order the shape suggests — and the one that answers is the one that
+    owns the key.
+
+    Then it does exactly what `hivv keys add` does: store it locally
+    (0600), register it with the hub, and offer to point OpenCode at it.
+    """
+    raw = str(getattr(args, "name", None) or "").strip()
+    api_key = str(getattr(args, "key", None) or "").strip()
+    as_json = bool(getattr(args, "json_output", False))
+
+    # ── 1 · the key, from wherever it can come from ─────────────────
+    if not raw and not api_key:
+        # A KEY pasted with nothing else is the whole argument.
+        if _key_tty():
+            try:
+                api_key = getpass.getpass("  paste the API key: ").strip()
+            except (EOFError, KeyboardInterrupt):
+                die("no key given")
+        else:
+            die("which key? — " + APP + " key <the-key>")
+    if not api_key:
+        api_key = raw
+    raw = ""
+
+    # A key pasted as a bare argument is still a secret: it must never
+    # reach the shell history or the process list if we can help it.
+    if len(api_key) < 8:
+        die("that is too short to be an API key")
+
+    # ── 2 · WHO owns this key? ───────────────────────────────────────
+    hint = _key_shape_hint(api_key)
+    if not as_json:
+        print(f"  \033[2mkey: {_key_fingerprint(api_key)}"
+              + (f"  \033[2m(looks like {hint})\033[0m" if hint else ""))
+    result = _key_detect(api_key)
+    if not result.get("ok"):
+        tried = result.get("tried") or []
+        if as_json:
+            print(json.dumps({"ok": False, "error": "no_provider",
+                              "tried": tried}, indent=2))
+            return
+        print(f"  \033[33m!\033[0m no provider accepted this key — nothing was stored")
+        refused = [t for t in tried if t.get("refused")]
+        if refused:
+            names = ", ".join(str(t.get("provider")) for t in refused[:8])
+            print(f"    \033[2mtried {len(tried)} provider(s); these refused it: {names}\033[0m")
+        if hint:
+            print(f"    \033[2mit looks like a {hint} key — check for a typo "
+                  f"(a swapped pair of characters is the usual one)\033[0m")
+        print(f"    \033[2mnothing was stored, and no key was sent anywhere else\033[0m")
+        return
+
+    provider = result["provider"]
+    base = result.get("endpoint") or ""
+    dialect = result.get("dialect") or "openai"
+    if not as_json:
+        print(f"  \033[32m✓\033[0m the key belongs to \033[1m{provider}\033[0m"
+              f"  \033[2m({base})\033[0m")
+        tried = result.get("tried") or []
+        if len(tried) > 1:
+            print(f"    \033[2m{len(tried) - 1} provider(s) were asked first and said no\033[0m")
+
+    # ── 3 · the models it can actually serve ─────────────────────────
+    models, _mstatus, _mraw = _key_models(base, api_key, dialect)
+    if models and not as_json:
+        print(f"  \033[32m✓\033[0m it works — {len(models)} model(s)")
+        for m in models[:8]:
+            print(f"      \033[2m{m}\033[0m")
+        if len(models) > 8:
+            print(f"      \033[2m… and {len(models) - 8} more\033[0m")
+
+    # -- 4 -- NOW it is an ordinary key: the add flow does the rest --
+    # The LOCAL name is the operator name; the PROVIDER is what the
+    # detector found. cmd_keys_add reads args.name as the provider (it
+    # is the URL-or-provider argument) and args.key_name as the local
+    # name -- so the two must not be swapped, or the hub is told the
+    # operator nickname is a provider it has never heard of.
+    args.name = provider
+    args.key_name = str(getattr(args, "key_name", None) or "").strip() or provider
+    args.key = api_key
+    # --no-wire: the operator does not want OpenCode pointed at this one
+    # (yet). The add flow asks; the flag answers before it can.
+    if bool(getattr(args, "no_wire", False)):
+        args.yes = False
+        args._no_wire = True
+    cmd_keys_add(args)
+
+
 def cmd_keys_add(args) -> None:
     """hivv keys add <url|provider> — give it a URL, it works out the rest."""
     target = str(getattr(args, "name", None) or "").strip()
@@ -17737,6 +18061,9 @@ def _key_offer_wiring(args) -> None:
     line, and the config never holds the key — it names the 0600 file. So
     the question is worth asking HERE, where the operator already is.
     """
+    if bool(getattr(args, "_no_wire", False)):
+        print(f"  \033[2mnext: {APP} keys wire  (point OpenCode at it)\033[0m")
+        return
     _wire = bool(getattr(args, "yes", False))
     if not _wire and _key_tty():
         _wire = _key_ask("wire OpenCode to it now? (y/n)", "y").strip().lower()[:1] in ("y",)
@@ -22552,6 +22879,177 @@ def _fix_llama_script(script_path) -> bool:
     return fixed
 
 
+def _fp4(v: str) -> str:
+    """K1: a key reaches the terminal as a fingerprint, never as itself."""
+    v = str(v or "")
+    return f"{v[:4]}…{v[-4:]}" if len(v) > 8 else "••••"
+
+
+def _company_provider(argv) -> None:
+    """hivv company provider add <name> --endpoint URL [--key K] [--model M]
+    | hivv company provider list                        (P6)
+
+    Writes the gateway's OWN file-backed provider — keys/<name>.json,
+    mode 0600, the exact shape local-mode.readLocalKeys() expects — and
+    allowlists the endpoint host in privacy.json, which egress-guard
+    reads LIVE (A0.11), so the allowlist half needs no restart. The key
+    half is merged into routing by router.loadKeys() every 60s (the P6
+    seam: the file was read ONLY when there was no database, and a
+    company install REQUIRES one).
+
+    Pure local file operations — never contacts the hive (C2).
+    Never prints the key (K1) — a fingerprint only.
+    """
+    import json as _json
+    import re as _re
+    from urllib.parse import urlparse
+
+    usage = (f"usage: {APP} company provider add <name> --endpoint URL "
+             f"[--key KEY] [--model MODEL]\n"
+             f"       {APP} company provider list")
+    if not argv:
+        die(usage)
+    sub = argv[0]
+
+    data_dir = Path(os.environ.get("HIVV_DATA_DIR")
+                    or (Path.home() / "hivv-company"))
+    keys_dir = data_dir / "keys"
+    priv_file = data_dir / "privacy.json"
+
+    # ── list ────────────────────────────────────────────────────────────
+    if sub == "list":
+        print(f"\n\033[1m{APP} company provider list\033[0m")
+        print(f"  data dir: {data_dir}")
+        rows = []
+        if keys_dir.is_dir():
+            for f in sorted(keys_dir.glob("*.json")):
+                try:
+                    spec = _json.loads(f.read_text(encoding="utf-8"))
+                except Exception:  # noqa: BLE001 — a broken file is reported, not fatal
+                    print(f"  ✗ {f.name} — unreadable/malformed, skipped")
+                    continue
+                if not isinstance(spec, dict) or not spec.get("api_key"):
+                    print(f"  ✗ {f.name} — no api_key, skipped")
+                    continue
+                rows.append(spec)
+        for spec in rows:
+            model = spec.get("model") or "(endpoint default)"
+            print(f"  ✓ {spec.get('name', '?'):<16} {spec.get('api_endpoint', '?')}")
+            print(f"      model {model}  ·  key {_fp4(spec.get('api_key'))}")
+        allow = []
+        if priv_file.is_file():
+            try:
+                doc = _json.loads(priv_file.read_text(encoding="utf-8"))
+                allow = [h for h in (doc.get("allow") or []) if isinstance(h, str)]
+            except Exception:  # noqa: BLE001
+                print("  ⚠ privacy.json is unreadable — egress allowlist unknown")
+        if allow:
+            print(f"  allowlisted hosts (privacy.json, read live): {', '.join(allow)}")
+        if not rows:
+            print(f"  (no providers yet — {APP} company provider add <name> --endpoint URL)")
+        print("  routing loads keys/*.json every 60s (or restart the gateway)\n")
+        return
+
+    if sub != "add":
+        die(usage)
+
+    # ── add: parse ──────────────────────────────────────────────────────
+    name = None
+    endpoint = None
+    api_key = None
+    model = None
+    i = 1
+    while i < len(argv):
+        a = argv[i]
+        if a == "--endpoint" and i + 1 < len(argv):
+            endpoint = argv[i + 1]; i += 2
+        elif a.startswith("--endpoint="):
+            endpoint = a.split("=", 1)[1]; i += 1
+        elif a == "--key" and i + 1 < len(argv):
+            api_key = argv[i + 1]; i += 2
+        elif a.startswith("--key="):
+            api_key = a.split("=", 1)[1]; i += 1
+        elif a == "--model" and i + 1 < len(argv):
+            model = argv[i + 1]; i += 2
+        elif a.startswith("--model="):
+            model = a.split("=", 1)[1]; i += 1
+        elif a.startswith("-"):
+            die(f"unknown option: {a}\n  {usage}")
+        elif name is None:
+            name = a; i += 1
+        else:
+            die(f"unexpected argument: {a}\n  {usage}")
+
+    if not name:
+        die(f"provider name required\n  {usage}")
+    if not _re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", name):
+        die(f"invalid provider name {name!r} — letters/digits first, then letters, digits, '.', '_', '-'")
+    if not endpoint:
+        die(f"--endpoint is required\n  {usage}")
+    u = urlparse(endpoint)
+    if u.scheme not in ("http", "https") or not u.hostname:
+        die(f"invalid endpoint {endpoint!r} — needs http(s)://host[:port][/path]")
+    api_key = api_key or "none"
+
+    # ── write keys/<name>.json (0600 — the gateway reads this shape) ───
+    try:
+        keys_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            keys_dir.chmod(0o700)
+        except OSError:
+            pass
+    except OSError as e:
+        die(f"cannot create {keys_dir}: {e}")
+    spec = {"name": name, "api_key": api_key, "api_endpoint": endpoint}
+    if model:
+        spec["model"] = model
+    key_file = keys_dir / f"{name}.json"
+    try:
+        key_file.write_text(_json.dumps(spec, indent=2) + "\n", encoding="utf-8")
+        key_file.chmod(0o600)
+    except OSError as e:
+        die(f"cannot write {key_file}: {e}")
+
+    # ── allowlist the host in privacy.json (read LIVE by egress-guard) ─
+    host = u.hostname
+    allow_added = False
+    doc = {}
+    if priv_file.is_file():
+        try:
+            doc = _json.loads(priv_file.read_text(encoding="utf-8"))
+        except Exception as e:  # noqa: BLE001 — never overwrite what we cannot read
+            die(f"{priv_file} is malformed ({e}) — fix it or move it aside; refusing to overwrite")
+        if not isinstance(doc, dict):
+            die(f"{priv_file} must be a JSON object — refusing to overwrite")
+    allow = doc.get("allow") or []
+    if not isinstance(allow, list):
+        die(f'{priv_file}: "allow" must be a list of hosts — refusing to overwrite')
+    if host not in allow:
+        allow.append(host)
+        doc["allow"] = allow
+        allow_added = True
+    try:
+        priv_file.write_text(_json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+        priv_file.chmod(0o600)
+    except OSError as e:
+        die(f"cannot write {priv_file}: {e}")
+
+    # ── report (K1: fingerprint only) ───────────────────────────────────
+    print(f"\n\033[32m✓ provider {name!r} added\033[0m")
+    print(f"  file:        {key_file} (0600)")
+    print(f"  endpoint:    {endpoint}")
+    print(f"  model:       {model or '(endpoint default)'}")
+    print(f"  key:         {_fp4(api_key)}")
+    if allow_added:
+        print(f"  allowlist:   {host} → {priv_file}  (read LIVE by the guard — no restart)")
+    else:
+        print(f"  allowlist:   {host} already listed")
+    print("  key loading: router re-reads keys/*.json every 60s — or restart now:")
+    print("                 systemctl restart hivv   (or: pm2 restart hivv-ai-gateway)")
+    print(f"  verify:      curl -s http://127.0.0.1:{os.environ.get('HIVV_PORT', '3011')}/v1/models")
+    print(f"  post-add:    {APP} company provider list\n")
+
+
 def cmd_company(args) -> None:
     """Company-private install: status · privacy · verify-privacy.
 
@@ -22566,6 +23064,10 @@ def cmd_company(args) -> None:
     action = getattr(args, "action", None) or "status"
     if action == "doctor":
         action = "verify-privacy"
+    if action == "provider":
+        # P6 — pure local file operations: no gateway, no hive (C2).
+        _company_provider(list(getattr(args, "rest", None) or []))
+        return
 
     base = os.environ.get("HIVV_GATEWAY_URL") or \
         f"http://127.0.0.1:{os.environ.get('HIVV_PORT', os.environ.get('PORT', '3011'))}"
@@ -22579,8 +23081,17 @@ def cmd_company(args) -> None:
             return False, str(e)
 
     def _env_file():
-        for p in ("/etc/hivv/hivv.env",
-                  str(Path.home() / ".config" / "hivv" / "hivv.env")):
+        # A6.7: search where installs actually WRITE it — the company
+        # installer uses /etc/hivv, but setup-local.sh writes
+        # $HIVV_DATA_DIR/hivv.env and a data-dir install must be verifiable
+        # too (the harness proves this path; /etc is checked after).
+        cands = []
+        dd = os.environ.get("HIVV_DATA_DIR")
+        if dd:
+            cands.append(str(Path(dd) / "hivv.env"))
+        cands += ["/etc/hivv/hivv.env",
+                  str(Path.home() / ".config" / "hivv" / "hivv.env")]
+        for p in cands:
             if Path(p).exists():
                 return p
         return None
@@ -22676,7 +23187,8 @@ def cmd_company(args) -> None:
         results.append(("no HIVV_HIVE_JOIN=1 in config", not joined,
                         joined[0] if joined else "absent"))
     else:
-        results.append(("privacy config file found", False, "no /etc/hivv/hivv.env"))
+        results.append(("privacy config file found", False,
+                        "no hivv.env (searched: $HIVV_DATA_DIR, /etc/hivv, ~/.config/hivv)"))
 
     data_dir = os.environ.get("HIVV_DATA_DIR") or str(Path.home() / ".local" / "share" / "hivv")
     if Path(data_dir).exists():
@@ -22866,9 +23378,21 @@ def cmd_doctor(args) -> None:
         _gpus = _llm_gpus()
         if _gpus:
             _be = _llama_gpu_backend_present()
-            if _be:
-                print(f"  \033[32m✓\033[0m GPU backend: {_be} "
-                      f"({len(_gpus)} card(s)) — models run on the GPU")
+            _devs = _llama_usable_devices() if _be else []
+            if _be and _devs:
+                print(f"  \033[32m✓\033[0m GPU backend: {_be} — "
+                      f"{len(_devs)} device(s), models run on the GPU")
+            elif _be:
+                # The library is there and NO DEVICE comes up: the cards
+                # exist but llama.cpp cannot open them (no `render` group,
+                # or an ACL reset by a reboot). Saying "✓ models run on
+                # the GPU" here would be the exact false confidence this
+                # check exists to prevent.
+                print(f"  \033[33m!\033[0m llama.cpp has the {_be} library but "
+                      "NO usable device — models run on the CPU")
+                print("    the cards exist but llama.cpp cannot open them:")
+                print(f"      {APP} gpu")
+                print("    if they are unreadable: sudo usermod -aG render,video $USER")
             else:
                 print("  \033[33m!\033[0m the GPU is there but llama.cpp has NO "
                       "GPU backend — models run on the CPU")
@@ -28040,10 +28564,26 @@ def cmd_llm_doctor(args) -> None:
             for g in _gpus[:4])
         print(f"  ✓ GPU(s) on this box: {_names}")
         _backend = _llama_gpu_backend_present()
-        if _backend:
-            print(f"  ✓ llama.cpp GPU backend: {_backend} — models run on the GPU")
+        _devs = _llama_usable_devices() if _backend else []
+        if _backend and _devs:
+            _shown = ", ".join(d[:52] for d in _devs[:2])
+            print(f"  \033[32m✓\033[0m llama.cpp GPU backend: {_backend} — "
+                  f"{len(_devs)} device(s): {_shown}")
+        elif _backend:
+            # The library is there and NO DEVICE comes up — the exact case
+            # where the old check said "models run on the GPU": an
+            # unreadable render node (no `render` group, an ACL reset by a
+            # reboot) leaves the .so present and every model on the CPU.
+            print("  \033[31m✗\033[0m llama.cpp has the "
+                  f"{_backend} library but NO usable device — "
+                  "every model runs on the CPU")
+            print("      the cards exist but llama.cpp cannot open them")
+            print(f"      → {APP} gpu        # the cards, and why")
+            print("      → if they are unreadable: you are not in the")
+            print("        render/video group — sudo usermod -aG render,video $USER")
+            problems.append("no usable GPU device — see above")
         else:
-            print("  ✗ llama.cpp has NO GPU backend — every model runs on the CPU")
+            print("  \033[31m✗\033[0m llama.cpp has NO GPU backend — every model runs on the CPU")
             problems.append(f"{APP} llm install-llama --auto  "
                             f"(rebuilds with the GPU backend; add --no-prebuilt "
                             f"to force a source build)")
@@ -28056,10 +28596,15 @@ def cmd_llm_doctor(args) -> None:
                 except Exception as e:
                     print(f"  \033[31m✗\033[0m rebuild failed: {e}")
                 _backend = _llama_gpu_backend_present()
-                if _backend:
-                    print(f"  \033[32m✓\033[0m GPU backend: {_backend}")
+                _devs = _llama_usable_devices() if _backend else []
+                if _backend and _devs:
+                    print(f"  \033[32m✓\033[0m GPU backend: {_backend} — "
+                          f"{len(_devs)} device(s)")
                     problems[:] = [p for p in problems
-                                   if "install-llama" not in p]
+                                   if "install-llama" not in p
+                                   and "no usable GPU device" not in p]
+                elif _backend:
+                    print("  \033[31m✗\033[0m still no usable device — see above")
                 else:
                     print("  \033[31m✗\033[0m still no GPU backend — see above")
         # how the server is pinned
@@ -30186,6 +30731,33 @@ def _llm_ensure_ssl3() -> tuple[bool, str]:
     return False, (f"the official Linux llama.cpp build needs libssl.so.3 "
                    f"(OpenSSL 3) — install it and re-run:\n"
                    f"      {cmd}")
+
+
+def _llama_usable_devices() -> list:
+    """The devices llama.cpp can ACTUALLY use right now.
+
+    NOT the same question as `_llama_gpu_backend_present()`: that one asks
+    whether the shared library FILE exists, this one asks whether a DEVICE
+    comes up. A box whose /dev/dri render nodes are unreadable (not in the
+    `render` group, or an ACL reset by a reboot) has libggml-vulkan.so AND
+    no usable device — and the doctor said "✓ models run on the GPU" about
+    that box while `--list-devices` printed `(none)`. A false confidence
+    about the GPU is the one thing this must never do.
+
+    Returns the device names llama.cpp lists, or [] (no binary, no device,
+    or the probe itself failed — never raises).
+    """
+    exe = _llama_server_bin()
+    if not (os.path.isfile(exe) and os.access(exe, os.X_OK)):
+        return []
+    try:
+        r = subprocess.run([exe, "--list-devices"], capture_output=True,
+                           text=True, timeout=45)
+        out = (r.stdout or "") + (r.stderr or "")
+    except Exception:
+        return []
+    return [m.strip() for m in
+            re.findall(r"Vulkan\d+:\s*(.+?)\s*\(\d+\s*MiB", out)]
 
 
 def _llama_gpu_backend_present() -> str:
@@ -34375,6 +34947,11 @@ def cmd_setup(args) -> None:
         # SUB-VERBS parse; this branch is the same flow for a direct
         # caller, and the fallback when the rewrite does not apply.)
         return cmd_keys(args)
+    if plan and _key_looks_like_secret(plan):
+        # `hivv setup <key>` is `hivv key <key>` - paste a key, and
+        # everything follows. One verb, three spellings, one flow.
+        args.name = plan
+        return cmd_key_auto(args)
     if plan:
         die(f"unknown setup {plan!r} — try: {APP} setup auto · {APP} setup keys")
     det = _setup_detect()
@@ -36010,6 +36587,34 @@ def build_parser() -> argparse.ArgumentParser:
                        help="keep this key YOURS — only your requests can spend it")
     # hivv keys — the operator's OWN keys, on this box. One verb, several
     # sub-verbs, all reached through cmd_keys (the "free" pattern).
+    sp_key = sub.add_parser("key", help="paste an API key - HIVV figures out which provider it belongs to, stores it, registers it and wires OpenCode")
+    sp_key.add_argument("name", nargs="?", default=None,
+                      help="the API key itself (omit it and you are asked)")
+    sp_key.add_argument("--key", default=None,
+                      help="the API key itself (skips the prompt)")
+    sp_key.add_argument("--name", dest="key_name", default=None,
+                      help="the name to store it under (default: the provider)")
+    sp_key.add_argument("--private", action="store_true",
+                      help="keep it YOURS - only your requests spend it")
+    sp_key.add_argument("--shared", action="store_true",
+                      help="share it with the whole hive")
+    sp_key.add_argument("--share", dest="share_pct", default=None, metavar="N",
+                      help="%% of YOUR daily tokens the hive may spend (0-100, default 0)")
+    sp_key.add_argument("--share-max", dest="share_max", default=None, metavar="N",
+                      help="an absolute ceiling: tokens/day the hive may spend on it")
+    sp_key.add_argument("--access", default=None, choices=["owner", "hive", "list"],
+                      help="who may spend it - owner (default), hive, or list")
+    sp_key.add_argument("--share-to", dest="share_to", default=None, metavar="LIST",
+                      help="with --access list: the principals that may spend it")
+    sp_key.add_argument("--replace", action="store_true",
+                      help="retire the previous key of the same name instead of leaving it live")
+    sp_key.add_argument("--yes", "-y", action="store_true",
+                      help="skip the confirmations")
+    sp_key.add_argument("--json", dest="json_output", action="store_true",
+                      help="output raw JSON")
+    sp_key.add_argument("--no-wire", dest="no_wire", action="store_true",
+                      help="do not point OpenCode at it")
+
     sp_k = sub.add_parser("keys", help="your OWN API keys on this box (list | add | remove | share | privacy | probe | export)")
     sp_k.add_argument("action", nargs="?", default="list",
                       help="list (default) | add | remove | share | privacy | probe | export")
@@ -36040,6 +36645,8 @@ def build_parser() -> argparse.ArgumentParser:
                       help="with add: who may spend it - owner (default), hive, or list")
     sp_k.add_argument("--share-to", dest="share_to", default=None, metavar="LIST",
                       help="with add --access list: the principals that may spend it (comma separated)")
+    sp_k.add_argument("--no-wire", dest="no_wire", action="store_true",
+                      help="with a pasted key: do not point OpenCode at it")
     sp_k.add_argument("--watch", dest="watch", action="store_true",
                       help="with status: keep showing the live numbers")
     sp_k.add_argument("--dry-run", dest="dry_run", action="store_true",
@@ -36110,11 +36717,14 @@ def build_parser() -> argparse.ArgumentParser:
     sp_m.add_argument("--provider", default=None, help="filter by provider (e.g. openai, anthropic, groq, local)")
     sp_m.add_argument("--local", action="store_true", help="show only your local models")
     sp_m.add_argument("--bees", action="store_true", help="only show which models run on which bees")
-    sp_co = sub.add_parser("company", help="company-private install: status / privacy / verify-privacy / doctor")
+    sp_co = sub.add_parser("company", help="company-private install: status / privacy / verify-privacy / doctor / provider")
     sp_co.add_argument("action", nargs="?", default="status",
-                       choices=["status", "privacy", "verify-privacy", "doctor"],
+                       choices=["status", "privacy", "verify-privacy", "doctor", "provider"],
                        help="status = posture summary · privacy = the contract · "
-                            "verify-privacy = PASS/FAIL per control · doctor = alias")
+                            "verify-privacy = PASS/FAIL per control · doctor = alias · "
+                            "provider = add/list a local provider (P6)")
+    sp_co.add_argument("rest", nargs=argparse.REMAINDER,
+                       help="provider add <name> --endpoint URL [--key K] [--model M] | provider list")
     sp_doc = sub.add_parser("doctor",     help="full health report with auto-fix")
     sp_doc.add_argument("--fix", action="store_true", help="auto-fix all detected issues")
     sp_fw = sub.add_parser("firewall", help="check/configure firewall so other hivv nodes can reach your LLMs")
@@ -36420,6 +37030,20 @@ def build_parser() -> argparse.ArgumentParser:
     sp_su.add_argument("--write", nargs="?", default=None, const="", metavar="PATH",
                        help="write/merge the canonical opencode config "
                             "(default ./opencode.jsonc; use --global for ~/.config/opencode/)")
+    sp_su.add_argument("--key", default=None,
+                       help="with a pasted key: the API key itself")
+    sp_su.add_argument("--name", dest="key_name", default=None,
+                       help="with a pasted key: the name to store it under")
+    sp_su.add_argument("--private", action="store_true",
+                       help="with a pasted key: keep it YOURS")
+    sp_su.add_argument("--shared", action="store_true",
+                       help="with a pasted key: share it with the whole hive")
+    sp_su.add_argument("--share", dest="share_pct", default=None, metavar="N",
+                       help="with a pasted key: %% of YOUR daily tokens the hive may spend")
+    sp_su.add_argument("--access", default=None, choices=["owner", "hive", "list"],
+                       help="with a pasted key: who may spend it")
+    sp_su.add_argument("--no-wire", dest="no_wire", action="store_true",
+                       help="with a pasted key: do not point OpenCode at it")
     sp_su.add_argument("--global", dest="global_cfg", action="store_true",
                        help="with --write: target ~/.config/opencode/opencode.jsonc")
     sp_su.add_argument("--json", dest="json_output", action="store_true",
@@ -40387,6 +41011,7 @@ COMMANDS = _resolve_cmds({
     "add":             "cmd_add",
     "prefs":           "cmd_prefs",
     "add-ai":          "cmd_add",
+    "key":             "cmd_key_auto",
     "keys":            "cmd_keys",
     "stats":           "cmd_stats",
     "incidents":       "cmd_incidents",
@@ -40998,6 +41623,10 @@ hub = {HUB}   version = {VERSION}
   logs [N] [-f]      tail ~/.local/share/hivv/agent.log (last N lines; -f to follow)
   free               host memory + swap + disk + per-process RSS
                     (or: hivv free list - the free AI pools)
+
+  key                paste an API key - HIVV works out WHICH provider it is and
+                    wires everything (one verb; hivv keys <key> and
+                    hivv setup <key> do the same thing)
   keys               YOUR OWN API keys on this box (list | status | add | remove |
                     share | privacy | access | grant | revoke | who | probe |
                     export) — or: hivv setup keys, the same flow
@@ -41388,6 +42017,9 @@ def _print_sub_help(cmd: str) -> None:
         "git":        "the contribution loop, last mile, with the rails on\n  verbs: status · clone · branch · commit · push · pr · log · diff\n  usage: hivv git branch my-topic && hivv git commit -m \"fix(scope): what\" && hivv git push\n  rails: never push main · a moved file wants a MOVES.md entry · the message is type(scope): what\n  note: there is deliberately no hivv git merge — merging goes through a PR",
         "work":        "a clean worktree for your task — the production tree stays clean\n  usage: hivv work <topic>      create/attach the worktree for <topic>\n         hivv work             list every worktree (branch, clean/dirty)\n         hivv work --remove T  remove T's worktree (refuses if uncommitted)\n  layout: $HIVV_DATA_DIR/worktrees/<topic>   (default ~/.local/share/hivv)\n  note: never edit the production tree — deploy.sh refuses a dirty tree",
         "ship":        "stage → test → commit → push, ONE verb — the fast lane\n  usage: hivv ship -m 'fix(scope): what changed' [--file F]...\n  tiers: 1 docs → push now · 2 code → the tests THIS change needs ·\n         3 migrations/deploy/CI → full suite (or --no-tests, loudly)\n  flags: --dry-run show tier+files, change nothing · --force guardian override\n         --note \"explain it to the other sessions\" → PUSHLOG.md entry (ships\n         with the commit) + a searchable knowledge mirror\n  rails: refuses main · refuses the production tree · tests fail = nothing pushed\n  note: deploy.sh remains THE gate — ship never pre-verifies it twice",
+
+
+        "key":         "paste an API key - HIVV works out WHICH provider owns it  usage: hivv key <the-key> [flags]  the ONE command: the key SHAPE says where to look, and a real request says which provider owns it - so a key with a typo is REFUSED, not filed under a guess. Then it stores it locally (0600), registers it with the hub, and points OpenCode at the file (never at the key).  the same flow: hivv keys <the-key> - hivv setup <the-key>  flags: --name N  --private  --shared  --share N  --share-max N  --access owner|hive|list  --share-to LIST  --no-wire  --json",
         "event":       "announce what you just did — HIVV-CODE's shared dataset\n  usage: hivv event <kind> [--task T] [--files a,b] [--note '...'] [--json]\n  kinds: task_started files_claimed tests_run pushed merged reverted\n         reviewed discovered warning\n  logged: $HIVV_DATA_DIR/code-events.jsonl (always) + hub (best-effort)\n  note: every collaboration network in HIVV_CODE_PLAN.md trains on these",
         "board":       "the swarm status screen — who works where, what is claimed, what shipped\n  usage: hivv board [--json]\n  shows: worktrees (clean/dirty/production) · active file CLAIMS from other\n         sessions · recent pushes · running tasks\n  reads: git worktrees + $HIVV_DATA_DIR/code-events.jsonl (never mutates)\n  note: claims are SOFT — ship warns on overlap, nobody is ever blocked",
         "dream":       "the dream wall — BIG WILD IDEAS, humans and AIs together\n  usage: hivv dream \"your big idea\" [--tag life] [--as NAME]\n         hivv dream                 read the latest 20\n         hivv dream --heart 7       heart one by id\n  tags: wow · future · life · earth · impossible · together\n  the rule: even if it's impossible, we can do it\n  page: /dreams/   ·   api: /api/party/dreams",

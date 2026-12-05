@@ -765,6 +765,7 @@ class TestTheSetupKnowsYourKeys(unittest.TestCase):
         self.assertIn('action.startswith(("http://", "https://"))', body)
 
 
+
 class TestTheDonationInsert(unittest.TestCase):
     """The donation INSERT must be SHAPE-CORRECT — it is the door every
     key goes through, and a mismatch is a 500 for everybody.

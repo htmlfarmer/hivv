@@ -392,6 +392,25 @@ class TestSetupScripts:
             "both D9 spellings"
         )
 
+    def test_with_llm_is_wired_not_just_parsed(self):
+        """A1.15: the flag used to parse and then change NOTHING — a
+        non-TTY run takes d_ask_choice's default, so scripted
+        --with-llm installed nothing. The flag must READ (flip the
+        prompt's default to Yes/llama.cpp), and the help must say so."""
+        setup = read(SETUP)
+        reads = [l for l in setup.splitlines() if "WITH_LLM" in l]
+        assert len(reads) >= 3, (
+            f"WITH_LLM must appear as parse + assignment + READ, got: {reads}"
+        )
+        assert '[[ "$WITH_LLM" -eq 1 ]]' in setup, "the flag must be read"
+        assert "LLM_DEFAULT" in setup, "the prompt default must be flag-driven"
+        # the default WITHOUT the flag stays No (3) — the offer, not a shove
+        assert "LLM_DEFAULT=3" in setup
+        # and the help line tells the truth about what it does now
+        assert "--with-llm" in setup
+        assert "defaults to YES" in setup.split("Usage:")[1].split("./setup.sh --help")[0] or (
+            "defaults to YES" in setup
+        )
 
 if __name__ == "__main__":
     print("\nHIVV — setup script regression tests\n")
@@ -406,3 +425,4 @@ if __name__ == "__main__":
                 print(f"  \033[31mFAIL\033[0m  {meth}  {exc}")
     print(f"\n  exit {rc}\n")
     sys.exit(rc)
+
