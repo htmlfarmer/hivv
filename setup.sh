@@ -461,9 +461,26 @@ if [[ "$MODE" == "local" ]]; then
     nohup node server.js > "$LOG" 2>&1 &
     GW_PID=$!
     echo "$GW_PID" > "$DATA_DIR/hivv.pid"
-    sleep 3
+    # ONE sleep+curl gave the gateway 8s total. Under the deploy gate's
+    # load (a full suite — often two sessions at once on this box) node
+    # can need longer: a HEALTHY gateway was declared dead and the flow
+    # died before the join question (the gate failure of 2026-12-05).
+    # Poll up to 30s — and stop early when the process itself is gone
+    # (a crashed bind, e.g. EADDRINUSE, will never answer; its log tail
+    # below is the diagnosis, not another 30s of hoping).
+    GW_OK=0
+    for _gw in $(seq 1 30); do
+        sleep 1
+        if ! kill -0 "$GW_PID" 2>/dev/null; then
+            break
+        fi
+        if curl -fsS --max-time 3 "http://127.0.0.1:$PORT/api/health" >/dev/null 2>&1; then
+            GW_OK=1
+            break
+        fi
+    done
 
-    if curl -fsS --max-time 5 "http://127.0.0.1:$PORT/api/health" >/dev/null 2>&1; then
+    if [ "$GW_OK" -eq 1 ]; then
         print_success "Gateway is healthy on http://127.0.0.1:$PORT"
     else
         print_warning "Gateway did not come up — see $LOG"
