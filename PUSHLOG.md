@@ -26,6 +26,13 @@ EVERY push. `git pull` delivers it, exactly like MOVES.
 
 ## Entries (newest first)
 
+### 2026-12-05 — ai-hub-failover (feat(cli): 4A — 'hivv add' now keeps a LOCAL copy before it donates)
+
+- **Shipping:** HIVV_FAILOVER_PLAN 4A. `hivv add` used to POST the key to the hub and keep NOTHING — a hub outage lost the key entirely. Now: **prove it DIRECTLY against the provider** (the K3 proof extracted from `hivv keys add` into the shared `_key_prove()` — the two can never prove differently) → **write the 0600 local copy** (record + raw `.key` for OpenCode) → **then** donate. K4 on every path: hub unreachable → `the key IS saved on this box`; hub refuses identity → the proven local copy stays and the hint still prints; provider has no endpoint known and no `--endpoint` given → the OLD hub-only path (an endpoint-less file could not call anyone — the success line names `hivv keys add <url>` instead of pretending).
+- **Touching:** `public_html/hivv-cli.py` (`_key_prove` NEW · `cmd_keys_add` step4 now calls it · `cmd_add` prove→local→donate) · `tests/test_add_personal.py` (harness fakes the proof + redirects the key store to a tmp dir; +3 tests: dead-hub keeps the copy · proof goes to the PROVIDER endpoint · refused binding keeps it, but the code-0 line stays code-0-only).
+- **Heads-up:** add_personal+keys 111/111 · chat/shim batch 98/98 · scanner exit=0 pre-push. Remaining in plan: 4C (hot-reload) · 5 (P7 encryption) · 6 (fallback/doctor UX).
+- **Learned:** "the hub validates it" is a hidden single point of failure — the moment the hub became the ONLY validator, its outage silently ate user keys. Prove at the SOURCE, store locally, then bind.
+
 ### 2026-12-05 — ai-hub-failover (feat(shim): the stored-keys tier — ONE baseURL survives a TOTAL outage)
 
 - **Shipping:** HIVV_FAILOVER_PLAN Phase 3 — the answer to "hivv.org down, OpenCode still works": the dial shim now appends a **local-key candidate tier** after bees/hub (never under `--pin`). Dead hub + dead bee → the shim answers from `$STATE_DIR/keys/*.json`, straight to the provider. What it keeps: candidates carry NAMES/endpoints/dialects only — the key is read from its 0600 file at REQUEST time and never enters a route cache, a log line or healthz (L2, sentinel-tested); the client's HIVV credential is dropped and dialect-correct headers are built via `_key_auth_headers`; `_fwd_payload` rewrites `auto` → the real model; the response carries `X-Hivv-Answered-By: provider/model (direct, local-key)` (L3); `_report` NEVER claims the hub routed it; healthz reports `provider_keys` (count only).

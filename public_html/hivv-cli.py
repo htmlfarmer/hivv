@@ -16646,6 +16646,49 @@ def cmd_add(args) -> None:
     if not api_key:
         die(f"api_key required for {provider}\n  usage: {APP} add {provider} <api-key>")
 
+    # ── Phase 4A (HIVV_FAILOVER_PLAN): prove it, keep a LOCAL copy, THEN
+    # donate. The hub being DOWN must not lose the key (K4), and a key the
+    # PROVIDER rejects must never be stored (K3 — the proof is direct,
+    # never via hivv.org). A provider the CLI has no endpoint for and no
+    # --endpoint given keeps the OLD hub-only path: an endpoint-less local
+    # file could not call anyone when the outage comes, so we never
+    # pretend otherwise — the success path names what to run instead.
+    prov = str(provider or "").lower()
+    base = ""
+    dialect = "openai"
+    if endpoint:
+        base, dialect = _key_endpoint_for(endpoint)
+        if not base:
+            die(f"{endpoint!r} is not an endpoint I can talk to")
+    else:
+        row = _KEY_PROVIDER_DEFAULTS.get(prov)
+        if row:
+            base, dialect = row[0], row[1]
+            # the one place the URL rule bends (same as 'hivv keys add')
+            if prov == "anthropic" and dialect != "anthropic":
+                dialect = "anthropic"
+                base = base.rstrip("/")
+                if base.endswith("/v1"):
+                    base = base[:-3]
+    local_path = None
+    if base:
+        model = (str(getattr(args, "model", None) or "")
+                 or (_key_default_model(prov) or None))
+        _key_prove(base, api_key, dialect, prov, model)
+        rec = {
+            "name": _key_slug(name or provider),
+            "provider": prov,
+            "api_key": api_key,
+            "api_endpoint": base,
+            "format": dialect,
+            "model": model,
+            "added_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "hub_key_id": None,
+        }
+        local_path = _key_write(rec)
+        print(f"  \033[32m✓\033[0m saved locally: {local_path} "
+              f"\033[2m(mode 0600 — works offline)\033[0m")
+
     body = {"provider": provider, "api_key": api_key, "name": name}
     if endpoint:
         body["endpoint"] = endpoint
@@ -16667,6 +16710,11 @@ def cmd_add(args) -> None:
             print(f"    \033[2mkeep it yours: {APP} add {provider} --personal\033[0m")
         print(f"    name:     {p.get('name', '?')}")
         print(f"    endpoint: {p.get('endpoint', '?')}")
+        if not local_path:
+            # No offline copy was possible (no endpoint known) — say what
+            # would make one, instead of implying the fallback exists.
+            print(f"    \033[2moffline fallback: {APP} keys add https://<{prov}-host>/v1 "
+                  f"keeps a local copy for hub outages\033[0m")
         print(f"    {p.get('message', '')}\n")
     else:
         print(f"\n  \033[31m✗ failed to add {provider}\033[0m")
@@ -16674,6 +16722,11 @@ def cmd_add(args) -> None:
             print(f"    {p.get('error', p)}")
             if p.get("code") == "IDENTITY_REQUIRED" and p.get("hint"):
                 print(f"    \033[2m{p['hint']}\033[0m")
+        if code == 0 and local_path:
+            # K4: the hub's silence (or refusal to reach it) must never
+            # read as a lost key — the local copy IS the point of 4A.
+            print(f"    \033[33mthe key IS saved on this box\033[0m "
+                  f"(proven, mode 0600) — bind it later: {APP} keys list")
         print()
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -18018,6 +18071,45 @@ def cmd_key_auto(args) -> None:
     cmd_keys_add(args)
 
 
+def _key_prove(base: str, api_key: str, dialect: str, provider: str,
+               model: str | None = None) -> tuple:
+    """K3 — a key that does not work is not stored: prove it DIRECTLY
+    against the provider (never hivv.org) BEFORE anything is written.
+
+    The model's list when the provider has one, else ONE 1-token
+    completion. Dies with a REDACTED reason; returns (models,
+    list_status) for the caller's record. Shared by 'hivv keys add' and
+    'hivv add' (Phase 4A) so the two can never prove differently."""
+    models, mstatus, _mraw = _key_models(base, api_key, dialect)
+    if models:
+        print(f"  \033[32m✓\033[0m the key works — {len(models)} model(s)")
+        for m in models[:12]:
+            print(f"      \033[2m{m}\033[0m")
+        if len(models) > 12:
+            print(f"      \033[2m… and {len(models) - 12} more\033[0m")
+        return models, mstatus
+    # /models would not say → prove the key with ONE 1-token completion
+    probe_model = model or _key_default_model(provider)
+    body = {"messages": [{"role": "user", "content": "hi"}], "max_tokens": 1}
+    if probe_model:
+        body["model"] = probe_model
+    status, raw, _ms = _key_request(
+        _key_chat_url(base, dialect), api_key, dialect,
+        method="POST", body=body, timeout=45)
+    if status == 0:
+        die(f"could not reach {base} — {raw}")
+    if status in (401, 403):
+        die(f"the provider refused the key (HTTP {status}) — nothing was stored\n"
+            f"  {_key_redact(raw, api_key)[:300]}")
+    if 200 <= status < 300:
+        print(f"  \033[32m✓\033[0m the key works (HTTP {status}) — "
+              f"this provider has no model list (its /models answered {mstatus})")
+        return [], mstatus
+    die(f"the provider answered HTTP {status} — nothing was stored\n"
+        f"  {_key_redact(raw, api_key)[:300]}")
+    return [], mstatus
+
+
 def cmd_keys_add(args) -> None:
     """hivv keys add <url|provider> — give it a URL, it works out the rest."""
     target = str(getattr(args, "name", None) or "").strip()
@@ -18091,33 +18183,9 @@ def cmd_keys_add(args) -> None:
             f"{' or '.join(_key_env_names(provider))}")
 
     # ── 4 · prove it works BEFORE storing anything ───────────────────
-    models, mstatus, _mraw = _key_models(base, api_key, dialect)
-    if models:
-        print(f"  \033[32m✓\033[0m the key works — {len(models)} model(s)")
-        for m in models[:12]:
-            print(f"      \033[2m{m}\033[0m")
-        if len(models) > 12:
-            print(f"      \033[2m… and {len(models) - 12} more\033[0m")
-    else:
-        # /models would not say → prove the key with ONE 1-token completion
-        probe_model = str(getattr(args, "model", None) or "") or _key_default_model(provider)
-        body = {"messages": [{"role": "user", "content": "hi"}], "max_tokens": 1}
-        if probe_model:
-            body["model"] = probe_model
-        status, raw, _ms = _key_request(
-            _key_chat_url(base, dialect), api_key, dialect,
-            method="POST", body=body, timeout=45)
-        if status == 0:
-            die(f"could not reach {base} — {raw}")
-        if status in (401, 403):
-            die(f"the provider refused the key (HTTP {status}) — nothing was stored\n"
-                f"  {_key_redact(raw, api_key)[:300]}")
-        if 200 <= status < 300:
-            print(f"  \033[32m✓\033[0m the key works (HTTP {status}) — "
-                  f"this provider has no model list (its /models answered {mstatus})")
-        else:
-            die(f"the provider answered HTTP {status} — nothing was stored\n"
-                f"  {_key_redact(raw, api_key)[:300]}")
+    models, mstatus = _key_prove(
+        base, api_key, dialect, provider,
+        str(getattr(args, "model", None) or "") or None)
 
     # ── 5 · the privacy ───────────────────────────────────────────────
     if getattr(args, "private", False):
