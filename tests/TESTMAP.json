@@ -240,7 +240,8 @@
   ],
   "api/lib/local-mode.js": [
    "api/tests/local-mode.test.js",
-   "api/tests/private-mode.test.js"
+   "api/tests/private-mode.test.js",
+   "tests/test_key_encryption.py"
   ],
   "api/lib/locked-llm.js": [
    "api/tests/locked-llm.test.js"
@@ -797,6 +798,7 @@
    "tests/test_identity_cli.py",
    "tests/test_install_scope.py",
    "tests/test_installer_ci.py",
+   "tests/test_key_encryption.py",
    "tests/test_llm_build_tools.py",
    "tests/test_llm_factory.py",
    "tests/test_llm_selfcheck.py",
@@ -1719,6 +1721,10 @@
    "public_html/install-hivv.sh"
   ],
   "tests/test_isolation_fixes.py": [],
+  "tests/test_key_encryption.py": [
+   "api/lib/local-mode.js",
+   "public_html/hivv-cli.py"
+  ],
   "tests/test_key_spend_controls.py": [
    "api/lib/key-donation.js",
    "api/lib/providers.js",
