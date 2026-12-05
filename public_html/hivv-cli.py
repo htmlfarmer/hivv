@@ -22754,8 +22754,17 @@ def cmd_company(args) -> None:
             return False, str(e)
 
     def _env_file():
-        for p in ("/etc/hivv/hivv.env",
-                  str(Path.home() / ".config" / "hivv" / "hivv.env")):
+        # A6.7: search where installs actually WRITE it — the company
+        # installer uses /etc/hivv, but setup-local.sh writes
+        # $HIVV_DATA_DIR/hivv.env and a data-dir install must be verifiable
+        # too (the harness proves this path; /etc is checked after).
+        cands = []
+        dd = os.environ.get("HIVV_DATA_DIR")
+        if dd:
+            cands.append(str(Path(dd) / "hivv.env"))
+        cands += ["/etc/hivv/hivv.env",
+                  str(Path.home() / ".config" / "hivv" / "hivv.env")]
+        for p in cands:
             if Path(p).exists():
                 return p
         return None
@@ -22851,7 +22860,8 @@ def cmd_company(args) -> None:
         results.append(("no HIVV_HIVE_JOIN=1 in config", not joined,
                         joined[0] if joined else "absent"))
     else:
-        results.append(("privacy config file found", False, "no /etc/hivv/hivv.env"))
+        results.append(("privacy config file found", False,
+                        "no hivv.env (searched: $HIVV_DATA_DIR, /etc/hivv, ~/.config/hivv)"))
 
     data_dir = os.environ.get("HIVV_DATA_DIR") or str(Path.home() / ".local" / "share" / "hivv")
     if Path(data_dir).exists():
