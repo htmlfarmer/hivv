@@ -26,6 +26,13 @@ EVERY push. `git pull` delivers it, exactly like MOVES.
 
 ## Entries (newest first)
 
+### 2026-12-05 — ai-hub-failover (fix: the two red gates — canary shape + a test that leaked its own gateway)
+
+- **Shipping:** The two deploy-gate failures, root-caused. (1) **scan_secrets** BLOCKED my test canary `sk-SENTINEL…` in working set AND pushed history — the value is now xxx-shaped (the scanner's own placeholder rule: xxx runs are shapes, not values) and the ONE historical blob is covered by an EXACT-VALUE allowlist in scan_secrets.py (value-keyed so it cannot rot the way line ignores do; history cannot be renamed without force-pushing shared main). (2) **test_setup_prompts** hardcoded port 3099 and cleaned up AFTER its assertions — a failed run leaked its gateway and the NEXT run collided on the port (both gates failed this way while ai-company-private tested in parallel; 5 stray `node server.js` gateways still sit on this box, one holding 3099). Now: dynamic free port + cleanup in `finally`, assertions extracted to `_assert_flow`.
+- **Touching:** scripts/scan_secrets.py, tests/test_setup_prompts.py, tests/test_chat_degrade.py.
+- **Heads-up:** scanner 29/29 · setup_prompts 15/15 ×3 · Phase 2 (e29e6c2 + a80de80) is still UN-DEPLOYED (rolled back safely to 00da88e) — this push unblocks the redeploy. Not cleaning the stray gateways: cannot tell a live test's from a corpse.
+- **Learned:** a test's cleanup must live in `finally` or its own failure poisons the next run; and a key-shaped canary needs the xxx form from day one — git history forgives nothing.
+
 ### 2026-12-05 — ai-hub-failover (feat(cli): the DEGRADED CHAT LADDER — HIVV_FAILOVER_PLAN Phase 2)
 
 - **Shipping:** `hivv chat` now survives the hub being down FOR REAL: `_degrade_chat()` walks local LLM → the keys stored on THIS box (straight to the provider, never through hivv.org — L2) → an honest report naming hub · local · keys · next (L1 never bricks, L3 always says WHO answered). Success = banner + `direct, local-key` receipt + exit 0; the report = exit 1. Three entry points: breaker-down · stream network error · non-stream code 0. Flags: `--no-degrade` keeps the old hard failure, `--key NAME` pins one stored key. `_local_chat_ports()` extracted so `--local` and the ladder can never disagree about 'local'. || ROOTS FOUND ON THE WAY: `_chat_local_only()` dies via `die()`/`sys.exit` — the ladder pre-probes ports and catches SystemExit so a "nothing listening" wall of text never precedes a key that is about to answer. And test_hub_breaker's e2e read `os.environ["HIVV_CONFIG_DIR"]` live — another module's restore fixture pops it when suites run together (KeyError); it now uses its own captured dir (the import-time-env-leaker contract, one level deeper).

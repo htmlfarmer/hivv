@@ -48,7 +48,11 @@ os.environ["HIVV_STATE_DIR"] = tempfile.mkdtemp(prefix="hivv-test-degrade-")
 os.environ["HIVV_CONFIG_DIR"] = tempfile.mkdtemp(prefix="hivv-test-degrade-cfg-")
 os.environ["HIVV_HUB"] = "http://127.0.0.1:9"   # closed port, never a real hub
 
-SENTINEL = "sk-SENTINEL-do-not-print-me-ever"
+# xxx-shape ON PURPOSE: scan_secrets skips placeholder values (ellipsis or
+# xxx runs) — a canary that must LOOK key-shaped for the test to mean
+# anything still has to be provably non-credential. The pre-rename value
+# lives in pushed history and is allowlisted BY VALUE in scan_secrets.py.
+SENTINEL = "sk-xxxCANARY-do-not-print"
 
 
 @pytest.fixture(scope="module", autouse=True)
