@@ -1515,7 +1515,9 @@
       + esc(ks.reason || '') + '</span></div>';
     kh += '<div style="display:flex;justify-content:space-between;gap:12px;'
       + 'padding:6px 0;border-bottom:1px solid rgba(255,255,255,.06)">'
-      + '<span>keys protected</span><span>' + num(pr.keys) + '</span></div>';
+      + '<span>keys in store</span><span title="tracked by secret-store - '
+      + 'the signing key is reported under ROTATION, not here">'
+      + num(pr.keys) + '</span></div>';
     const fb = Number(pr.fallbacks) || 0;
     kh += '<div style="display:flex;justify-content:space-between;gap:12px;'
       + 'padding:6px 0;border-bottom:1px solid rgba(255,255,255,.06)">'
