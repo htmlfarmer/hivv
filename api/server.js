@@ -4735,7 +4735,7 @@ app.post('/api/keys/donate', async (req, res) => {
                  access_scope, share_to,
                  max_tokens_per_month, model_deny, usage_token)
              VALUES ($1, $2, $3, $4, $5, $6, 10, TRUE, FALSE, $7, $8, $9, $10, $11,
-                     $12, $13, $14)
+                     $12, $13, $14, $15, $16)
              RETURNING id`,
             [prov.id, boundUserId, encryptedKey, keyName, plan.endpoint, plan.model,
              boundPrincipal, plan.max_requests_per_hour, plan.max_tokens_per_day,
