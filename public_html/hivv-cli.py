@@ -29887,9 +29887,9 @@ your box. works with ollama or hand-built llama.cpp.
 \033[1mllama.cpp quickstart (llm setup picks a model for YOUR hardware):\033[0m
   {APP} llm setup                       # all three steps — and it ASKS which model
   {APP} llm install-llama --auto        # ─ or step by step ─
-  {APP} llm pull-gguf <key>             # any key from the menu below (gemma-4:e2b is the hive default)
+  {APP} llm pull-gguf <key>             # any key — setup offers the ones THIS box can run
   small (<3B) choices: {APP} llm setup --model qwen3:1.7b  (or llama-3.2:3b · llama-3.2:1b · qwen3:0.6b · gemma-1b)
-  {APP} llm serve-llama gemma-4:e2b
+  {APP} llm serve-llama <key>
   (each step prints the NEXT command when it finishes)
 
 \033[1mollama examples:\033[0m
