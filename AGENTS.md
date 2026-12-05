@@ -1238,7 +1238,10 @@ Rules the setup scripts must keep (pinned by `tests/test_setup_scripts.py` +
 - PostgreSQL stays OPTIONAL — local-first mode needs no database
 - Node 18+ is the only hard requirement
 - **ASK, don't decide**: install scope (user-local vs system-wide/root),
-  local LLM install, and hive membership are all user decisions
+  **LLM scope** (your home vs one shared copy in `/var/lib/hivv`), local
+  LLM install, and hive membership are all user decisions — asked in
+  `setup.sh`, `scripts/setup-local.sh` and `scripts/setup-local.ps1`,
+  and by `hivv llm setup` itself (`--scope user|system`)
 - a prompt with no TTY takes its default silently (never hangs CI)
 - `d_ask_choice` prints its MENU to **stderr** and only the INDEX to
   stdout — otherwise `choice="$(d_ask_choice ...)"` captures the menu and
@@ -1972,8 +1975,11 @@ pm2 logs hivv-ai-gateway --lines 20 | grep -i "discover\|register"
 
 ### Local LLM Helper
 - `hivv llm` — show subcommands
-- `hivv llm setup [--model K] [--port N] [--yes] [--fg]` — **ONE-SHOT**: build llama.cpp (if missing) → download GGUF (if missing) → serve in background → **ask "start on boot?"** → print the next commands (alias: `hivv install llm`)
-- `hivv llm boot [on|off|status]` — auto-start the LLM at login (systemd user unit `llama.service`; `off` never stops the running server)
+- `hivv llm setup [--model K] [--port N] [--yes] [--fg] [--scope user|system]` — **ONE-SHOT**: **ask where the model should live** → build llama.cpp (if missing) → download GGUF (if missing) → serve in background → **ask "start on boot?"** → print the next commands (alias: `hivv install llm`)
+- `hivv llm boot [on|off|status] [--scope user|system]` — auto-start the LLM (systemd unit `llama.service`; `off` never stops the running server). **Default scope = whichever this box already has**, so a re-run never silently changes it.
+  - **`--scope user`** (default): files in your home, systemd **user** unit, starts at YOUR login.
+  - **`--scope system`**: ONE shared copy in `/var/lib/hivv` + a systemd **system** unit running as the unprivileged `hivv` user — starts at boot with nobody logged in, and every account reaches the same `127.0.0.1:8080`. **Needs sudo** (it writes outside `$HOME`), and the option is only offered where systemd can deliver it.
+  - The scope is read from the **unit FILE** (our units carry `# hivv: scope=system`), never from a setting — so `hivv llm status` looks at the tree actually installed. A system unit somebody ELSE wrote is still `foreign` and is never touched.
 - `hivv llm detect` — find ollama, llama.cpp, lm-studio, vllm on this box
 - `hivv llm suggest` — recommend a model for this hardware (CPU/RAM/GPU)
 - `hivv llm bench` — quick CPU/RAM/disk benchmark

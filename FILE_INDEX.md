@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**861 files** · **822 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**862 files** · **823 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -1131,6 +1131,7 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_identity_cli.py` — Regression tests: the bee's Ed25519 identity (Phase 1) in hivv-cli.py.
 - `tests/test_inline_handlers.py` — Inline handlers — the repo-wide guard, after database.html broke twice.
 - `tests/test_install_handoff.py` — The install must leave you ABLE to run `hivv` — and SAY SO (2026-12-03).
+- `tests/test_install_scope.py` — Regression tests: install SCOPE — user-only vs system-wide, asked not assumed.
 - `tests/test_installer_ci.py` — CI must run the ONE-LINE installers on every OS we ship them for.
 - `tests/test_installer_path.py` — The installer must leave `hivv` working in the NEXT terminal, not this one.
 - `tests/test_isolation_fixes.py` — The cross-user isolation fixes — pinned where the deploy gate can see them.
