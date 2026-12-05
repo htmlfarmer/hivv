@@ -12526,8 +12526,8 @@ def _feedback_operator(args) -> None:
         emoji = TYPEmoji.get(t, '\U0001f4ac')
         subject = str(fb.get('subject') or '')[:56]
         mark = X if stt == 'open' else G
-        print('  %s%-4s%s %s%-11s%s %s%-11s%s %s' % (
-            mark, fb.get('id'), R, emoji, label, R, stt, R, subject))
+        print('  %s%-4s%s %-11s %-11s %s' % (
+            mark, fb.get('id'), R, label, stt, subject))
         tri = fb.get('triage') or {}
         if tri.get('cls'):
             print('        %striage:%s %s \u00b7 %s%s' % (
@@ -16599,7 +16599,8 @@ _KEY_PROVIDER_DEFAULTS = {
     "runcrate":   ("https://api.runcrate.ai/v1", "openai", "Qwen/Qwen3.5-27B"),
 }
 
-_KEY_VERBS = ("list", "add", "remove", "share", "privacy", "probe", "export")
+_KEY_VERBS = ("list", "status", "add", "remove", "share", "privacy", "access", "grant", "revoke", "who",
+                "probe", "export", "rotate-hivv")
 
 
 def _key_tty() -> bool:
@@ -16788,6 +16789,64 @@ def _key_path(name: str) -> Path:
     return _key_store_dir() / (f"{_key_slug(name)}.json")
 
 
+def _key_opencode_providers() -> dict:
+    """The OpenCode provider entries for the keys on THIS box.
+
+    Each provider points at the RAW key file ({file:...}), so the config
+    never contains a key and OpenCode reads it fresh. A key added here is
+    one command away from being usable in OpenCode.
+    """
+    out = {}
+    for rec in _key_list():
+        name = str(rec.get("name") or "").strip()
+        provider = str(rec.get("provider") or "").strip().lower()
+        endpoint = str(rec.get("api_endpoint") or "").strip()
+        if not name or not provider or not endpoint:
+            continue
+        kf = _key_raw_path(name)
+        if not kf.exists():
+            continue   # the raw file is written with the record
+        entry = {
+            "name": provider.capitalize() + " (yours)",
+            "package": "@opencode/ai/providers/openai-compatible",
+            "settings": {
+                "baseURL": endpoint,
+                "apiKey": "{file:" + str(kf) + "}",
+            },
+            "models": {},
+        }
+        m = _key_effective_model(rec)
+        ids = [m] + [str(x) for x in (rec.get("models") or []) if str(x) != m]
+        for mid in ids[:6]:
+            entry["models"][mid] = {"name": mid, "capabilities": {"tools": True}}
+        out[provider] = entry
+    return out
+
+
+def _key_wire_opencode(target=None, *, dry_run=False) -> dict:
+    """Wire the keys on this box into the OpenCode config.
+
+    The config NEVER holds a key: each provider points at the raw key file,
+    and OpenCode reads it at request time — so a rotated key is picked up
+    without touching the config.
+    """
+    provs = _key_opencode_providers()
+    if not provs:
+        return {"action": "nothing to wire", "providers": []}
+    tgt = Path(target) if target else (Path.home() / ".config" / "opencode" / "opencode.jsonc")
+    if dry_run:
+        return {"action": "dry run (not written)", "path": str(tgt),
+                "providers": sorted(provs)}
+    info = _setup_write_config(tgt, {"providers": provs})
+    info["providers"] = sorted(provs)
+    return info
+
+
+def _key_raw_path(name: str) -> Path:
+    """The BARE key file - what OpenCode points at."""
+    return _key_store_dir() / (f"{_key_slug(name)}.key")
+
+
 def _key_write(rec: dict) -> Path:
     """Write one key file — 0600, in a 0700 directory, under STATE_DIR."""
     d = _key_store_dir()
@@ -16804,13 +16863,29 @@ def _key_write(rec: dict) -> Path:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(json.dumps(body, indent=2) + "\n")
         os.replace(str(tmp), str(path))
-        os.chmod(path, 0o600)
+        os.chmod(str(path), 0o600)
     except OSError as e:
         try:
             tmp.unlink()
         except OSError:
             pass
         die(f"cannot write {path}: {e}")
+    # THE RAW KEY FILE. The record is JSON (metadata AND the key), and some
+    # tools want the BARE key in a file they can point at - OpenCode is
+    # exactly that. So the key also lands in <name>.key, 0600, derived from
+    # the record (one source of truth, one derived artifact).
+    try:
+        kraw = body.get("api_key")
+        if kraw:
+            kp = _key_raw_path(body.get("name") or "key")
+            ktmp = kp.with_name(kp.name + ".tmp")
+            kfd = os.open(str(ktmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(kfd, "w", encoding="utf-8") as fh:
+                fh.write(str(kraw))
+            os.replace(str(ktmp), str(kp))
+            os.chmod(str(kp), 0o600)
+    except OSError:
+        pass   # the raw file is a convenience; the record is the truth
     return path
 
 
@@ -16989,6 +17064,12 @@ def _key_default_model(provider: str) -> str:
 _KEYS_HELP = f"""\033[1m{APP} keys\033[0m — YOUR own API keys, on this box
 
   {APP} keys list                      every key here (never the key itself)
+  {APP} keys status [name]             THE LIVE NUMBERS — yours, the hive's, the ceiling
+  {APP} keys status --watch            the same, re-read every 5s
+  {APP} keys who <name>                WHO may spend it: owner, hive, or a named list
+  {APP} keys access <name> <owner|hive|list>
+  {APP} keys grant <name> <principal>  let ONE named principal spend it
+  {APP} keys revoke <name> <principal> take it back
   {APP} keys add <url|provider>        the magic: give it a URL, it works it out
   {APP} keys remove <name>             forget one (and deactivate it on the hub)
   {APP} keys share <name> [pct]        how much of YOUR tokens the hive may spend (0-100)
@@ -16997,7 +17078,7 @@ _KEYS_HELP = f"""\033[1m{APP} keys\033[0m — YOUR own API keys, on this box
   {APP} keys export <name>             the env vars to paste (prints the key — it asks first)
 
   flags: --key KEY  --name NAME  --private  --shared  --share N  --share-max N
-         --model M  --yes  --json
+         --access owner|hive|list  --share-to LIST  --watch  --model M  --yes  --json
 
   a key file lives in $STATE_DIR/keys, mode 0600, in a 0700 directory.
   it never goes into a git checkout, and it never reaches this terminal
@@ -17007,17 +17088,39 @@ _KEYS_HELP = f"""\033[1m{APP} keys\033[0m — YOUR own API keys, on this box
 def cmd_keys(args) -> None:
     """hivv keys <verb> — the operator's OWN API keys, on THIS box.
 
-    list | add <url|provider> | remove <name> | share <name> [pct]
+    list | status [name] | add <url|provider> | remove <name> | share <name> [pct]
     | privacy <name> <private|shared> | probe <name> | export <name>
+    | access <name> owner|hive|list | grant <name> <principal> | revoke <name> <principal>
+    | who <name> | rotate-hivv
 
     Every verb prints a FINGERPRINT, never the key. `export` is the one
     exception, and it asks first.
     """
     action = str(getattr(args, "action", None) or "list").strip().lower()
+    # A URL with no verb is an ADD: `hivv setup keys https://...` is the
+    # same flow one word shorter, and a bare URL must not be an error.
+    if action.startswith(("http://", "https://")):
+        args.action = "add"
+        args.name = action
+        action = "add"
     if action in ("list", "ls"):
         return cmd_keys_list(args)
+    if action in ("status", "stat", "usage"):
+        return cmd_keys_status(args)
+    if action in ("rotate-hivv", "rotate_hivv", "api-key", "apikey"):
+        return cmd_keys_rotate_hivv(args)
     if action == "add":
         return cmd_keys_add(args)
+    if action in ("wire", "opencode", "link"):
+        return cmd_keys_wire(args)
+    if action == "access":
+        return cmd_keys_access(args)
+    if action == "grant":
+        return cmd_keys_grant(args)
+    if action == "revoke":
+        return cmd_keys_revoke(args)
+    if action == "who":
+        return cmd_keys_who(args)
     if action in ("remove", "rm", "delete", "forget"):
         return cmd_keys_remove(args)
     if action == "share":
@@ -17035,7 +17138,258 @@ def cmd_keys(args) -> None:
         f"{' | '.join(_KEY_VERBS)}")
 
 
+
+def _key_effective_model(rec: dict) -> str:
+    """The model this key will ACTUALLY send.
+
+    '*' means the provider's default — and that is a DIFFERENT model per
+    provider (MiniMax-M3.1-Flash, mimo-v2.6-pro, …). It is the one thing an
+    operator wants to know before their money is spent, so it is resolved
+    rather than shown as a wildcard.
+    """
+    pinned = str(rec.get("model") or "").strip()
+    if pinned and pinned != "*":
+        return pinned
+    provider = str(rec.get("provider") or "").strip().lower()
+    row = _KEY_PROVIDER_DEFAULTS.get(provider)
+    if row and len(row) > 2 and row[2]:
+        return str(row[2])
+    return "provider default"
+
+
+def _key_status_once(name: str, rec: dict) -> str:
+    """The live numbers for one key, as text. One door, one answer."""
+    provider = str(rec.get("provider") or "?")
+    model = _key_effective_model(rec)
+    privacy = str(rec.get("privacy") or "private")
+    share_pct = rec.get("share_pct")
+    share_max = rec.get("share_max_tokens_per_day")
+    usage_token = rec.get("usage_token") or ""
+
+    window = None
+    door_error = None
+    if usage_token:
+        _tk = _key_hub_token()
+        code, resp = http("GET", f"/api/keys/usage?token={usage_token}",
+                          timeout=20, token=_tk)
+        if code == 200 and isinstance(resp, dict):
+            keyinfo = resp.get("key") or {}
+            window = keyinfo.get("window") or {}
+        else:
+            door_error = (code, resp.get("error") if isinstance(resp, dict) else resp)
+
+    owner_tokens = (window or {}).get("ownerTokens")
+    shared_tokens = (window or {}).get("sharedTokens")
+
+    ceiling = None
+    left = None
+    if isinstance(owner_tokens, int) and isinstance(share_pct, int) and share_pct > 0:
+        ratio_cap = -(-owner_tokens * share_pct // 100)
+        ceiling = ratio_cap if share_max is None else min(ratio_cap, int(share_max))
+        used = shared_tokens if isinstance(shared_tokens, int) else 0
+        left = max(0, ceiling - used)
+
+    def _n(v):
+        return "-" if v is None else f"{v:,}"
+
+    out = []
+    out.append(f"[1m{APP} keys status {name}[0m - {provider} - {model} - {privacy}")
+    out.append(f"  access: {str(rec.get('access_scope') or 'owner')}"
+               + (f"  (who: {', '.join(rec.get('share_to') or [])})"
+                  if rec.get("share_to") else ""))
+    out.append(f"  [2mshare: {share_pct if share_pct is not None else 0}% of your daily tokens"
+               + (f", never more than {share_max}/day" if share_max is not None else "")
+               + "[0m")
+    if door_error:
+        out.append(f"  [33m![0m the hub window door did not answer "
+                   f"(HTTP {door_error[0]}: {door_error[1]}) - no numbers, no guesses")
+        return chr(10).join(out)
+    if window is None:
+        out.append("  [2mthe hub has no window for this key yet - it has not been "
+                   "used since the last restart[0m")
+        return chr(10).join(out)
+    out.append(f"  your tokens today     {_n(owner_tokens):>12}")
+    out.append(f"  the hive's today       {_n(shared_tokens):>12}")
+    out.append(f"  the ceiling            {_n(ceiling):>12}")
+    out.append(f"  what is left           {_n(left):>12}")
+    if ceiling is None:
+        out.append("  [2mthe share is a percentage of a MEASUREMENT - with no spend "
+                   "yours today there is nothing to share[0m")
+    out.append("  [2msource: /api/keys/usage - the hub live window, reset on restart[0m")
+    return chr(10).join(out)
+
+
+def _key_status_json(name: str, rec: dict) -> dict:
+    """The same numbers, for a machine."""
+    usage_token = rec.get("usage_token") or ""
+    window = None
+    door_error = None
+    if usage_token:
+        _tk = _key_hub_token()
+        code, resp = http("GET", f"/api/keys/usage?token={usage_token}",
+                          timeout=20, token=_tk)
+        if code == 200 and isinstance(resp, dict):
+            window = (resp.get("key") or {}).get("window") or {}
+        else:
+            door_error = {"code": code, "error": resp.get("error") if isinstance(resp, dict) else str(resp)}
+    owner_tokens = (window or {}).get("ownerTokens")
+    shared_tokens = (window or {}).get("sharedTokens")
+    share_pct = rec.get("share_pct")
+    share_max = rec.get("share_max_tokens_per_day")
+    ceiling = None
+    left = None
+    if isinstance(owner_tokens, int) and isinstance(share_pct, int) and share_pct > 0:
+        ratio_cap = -(-owner_tokens * share_pct // 100)
+        ceiling = ratio_cap if share_max is None else min(ratio_cap, int(share_max))
+        used = shared_tokens if isinstance(shared_tokens, int) else 0
+        left = max(0, ceiling - used)
+    return {
+        "name": name,
+        "provider": str(rec.get("provider") or "?"),
+        "model": _key_effective_model(rec),
+        "privacy": str(rec.get("privacy") or "private"),
+        "access_scope": str(rec.get("access_scope") or "owner"),
+        "share_to": rec.get("share_to") or [],
+        "share_pct": share_pct,
+        "share_max_tokens_per_day": share_max,
+        "ownerTokens": owner_tokens,
+        "sharedTokens": shared_tokens,
+        "ceiling": ceiling,
+        "left": left,
+        "hub_key_id": rec.get("hub_key_id"),
+        "source": "/api/keys/usage (the hub live window)",
+        "unavailable": door_error,
+    }
+
+
+def _key_status_all(watch: bool = False) -> str:
+    """The live numbers for EVERY key on this box - one screen."""
+    recs = _key_list()
+    if not recs:
+        return ("  no keys on this box - " + APP + " setup keys add <url>")
+    out = []
+    for rec in recs:
+        name = str(rec.get("name") or "?")
+        out.append(_key_status_once(name, rec))
+        out.append("")
+    return chr(10).join(out).rstrip()
+
+
+def cmd_keys_status(args) -> None:
+    """hivv keys status <name> -- THE LIVE NUMBERS for one key.
+
+    The share is a CEILING; a ceiling nobody can see is a guess. This reads
+    the hub's live window (the same one the share is measured against) and
+    says, in plain words: YOUR tokens today, the hive's today, the ceiling,
+    what is left.
+
+    --watch keeps re-reading it, so you can watch the hive spend your share
+    while you work.
+    """
+    name = str(getattr(args, "name", None) or "").strip()
+    as_json = bool(getattr(args, "json_output", False))
+    watch = bool(getattr(args, "watch", False))
+
+    # NO NAME MEANS EVERY KEY. The question behind "status" is usually
+    # "is my share being spent" - and that is a question about ALL of them.
+    if not name:
+        if as_json:
+            print(json.dumps([_key_status_json(str(r.get("name") or ""), r)
+                              for r in _key_list()], indent=2))
+            return
+        if not watch:
+            print(_key_status_all())
+            return
+        try:
+            while True:
+                sys.stdout.write(chr(27) + "[2J" + chr(27) + "[H")
+                print(_key_status_all())
+                print("  " + chr(27) + "[2mwatching -- ctrl-c to stop" + chr(27) + "[0m")
+                sys.stdout.flush()
+                time.sleep(5)
+        except KeyboardInterrupt:
+            print()
+        except Exception as e:
+            print(f"  {chr(27)}[33m!{chr(27)}[0m the watch stopped: {e}")
+        return
+
+    rec = _key_load(name)
+
+    if not watch:
+        if as_json:
+            print(json.dumps(_key_status_json(name, rec), indent=2))
+            return
+        print(_key_status_once(name, rec))
+        return
+
+    # THE WATCH LOOP. A screen that does not move is a screen that died,
+    # so the numbers are re-read on a fixed beat and the frame is cleared
+    # between them -- and Ctrl-C leaves cleanly (the CLI's own contract).
+    try:
+        while True:
+            if as_json:
+                print(json.dumps(_key_status_json(name, rec), indent=2))
+            else:
+                sys.stdout.write("[2J[H")
+                print(_key_status_once(name, rec))
+                print(f"  [2mwatching -- ctrl-c to stop[0m")
+            sys.stdout.flush()
+            time.sleep(5)
+    except KeyboardInterrupt:
+        print()
+    except Exception as e:
+        print(f"  [33m![0m the watch stopped: {e}")
+
+
+def cmd_keys_rotate_hivv(args) -> None:
+    """hivv keys rotate-hivv — mint a NEW hivv api key and write the file.
+
+    The key OpenCode carries lives in $STATE_DIR/keys/hivv.key. If you mint
+    a new one somewhere else, OpenCode keeps sending the OLD one and fails
+    quietly. This does both halves: it mints the key at the hub and rewrites
+    the file the tools read — atomically, at 0600.
+
+    The old key stops working the moment the new one lands.
+    """
+    as_json = bool(getattr(args, "json_output", False))
+    _tk = _key_hub_token()
+    if not _tk:
+        die("no hivv api key on this box yet — log in on hivv.org, or copy one "
+            f"into {_key_store_dir()}/hivv.key")
+
+    code, resp = http("POST", "/api/auth/api-key", body={}, timeout=30, token=_tk)
+    if code != 200 or not isinstance(resp, dict) or not resp.get("api_key"):
+        err = resp.get('error') if isinstance(resp, dict) else resp
+        die(f"the hub did not mint a key (HTTP {code}: {err})")
+
+    fresh = str(resp["api_key"])
+    path = _key_store_dir() / "hivv.key"
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        os.chmod(path.parent, 0o700)
+        tmp = path.with_name(path.name + ".tmp")
+        fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(fresh)
+        os.replace(str(tmp), str(path))
+        os.chmod(str(path), 0o600)
+    except OSError as e:
+        die(f"the key was minted but the file could not be written: {e}\n"
+            f"  \033[2mwrite it yourself: {path}\033[0m")
+
+    if as_json:
+        print(json.dumps({"ok": True, "path": str(path),
+                          "prefix": fresh[:8], "rotated": True}, indent=2))
+        return
+    print("  \033[32m✓\033[0m a NEW hivv api key is live; the old one stopped working")
+    print(f"  \033[2mwritten to {path} (0600) — OpenCode and the CLI read it from there\033[0m")
+    print("  \033[2mif OpenCode is running, RESTART ITS SERVICE — it read the old key"
+
+          " once, at load: opencode service restart\033[0m")
+
+
 def cmd_keys_list(args) -> None:
+
     """hivv keys list — every key on THIS box (the key is never printed)."""
     recs = _key_list()
     as_json = bool(getattr(args, "json_output", False))
@@ -17048,6 +17402,7 @@ def cmd_keys_list(args) -> None:
                 "endpoint": r.get("api_endpoint"),
                 "format": r.get("format"),
                 "privacy": r.get("privacy"),
+                "model": r.get("model"),
                 "share_pct": r.get("share_pct"),
                 "share_max_tokens_per_day": r.get("share_max_tokens_per_day"),
                 "models": r.get("models") or [],
@@ -17064,7 +17419,7 @@ def cmd_keys_list(args) -> None:
         print(f"  \033[2madd one: {APP} keys add https://api.minimax.io/v1\033[0m")
         return
     print(f"\033[1m{APP} keys\033[0m — {len(recs)} on this box")
-    print(f"  {'NAME':<16}{'PROVIDER':<12}{'PRIVACY':<9}{'SHARE':<7}{'HUB':<7}{'KEY':<15}MODELS")
+    print(f"  {'NAME':<16}{'PROVIDER':<12}{'PRIVACY':<9}{'SHARE':<7}{'HUB':<7}{'MODEL':<24}{'KEY':<15}MODELS")
     for r in recs:
         models = r.get("models") or []
         shown = ", ".join(str(m) for m in models[:2])
@@ -17076,9 +17431,14 @@ def cmd_keys_list(args) -> None:
         share = r.get("share_pct")
         share = f"{share}%" if share is not None else "-"
         hub = "yes" if r.get("hub_key_id") else "no"
+        # THE MODEL THIS KEY WILL ACTUALLY USE. '*' means "the provider's
+        # default" — which is a DIFFERENT model per provider, and the one
+        # thing an operator wants to know before their money is spent.
+        model = _key_effective_model(r)
         print(f"  {str(r.get('name',''))[:15]:<16}"
               f"{str(r.get('provider',''))[:11]:<12}"
               f"{privacy[:8]:<9}{share:<7}{hub:<7}"
+              f"{model[:23]:<24}"
               f"{_key_fingerprint(r.get('api_key')):<15}{shown}")
     print()
     for r in recs:
@@ -17234,6 +17594,13 @@ def cmd_keys_add(args) -> None:
             ans = _key_ask("name it", provider)
             if ans:
                 name = ans
+    access_scope = str(getattr(args, "access", None) or "owner").strip().lower()
+    if access_scope not in ("owner", "hive", "list"):
+        die(f"the scope must be owner, hive or list - got {access_scope!r}")
+    share_to = [x.strip() for x in str(getattr(args, "share_to", None) or "").split(",") if x.strip()]
+    if access_scope == "list" and not share_to:
+        die(f"the list scope needs at least one principal - --share-to node:ashy,user:9")
+
     rec = {
         "name": _key_slug(name),
         "provider": provider,
@@ -17244,10 +17611,44 @@ def cmd_keys_add(args) -> None:
         "privacy": privacy,
         "share_pct": share_pct,
         "share_max_tokens_per_day": share_max,
+        # THE ACCESS SCOPE (056) - who may spend this key at all. The share
+        # only bounds the hive's slice; this decides whether the hive may
+        # touch it. A key that carries a share but stays owner-scoped is
+        # private with a number on it.
+        "access_scope": access_scope,
+        "share_to": share_to,
         "models": models[:60],
         "added_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "hub_key_id": None,
     }
+
+    # ── --replace: retire the OLD row FIRST ─────────────────────────────
+    # Rotating a key is routine. Without this, `hivv keys add` leaves the
+    # previous row ACTIVE on the hub — two live keys, one of them spending
+    # money nobody asked it to. The old row is retired BEFORE the new one is
+    # registered, so there is never a moment with two live rows.
+    if getattr(args, "replace", False):
+        # BY NAME, not by id: the local file knows ONE id, but the hive may
+        # hold another it never learned about (an interrupted rotation, a
+        # second box, a hand-made row). Retiring only the one we know leaves
+        # TWO live keys - and only one of them is ever retired. The by-name
+        # door retires them ALL, and only the caller's own rows.
+        _tk = _key_hub_token()
+        code, resp = http("PATCH", "/api/keys/state",
+                          body={"key_name": rec["name"], "provider": rec.get("provider"),
+                                "is_active": False}, timeout=30, token=_tk)
+        if code == 200 and isinstance(resp, dict) and resp.get("success"):
+            retired = resp.get("retired") or []
+            print(f"  \033[32m✓\033[0m the old key was retired on the hub"
+
+                  + (f" (row(s) {', '.join(str(i) for i in retired)})" if retired else ""))
+        elif code == 404:
+            print(f"  \033[2mthere was no live row of that name to retire\033[0m")
+        else:
+            err = resp.get('error') if isinstance(resp, dict) else resp
+            print(f"  \033[33m!\033[0m the OLD key was NOT retired (HTTP {code}: {err})")
+            print(f"    \033[2mretire it yourself: {APP} keys remove {rec.get('name')}\033[0m")
+
     path = _key_write(rec)
     print(f"  \033[32m✓\033[0m saved locally: {path} \033[2m(mode 0600)\033[0m")
 
@@ -17263,9 +17664,12 @@ def cmd_keys_add(args) -> None:
         "model": rec["model"] or "*",
         "personal": privacy == "private",
         "share_pct": share_pct,
+        "access_scope": access_scope,
     }
     if share_max is not None:
         hub_body["share_max_tokens_per_day"] = share_max
+    if share_to:
+        hub_body["share_to"] = ",".join(share_to)
     # Present the user's OWN api key as the bearer (the node secret rides
     # along in the headers), so the hub binds the key to BOTH identities.
     _tk = _key_hub_token()
@@ -17323,8 +17727,31 @@ def cmd_keys_add(args) -> None:
     print(f"    file:    {path}")
     print(f"    next:    {APP} keys probe {rec['name']}")
     print(f"             {APP} keys share {rec['name']} 2")
+    _key_offer_wiring(args)
 
 
+def _key_offer_wiring(args) -> None:
+    """Offer to point OpenCode at the keys on this box.
+
+    The key is on this box and in the hub; pointing OpenCode at it is one
+    line, and the config never holds the key — it names the 0600 file. So
+    the question is worth asking HERE, where the operator already is.
+    """
+    _wire = bool(getattr(args, "yes", False))
+    if not _wire and _key_tty():
+        _wire = _key_ask("wire OpenCode to it now? (y/n)", "y").strip().lower()[:1] in ("y",)
+    if not _wire:
+        print(f"  \033[2mnext: {APP} keys wire  (point OpenCode at it)\033[0m")
+        return
+    _info = _key_wire_opencode()
+    _names = ", ".join(_info.get("providers") or [])
+    _where = _info.get("path")
+    if _names:
+        print(f"  \033[32m✓\033[0m OpenCode is wired: {_names}  \033[2m({_where})\033[0m")
+        print(f"    \033[2mif OpenCode is running: opencode service restart\033[0m")
+    else:
+        _why = _info.get("action")
+        print(f"  \033[33m!\033[0m OpenCode could not be wired: {_why}")
 def _key_verify_through_hub(rec: dict) -> None:
     """ONE real completion THROUGH THE HUB — which provider answered?
 
@@ -17353,8 +17780,7 @@ def _key_verify_through_hub(rec: dict) -> None:
               f"but that request did not use it")
         print(f"    \033[2mcheck it directly: {APP} keys probe {rec.get('name')}\033[0m")
         return
-    print(f"  \033[32m✓\033[0m the hub routed it: \033[1m{who or 'a bee'}\033[0m")
-
+    print(f"  \\033[32m✓\\033[0m the hub routed it: \\033[1m{who or 'a bee'}\\033[0m")
 
 def _key_hub_id(args, rec: dict):
     """The hub's key id for this key — the file's, or the operator's.
@@ -17378,6 +17804,149 @@ def _key_hub_id(args, rec: dict):
         return None
 
 
+def cmd_keys_wire(args) -> None:
+    """hivv keys wire [path] — point OpenCode at the keys on THIS box.
+
+    Each provider in the config names the RAW key file, so the config never
+    holds a key and OpenCode reads it fresh — a rotated key is picked up
+    without touching the config.
+    """
+    target = getattr(args, "name", None)
+    dry = bool(getattr(args, "dry_run", False))
+    info = _key_wire_opencode(target, dry_run=dry)
+    if not info.get("providers"):
+        print("  \033[33m!\033[0m there is no key on this box to wire")
+        print(f"    \033[2madd one: {APP} setup keys add <url>\033[0m")
+        return
+    if dry:
+        print(f"  \033[2mdry run — nothing written. would wire: "
+              f"{', '.join(info.get('providers') or [])}\033[0m")
+        print(f"    \033[2minto {info.get('path')}\033[0m")
+        return
+    print(f"  \033[32m✓\033[0m wired {len(info.get('providers') or [])} provider(s) into "
+          f"{info.get('path')}: {', '.join(info.get('providers') or [])}")
+    if info.get("backup"):
+        print(f"    \033[2mbackup: {info['backup']}\033[0m")
+    print("  \033[2mno key is IN the config — each provider points at its 0600 key file\033[0m")
+    print(f"  \033[2mif OpenCode is running: opencode service restart\033[0m")
+
+
+def cmd_keys_access(args) -> None:
+    """hivv keys access <name> <owner|hive|list> - who may spend this key.
+
+    THREE SCOPES, because "mine" and "the hive" are not the only answers:
+      owner  only you
+      hive   you, plus the whole hive - bounded by your share
+      list   you, plus EXACTLY the principals you named (grant/revoke)
+
+    The scope is a HARD filter on the hub: the model pin may be relaxed,
+    the access may never be.
+    """
+    name = str(getattr(args, "name", None) or "").strip()
+    scope = str(getattr(args, "value", None) or "").strip().lower()
+    if scope not in ("owner", "hive", "list"):
+        die(f"the scope must be owner, hive or list - got {scope!r}")
+    rec = _key_load(name)
+    hub_id = _key_hub_id(args, rec)
+    if not hub_id:
+        die(f"{name} is not registered on the hub - add it there first")
+    granted = rec.get("share_to") or []
+    if scope == "list" and not granted:
+        die(f"the list scope needs at least one principal - {APP} keys grant {name} <principal>")
+    _tk = _key_hub_token()
+    code, resp = http("PATCH", f"/api/keys/{hub_id}/access",
+                      body={"access_scope": scope, "share_to": ",".join(granted)},
+                      timeout=30, token=_tk)
+    if code != 200 or not isinstance(resp, dict) or not resp.get("success"):
+        err = resp.get("error") if isinstance(resp, dict) else resp
+        die(f"the hub refused the change (HTTP {code}: {err})")
+    rec["access_scope"] = scope
+    # The WHO only means anything for the list scope — so the local record
+    # drops it too, or it reads like a permission the key no longer has.
+    rec["share_to"] = (resp.get("share_to") or granted) if scope == "list" else []
+    _key_write(rec)
+    print(f"  \033[32mOK\033[0m {name}: {scope}")
+    if scope == "owner":
+        print("    \033[2monly you can spend it\033[0m")
+    elif scope == "hive":
+        print(f"    \033[2mthe hive may spend it, up to {rec.get('share_pct') or 0}% of your daily tokens\033[0m")
+    else:
+        print(f"    \033[2monly you and: {', '.join(rec.get('share_to') or [])}\033[0m")
+
+
+def cmd_keys_grant(args) -> None:
+    """hivv keys grant <name> <principal> - let ONE named principal spend it.
+
+    The principal is a VERIFIED scope: 'node:ashy', 'user:9', 'hive:kwaai'.
+    Granting switches the key to the list scope - the owner keeps it always.
+    """
+    name = str(getattr(args, "name", None) or "").strip()
+    who = str(getattr(args, "value", None) or "").strip()
+    if not who:
+        die(f"which principal? e.g. {APP} keys grant {name} node:ashy")
+    rec = _key_load(name)
+    granted = list(rec.get("share_to") or [])
+    if who not in granted:
+        granted.append(who)
+    hub_id = _key_hub_id(args, rec)
+    if hub_id:
+        _tk = _key_hub_token()
+        code, resp = http("PATCH", f"/api/keys/{hub_id}/access",
+                          body={"access_scope": "list", "share_to": ",".join(granted)},
+                          timeout=30, token=_tk)
+        if code != 200 or not isinstance(resp, dict) or not resp.get("success"):
+            err = resp.get("error") if isinstance(resp, dict) else resp
+            die(f"the hub refused (HTTP {code}: {err})")
+    rec["access_scope"] = "list"
+    rec["share_to"] = granted
+    _key_write(rec)
+    print(f"  \033[32mOK\033[0m {who} may now spend {name}")
+    print(f"    \033[2mwho may: {', '.join(granted)}\033[0m")
+
+
+def cmd_keys_revoke(args) -> None:
+    """hivv keys revoke <name> <principal> - take it back."""
+    name = str(getattr(args, "name", None) or "").strip()
+    who = str(getattr(args, "value", None) or "").strip()
+    if not who:
+        die(f"which principal? e.g. {APP} keys revoke {name} node:ashy")
+    rec = _key_load(name)
+    granted = [x for x in (rec.get("share_to") or []) if x != who]
+    hub_id = _key_hub_id(args, rec)
+    if hub_id:
+        scope = "owner" if not granted else "list"
+        _tk = _key_hub_token()
+        code, resp = http("PATCH", f"/api/keys/{hub_id}/access",
+                          body={"access_scope": scope, "share_to": ",".join(granted)},
+                          timeout=30, token=_tk)
+        if code != 200 or not isinstance(resp, dict) or not resp.get("success"):
+            err = resp.get("error") if isinstance(resp, dict) else resp
+            die(f"the hub refused (HTTP {code}: {err})")
+    rec["access_scope"] = "list" if granted else "owner"
+    rec["share_to"] = granted
+    _key_write(rec)
+    print(f"  \033[32mOK\033[0m {who} may no longer spend {name}")
+    if granted:
+        print(f"    \033[2mwho may: {', '.join(granted)}\033[0m")
+    else:
+        print("    \033[2monly you may\033[0m")
+
+
+def cmd_keys_who(args) -> None:
+    """hivv keys who <name> - who may spend this key."""
+    name = str(getattr(args, "name", None) or "").strip()
+    rec = _key_load(name)
+    scope = str(rec.get("access_scope") or "owner").strip().lower()
+    print(f"\033[1m{APP} keys who {name}\033[0m")
+    print(f"  scope:  {scope}")
+    if scope == "owner":
+        print("  may spend it: you, and only you")
+    elif scope == "hive":
+        print(f"  may spend it: you, and the whole hive (up to {rec.get('share_pct') or 0}% of your daily tokens)")
+    else:
+        print(f"  may spend it: you, and {', '.join(rec.get('share_to') or []) or '(nobody else yet)'}")
+
+
 def cmd_keys_remove(args) -> None:
     """hivv keys remove <name> — forget one here, and deactivate it there."""
     name = str(getattr(args, "name", None) or "").strip()
@@ -17392,8 +17961,15 @@ def cmd_keys_remove(args) -> None:
         die(f"cannot remove {path}: {e}")
     print(f"  \033[32m✓\033[0m forgotten on this box: {path}")
     if hub_id:
-        code, resp = http("POST", "/api/keys/deactivate",
-                          body={"id": hub_id}, timeout=30)
+        # The STATE door, not the old session-only one: the CLI holds the
+        # OWNER's api key, never a browser session, and one identity means
+        # one set of rights.
+        _tk = _key_hub_token()
+        # BY NAME: every live row of that name goes, not just the one the
+        # local file happened to record.
+        code, resp = http("PATCH", "/api/keys/state",
+                          body={"key_name": rec.get("name"), "is_active": False},
+                          timeout=30, token=_tk)
         if code == 200 and isinstance(resp, dict) and resp.get("success"):
             print(f"  \033[32m✓\033[0m deactivated on the hub (key id {hub_id})")
         else:
@@ -22316,6 +22892,95 @@ def cmd_company(args) -> None:
         raise SystemExit(1)
 
 
+def _doctor_keys_section() -> None:
+    """The KEYS section of hivv doctor.
+
+    The operator's own provider keys: the files, the hub binding, the
+    share, whether the hub still accepts the api key, and whether OpenCode
+    is actually pointed at them. Every one of these has been broken at least
+    once, and each failure is SILENT — the key is there, the config is
+    there, and the request just goes somewhere else. A doctor that cannot
+    see it is a doctor that cannot help.
+    """
+    print("\n\033[1mkeys\033[0m")
+    _recs = _key_list()
+    _kdir = _key_store_dir()
+    if not _kdir.exists():
+        print("  directory: " + _warn("no key directory yet") + f"  ({_kdir})")
+        print(f"    \033[2madd one: {APP} setup keys https://api.minimax.io/v1\033[0m")
+    else:
+        _mode = 0o777 & (_kdir.stat().st_mode & 0o777)
+        print(f"  directory: {_kdir}   "
+              + (_ok("0700") if _mode == 0o700 else _warn(f"mode {_mode:o} - want 0700")))
+    _apif = _key_store_dir() / "hivv.key"
+    if _apif.exists():
+        _amode = 0o777 & (_apif.stat().st_mode & 0o777)
+        print(f"  api key:   {_apif}   "
+              + (_ok("0600") if _amode == 0o600 else _warn(f"mode {_amode:o} - want 0600")))
+    else:
+        print("  api key:   " + _warn("MISSING") + "  (the key OpenCode carries)")
+        print(f"    \033[2m{APP} setup keys, or {APP} keys rotate-hivv to mint one\033[0m")
+    if not _recs:
+        print("  provider keys: " + _warn("none") + "  (your own AI keys, on this box)")
+        print(f"    \033[2madd one: {APP} setup keys <url>\033[0m")
+    else:
+        for _r in _recs:
+            _nm = str(_r.get("name") or "?")
+            _hub = _r.get("hub_key_id")
+            _share = _r.get("share_pct")
+            _model = _key_effective_model(_r)
+            _line = f"  {_nm:<14} {_key_fingerprint(_r.get('api_key')):<14} {_model[:22]:<22}"
+            if _hub:
+                _line += _ok(f"hub #{_hub}")
+            else:
+                _line += _warn("not registered on the hub")
+            _line += f"  share {_share}%" if _share else "  share 0%"
+            # WHO may spend it - the scope is the door; the share is the
+            # amount. A key that says "share 2%" but "owner" is private
+            # with a number on it, and the doctor must not hide that.
+            _scope = str(_r.get("access_scope") or "owner").strip().lower()
+            _line += f"  {_scope}"
+            if _scope == "list" and _r.get("share_to"):
+                _line += " (" + ", ".join(_r.get("share_to")) + ")"
+            print(_line)
+        # IS THE HUB STILL ACCEPTING THE API KEY? A rotated key that the file
+        # still holds is the quietest failure there is.
+        if _apif.exists():
+            try:
+                _tk = _apif.read_text().strip()
+                _code, _resp = http("GET", "/api/auth/api-key", timeout=15, token=_tk)
+                if _code == 200 and isinstance(_resp, dict) and _resp.get("exists"):
+                    print("  hub accepts the api key: " + _ok("yes"))
+                else:
+                    print("  hub accepts the api key: " + _fail(f"no (HTTP {_code})"))
+                    print(f"    \033[2m{APP} keys rotate-hivv mints a new one and rewrites the file\033[0m")
+            except Exception as _e:
+                print("  hub accepts the api key: " + _warn(f"could not tell ({_e})"))
+    # IS OPENCODE POINTED AT THEM? A provider in the config whose key file
+    # is missing is a 401 waiting to happen.
+    for _cfg in (Path.home() / ".config" / "opencode" / "opencode.jsonc",
+                 Path.home() / ".config" / "opencode" / "opencode.json",
+                 Path.cwd() / "opencode.jsonc", Path.cwd() / "opencode.json"):
+        try:
+            if not _cfg.exists():
+                continue
+            _txt = _cfg.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        _missing = []
+        for _m in re.finditer(r"\{file:([^}]+)\}", _txt):
+            _p = Path(_m.group(1).strip()).expanduser()
+            if not _p.exists():
+                _missing.append(str(_p))
+        if _missing:
+            print("  opencode config: " + _warn(f"{_cfg.name} names a key file that is missing"))
+            for _p in _missing:
+                print(f"    \033[2m{_p}\033[0m")
+        else:
+            print("  opencode config: " + _ok(f"{_cfg.name} - every key file it names exists"))
+        break
+
+
 def cmd_doctor(args) -> None:
     """One-glance health report: install + hub + agent + local bee + version.
     Output is pasteable for support — pure text + ANSI colors only."""
@@ -22406,6 +23071,7 @@ def cmd_doctor(args) -> None:
     # The #1 cause of a SILENT chat: this machine has no local model AND
     # no peer is reachable. Say so here, plainly, before the user has to
     # wonder why `hivv chat` printed nothing.
+    _doctor_keys_section()
     print("\n\033[1mlocal brain\033[0m")
     try:
         ncode, nresp = http("GET", "/api/control/nodes", timeout=8)
@@ -23684,6 +24350,35 @@ def cmd_now(args) -> None:
     # SyntaxError before 3.12 (the em dash lives in the expression here).
     box_label = nid or "(no node id \u2014 hivv start)"
     print(f"  \033[1mTHIS BOX\033[0m {box_label} \u00b7 {agent}")
+
+    # ── YOUR KEYS ─────────────────────────────────────────────────────────
+    # The share is a CEILING, and a ceiling nobody can see is a guess — so
+    # the keys you brought sit on the SAME screen as the hive they serve.
+    _krecs = _key_list()
+    _kjson = []
+    if _krecs:
+        srcs.append("local key store")
+    for _k in _krecs:
+        _scope = str(_k.get("access_scope") or "owner")
+        _bits = [f"{_k.get('name')} ({_k.get('provider')})", _scope]
+        if _scope == "hive":
+            _bits.append(f"share {_k.get('share_pct') or 0}%")
+        elif _scope == "list" and _k.get("share_to"):
+            _bits.append("+ " + ", ".join(_k.get("share_to")))
+        _kj = {
+            "name": _k.get("name"),
+            "provider": _k.get("provider"),
+            "model": _key_effective_model(_k),
+            "privacy": _k.get("privacy"),
+            "access_scope": _scope,
+            "share_to": _k.get("share_to") or [],
+            "share_pct": _k.get("share_pct"),
+            "hub_key_id": _k.get("hub_key_id"),
+        }
+        _kjson.append(_kj)
+        print("  \033[1mKEYS\033[0m      " + " · ".join(_bits))
+    if not _krecs:
+        print("  \033[1mKEYS\033[0m      none on this box \033[2m- hivv setup keys add <url>\033[0m")
 
     if honey is not None:
         srcs.append(f"/api/hive/honey/{nid}")
@@ -33975,6 +34670,36 @@ def cmd_setup(args) -> None:
     print()
 
     # ── 2. VS Code ────────────────────────────────────────────────
+    # ── the operator's OWN keys ────────────────────────────────────────
+    # `hivv setup` used to know nothing about them: it wired OpenCode to
+    # the HIVE and never mentioned that the operator might have a key of
+    # their own that the hive could route to. Now it does.
+    _krecs = _key_list()
+    print(f"{B}── Your keys {R}{'─' * 51}")
+    if not _krecs:
+        print(f"  {Y}none on this box{R}  (your own AI keys — private, and optionally "
+              f"shared with the hive)")
+        print(f"    {B}{APP} setup keys add <url>{R}   "
+              f"{Y}e.g. https://token-plan-sgp.xiaomimimo.com/v1{R}")
+    else:
+        for _k in _krecs:
+            _kn = str(_k.get("name") or "?")
+            _kp = str(_k.get("provider") or "?")
+            _kh = _k.get("hub_key_id")
+            _ks = _k.get("share_pct") or 0
+            _km = _key_effective_model(_k)
+            _kline = f"  {B}{_kn}{R}  {_kp}  {_km}  "
+            _kline += (f"{G}registered{R}" if _kh else f"{Y}not on the hub{R}")
+            _kline += f"  {Y}share {_ks}%{R}"
+            print(_kline)
+        _wired = _key_opencode_providers()
+        if _wired:
+            print(f"  {G}OpenCode is wired{R} to: {', '.join(sorted(_wired))}"
+                  f"  {Y}(the config names the key FILE — no key is in it){R}")
+        else:
+            print(f"  {Y}OpenCode is not wired to them yet{R}"
+                  f"  →  {B}{APP} keys wire{R}")
+    print()
     print(f"{B}── VS Code {R}{'─' * 48}")
     print(f"  1. install the official {B}OpenCode{R} extension from the Marketplace")
     print(f"     (works in VS Code / Cursor / Windsurf / VSCodium)")
@@ -35481,9 +36206,19 @@ def build_parser() -> argparse.ArgumentParser:
                       help="an absolute ceiling: tokens/day the hive may spend on it")
     sp_k.add_argument("--model", default=None,
                       help="pin one model for this key")
+    sp_k.add_argument("--replace", action="store_true",
+                      help="with add: retire the previous key of the same name instead of leaving it live (rotation)")
     sp_k.add_argument("--hub-id", dest="hub_id", default=None, metavar="ID",
                       help="the hub's key id for this key — for when the hub "
                            "did not hand one back with it")
+    sp_k.add_argument("--access", default=None, choices=["owner", "hive", "list"],
+                      help="with add: who may spend it - owner (default), hive, or list")
+    sp_k.add_argument("--share-to", dest="share_to", default=None, metavar="LIST",
+                      help="with add --access list: the principals that may spend it (comma separated)")
+    sp_k.add_argument("--watch", dest="watch", action="store_true",
+                      help="with status: keep showing the live numbers")
+    sp_k.add_argument("--dry-run", dest="dry_run", action="store_true",
+                      help="with wire: show what would be written, write nothing")
     sp_k.add_argument("--yes", "-y", action="store_true",
                       help="skip the confirmations (export prints the key)")
     sp_k.add_argument("--json", dest="json_output", action="store_true",
@@ -40441,8 +41176,9 @@ hub = {HUB}   version = {VERSION}
   logs [N] [-f]      tail ~/.local/share/hivv/agent.log (last N lines; -f to follow)
   free               host memory + swap + disk + per-process RSS
                     (or: hivv free list - the free AI pools)
-  keys               YOUR OWN API keys on this box (list | add | remove | share |
-                    privacy | probe | export) — or: hivv setup keys, the same flow
+  keys               YOUR OWN API keys on this box (list | status | add | remove |
+                    share | privacy | access | grant | revoke | who | probe |
+                    export) — or: hivv setup keys, the same flow
   pct [--watch=N]    live CPU%/MEM% line (refreshes every N seconds)
   info               hub URL, version, install paths, hub_health
   update             pull the latest hivv-cli.py + run health checks
@@ -40700,7 +41436,7 @@ def _print_sub_help(cmd: str) -> None:
         "salah":     "prayer times for this region + attendance streak + moon (alias: sala)\n  usage: hivv salah [--node BEE] [--lat X --lon Y] [--json]\n  times shown in THIS machine's local clock · attendance = your heartbeats inside the window",
         "watch":     "the watchdog — restart a stuck local service, never in a loop\n  usage: hivv watch [status|on|off|run|reset]\n  watches: tools · llama · agent(report-only)\n  restarts only what you turned ON; 2 failed probes then a restart,\n  growing backoff, and a hard budget → QUARANTINE (a human looks)",
         "fallback":  "the escape hatch — where to get the CLI if hivv.org is down\n  usage: hivv fallback [--json]\n  prints the GitHub copy of every entry point + how to verify a download\n  works with NO network at all",
-        "feedback":  "list or send feedback — bugs, suggestions, complaints\n  usage: hivv feedback [list|submit] [type] [message]\n  alias: hivv help list · hivv help submit <type> <msg>\n  an MCP client calls the same thing as the tool `feedback`",
+        "feedback":  "list or send feedback — bugs, suggestions, complaints\n  usage: hivv feedback [list|submit] [type] [message]\n  alias: hivv help list · hivv help submit <type> <msg>\n  an MCP client calls the same thing as the tool `feedback`\n  operator: hivv feedback --all (the queue) · --triage (run a pass) · --stats (the watcher receipt) · --reply <id> --note \"…\"",
         "help":      "submit or list feedback (this command) — BARE hivv help prints root help\n  usage: hivv help list | hivv help submit <type> <msg>\n  easier spelling: hivv feedback",
         "fallback":  "the escape hatch — where to get the CLI if hivv.org is down\n  usage: hivv fallback [--json]\n  prints the GitHub copy of every entry point (install · rescue · update ·\n  help) + how to verify a download. Works with NO network at all.\n  The automatic update path never contacts GitHub (the flood law).",
         "health":    "GET /api/health",
@@ -40768,7 +41504,7 @@ def _print_sub_help(cmd: str) -> None:
         "tools":     "the toolkit: local tool server + the whole hive catalog\n  usage: hivv tools [list|status|on|off|share|test]\n  test = the diagnostic: checks the catalog, the local server, real tool\n         calls both ways, policy posture, SSRF — then asks a MODEL",
         "watch":     "the watchdog — restart a stuck local service, never in a loop\n  usage: hivv watch [status|on|off|run|reset]\n  watches: tools · llama · agent(report-only) · restarts only what you turned ON\n  loop-breaker: 2 failed probes → restart, growing backoff, then a hard\n         restart budget → QUARANTINE (a human must look, not a loop)",
         "add":      "add any AI key/endpoint to the network — DONATED (hive-shared) or PERSONAL (only you)\n  usage: hivv add <provider> <key> [--endpoint URL] [--name N] [--personal]\n  WITHOUT --personal the key is a donation: every bee on hivv.org can spend\n  it (capped: req/hour + tokens/day, shown on success). WITH --personal only\n  YOUR requests can spend it — needs a login on hivv.org or a registered bee.\n  providers: openai anthropic google groq mistral ollama llamacpp custom",
-        "keys":     "YOUR own API keys, on THIS box (never printed by accident)\n  usage: hivv keys list | add <url|provider> | remove <name> |\n                share <name> [pct] | privacy <name> <private|shared> |\n                probe <name> | export <name>\n  alias: hivv setup keys — the same flow, one word shorter\n  add takes a URL and works out the provider, the dialect and the key:\n  a key file lives in $STATE_DIR/keys, mode 0600, in a 0700 directory —\n  never in a git checkout. the key is PROVED before it is stored.\n  export is the ONE verb that prints a key: it asks first, and warns that\n  the value lands in your shell history.\n  share is a CEILING: a percentage of YOUR OWN measured daily tokens.",
+        "keys":     "YOUR own API keys, on THIS box (never printed by accident)\n  usage: hivv keys list | status [name] | add <url|provider> | remove <name> |\n                share <name> [pct] | privacy <name> <private|shared> |\n                probe <name> | export <name> | wire | rotate-hivv\n                access <name> owner|hive|list | grant <name> <principal> |\n                revoke <name> <principal> | who <name>\n  alias: hivv setup keys — the same flow, one word shorter\n  status shows the LIVE numbers: yours, the hives, the ceiling, what is left.\n  status --watch re-reads them every 5s; with no name it shows EVERY key.\n  access says WHO may spend it: owner (only you), hive (bounded by\n  your share), or list (exactly the principals you named).\n  wire points OpenCode at the keys on this box — the config names the key FILE.\n  rotate-hivv mints a NEW hivv api key and rewrites the file OpenCode reads.",
         "add-ai":   "alias for add — same flags, same honesty\n  usage: hivv add-ai <provider> <key> [--endpoint URL] [--personal]",
         "prefs":    "YOUR routing defaults — filled in only when a request doesn't say (K3/K4)\n  usage: hivv prefs [show|set MODE|privacy P|self BEE...|clear]\n  set fast        default route mode for YOUR chats\n  privacy self    ONLY your own bees (+ hub local) may answer you\n  self <bee>      claim a bee for self-routing (replaces your list) · self off releases\n  clear           wipe everything you've set\n  an explicit --mode on a chat always wins over a pref",
         "volunteer": "relay jobs (cross-NAT compute) — ON by default since 2026-11-18\n  usage: hivv volunteer [on|off|status]   ·  opt out: hivv volunteer off",

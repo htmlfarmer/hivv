@@ -719,6 +719,28 @@ async function _bearerUserId(req) {
     } catch (_e) { return null; }
 }
 
+// Does this row belong to this caller?
+//
+// ONE definition, used by every key-mutating door: the share door and the
+// state door (activate / deactivate / re-pin a model). The row must be bound
+// to one of the caller's VERIFIED scopes, or to the caller's user_id. A row
+// with NO owner (a donation) belongs to nobody — it is already hive-wide, and
+// nobody may claim it.
+function _ownsKeyRow(row, scopes) {
+    if (!row) {return false;}
+    const mine = (scopes || []).map(String);
+    const principal = row.principal ? String(row.principal) : null;
+    if (principal) {
+        // A key may name SEVERAL owners, comma-separated ('user:5,node:abc').
+        for (const part of principal.split(',')) {
+            const t = part.trim();
+            if (t && mine.includes(t)) {return true;}
+        }
+    }
+    if (row.user_id != null && mine.includes(`user:${row.user_id}`)) {return true;}
+    return false;
+}
+
 async function keyScopesOf(req, knownUserId = null) {
     const scopes = [];
     if (knownUserId) {
@@ -1878,10 +1900,22 @@ async function getAnonymousVisitCount(visitorId) {
 //
 // The key is a bearer credential, so it is shown ONCE and never again — the
 // GET door reports only the prefix, the same way a card shows its last four.
-app.get('/api/auth/api-key', requireAuth, async (req, res) => {
+app.get('/api/auth/api-key', async (req, res) => {
     try {
+        // EITHER a session OR the Bearer api key itself — the CLI holds the
+        // key, not a cookie, and "one identity, one set of rights" means the
+        // same question gets the same answer on both doors.
+        const session = await getSession(req);
+        const userId = session?.userId || await _bearerUserId(req);
+        if (!userId) {
+            return res.status(401).json({
+                error: 'a verified identity is needed',
+                code: 'IDENTITY_REQUIRED',
+                hint: 'log in on hivv.org, or send Authorization: Bearer <your api key>',
+            });
+        }
         const r = await pool.query(
-            'SELECT api_key, created_at FROM users WHERE id = $1', [req.session.userId]);
+            'SELECT api_key, created_at FROM users WHERE id = $1', [userId]);
         const key = r.rows[0] && r.rows[0].api_key;
         res.json({
             ok: true,
@@ -1896,8 +1930,23 @@ app.get('/api/auth/api-key', requireAuth, async (req, res) => {
     }
 });
 
-app.post('/api/auth/api-key', requireAuth, csrfValidate, async (req, res) => {
+app.post('/api/auth/api-key', csrfValidate, async (req, res) => {
     try {
+        // EITHER a session (with CSRF) OR the Bearer api key itself.
+        //
+        // The Bearer path is possession-based rotation — the same model every
+        // API key uses: holding the key proves you are the owner, and
+        // rotating kills the old one immediately. That is what makes a LEAKED
+        // key survivable, and what lets the CLI mint one without a browser.
+        const session = await getSession(req);
+        const userId = session?.userId || await _bearerUserId(req);
+        if (!userId) {
+            return res.status(401).json({
+                error: 'a verified identity is needed',
+                code: 'IDENTITY_REQUIRED',
+                hint: 'log in on hivv.org, or send Authorization: Bearer <your api key>',
+            });
+        }
         // 48 hex chars — same shape as the session token, and the same shape
         // the bearer lookup expects. Regenerating REPLACES the old key: a
         // leaked key can be killed by rotating it, and the old one stops
@@ -1905,12 +1954,33 @@ app.post('/api/auth/api-key', requireAuth, csrfValidate, async (req, res) => {
         const raw = crypto.randomBytes(24).toString('hex');
         const r = await pool.query(
             'UPDATE users SET api_key = $1 WHERE id = $2 RETURNING api_key',
-            [raw, req.session.userId]);
+            [raw, userId]);
         res.json({
             ok: true,
             api_key: r.rows[0].api_key,
             note: 'copy it now — it is never shown again. rotate it any time with POST /api/auth/api-key',
         });
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
+// ── REVOKE the api key ─────────────────────────────────────────────────────
+// DELETE /api/auth/api-key — the key stops working at once. The other half
+// of rotation: rotation mints a new one, revocation says "no more".
+app.delete('/api/auth/api-key', csrfValidate, async (req, res) => {
+    try {
+        const session = await getSession(req);
+        const userId = session?.userId || await _bearerUserId(req);
+        if (!userId) {
+            return res.status(401).json({
+                error: 'a verified identity is needed',
+                code: 'IDENTITY_REQUIRED',
+                hint: 'log in on hivv.org, or send Authorization: Bearer <your api key>',
+            });
+        }
+        await pool.query('UPDATE users SET api_key = NULL WHERE id = $1', [userId]);
+        res.json({ ok: true, note: 'the api key is revoked — it no longer authenticates anything' });
     } catch (err) {
         res.status(500).json({ error: err.message });
     }
@@ -2408,8 +2478,7 @@ app.patch('/api/keys/:id/share', async (req, res) => {
         );
         if (!found.rows.length) {return res.status(404).json({ error: 'Key not found' });}
         const row = found.rows[0];
-        const owns = (row.principal && scopes.map(String).includes(String(row.principal)))
-            || (row.user_id != null && scopes.includes(`user:${row.user_id}`));
+        const owns = _ownsKeyRow(row, scopes);
         if (!owns) {
             return res.status(403).json({ error: 'not your key', code: 'NOT_OWNER' });
         }
@@ -2434,6 +2503,240 @@ app.patch('/api/keys/:id/share', async (req, res) => {
     }
 });
 
+// ── THE STATE DOOR — activate / deactivate / re-pin a model ────────────────
+// PATCH /api/keys/:id/state { is_active?: bool, model?: string }
+//
+// Why a NEW door and not the old PUT: the old one is session + CSRF, and the
+// CLI cannot hold a session — it holds the OWNER's api key. Same auth shape
+// as the share door (keyScopesOf + the ownership helper), so "one identity,
+// one set of rights" holds.
+//
+// This is what makes KEY ROTATION honest: `hivv keys add --replace` retires
+// the old row through here instead of leaving it active and spending money.
+app.patch('/api/keys/:id/state', async (req, res) => {
+    const { id } = req.params;
+    const { is_active, model } = req.body || {};
+
+    const scopes = await keyScopesOf(req);
+    if (!scopes.length) {
+        return res.status(401).json({
+            error: 'a key needs a verified identity',
+            code: 'IDENTITY_REQUIRED',
+            hint: 'log in on hivv.org, or send Authorization: Bearer <your api key>',
+        });
+    }
+
+    if (is_active === undefined && model === undefined) {
+        return res.status(400).json({ error: 'send is_active and/or model' });
+    }
+    if (is_active !== undefined && typeof is_active !== 'boolean') {
+        return res.status(400).json({ error: 'is_active must be true or false' });
+    }
+    let newModel = null;
+    if (model !== undefined && model !== null && model !== '') {
+        newModel = String(model).slice(0, 100);
+        if (!/^[A-Za-z0-9._:\/-]+$/.test(newModel)) {
+            return res.status(400).json({ error: 'that model name is not a model name' });
+        }
+    }
+
+    try {
+        const found = await pool.query(
+            'SELECT id, principal, user_id, key_name, model, is_active FROM ai_keys WHERE id = $1',
+            [id]
+        );
+        if (!found.rows.length) {return res.status(404).json({ error: 'Key not found' });}
+        const row = found.rows[0];
+        if (!_ownsKeyRow(row, scopes)) {
+            return res.status(403).json({ error: 'not your key', code: 'NOT_OWNER' });
+        }
+
+        const upd = await pool.query(
+            `UPDATE ai_keys
+                SET is_active = COALESCE($1, is_active),
+                    model = COALESCE($2, model)
+              WHERE id = $3
+              RETURNING id, key_name, model, is_active`,
+            [is_active === undefined ? null : is_active, newModel, id]
+        );
+        await router.loadKeys();
+        res.json({
+            success: true,
+            id: upd.rows[0].id,
+            name: upd.rows[0].key_name,
+            model: upd.rows[0].model,
+            is_active: upd.rows[0].is_active,
+            note: upd.rows[0].is_active
+                ? 'the key is live'
+                : 'the key is retired — it can spend nothing',
+        });
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
+// ── THE STATE DOOR, BY NAME — retire EVERY row of this name ────────────────
+// PATCH /api/keys/state { key_name, provider?, is_active?, model? }
+//
+// The by-id door retires ONE row. Rotation needs the opposite: when a key
+// is replaced, EVERY live row of that name must go — the local file knows
+// one id, but the hive may hold another that the file never learned about
+// (an interrupted rotation, a second box, a hand-made row). Leaving one
+// behind means TWO live keys, and only one of them is ever retired.
+//
+// So this door takes the NAME and retires them ALL — and only the caller's
+// own rows (a donation belongs to nobody and is nobody's to retire).
+app.patch('/api/keys/state', async (req, res) => {
+    const { key_name, provider, is_active, model } = req.body || {};
+    if (!key_name) {
+        return res.status(400).json({ error: 'key_name is required' });
+    }
+    if (is_active === undefined && model === undefined) {
+        return res.status(400).json({ error: 'send is_active and/or model' });
+    }
+    if (is_active !== undefined && typeof is_active !== 'boolean') {
+        return res.status(400).json({ error: 'is_active must be true or false' });
+    }
+    let newModel = null;
+    if (model !== undefined && model !== null && model !== '') {
+        newModel = String(model).slice(0, 100);
+        if (!/^[A-Za-z0-9._:\/-]+$/.test(newModel)) {
+            return res.status(400).json({ error: 'that model name is not a model name' });
+        }
+    }
+
+    const scopes = await keyScopesOf(req);
+    if (!scopes.length) {
+        return res.status(401).json({
+            error: 'a key needs a verified identity',
+            code: 'IDENTITY_REQUIRED',
+            hint: 'log in on hivv.org, or send Authorization: Bearer <your api key>',
+        });
+    }
+
+    try {
+        // THE OWNER'S ROWS OF THIS NAME. The ownership helper decides, so a
+        // donation (no owner) can never be retired by name.
+        const found = await pool.query(
+            'SELECT k.id, k.principal, k.user_id, k.key_name, k.model, k.is_active, p.name AS provider '
+            + 'FROM ai_keys k JOIN ai_providers p ON p.id = k.provider_id '
+            + 'WHERE k.key_name = $1 AND k.is_active = TRUE'
+            + (provider ? ' AND p.name = $2' : ''),
+            [key_name, provider].filter((x) => x !== undefined && x !== null).slice(0, provider ? 2 : 1));
+        const mine = found.rows.filter((row) => _ownsKeyRow(row, scopes));
+        if (!mine.length) {
+            return res.status(404).json({
+                error: 'no active key of yours has that name',
+                code: 'NOT_FOUND',
+            });
+        }
+        const ids = mine.map((r) => r.id);
+        const upd = await pool.query(
+            `UPDATE ai_keys
+                SET is_active = COALESCE($1, is_active),
+                    model = COALESCE($2, model)
+              WHERE id = ANY($3::int[])
+              RETURNING id, key_name, model, is_active`,
+            [is_active === undefined ? null : is_active, newModel, ids]);
+        await router.loadKeys();
+        res.json({
+            success: true,
+            ids: upd.rows.map((r) => r.id),
+            retired: upd.rows.filter((r) => !r.is_active).map((r) => r.id),
+            name: upd.rows[0].key_name,
+            model: upd.rows[0].model,
+            is_active: upd.rows[0].is_active,
+            note: upd.rows[0].is_active
+                ? 'the key is live'
+                : `retired ${upd.rows.filter((r) => !r.is_active).length} row(s) of this name`,
+        });
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
+// ── THE ACCESS DOOR — who may spend this key ─────────────────────────────
+// PATCH /api/keys/:id/access { access_scope, share_to? }
+//
+// THREE SCOPES, because "mine" and "the hive" are not the only answers:
+//   owner  only the verified owner
+//   hive   the owner plus the whole hive — bounded by share_pct
+//   list   the owner plus EXACTLY the principals named in share_to
+//
+// Only the OWNER may change it — the same rule that decides who may SPEND
+// the key. Widening a key is a privilege, so it takes the key's privilege.
+app.patch('/api/keys/:id/access', async (req, res) => {
+    const { id } = req.params;
+    const { access_scope, share_to } = req.body || {};
+
+    const scopes = await keyScopesOf(req);
+    if (!scopes.length) {
+        return res.status(401).json({
+            error: 'a key needs a verified identity',
+            code: 'IDENTITY_REQUIRED',
+            hint: 'log in on hivv.org, or send Authorization: Bearer <your api key>',
+        });
+    }
+
+    const scope = String(access_scope || '').trim().toLowerCase();
+    if (!['owner', 'hive', 'list'].includes(scope)) {
+        return res.status(400).json({
+            error: 'access_scope must be owner, hive or list',
+            code: 'BAD_SCOPE',
+        });
+    }
+    const granted = String(share_to || '')
+        .split(',').map((x) => x.trim()).filter(Boolean);
+    if (granted.length > 50) {
+        return res.status(400).json({ error: 'share_to may name at most 50 principals' });
+    }
+    for (const g of granted) {
+        if (!/^[A-Za-z0-9_.:-]{1,120}$/.test(g)) {
+            return res.status(400).json({ error: 'that is not a principal: ' + g });
+        }
+    }
+    if (scope === 'list' && !granted.length) {
+        return res.status(400).json({
+            error: 'the list scope needs at least one principal in share_to',
+        });
+    }
+
+    try {
+        const found = await pool.query(
+            'SELECT id, principal, user_id, key_name, access_scope FROM ai_keys WHERE id = $1',
+            [id]);
+        if (!found.rows.length) {return res.status(404).json({ error: 'Key not found' });}
+        const row = found.rows[0];
+        if (!_ownsKeyRow(row, scopes)) {
+            return res.status(403).json({ error: 'not your key', code: 'NOT_OWNER' });
+        }
+
+        // The WHO only means anything for the list scope — so switching away
+        // from it CLEARS the list, or a key would carry a stale allowlist
+        // that reads like a permission it no longer has.
+        const who = scope === 'list' ? granted.join(',') : '';
+        const upd = await pool.query(
+            'UPDATE ai_keys SET access_scope = $1, share_to = $2 WHERE id = $3 '
+            + 'RETURNING id, key_name, access_scope, share_to',
+            [scope, who, id]);
+        await router.loadKeys();
+        res.json({
+            success: true,
+            id: upd.rows[0].id,
+            name: upd.rows[0].key_name,
+            access_scope: upd.rows[0].access_scope,
+            share_to: String(upd.rows[0].share_to || '').split(',')
+                .map((x) => x.trim()).filter(Boolean),
+            note: scope === 'owner'
+                ? 'only you can spend it'
+                : (scope === 'hive'
+                    ? 'the hive may spend it, up to your share'
+                    : 'the hive may spend it only if it is one of the named principals'),
+        });
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
 app.put('/api/keys/:id', requireAuth, csrfValidate, async (req, res) => {
     const { id } = req.params;
     const { key_name, api_endpoint, model, priority, weight, max_requests_per_hour, max_tokens_per_day, is_active, is_shared, notes } = req.body;
@@ -4344,7 +4647,7 @@ app.post('/api/keys/donate', async (req, res) => {
     // THE SHARE (055) — how much of the owner's key the hive may spend.
     // A SEPARATE destructure, so the line above stays exactly as the S7
     // feature left it: its shape is pinned by tests/test_key_spend_controls.py.
-    const { share_pct, share_max_tokens_per_day } = req.body || {};
+    const { share_pct, share_max_tokens_per_day, access_scope, share_to } = req.body || {};
 
     if (!provider || !api_key) {
         return res.status(400).json({
@@ -4370,7 +4673,7 @@ app.post('/api/keys/donate', async (req, res) => {
         // THE GUARD-RAILS — live as of K2 (this endpoint used to skip all of it).
         const v = await keyDonation.validateDonation(req,
             { provider, api_key, endpoint, name, model,
-              share_pct, share_max_tokens_per_day,
+              share_pct, share_max_tokens_per_day, access_scope, share_to,
               max_requests_per_hour, max_tokens_per_day, max_tokens_per_month, model_deny },
             { personal: isPersonal });
         if (!v.ok) {
@@ -4429,6 +4732,7 @@ app.post('/api/keys/donate', async (req, res) => {
                  priority, is_active, is_shared, principal,
                  max_requests_per_hour, max_tokens_per_day,
                  share_pct, share_max_tokens_per_day,
+                 access_scope, share_to,
                  max_tokens_per_month, model_deny, usage_token)
              VALUES ($1, $2, $3, $4, $5, $6, 10, TRUE, FALSE, $7, $8, $9, $10, $11,
                      $12, $13, $14)
@@ -4436,6 +4740,7 @@ app.post('/api/keys/donate', async (req, res) => {
             [prov.id, boundUserId, encryptedKey, keyName, plan.endpoint, plan.model,
              boundPrincipal, plan.max_requests_per_hour, plan.max_tokens_per_day,
              plan.share_pct, plan.share_max_tokens_per_day,
+             plan.access_scope, plan.share_to,
              plan.max_tokens_per_month, plan.model_deny.join(',') || null, usageToken]
         );
 
@@ -4469,14 +4774,21 @@ app.post('/api/keys/donate', async (req, res) => {
 
         res.json({
             success: true,
+            // THE KEY'S OWN ID. The CLI needs it to change the share, to
+            // retire the key, and to rotate it — and without it every one of
+            // those said "this key is not yours" on the owner's own key.
+            id: inserted.rows[0].id,
+            key_id: inserted.rows[0].id,
+            // S7 — THE DONOR'S HANDLE, right at the top: it is the one field
+            // the donor is told to keep, and it is the only handle on their
+            // own spend window.
+            usage_token: usageToken,
+            usage_url: `/api/keys/usage?token=${usageToken}`,
             personal: isPersonal,
             provider: plan.provider,
             name: keyName,
             endpoint: plan.endpoint || prov.default_endpoint,
             bound_to: boundPrincipal,
-            // S7 — the handle + the caps, all visible at donate time
-            usage_token: usageToken,
-            usage_url: `/api/keys/usage?token=${usageToken}`,
             // THE SHARE — the hive's slice of this key, stated plainly.
             share_pct: plan.share_pct,
             share_max_tokens_per_day: plan.share_max_tokens_per_day,

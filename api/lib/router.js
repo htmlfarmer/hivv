@@ -1,7 +1,8 @@
 const { AIProvider, AIKey, ProviderClient, StreamCapture } = require('./providers');
 const CircuitBreaker = require('./circuit-breaker');
 const keyDonation = require('./key-donation');   // K2: spend caps + donor guard-rails
-const keyShare = require('./key-share');       // THE SHARE: how much of the owner's key the hive may spend
+const keyShare = require('./key-share');
+const usageShape = require('./usage-shape');   // ONE shape for a provider usage (snake OR camel)       // THE SHARE: how much of the owner's key the hive may spend
 const affinity = require('./conversation-affinity');  // ONE AI per conversation (the context stays hot)
 
 const { PROVIDER_DEFAULTS, providerVisionOk } = require('./providers');
@@ -382,11 +383,11 @@ function keyCandidates(keys, preferredModel = null, userId = null, principals = 
         const kk = k.key;
         if (!kk.userId && !kk.principal) {return false;}   // donated / system key
         if (kk.isShared) {return false;}
-        if (keyShare.isOwnerCaller(kk, userId, scopes)) {return false;}   // the owner
-        // THE SHARE — the hive's slice of the owner's key, bounded.
-        const allowance = keyShare.shareAllowance(kk, { userId, scopes });
-        if (allowance.allowed && allowance.reason === 'share_ok') {return false;}
-        return true;
+        // THE ACCESS SCOPE (056) decides WHO may spend this key: owner |
+        // hive (bounded by the share) | list (exactly the named principals).
+        // It is a HARD filter — the model pin may be relaxed, the ACCESS may
+        // never be.
+        return !keyShare.maySpend(kk, userId, scopes).allowed;
     };
 
     // Available AND within its spend caps (key-donation.js windows).
@@ -2336,11 +2337,39 @@ class AIRouter {
     _noteProviderSpend(key, res, options = {}, userId = null) {
         try {
             if (!res || !res.ok) {return;}
-            const u = (res.data && res.data.usage) || res.usage || null;
-            if (!u) {return;}
-            const total = u.total_tokens || ((u.prompt_tokens || 0) + (u.completion_tokens || 0));
+            // ONE shape: a provider's raw usage is SNAKE, the hub's own
+            // accounting objects are CAMEL, and reading one with the other's
+            // field names is how a reply's SIZE became zero (undefined +
+            // undefined is NaN, and the spend window refuses to count a NaN).
+            const raw = (res.data && res.data.usage) || res.usage || null;
+            const counted = usageShape.normalizeUsage(raw);
+            const total = counted.totalTokens;
             const isOwner = keyShare.isOwnerCaller(key, userId, options.keyScopes);
             keyShare.noteSpend(key.id, total, { isOwner });
+            // THE DURABLE COUNTERS. The in-memory window is the LIVE truth and
+            // it resets on restart; these are the LONG-TERM truth — and they
+            // were never written by anything, so the donor's usage door showed
+            // `totals: {requests: 0, tokens: 0}` for every key, for ever.
+            this._noteDurableSpend(key.id, total);
+        } catch (_e) { /* accounting never breaks a reply */ }
+    }
+
+    /**
+     * The durable spend counters on ai_keys (requests · tokens · last used).
+     *
+     * FIRE-AND-FORGET: a reply must never wait on a counter, and a lost
+     * counter is survivable (the live window still has the truth). A failure
+     * here is a missing number, never a missing reply.
+     */
+    _noteDurableSpend(keyId, tokens) {
+        try {
+            if (!this.pool || keyId == null) {return;}
+            this.pool.query(
+                'UPDATE ai_keys SET total_requests = COALESCE(total_requests,0) + 1, '
+                + 'total_tokens_used = COALESCE(total_tokens_used,0) + $2, last_used_at = NOW() '
+                + 'WHERE id = $1',
+                [keyId, tokens || 0]
+            ).catch(() => {});
         } catch (_e) { /* accounting never breaks a reply */ }
     }
 

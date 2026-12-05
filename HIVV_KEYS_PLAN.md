@@ -117,6 +117,59 @@ the provider that served it. `auto` is not a mode: it means *balanced*.
 }
 ```
 
+## The five gaps, closed (2026-12-04)
+
+1. **hivv keys status** — the share is a CEILING, and a ceiling nobody can
+   see is a guess. The hub already tracks the owner's spend and the hive's
+   spend APART; nothing surfaced it. The verb reads the same window the share
+   is measured against: *your tokens today · the hive's today · the ceiling ·
+   what is left*, with the source named, and a dead door REFUSING rather than
+   showing a fabricated zero.
+2. **The durable counters are written.** ai_keys.total_requests,
+   total_tokens_used and last_used_at were READ by the donor's usage door and
+   WRITTEN by nothing — so every key's totals read zero, for ever. They are
+   written now, fire-and-forget: a reply never waits on a counter.
+3. **Rotation is honest.** hivv keys add --replace retires the previous row
+   BEFORE registering the new one, so there is never a moment with two live
+   keys. The CLI's own removal went through a SESSION-only door, so the
+   deactivation never actually happened from the CLI at all; both now use one
+   Bearer-capable door (PATCH /api/keys/:id/state).
+4. **The list says WHICH MODEL the key will use.** * means the provider's
+   default — a DIFFERENT model per provider — and it is resolved, because it
+   is the one thing an operator wants to know before their money is spent.
+5. **hivv keys rotate-hivv** — mints a new users.api_key AND rewrites the
+   file OpenCode reads, atomically at 0600. Minting one elsewhere left
+   OpenCode sending the old one and failing quietly. DELETE /api/auth/api-key
+   revokes.
+
+### And the three bugs that would have kept the 2% at zero
+
+**(a) The stream reported no usage at all.** The hub talks to a cloud
+provider through a CAPTURE, not the socket, so the provider took the
+*streaming* branch — and that branch reported only a rough delta count. The
+owner's tokens were counted as ZERO, so the share's base was always zero.
+
+**(b) The stream was never ASKED for the usage.** Without
+`stream_options: {include_usage: true}` every frame carries `"usage": null`
+and the number never appears. The request asks for it now, and a provider
+that 400s because it does not know the field is asked again, once, without
+it — the usage is a nicety, the reply is the job.
+
+**(c) One usage shape, read one way.** A provider's raw usage is SNAKE
+(`prompt_tokens`); the hub's own accounting objects are CAMEL
+(`inputTokens`). Reading one with the other's field names made a reply's
+size `undefined + undefined` = NaN — and the spend window correctly
+refuses to count a NaN. One normaliser now (`api/lib/usage-shape.js`).
+
+### And the bug that would have kept the 2% at zero
+
+The hub talks to a cloud provider through a CAPTURE, not the socket — so the
+provider took the STREAMING branch, and that branch reported only a rough
+delta count and NO usage at all. The owner's tokens were counted as zero, so
+the share's base (2% of YOUR daily tokens) was always zero, and the hive's
+share could never open — no matter how much the owner spent. A stream now
+keeps the usage block the provider sends and rides it out with the reply.
+
 ## Files
 
 - `api/lib/key-share.js` — the share law (NEW)

@@ -434,6 +434,10 @@ def hub(cli, monkeypatch):
 
     def _http(method, path, *, body=None, **kw):
         calls.append({"method": method, "path": path, "body": body})
+        # the real http() returns THREE values when with_headers is asked for
+        # (the receipts ride along) — the stub must honour the same contract
+        if kw.get("with_headers"):
+            return answer["code"], answer["resp"], {"X-Hivv-Answered-By": "minimax/auto (cloud)"}
         return answer["code"], answer["resp"]
 
     monkeypatch.setattr(cli, "http", _http)
@@ -494,9 +498,18 @@ def test_remove_forgets_the_key_and_deactivates_it_on_the_hub(cli, store, hub):
     cli.cmd_keys_remove(types.SimpleNamespace(action="remove", name="smoke",
                                               hub_id=None))
     assert not (Path(store) / "keys" / "smoke.json").exists()
-    assert calls[0]["method"] == "POST"
-    assert calls[0]["path"] == "/api/keys/deactivate"
-    assert calls[0]["body"] == {"id": 42}
+    # The STATE door BY NAME, not the old session-only one: the CLI holds
+    # the OWNER's api key, never a browser session, and the old door
+    # answered 401 for the CLI every time — so the deactivation NEVER
+    # happened and the retired key kept spending money on the hub.
+    #
+    # BY NAME, because the local file knows ONE id and the hive may hold
+    # another it never learned about — retiring only the known one leaves
+    # TWO live keys.
+    assert calls[0]["method"] == "PATCH"
+    assert calls[0]["path"] == "/api/keys/state"
+    assert calls[0]["body"]["key_name"] == "smoke"
+    assert calls[0]["body"]["is_active"] is False
 
 
 def test_privacy_says_that_the_hub_copy_did_not_change(cli, store, hub, capsys):
@@ -597,3 +610,237 @@ def test_a_working_explicit_token_clears_the_flag(cli, monkeypatch):
     cli.http("GET", "/api/health", token="b" * 48, timeout=5)
     assert cleared.get("v") is False, (
         "a working explicit token must clear the stale flag")
+
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# THE LIVE NUMBERS — a ceiling nobody can see is a guess
+# ══════════════════════════════════════════════════════════════════════════
+#
+# `hivv keys share minimax 2` sets a CEILING. Before this, there was no way
+# to see the hive's spend against it: the numbers existed (the hub tracks
+# the owner's spend and the hive's spend APART) but no command surfaced
+# them. `hivv keys status` reads the same window the share is measured
+# against and says, in words: yours, the hive's, the ceiling, what is left.
+
+
+def test_status_reports_the_live_numbers(cli, store, hub, capsys):
+    calls, answer = hub
+    answer["resp"] = {"key": {"window": {"ownerTokens": 10000,
+                                   "sharedTokens": 150,
+                                   "tokensToday": 10150},
+                          "totals": {"requests": 4, "tokens": 10150}}}
+    cli._key_write(_record(share_pct=2, usage_token="tok-abc", hub_key_id=42))
+    cli.cmd_keys_status(types.SimpleNamespace(action="status", name="smoke",
+                                                json_output=False))
+    out = capsys.readouterr().out
+    assert "your tokens today" in out
+    assert "10,000" in out, "the owner spend must be shown"
+    assert "150" in out, "the hive spend must be shown"
+    assert "200" in out, "the ceiling is 2% of 10,000"
+    assert "50" in out, "what is left is 200 - 150"
+    assert calls[0]["path"] == "/api/keys/usage?token=tok-abc"
+
+
+def test_status_says_so_when_the_hub_door_is_dead(cli, store, hub, capsys):
+    calls, answer = hub
+    answer["code"] = 503
+    answer["resp"] = {"error": "the gateway is not answering right now"}
+    cli._key_write(_record(share_pct=2, usage_token="tok-abc", hub_key_id=42))
+    cli.cmd_keys_status(types.SimpleNamespace(action="status", name="smoke",
+                                                json_output=False))
+    out = capsys.readouterr().out
+    assert "did not answer" in out, "a dead door refuses — it never shows a fake 0"
+    assert "your tokens today" not in out
+
+
+def test_status_json_carries_the_numbers_and_the_source(cli, store, hub, capsys):
+    calls, answer = hub
+    answer["resp"] = {"key": {"window": {"ownerTokens": 10000, "sharedTokens": 0}}}
+    cli._key_write(_record(share_pct=2, usage_token="tok-abc", hub_key_id=42))
+    cli.cmd_keys_status(types.SimpleNamespace(action="status", name="smoke",
+                                                json_output=True))
+    data = json.loads(capsys.readouterr().out)
+    assert data["ownerTokens"] == 10000
+    assert data["sharedTokens"] == 0
+    assert data["ceiling"] == 200
+    assert data["left"] == 200
+    assert "/api/keys/usage" in data["source"], "every number says where it came from"
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# ROTATION — one live key, never two
+# ══════════════════════════════════════════════════════════════════════════
+
+
+def _no_network(cli, monkeypatch):
+    """The add flow asks the PROVIDER for its models - stub it, so the
+    test never touches the network (and never spends anybody's money)."""
+    monkeypatch.setattr(cli, "_key_models",
+                        lambda base, key, dialect: (["MiniMax-M3.1-Flash"], 200, "{}"))
+    monkeypatch.setattr(cli, "_key_request",
+                        lambda url, key, dialect, **kw: (200, "{}", 1))
+
+
+def test_add_replace_retires_the_old_row_BEFORE_registering_the_new(cli, store, hub,
+                                                                 monkeypatch):
+    _no_network(cli, monkeypatch)
+    calls, answer = hub
+    cli._key_write(_record(hub_key_id=42, api_key=FAKE_KEY))
+    # the flow asks the hub for the models first — the stub answers 200 {}
+    answer["resp"] = {"success": True, "id": 43, "usage_token": "t2"}
+    args = types.SimpleNamespace(
+        action="add", name="https://api.minimax.io/v1", value=None,
+        key=FAKE_KEY, key_name="smoke", private=True, shared=False,
+        share_pct=2, share_max=None, model=None, hub_id=None,
+        replace=True, yes=True, json_output=False)
+    cli.cmd_keys_add(args)
+    paths = [c["path"] for c in calls]
+    assert "/api/keys/state" in paths, "the old row must be retired"
+    assert "/api/keys/donate" in paths
+    assert paths.index("/api/keys/state") < paths.index("/api/keys/donate"), (
+        "the old key is retired FIRST — there must never be two live rows")
+    retire = calls[paths.index("/api/keys/state")]
+    assert retire["method"] == "PATCH"
+    assert retire["body"]["key_name"] == "smoke"
+    assert retire["body"]["is_active"] is False
+
+
+def test_add_without_replace_leaves_the_old_row_alone(cli, store, hub, monkeypatch):
+    _no_network(cli, monkeypatch)
+    calls, answer = hub
+    cli._key_write(_record(hub_key_id=42, api_key=FAKE_KEY))
+    answer["resp"] = {"success": True, "id": 43, "usage_token": "t2"}
+    args = types.SimpleNamespace(
+        action="add", name="https://api.minimax.io/v1", value=None,
+        key=FAKE_KEY, key_name="smoke", private=True, shared=False,
+        share_pct=2, share_max=None, model=None, hub_id=None,
+        replace=False, yes=True, json_output=False)
+    cli.cmd_keys_add(args)
+    assert "/api/keys/42/state" not in [c["path"] for c in calls]
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# ROTATE THE HIVV KEY — mint it AND write the file OpenCode reads
+# ══════════════════════════════════════════════════════════════════════════
+
+
+def test_rotate_hivv_mints_the_key_and_writes_the_file(cli, store, hub, capsys):
+    calls, answer = hub
+    # the box must HAVE a key to rotate from - that is the file OpenCode reads
+    keys_dir = Path(store) / "keys"
+    keys_dir.mkdir(parents=True, exist_ok=True)
+    (keys_dir / "hivv.key").write_text("a" * 48)
+    os.chmod(keys_dir / "hivv.key", 0o600)
+    answer["resp"] = {"ok": True, "api_key": "b" * 48}
+    cli.cmd_keys_rotate_hivv(types.SimpleNamespace(action="rotate-hivv",
+                                                json_output=False))
+    assert calls[0]["method"] == "POST"
+    assert calls[0]["path"] == "/api/auth/api-key"
+    written = (Path(store) / "keys" / "hivv.key").read_text()
+    assert written == "b" * 48, "the file OpenCode reads must hold the NEW key"
+    mode = (Path(store) / "keys" / "hivv.key").stat().st_mode & 0o777
+    assert mode == 0o600, "the key file stays 0600"
+
+
+def test_rotate_hivv_says_the_opencode_service_must_be_restarted(cli, store, hub, capsys):
+    # the OpenCode SERVICE read the key file once, at load, and kept the old
+    # key - so the rotation looked like it had not happened
+    calls, answer = hub
+    answer["resp"] = {"ok": True, "api_key": "b" * 48}
+    keys_dir = Path(store) / "keys"
+    keys_dir.mkdir(parents=True, exist_ok=True)
+    (keys_dir / "hivv.key").write_text("a" * 48)
+    cli.cmd_keys_rotate_hivv(types.SimpleNamespace(action="rotate-hivv",
+                                                json_output=False))
+    out = capsys.readouterr().out
+    assert "opencode service restart" in out, "the rotation must say what else has to happen"
+
+
+def test_rotate_hivv_refuses_without_a_key(cli, store, monkeypatch):
+    monkeypatch.setattr(cli, "_key_hub_token", lambda: None)
+    with pytest.raises(SystemExit):
+        cli.cmd_keys_rotate_hivv(types.SimpleNamespace(action="rotate-hivv",
+                                                    json_output=False))
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# THE MODEL — what will this key actually send?
+# ══════════════════════════════════════════════════════════════════════════
+
+
+def test_the_effective_model_resolves_the_providers_default(cli):
+    assert cli._key_effective_model(_record(model=None)) == "MiniMax-M3.1-Flash"
+    assert cli._key_effective_model(_record(model="MiniMax-M4")) == "MiniMax-M4"
+    assert cli._key_effective_model(_record(model="*")) == "MiniMax-M3.1-Flash"
+
+
+def test_the_list_shows_the_model_that_will_be_used(cli, store, hub, capsys):
+    cli._key_write(_record(model=None, hub_key_id=42))
+    cli.cmd_keys_list(types.SimpleNamespace(action="list", json_output=False))
+    out = capsys.readouterr().out
+    assert "MiniMax-M3.1-Flash" in out, "the list must name the model the key will use"
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# THE WIRING — the config names the key FILE, never the key
+# ══════════════════════════════════════════════════════════════════════════
+
+
+def test_a_record_also_writes_the_raw_key_file(cli, store):
+    # some tools want a BARE key in a file they can point at; OpenCode's
+    # {file:...} is exactly that
+    cli._key_write(_record(name="bare", api_key="z" * 48))
+    raw = Path(store) / "keys" / "bare.key"
+    assert raw.exists(), "the raw key file must exist"
+    assert raw.read_text() == "z" * 48
+    assert (raw.stat().st_mode & 0o777) == 0o600, "the raw key file is 0600"
+
+
+def test_the_opencode_providers_name_the_file_not_the_key(cli, store):
+    cli._key_write(_record(name="wired", api_key="q" * 48,
+                           provider="minimax",
+                           api_endpoint="https://api.minimax.io/v1"))
+    provs = cli._key_opencode_providers()
+    assert "minimax" in provs, "the key must become a provider"
+    entry = provs["minimax"]
+    key = entry["settings"]["apiKey"]
+    assert key.startswith("{file:"), "the config points at the FILE"
+    assert "q" * 48 not in str(entry), "the key must NOT be in the config"
+    assert entry["settings"]["baseURL"] == "https://api.minimax.io/v1"
+    assert entry["models"], "the provider needs its models"
+
+
+def test_wire_writes_the_providers_into_the_config(cli, store, tmp_path):
+    cli._key_write(_record(name="wired", api_key="q" * 48,
+                           provider="minimax",
+                           api_endpoint="https://api.minimax.io/v1"))
+    target = tmp_path / "opencode.jsonc"
+    info = cli._key_wire_opencode(target)
+    assert info.get("action") in ("created", "merged"), info
+    written = target.read_text()
+    assert "minimax" in written
+    assert "q" * 48 not in written, "a key must never land in the config"
+
+
+def test_wire_dry_run_writes_nothing(cli, store, tmp_path):
+    cli._key_write(_record(name="wired", api_key="q" * 48, provider="minimax",
+                           api_endpoint="https://api.minimax.io/v1"))
+    target = tmp_path / "opencode.jsonc"
+    info = cli._key_wire_opencode(target, dry_run=True)
+    assert "dry run" in info.get("action", "")
+    assert not target.exists(), "a dry run writes nothing"
+
+
+def test_a_bare_url_is_an_add(cli, store, hub, monkeypatch):
+    # "hivv setup keys https://..." is the same flow one word shorter
+    calls, answer = hub
+    answer["resp"] = {"success": True, "id": 7, "usage_token": "t"}
+    _no_network(cli, monkeypatch)
+    args = types.SimpleNamespace(
+        action="https://api.minimax.io/v1", name=None, value=None,
+        key=FAKE_KEY, key_name="smoke", private=True, shared=False,
+        share_pct=2, share_max=None, model=None, hub_id=None,
+        replace=False, yes=True, json_output=False)
+    cli.cmd_keys(args)
+    assert any(c["path"] == "/api/keys/donate" for c in calls), "a bare URL must ADD"

@@ -20,7 +20,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/lib/a2a-client.js` | `api/tests/interop.test.js` |
 | `api/lib/activity-feed.js` | `api/tests/activity-feed.test.js` |
 | `api/lib/attendance.js` | `api/tests/salah.test.js` |
-| `api/lib/attest.js` | `api/tests/identity.test.js`, `api/tests/proposal-auth.test.js`, `api/tests/proposal-funnel.test.js`, `api/tests/proposal-sign.test.js`, `api/tests/trust.test.js`, `tests/test_identity_cli.py` |
+| `api/lib/attest.js` | `api/tests/identity.test.js`, `api/tests/job-envelope.test.js`, `api/tests/peer-auth.test.js`, `api/tests/proposal-auth.test.js`, `api/tests/proposal-funnel.test.js`, `api/tests/proposal-sign.test.js`, `api/tests/trust.test.js`, `api/tests/work-dispatch.test.js`, `tests/test_identity_cli.py` |
 | `api/lib/bee-identity.js` | `api/tests/ritual.test.js`, `tests/test_hw_fingerprint.py` |
 | `api/lib/brainboard.js` | `api/tests/brainboard.test.js` |
 | `api/lib/cache.js` | `api/tests/cache.test.js` |
@@ -30,6 +30,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/lib/contributors.js` | `tests/test_contributors.py` |
 | `api/lib/conversation-affinity.js` | `api/tests/cloud-tier.test.js` |
 | `api/lib/crypto-utils.js` | `api/tests/crypto-utils.test.js` |
+| `api/lib/crypto/job-envelope.js` | `api/tests/job-envelope.test.js`, `api/tests/work-dispatch.test.js` |
 | `api/lib/db-analysis.js` | `tests/test_database_analysis.py` |
 | `api/lib/degenerate.js` | `api/tests/degenerate.test.js` |
 | `api/lib/edge.js` | `api/tests/edge.test.js` |
@@ -72,6 +73,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/lib/model-board.js` | `api/tests/eval-snapshot.test.js`, `tests/test_eval_bench.py` |
 | `api/lib/model-kind.js` | `api/tests/embed-model.test.js`, `tests/test_chat_attachments.py` |
 | `api/lib/moon.js` | `api/tests/ritual.test.js` |
+| `api/lib/network/peer-authentication.js` | `api/tests/peer-auth.test.js` |
 | `api/lib/obs-advice.js` | `tests/test_obs_advice.py` |
 | `api/lib/obs-correlate.js` | `api/tests/obs-correlate.test.js` |
 | `api/lib/obs-deps.js` | `api/tests/obs-correlate.test.js` |
@@ -84,18 +86,18 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/lib/place-tz.js` | `api/tests/place-tz.test.js` |
 | `api/lib/policy.js` | `api/tests/github-relay.test.js`, `api/tests/proposal-funnel.test.js`, `tests/test_chat_attachments.py` |
 | `api/lib/polite.js` | `api/tests/polite.test.js` |
-| `api/lib/privacy-mode.js` | `api/tests/local-mode.test.js`, `api/tests/privacy-mode.test.js`, `tests/test_company_privacy.py` |
+| `api/lib/privacy-mode.js` | `api/tests/local-mode.test.js`, `api/tests/peer-auth.test.js`, `api/tests/privacy-mode.test.js`, `api/tests/work-dispatch.test.js`, `tests/test_company_privacy.py` |
 | `api/lib/private-mode.js` | `api/tests/privacy-mode.test.js`, `api/tests/private-mode.test.js`, `tests/test_private_routes.py` |
 | `api/lib/proposal-funnel.js` | `api/tests/proposal-funnel.test.js` |
 | `api/lib/proposal.js` | `api/tests/proposal-funnel.test.js`, `api/tests/proposal.test.js` |
-| `api/lib/providers.js` | `api/tests/cloud-tier.test.js`, `api/tests/free-pools.test.js`, `api/tests/key-share.test.js`, `api/tests/provider-endpoint.test.js`, `tests/test_chat_attachments.py`, `tests/test_key_spend_controls.py` |
+| `api/lib/providers.js` | `api/tests/cloud-tier.test.js`, `api/tests/free-pools.test.js`, `api/tests/key-share.test.js`, `api/tests/provider-endpoint.test.js`, `api/tests/stream-usage.test.js`, `tests/test_chat_attachments.py`, `tests/test_key_spend_controls.py` |
 | `api/lib/rate-limiter.js` | `api/tests/provider-mgmt.test.js` |
 | `api/lib/relay.js` | `api/tests/observatory.test.js`, `tests/test_codemem.py` |
 | `api/lib/request-provenance.js` | `api/tests/provenance-schema.test.js`, `api/tests/request-provenance.test.js`, `api/tests/route-verdict.test.js` |
 | `api/lib/route-bucket.js` | `api/tests/route-bucket.test.js` |
 | `api/lib/route-factors.js` | `api/tests/free-pools.test.js`, `api/tests/hivv-net-factor.test.js`, `api/tests/route-factors.test.js`, `api/tests/route-verdict.test.js` |
 | `api/lib/route-wisdom.js` | `api/tests/route-wisdom.test.js` |
-| `api/lib/router.js` | `api/tests/cloud-tier.test.js`, `api/tests/embed-model.test.js`, `api/tests/eval-snapshot.test.js`, `api/tests/hivv-net-factor.test.js`, `api/tests/key-isolation.test.js`, `api/tests/key-share.test.js`, `api/tests/key-spend.test.js`, `api/tests/local-budget.test.js`, `api/tests/local-file-keys.test.js`, `api/tests/owner-first.test.js`, `api/tests/privacy-mode.test.js`, `api/tests/route-factors.test.js`, `api/tests/route-prefs.test.js`, `api/tests/route-verdict.test.js`, `api/tests/traffic-count.test.js`, `api/tests/warm-cache.test.js`, `tests/test_chat_attachments.py`, `tests/test_company_privacy.py`, `tests/test_key_spend_controls.py`, `tests/test_ship_event.py` |
+| `api/lib/router.js` | `api/tests/cloud-tier.test.js`, `api/tests/embed-model.test.js`, `api/tests/eval-snapshot.test.js`, `api/tests/hivv-net-factor.test.js`, `api/tests/key-isolation.test.js`, `api/tests/key-share.test.js`, `api/tests/key-spend-counters.test.js`, `api/tests/key-spend.test.js`, `api/tests/local-budget.test.js`, `api/tests/local-file-keys.test.js`, `api/tests/owner-first.test.js`, `api/tests/privacy-mode.test.js`, `api/tests/route-factors.test.js`, `api/tests/route-prefs.test.js`, `api/tests/route-verdict.test.js`, `api/tests/traffic-count.test.js`, `api/tests/warm-cache.test.js`, `tests/test_chat_attachments.py`, `tests/test_company_privacy.py`, `tests/test_key_spend_controls.py`, `tests/test_ship_event.py` |
 | `api/lib/routes/hivv-routes.js` | `api/tests/hivv-ownership.test.js` |
 | `api/lib/salah.js` | `api/tests/ritual.test.js`, `api/tests/salah.test.js` |
 | `api/lib/ssrf.js` | `api/tests/interop.test.js`, `api/tests/key-donation.test.js`, `tests/test_muhasabah.py` |
@@ -103,10 +105,13 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/lib/system-metrics.js` | `api/tests/system-metrics.test.js` |
 | `api/lib/task-queue.js` | `api/tests/task-queue.test.js` |
 | `api/lib/telemetry.js` | `api/tests/edge.test.js`, `api/tests/telemetry.test.js`, `tests/test_obs_events.py` |
-| `api/lib/toolkit.js` | `api/tests/feedback-ledger.test.js`, `api/tests/place-tz.test.js`, `api/tests/polite.test.js`, `api/tests/tool-profiles.test.js`, `api/tests/warm-cache.test.js` |
+| `api/lib/toolkit.js` | `api/tests/feedback-ledger.test.js`, `api/tests/mcp-tool-registration.test.js`, `api/tests/place-tz.test.js`, `api/tests/polite.test.js`, `api/tests/tool-profiles.test.js`, `api/tests/warm-cache.test.js` |
 | `api/lib/trust.js` | `api/tests/trust.test.js` |
+| `api/lib/usage-shape.js` | `api/tests/usage-shape.test.js` |
 | `api/lib/version-date.js` | `api/tests/version-date.test.js` |
 | `api/lib/warmer.js` | `api/tests/warm-cache.test.js` |
+| `api/lib/work/job-manager.js` | `api/tests/work-dispatch.test.js` |
+| `api/lib/work/task-dispatcher.js` | `api/tests/work-dispatch.test.js` |
 | `api/migrations` | `tests/test_eval_bench.py`, `tests/test_hivv_key_share.py`, `tests/test_migration_gate.py` |
 | `api/migrations/001_initial_schema.sql` | `tests/test_system_activity.py` |
 | `api/migrations/005_hivv_feedback.sql` | `tests/test_submission.py` |
@@ -134,7 +139,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/routes/identity-routes.js` | `tests/test_policy_bypass.py` |
 | `api/routes/lyrz-routes.js` | `tests/test_policy_bypass.py` |
 | `api/routes/match-routes.js` | `tests/test_policy_bypass.py` |
-| `api/routes/mcp-routes.js` | `tests/test_policy_bypass.py`, `tests/test_submission.py` |
+| `api/routes/mcp-routes.js` | `api/tests/feedback-ledger.test.js`, `api/tests/mcp-tool-registration.test.js`, `tests/test_policy_bypass.py`, `tests/test_submission.py` |
 | `api/routes/memory-routes.js` | `api/tests/memory.test.js` |
 | `api/routes/mind-routes.js` | `tests/test_contribution.py` |
 | `api/routes/music-routes.js` | `tests/test_policy_bypass.py` |
@@ -258,7 +263,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/tests/embed-model.test.js` | `api/lib/capabilities.js`, `api/lib/model-kind.js`, `api/lib/router.js` |
 | `api/tests/eval-snapshot.test.js` | `api/lib/eval-runs.js`, `api/lib/eval-snapshot.js`, `api/lib/model-board.js`, `api/lib/router.js` |
 | `api/tests/fast-scan.test.js` | `api/lib/fast-scan.js` |
-| `api/tests/feedback-ledger.test.js` | `api/lib/capabilities.js`, `api/lib/feedback.js`, `api/lib/toolkit.js` |
+| `api/tests/feedback-ledger.test.js` | `api/lib/capabilities.js`, `api/lib/feedback.js`, `api/lib/toolkit.js`, `api/routes/mcp-routes.js` |
 | `api/tests/feedback-triage.test.js` | `api/lib/feedback-triage.js` |
 | `api/tests/file-permissions.test.js` | *(no static source reference — part of the full suite)* |
 | `api/tests/free-pools.test.js` | `api/lib/free-health.js`, `api/lib/free-pools-adapters.js`, `api/lib/free-pools.js`, `api/lib/free-probe.js`, `api/lib/free-quota.js`, `api/lib/key-donation.js`, `api/lib/providers.js`, `api/lib/route-factors.js` |
@@ -272,9 +277,11 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/tests/install-tabs.test.js` | *(no static source reference — part of the full suite)* |
 | `api/tests/integration.test.js` | *(no static source reference — part of the full suite)* |
 | `api/tests/interop.test.js` | `api/lib/a2a-client.js`, `api/lib/hive-clients.js`, `api/lib/mcp-client.js`, `api/lib/ssrf.js`, `api/routes/a2a-routes.js` |
+| `api/tests/job-envelope.test.js` | `api/lib/attest.js`, `api/lib/crypto/job-envelope.js` |
 | `api/tests/key-donation.test.js` | `api/lib/key-donation.js`, `api/lib/ssrf.js` |
 | `api/tests/key-isolation.test.js` | `api/lib/key-donation.js`, `api/lib/router.js` |
 | `api/tests/key-share.test.js` | `api/lib/key-donation.js`, `api/lib/key-share.js`, `api/lib/providers.js`, `api/lib/router.js` |
+| `api/tests/key-spend-counters.test.js` | `api/lib/router.js` |
 | `api/tests/key-spend.test.js` | `api/lib/key-donation.js`, `api/lib/router.js` |
 | `api/tests/licenses.test.js` | `api/lib/licenses.js` |
 | `api/tests/live-numbers.test.js` | *(no static source reference — part of the full suite)* |
@@ -284,6 +291,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/tests/local-mode.test.js` | `api/lib/local-mode.js`, `api/lib/privacy-mode.js` |
 | `api/tests/locked-llm.test.js` | `api/lib/locked-llm.js` |
 | `api/tests/match.test.js` | `api/lib/capabilities.js`, `api/lib/embed.js`, `api/lib/match-ontology.js`, `api/lib/match.js`, `api/lib/mind.js` |
+| `api/tests/mcp-tool-registration.test.js` | `api/lib/toolkit.js`, `api/routes/mcp-routes.js` |
 | `api/tests/memory.test.js` | `api/lib/hivv-mem.js`, `api/routes/memory-routes.js` |
 | `api/tests/mind.test.js` | `api/lib/match.js`, `api/lib/mind.js` |
 | `api/tests/models-page.test.js` | `public_html/js/models.js` |
@@ -297,6 +305,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/tests/oprf.test.js` | `api/lib/oprf.js` |
 | `api/tests/outbound-guards.test.js` | *(no static source reference — part of the full suite)* |
 | `api/tests/owner-first.test.js` | `api/lib/router.js` |
+| `api/tests/peer-auth.test.js` | `api/lib/attest.js`, `api/lib/network/peer-authentication.js`, `api/lib/privacy-mode.js` |
 | `api/tests/place-tz.test.js` | `api/lib/place-tz.js`, `api/lib/toolkit.js` |
 | `api/tests/polite.test.js` | `api/lib/polite.js`, `api/lib/toolkit.js` |
 | `api/tests/privacy-mode.test.js` | `api/lib/egress-policy.js`, `api/lib/privacy-mode.js`, `api/lib/private-mode.js`, `api/lib/router.js` |
@@ -319,6 +328,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/tests/route-verdict.test.js` | `api/lib/request-provenance.js`, `api/lib/route-factors.js`, `api/lib/router.js` |
 | `api/tests/route-wisdom.test.js` | `api/lib/route-wisdom.js` |
 | `api/tests/salah.test.js` | `api/lib/attendance.js`, `api/lib/salah.js` |
+| `api/tests/stream-usage.test.js` | `api/lib/providers.js` |
 | `api/tests/suggestions.test.js` | `api/lib/suggestions.js` |
 | `api/tests/system-metrics.test.js` | `api/lib/system-metrics.js` |
 | `api/tests/tailscale-transport.test.js` | *(no static source reference — part of the full suite)* |
@@ -329,9 +339,11 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/tests/track.test.js` | *(no static source reference — part of the full suite)* |
 | `api/tests/traffic-count.test.js` | `api/lib/orchestrator.js`, `api/lib/router.js` |
 | `api/tests/trust.test.js` | `api/lib/attest.js`, `api/lib/guard.js`, `api/lib/identity.js`, `api/lib/trust.js` |
+| `api/tests/usage-shape.test.js` | `api/lib/usage-shape.js` |
 | `api/tests/version-date.test.js` | `api/lib/version-date.js` |
 | `api/tests/viz-page.test.js` | *(no static source reference — part of the full suite)* |
 | `api/tests/warm-cache.test.js` | `api/lib/hub-prompt.js`, `api/lib/perf.js`, `api/lib/router.js`, `api/lib/toolkit.js`, `api/lib/warmer.js` |
+| `api/tests/work-dispatch.test.js` | `api/lib/attest.js`, `api/lib/crypto/job-envelope.js`, `api/lib/privacy-mode.js`, `api/lib/work/job-manager.js`, `api/lib/work/task-dispatcher.js` |
 | `tests/test_add_personal.py` | `public_html/hivv-cli.py` |
 | `tests/test_api_contract.py` | `api/server.js`, `public_html/api.html`, `public_html/openapi.yaml` |
 | `tests/test_api_url_guard.py` | `public_html/api.html` |

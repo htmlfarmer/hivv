@@ -496,11 +496,11 @@ class TestServerSurface(unittest.TestCase):
     def test_the_donation_door_carries_the_share(self):
         body = self._section("app.post('/api/keys/donate'", "app.get('/api/keys/usage'")
         flat = body.replace(" ", "").replace("\n", "")
-        self.assertIn("share_pct,share_max_tokens_per_day}=req.body||{}", flat)
-        self.assertIn("share_pct,share_max_tokens_per_day,max_requests_per_hour", flat,
+        self.assertIn("share_pct,share_max_tokens_per_day,access_scope,share_to}=req.body||{}", flat)
+        self.assertIn("share_pct,share_max_tokens_per_day,access_scope,share_to,max_requests_per_hour", flat,
                       "validateDonation must receive the share or it is a dead param")
-        self.assertIn("share_pct,share_max_tokens_per_day,max_tokens_per_month,model_deny,usage_token)",
-                      flat, "the INSERT must persist the share columns")
+        self.assertIn("access_scope,share_to,max_tokens_per_month,model_deny,usage_token)",
+                      flat, "the INSERT must persist the share and the access scope")
         self.assertIn("share_pct:plan.share_pct", flat,
                       "the donor must be told what the hive may spend")
 
@@ -533,3 +533,315 @@ class TestServerSurface(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class TestTheStateDoor(unittest.TestCase):
+    """PATCH /api/keys/:id/state — activate / deactivate / re-pin a model.
+
+    Why a NEW door and not the old PUT: the old one is session + CSRF, and the
+    CLI cannot hold a session — it holds the OWNER's api key. Same auth shape
+    as the share door, so "one identity, one set of rights" holds.
+    """
+
+    def setUp(self):
+        self.src = (API / "server.js").read_text()
+
+    def test_the_state_door_exists_and_is_bearer_capable(self):
+        self.assertIn("app.patch('/api/keys/:id/state'", self.src)
+        # it must use the SAME identity resolution as the share door
+        i = self.src.index("app.patch('/api/keys/:id/state'")
+        body = self.src[i:i + 3000]
+        self.assertIn("await keyScopesOf(req)", body,
+                      "the state door must resolve the caller's VERIFIED scopes")
+        self.assertIn("_ownsKeyRow(row, scopes)", body,
+                      "only the OWNER may retire a key")
+
+    def test_the_donation_hands_back_the_handle_first(self):
+        # the token is the one field the donor is told to keep — it must not
+        # be pushed out of the response by the fields that follow it
+        src = (API / "server.js").read_text()
+        i = src.index("app.post('/api/keys/donate'")
+        body = src[i:i + 12000]
+        j = body.index("res.json(")
+        window = body[j:j + 600]
+        self.assertIn("usage_token", window,
+                      "the donor's handle must ride the success response")
+
+    def test_the_by_name_door_retires_every_row_of_that_name(self):
+        # The local file knows ONE id; the hive may hold another it never
+        # learned about. Retiring only the known one leaves TWO live keys —
+        # and only one of them is ever retired.
+        self.assertIn("app.patch('/api/keys/state'", self.src)
+        i = self.src.index("app.patch('/api/keys/state'")
+        body = self.src[i:i + 3000]
+        self.assertIn("await keyScopesOf(req)", body)
+        self.assertIn("_ownsKeyRow(row, scopes)", body,
+                      "only the OWNER's rows are retired by name")
+        self.assertIn("WHERE k.key_name = $1", body)
+
+    def test_only_the_owner_may_change_a_key(self):
+        self.assertIn("function _ownsKeyRow(row, scopes)", self.src)
+        self.assertIn("code: 'NOT_OWNER'", self.src)
+
+    def test_a_donation_has_no_owner_to_claim_it(self):
+        # a row with NO owner is already hive-wide — nobody may claim it
+        i = self.src.index("function _ownsKeyRow(row, scopes)")
+        body = self.src[i:i + 900]
+        self.assertIn("if (!row) {return false;}", body)
+
+    def test_the_api_key_doors_accept_the_bearer(self):
+        # the CLI holds the api key, never a cookie — the same question must
+        # get the same answer on both doors
+        self.assertIn("app.post('/api/auth/api-key', csrfValidate", self.src)
+        self.assertIn("app.get('/api/auth/api-key'", self.src)
+        self.assertIn("app.delete('/api/auth/api-key', csrfValidate", self.src)
+        i = self.src.index("app.post('/api/auth/api-key', csrfValidate")
+        body = self.src[i:i + 2000]
+        self.assertIn("await _bearerUserId(req)", body,
+                      "the Bearer api key must be able to rotate itself")
+        self.assertIn("crypto.randomBytes(24).toString('hex')", body,
+                      "a rotated key must be fresh material")
+
+
+class TestTheDurableCounters(unittest.TestCase):
+    """The counters the donor's usage door reads — and nobody wrote."""
+
+    def test_the_spend_path_writes_the_counters(self):
+        out = _node("""
+          const AIRouter = require('./lib/router');
+          const queries = [];
+          const r = Object.create(AIRouter.prototype);
+          r.pool = {query: (sql, params) => { queries.push({sql: String(sql), params: params || []});
+                                             return Promise.resolve({rows: []}); }};
+          r._noteDurableSpend(42, 1234);
+          setImmediate(() => console.log(JSON.stringify(queries)));
+        """)
+        self.assertEqual(len(out), 1, "the counter must be written")
+        self.assertIn("UPDATE ai_keys", out[0]["sql"])
+        self.assertIn("total_requests", out[0]["sql"])
+        self.assertIn("total_tokens_used", out[0]["sql"])
+        self.assertIn("last_used_at", out[0]["sql"])
+        self.assertEqual(out[0]["params"], [42, 1234])
+
+    def test_the_counter_never_breaks_a_reply(self):
+        out = _node("""
+          const AIRouter = require('./lib/router');
+          const r = Object.create(AIRouter.prototype);
+          r.pool = {query: () => Promise.reject(new Error('the database is on fire'))};
+          let threw = false;
+          try { r._noteDurableSpend(7, 10); } catch (e) { threw = true; }
+          setImmediate(() => console.log(JSON.stringify({threw})));
+        """)
+        self.assertFalse(out["threw"], "a failing counter must never break a reply")
+
+
+class TestTheCliSurface(unittest.TestCase):
+    """The CLI verbs the five improvements live in."""
+
+    def setUp(self):
+        self.src = (REPO / "public_html" / "hivv-cli.py").read_text()
+
+    def test_the_status_verb_exists(self):
+        self.assertIn("def cmd_keys_status(args)", self.src)
+        self.assertIn("/api/keys/usage?token=", self.src)
+
+    def test_the_rotate_hivv_verb_exists(self):
+        self.assertIn("def cmd_keys_rotate_hivv(args)", self.src)
+        self.assertIn('"/api/auth/api-key"', self.src)
+
+    def test_replace_retires_the_old_row_first(self):
+        self.assertIn("--replace", self.src)
+        self.assertIn('http("PATCH", "/api/keys/state"', self.src)
+
+    def test_the_effective_model_is_resolved(self):
+        self.assertIn("def _key_effective_model(rec: dict) -> str:", self.src)
+
+    def test_the_list_shows_the_model(self):
+        self.assertIn("_key_effective_model(r)", self.src)
+
+class TestTheStreamReportsItsUsage(unittest.TestCase):
+    """A stream that ends without its usage costs nothing to know about.
+
+    The hub talks to a cloud provider through a CAPTURE (not the socket), so
+    the provider took the STREAMING branch - and that branch reported only a
+    rough delta count and NO usage. The owner's tokens were therefore counted
+    as ZERO, the share's base ("2% of YOUR daily tokens") was therefore always
+    zero, and the hive's share could never open - no matter how much the
+    owner spent.
+    """
+
+    def test_the_stream_branch_keeps_the_usage(self):
+        out = _node("""
+          const fs = require('fs');
+          const src = fs.readFileSync('./lib/providers.js', 'utf8');
+          const i = src.indexOf('THE USAGE, FROM THE STREAM');
+          const j = src.indexOf('response.on(', i);
+          console.log(JSON.stringify({
+            found: i > -1,
+            keepsUsage: src.includes('streamUsage = frame.usage'),
+            resolvesUsage: src.includes('totalTokens: usage.totalTokens'),
+            window: j > -1,
+          }));
+        """)
+        self.assertTrue(out["found"], "the stream branch must document itself")
+        self.assertTrue(out["keepsUsage"], "the usage block must be kept as it arrives")
+        self.assertTrue(out["resolvesUsage"], "the usage must ride out with the reply")
+
+class TestTheUsageShape(unittest.TestCase):
+    """ONE shape for a provider's usage — the share's base depends on it."""
+
+    def test_both_shapes_are_understood(self):
+        out = _node("""
+          const {normalizeUsage} = require('./lib/usage-shape');
+          console.log(JSON.stringify({
+            snake: normalizeUsage({total_tokens: 229, prompt_tokens: 212, completion_tokens: 17}),
+            camel: normalizeUsage({totalTokens: 229, inputTokens: 212, outputTokens: 17}),
+            none: normalizeUsage(null),
+          }));
+        """)
+        self.assertEqual(out["snake"]["totalTokens"], 229)
+        self.assertEqual(out["camel"]["totalTokens"], 229)
+        self.assertEqual(out["none"]["totalTokens"], 0)
+
+    def test_the_spend_path_uses_the_normaliser(self):
+        src = (API / "lib" / "router.js").read_text()
+        self.assertIn("usageShape.normalizeUsage(raw)", src,
+                      "the spend path must normalise the usage before counting it")
+        self.assertIn("require('./usage-shape')", src)
+
+    def test_the_donation_returns_the_keys_own_id(self):
+        # without it the CLI cannot change the share, retire the key, or
+        # rotate it — every one of those said "not your key" on the owner's
+        # own key
+        src = (API / "server.js").read_text()
+        i = src.index("app.post('/api/keys/donate'")
+        body = src[i:i + 9000]
+        self.assertIn("id: inserted.rows[0].id", body,
+                      "the donation must hand back the key's own id")
+
+
+class TestTheDonationReturnsItsId(unittest.TestCase):
+    """The CLI's rotate / share / retire all need the key's id."""
+
+    def test_the_cli_reads_the_id(self):
+        src = (REPO / "public_html" / "hivv-cli.py").read_text()
+        self.assertIn('resp.get("id") or resp.get("key_id")', src)
+
+
+class TestTheSetupKnowsYourKeys(unittest.TestCase):
+    """hivv setup must mention the keys, and doctor must check them."""
+
+    def setUp(self):
+        self.src = (REPO / "public_html" / "hivv-cli.py").read_text()
+
+    def test_the_pieces_are_there(self):
+        self.assertIn("def _key_opencode_providers", self.src)
+        self.assertIn("def _key_wire_opencode", self.src)
+        self.assertIn("def _doctor_keys_section", self.src)
+        self.assertIn("def _key_offer_wiring", self.src)
+        self.assertIn("def cmd_keys_wire", self.src)
+
+    def test_the_wiring_never_puts_a_key_in_the_config(self):
+        i = self.src.index("def _key_opencode_providers")
+        j = self.src.index("def _key_wire_opencode", i)
+        body = self.src[i:j]
+        self.assertIn("{file:", body, "the config points at the key FILE")
+        self.assertNotIn("'api_key': ", body, "never the key itself")
+        self.assertNotIn('"api_key": "', body, "never the key itself")
+
+    def test_the_doctor_checks_the_whole_chain(self):
+        i = self.src.index("def _doctor_keys_section")
+        body = self.src[i:i + 6000]
+        self.assertIn("hub accepts the api key", body,
+                      "a rotated key the file still holds is the quietest failure")
+        self.assertIn("opencode config", body,
+                      "a provider whose key file is missing is a 401 waiting to happen")
+        self.assertIn("0700", body)
+        self.assertIn("0600", body)
+
+    def test_a_bare_url_is_an_add(self):
+        # "hivv setup keys https://..." is the same flow one word shorter
+        i = self.src.index("def cmd_keys(args)")
+        body = self.src[i:i + 2000]
+        self.assertIn('action.startswith(("http://", "https://"))', body)
+
+class TestTheAccessScope(unittest.TestCase):
+    """WHO may spend a key - owner, hive, or a named list."""
+
+    def setUp(self):
+        self.src = (API / "server.js").read_text()
+        self.cli = (REPO / "public_html" / "hivv-cli.py").read_text()
+
+    def test_the_migration_exists_and_is_bounded(self):
+        mig = (API / "migrations" / "056_ai_key_access.sql").read_text()
+        self.assertIn("ALTER TABLE ai_keys ADD COLUMN IF NOT EXISTS access_scope", mig)
+        self.assertIn("ALTER TABLE ai_keys ADD COLUMN IF NOT EXISTS share_to", mig)
+        self.assertIn("CHECK (access_scope IS NULL OR access_scope IN ('owner', 'hive', 'list'))", mig)
+        # a key that already carried a share MEANT the hive could use it
+        self.assertIn("access_scope = 'hive'  WHERE access_scope IS NULL AND COALESCE(share_pct, 0) > 0", mig)
+
+    def test_the_access_door_exists_and_is_owner_only(self):
+        self.assertIn("app.patch('/api/keys/:id/access'", self.src)
+        i = self.src.index("app.patch('/api/keys/:id/access'")
+        body = self.src[i:i + 3000]
+        self.assertIn("await keyScopesOf(req)", body)
+        self.assertIn("_ownsKeyRow(row, scopes)", body,
+                      "only the OWNER may widen a key")
+        self.assertIn("code: 'NOT_OWNER'", body)
+
+    def test_the_donation_carries_the_scope(self):
+        self.assertIn("access_scope, share_to", self.src)
+
+    def test_the_router_honours_the_scope(self):
+        r = (API / "lib" / "router.js").read_text()
+        self.assertIn("keyShare.maySpend", r,
+                      "the access scope must be a HARD filter in the selection")
+        ks = (API / "lib" / "key-share.js").read_text()
+        self.assertIn("function maySpend", ks)
+        self.assertIn("function grantees", ks)
+
+
+    def test_the_doctor_names_who_may_spend_a_key(self):
+        # A key that says "share 2%" but "owner" is PRIVATE with a number on
+        # it - and the doctor must not hide that behind the share.
+        self.assertIn('_scope = str(_r.get("access_scope") or "owner")', self.cli)
+        self.assertIn('_line += f"  {_scope}"', self.cli)
+
+    def test_the_cli_has_the_verbs(self):
+        for verb in ("cmd_keys_access", "cmd_keys_grant", "cmd_keys_revoke", "cmd_keys_who"):
+            self.assertIn(f"def {verb}(", self.cli, f"the CLI needs {verb}")
+        self.assertIn("--watch", self.cli, "the live numbers must be watchable")
+        self.assertIn("--access", self.cli)
+
+    def test_hivv_now_shows_the_keys(self):
+        # one screen: the hive AND the keys that serve it
+        self.assertIn("KEYS", self.cli)
+
+class TestTheLiveStatus(unittest.TestCase):
+    """hivv keys status --watch: the LIVE numbers, every key, no name needed."""
+
+    def setUp(self):
+        self.cli = (REPO / "public_html" / "hivv-cli.py").read_text()
+
+    def test_status_with_no_name_covers_every_key(self):
+        # The question behind "status" is usually "is my share being spent",
+        # and that is a question about ALL of the keys - not one.
+        self.assertIn("def _key_status_all(", self.cli,
+                      "there must be a screen for every key at once")
+        self.assertIn("if not name:", self.cli,
+                      "a bare hivv keys status must not demand a name")
+
+    def test_status_can_watch(self):
+        self.assertIn('sp_k.add_argument("--watch"', self.cli)
+        self.assertIn("watching -- ctrl-c to stop", self.cli)
+
+    def test_the_numbers_are_the_measured_ones(self):
+        # The ceiling is a CEILING: the percentage of the owner's OWN measured
+        # spend, and never more than the absolute cap.
+        self.assertIn("ratio_cap = -(-owner_tokens * share_pct // 100)", self.cli)
+        self.assertIn("ceiling = ratio_cap if share_max is None else min(ratio_cap, int(share_max))",
+                      self.cli)
+        self.assertIn("left = max(0, ceiling - used)", self.cli)
+
+    def test_a_dead_door_is_named_not_guessed(self):
+        self.assertIn("the hub window door did not answer", self.cli,
+                      "a door that does not answer must be named, never zeroed")

@@ -100,3 +100,11 @@ public_html/bridge-status.json
 # left by a crashed deploy is recovered by the PID check instead of tripping
 # rail 3's dirty-tree refusal and hiding the real message.
 .deploy.lock
+
+# scratch commit-message files (a worktree habit, not a deliverable)
+msg.txt
+commit-msg*.txt
+pin*.py
+fix-*.py
+move-*.py
+_*.txt

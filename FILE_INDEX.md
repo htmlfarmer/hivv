@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**825 files** · **786 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**839 files** · **800 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -44,6 +44,7 @@ _repository root — guides, plans, entry scripts_
 - `.gitignore` — HIVV — a distributed AI network (at home and around the world)
 - `.secret-guard-ignore` — .secret-guard-ignore — known false positives for scripts/scan_secrets.py
 - `.secret-guard-suppress` — .secret-guard-suppress — regex SUPPRESSIONS for the machine-wide guard hook
+- `056.sql` — 056_ai_key_access.sql — WHO may spend a key.
 - `AGENTS.md` — AGENTS.md — AI Guide for HIVV
 - `CONTRIBUTING.md` — Contributing to HIVV
 - `FILE_INDEX.md` — FILE_INDEX.md — what every file in this repo is
@@ -264,9 +265,18 @@ _the engines — router, policy gate, toolkit, honey, telemetry, task queue, cli
 - `api/lib/tool-stream.js` — api/lib/tool-stream.js — run a tool loop inside a STREAMING chat response.
 - `api/lib/toolkit.js` — api/lib/toolkit.js — THE CATALOG. Twelve tools, one source of truth.
 - `api/lib/trust.js` — api/lib/trust.js — MEASURED trust for a bee (Phase 5 of the identity layer).
+- `api/lib/usage-shape.js` — api/lib/usage-shape.js — ONE shape for a provider's usage.
 - `api/lib/usage-tracker.js` — token usage logging + per-model char→token estimates
 - `api/lib/version-date.js` — api/lib/version-date.js — WHEN was each CLI version built?
 - `api/lib/warmer.js` — api/lib/warmer.js — keep the prefix cache warm, so a slow bee is not slow.
+
+## `api/lib/crypto/`
+
+- `api/lib/crypto/job-envelope.js` — api/lib/crypto/job-envelope.js — the signed, encrypted unit of distributed work.
+
+## `api/lib/network/`
+
+- `api/lib/network/peer-authentication.js` — api/lib/network/peer-authentication.js — mutual auth between company machines.
 
 ## `api/lib/routes/`
 
@@ -277,6 +287,11 @@ _route factories mounted by server.js_
 - `api/lib/routes/dashboard-routes.js` — Lazy require via Proxy — server.js loads us at line 1988 while it's still
 - `api/lib/routes/hivv-routes.js` — Defer the require until call time to break the circular dependency with server.js.
 - `api/lib/routes/index.js` — barrel that re-exports the route factories
+
+## `api/lib/work/`
+
+- `api/lib/work/job-manager.js` — api/lib/work/job-manager.js — jobs, tasks, and the privacy of each one.
+- `api/lib/work/task-dispatcher.js` — api/lib/work/task-dispatcher.js — the only place a task leaves the company.
 
 ## `api/migrations/`
 
@@ -338,6 +353,7 @@ _SQL schema — numbered and idempotent; 007 honey/perf/relay, 008 capabilities/
 - `api/migrations/053_ai_key_spend_controls.sql` — 053_ai_key_spend_controls.sql — S7: the missing half of key donation.
 - `api/migrations/054_hivv_feedback_ledger.sql` — THE FEEDBACK LEDGER'S TRAIL.
 - `api/migrations/055_ai_key_share.sql` — 055_ai_key_share.sql — THE SHARE: how much of the owner's key the hive may spend.
+- `api/migrations/056_ai_key_access.sql` — 056_ai_key_access.sql — WHO may spend a key.
 
 ## `api/routes/`
 
@@ -431,9 +447,11 @@ _live-gateway test suite (node:test — needs a running gateway)_
 - `api/tests/install-tabs.test.js` — api/tests/install-tabs.test.js — the homepage install command, per OS.
 - `api/tests/integration.test.js` — api/tests/integration.test.js — smoke + correctness tests for the live gateway.
 - `api/tests/interop.test.js` — api/tests/interop.test.js — MCP + A2A + hive-to-hive interoperability.
+- `api/tests/job-envelope.test.js` — api/tests/job-envelope.test.js — C2, the encrypted unit of work.
 - `api/tests/key-donation.test.js` — K2 — the donor guard-rails (HIVV_PERSONAL_MODELS_PLAN.md §5 P2/P3/P4).
 - `api/tests/key-isolation.test.js` — K1 — key isolation in selectKey (HIVV_PERSONAL_MODELS_PLAN.md §5 P1).
 - `api/tests/key-share.test.js` — api/tests/key-share.test.js — THE SHARE: how much of the owner's key the
+- `api/tests/key-spend-counters.test.js` — api/tests/key-spend-counters.test.js — the durable spend counters.
 - `api/tests/key-spend.test.js` — S7 — donor spend controls (HIVV_BACKLOG §S7): the monthly cap, the deny
 - `api/tests/licenses.test.js` — api/tests/licenses.test.js — the open-model preference.
 - `api/tests/live-numbers.test.js` — api/tests/live-numbers.test.js — the site must never lie about the hive.
@@ -443,6 +461,7 @@ _live-gateway test suite (node:test — needs a running gateway)_
 - `api/tests/local-mode.test.js` — api/tests/local-mode.test.js — local-first mode + partner surface contracts.
 - `api/tests/locked-llm.test.js` — node:test suite for the locked-LLM path
 - `api/tests/match.test.js` — api/tests/match.test.js — HIVV-MATCH: the ontology, the engine, the learner.
+- `api/tests/mcp-tool-registration.test.js` — api/tests/mcp-tool-registration.test.js — ONE name, ONE seat.
 - `api/tests/memory.test.js` — api/tests/memory.test.js — HIVV-MEMORY HTTP surface (no gateway, no DB).
 - `api/tests/mind.test.js` — api/tests/mind.test.js — HIVV-MIND unit suite (no gateway, no DB).
 - `api/tests/models-page.test.js` — api/tests/models-page.test.js — the MODELS hub (/models/).
@@ -456,6 +475,7 @@ _live-gateway test suite (node:test — needs a running gateway)_
 - `api/tests/oprf.test.js` — api/tests/oprf.test.js — the PSI blind-fingerprint math (lib/oprf.js).
 - `api/tests/outbound-guards.test.js` — api/tests/outbound-guards.test.js — P5 + B5's audit, in code.
 - `api/tests/owner-first.test.js` — node:test suite for owner-first key routing — the caller's own key answers before shared ones
+- `api/tests/peer-auth.test.js` — api/tests/peer-auth.test.js — C1, mutual auth between company machines.
 - `api/tests/place-tz.test.js` — ── place → timezone, and the clock that must never lie ─────────────────────
 - `api/tests/polite.test.js` — api/tests/polite.test.js — the responsible-fetch layer.
 - `api/tests/privacy-mode.test.js` — api/tests/privacy-mode.test.js — THE PRIVACY CONTRACT, pinned.
@@ -478,6 +498,7 @@ _live-gateway test suite (node:test — needs a running gateway)_
 - `api/tests/route-verdict.test.js` — S12 — route verdict features (HIVV_BACKLOG.md §S): the factor vector was
 - `api/tests/route-wisdom.test.js` — api/tests/route-wisdom.test.js — p_wise's evidence store.
 - `api/tests/salah.test.js` — api/tests/salah.test.js — the salah SURFACE: attendance math + the route.
+- `api/tests/stream-usage.test.js` — api/tests/stream-usage.test.js — a STREAM that reports its usage.
 - `api/tests/suggestions.test.js` — api/tests/suggestions.test.js — pins the ONE suggestions engine.
 - `api/tests/system-metrics.test.js` — api/tests/system-metrics.test.js — the hub box's own metric history.
 - `api/tests/tailscale-transport.test.js` — api/tests/tailscale-transport.test.js — the hive must be able to SEE and
@@ -488,9 +509,11 @@ _live-gateway test suite (node:test — needs a running gateway)_
 - `api/tests/track.test.js` — api/tests/track.test.js — /track/ : the per-bee tracker, and the honesty
 - `api/tests/traffic-count.test.js` — api/tests/traffic-count.test.js — pins the SERVED-TRAFFIC accounting.
 - `api/tests/trust.test.js` — api/tests/trust.test.js — pins Phase 5: MEASURED trust for the router.
+- `api/tests/usage-shape.test.js` — api/tests/usage-shape.test.js — ONE shape for a provider's usage.
 - `api/tests/version-date.test.js` — WHEN was each CLI version built? — sha8 → 'YYYY-MM-DD HH:MM' from git.
 - `api/tests/viz-page.test.js` — api/tests/viz-page.test.js — the gallery's laws, pinned.
 - `api/tests/warm-cache.test.js` — api/tests/warm-cache.test.js — warm vs cold, and the warmer that keeps it warm.
+- `api/tests/work-dispatch.test.js` — api/tests/work-dispatch.test.js — C3, the job engine.
 
 ## `backups/`
 

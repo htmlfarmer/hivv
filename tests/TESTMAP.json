@@ -56,10 +56,13 @@
   ],
   "api/lib/attest.js": [
    "api/tests/identity.test.js",
+   "api/tests/job-envelope.test.js",
+   "api/tests/peer-auth.test.js",
    "api/tests/proposal-auth.test.js",
    "api/tests/proposal-funnel.test.js",
    "api/tests/proposal-sign.test.js",
    "api/tests/trust.test.js",
+   "api/tests/work-dispatch.test.js",
    "tests/test_identity_cli.py"
   ],
   "api/lib/bee-identity.js": [
@@ -93,6 +96,10 @@
   ],
   "api/lib/crypto-utils.js": [
    "api/tests/crypto-utils.test.js"
+  ],
+  "api/lib/crypto/job-envelope.js": [
+   "api/tests/job-envelope.test.js",
+   "api/tests/work-dispatch.test.js"
   ],
   "api/lib/db-analysis.js": [
    "tests/test_database_analysis.py"
@@ -248,6 +255,9 @@
   "api/lib/moon.js": [
    "api/tests/ritual.test.js"
   ],
+  "api/lib/network/peer-authentication.js": [
+   "api/tests/peer-auth.test.js"
+  ],
   "api/lib/obs-advice.js": [
    "tests/test_obs_advice.py"
   ],
@@ -297,7 +307,9 @@
   ],
   "api/lib/privacy-mode.js": [
    "api/tests/local-mode.test.js",
+   "api/tests/peer-auth.test.js",
    "api/tests/privacy-mode.test.js",
+   "api/tests/work-dispatch.test.js",
    "tests/test_company_privacy.py"
   ],
   "api/lib/private-mode.js": [
@@ -317,6 +329,7 @@
    "api/tests/free-pools.test.js",
    "api/tests/key-share.test.js",
    "api/tests/provider-endpoint.test.js",
+   "api/tests/stream-usage.test.js",
    "tests/test_chat_attachments.py",
    "tests/test_key_spend_controls.py"
   ],
@@ -351,6 +364,7 @@
    "api/tests/hivv-net-factor.test.js",
    "api/tests/key-isolation.test.js",
    "api/tests/key-share.test.js",
+   "api/tests/key-spend-counters.test.js",
    "api/tests/key-spend.test.js",
    "api/tests/local-budget.test.js",
    "api/tests/local-file-keys.test.js",
@@ -394,6 +408,7 @@
   ],
   "api/lib/toolkit.js": [
    "api/tests/feedback-ledger.test.js",
+   "api/tests/mcp-tool-registration.test.js",
    "api/tests/place-tz.test.js",
    "api/tests/polite.test.js",
    "api/tests/tool-profiles.test.js",
@@ -402,11 +417,20 @@
   "api/lib/trust.js": [
    "api/tests/trust.test.js"
   ],
+  "api/lib/usage-shape.js": [
+   "api/tests/usage-shape.test.js"
+  ],
   "api/lib/version-date.js": [
    "api/tests/version-date.test.js"
   ],
   "api/lib/warmer.js": [
    "api/tests/warm-cache.test.js"
+  ],
+  "api/lib/work/job-manager.js": [
+   "api/tests/work-dispatch.test.js"
+  ],
+  "api/lib/work/task-dispatcher.js": [
+   "api/tests/work-dispatch.test.js"
   ],
   "api/migrations": [
    "tests/test_eval_bench.py",
@@ -503,6 +527,8 @@
    "tests/test_policy_bypass.py"
   ],
   "api/routes/mcp-routes.js": [
+   "api/tests/feedback-ledger.test.js",
+   "api/tests/mcp-tool-registration.test.js",
    "tests/test_policy_bypass.py",
    "tests/test_submission.py"
   ],
@@ -1029,7 +1055,8 @@
   "api/tests/feedback-ledger.test.js": [
    "api/lib/capabilities.js",
    "api/lib/feedback.js",
-   "api/lib/toolkit.js"
+   "api/lib/toolkit.js",
+   "api/routes/mcp-routes.js"
   ],
   "api/tests/feedback-triage.test.js": [
    "api/lib/feedback-triage.js"
@@ -1080,6 +1107,10 @@
    "api/lib/ssrf.js",
    "api/routes/a2a-routes.js"
   ],
+  "api/tests/job-envelope.test.js": [
+   "api/lib/attest.js",
+   "api/lib/crypto/job-envelope.js"
+  ],
   "api/tests/key-donation.test.js": [
    "api/lib/key-donation.js",
    "api/lib/ssrf.js"
@@ -1092,6 +1123,9 @@
    "api/lib/key-donation.js",
    "api/lib/key-share.js",
    "api/lib/providers.js",
+   "api/lib/router.js"
+  ],
+  "api/tests/key-spend-counters.test.js": [
    "api/lib/router.js"
   ],
   "api/tests/key-spend.test.js": [
@@ -1127,6 +1161,10 @@
    "api/lib/match.js",
    "api/lib/mind.js"
   ],
+  "api/tests/mcp-tool-registration.test.js": [
+   "api/lib/toolkit.js",
+   "api/routes/mcp-routes.js"
+  ],
   "api/tests/memory.test.js": [
    "api/lib/hivv-mem.js",
    "api/routes/memory-routes.js"
@@ -1161,6 +1199,11 @@
   "api/tests/outbound-guards.test.js": [],
   "api/tests/owner-first.test.js": [
    "api/lib/router.js"
+  ],
+  "api/tests/peer-auth.test.js": [
+   "api/lib/attest.js",
+   "api/lib/network/peer-authentication.js",
+   "api/lib/privacy-mode.js"
   ],
   "api/tests/place-tz.test.js": [
    "api/lib/place-tz.js",
@@ -1247,6 +1290,9 @@
    "api/lib/attendance.js",
    "api/lib/salah.js"
   ],
+  "api/tests/stream-usage.test.js": [
+   "api/lib/providers.js"
+  ],
   "api/tests/suggestions.test.js": [
    "api/lib/suggestions.js"
   ],
@@ -1277,6 +1323,9 @@
    "api/lib/identity.js",
    "api/lib/trust.js"
   ],
+  "api/tests/usage-shape.test.js": [
+   "api/lib/usage-shape.js"
+  ],
   "api/tests/version-date.test.js": [
    "api/lib/version-date.js"
   ],
@@ -1287,6 +1336,13 @@
    "api/lib/router.js",
    "api/lib/toolkit.js",
    "api/lib/warmer.js"
+  ],
+  "api/tests/work-dispatch.test.js": [
+   "api/lib/attest.js",
+   "api/lib/crypto/job-envelope.js",
+   "api/lib/privacy-mode.js",
+   "api/lib/work/job-manager.js",
+   "api/lib/work/task-dispatcher.js"
   ],
   "tests/test_add_personal.py": [
    "public_html/hivv-cli.py"

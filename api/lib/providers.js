@@ -377,6 +377,16 @@ class AIKey {
             ? Math.max(0, Math.min(100, parseInt(config.share_pct, 10))) : 0;
         this.shareMaxTokensPerDay = Number.isFinite(parseInt(config.share_max_tokens_per_day, 10))
             ? Math.max(0, parseInt(config.share_max_tokens_per_day, 10)) : null;
+        // THE ACCESS SCOPE (056) — WHO may spend this key:
+        //   owner  only the verified owner (the default, and the safe one)
+        //   hive   the owner, plus the whole hive — bounded by the share
+        //   list   the owner, plus EXACTLY the principals in shareTo
+        // An unknown scope is the OWNER's scope: a typo must never widen a
+        // key to the hive.
+        const _scope = String(config.access_scope || 'owner').trim().toLowerCase();
+        this.accessScope = ['owner', 'hive', 'list'].includes(_scope) ? _scope : 'owner';
+        this.shareTo = String(config.share_to || '').split(',')
+            .map((x) => x.trim()).filter(Boolean);
         this.costPer1kInput = parseFloat(config.cost_per_1k_input_tokens) || 0;
         this.costPer1kOutput = parseFloat(config.cost_per_1k_output_tokens) || 0;
         this.lastUsedAt = config.last_used_at;
@@ -659,7 +669,8 @@ class ProviderClient {
         this.provider = provider;
     }
 
-    buildRequestBody(model, messages, stream = true, tools = null, gen = {}, toolChoice = null) {
+    buildRequestBody(model, messages, stream = true, tools = null, gen = {}, toolChoice = null, flags = {}) {
+        const noStreamOptions = !!(flags && flags.noStreamOptions);
         const format = this.provider.format || 'openai';
 
         if (format === 'anthropic') {
@@ -731,6 +742,15 @@ class ProviderClient {
 
         // OpenAI-compatible format (default) — handles multimodal content arrays as-is
         const req = { model: model || this.key.model, messages, stream };
+        // ASK FOR THE USAGE. Without this the provider sends its usage as
+        // null in every frame and the real number only in the last one IF the
+        // client asked for it — so a streamed reply's SIZE was counted as the
+        // number of content deltas (1, 2, 3…), which made the owner's daily
+        // token total meaningless and the share's base (2% of YOUR daily
+        // tokens) meaningless with it.
+        if (stream && !noStreamOptions) {
+            req.stream_options = { include_usage: true };
+        }
         if (tools) { req.tools = tools; }
         if (toolChoice != null) { req.tool_choice = toolChoice; }
         if (gen.temperature != null) req.temperature = gen.temperature;
@@ -840,12 +860,17 @@ class ProviderClient {
         const timeout = options.timeout || 120000;
 
         return new Promise((resolve) => {
+            // The request is a FUNCTION of its body, so it can be re-sent once
+            // without the stream_options field (a provider that does not know
+            // it answers 400 - and a 400 is not a reason to lose the reply).
+            let retriedWithoutStreamOptions = false;
+            const send = (bodyText) => {
             const req = proto.request({
                 hostname: url.hostname,
                 port: url.port || (url.protocol === 'https:' ? 443 : 80),
                 path: url.pathname + url.search,
                 method: 'POST',
-                headers: { ...headers, 'Content-Length': Buffer.byteLength(body) }
+                headers: { ...headers, 'Content-Length': Buffer.byteLength(bodyText) }
             }, (response) => {
                 const latency = Date.now() - startTime;
 
@@ -879,6 +904,21 @@ class ProviderClient {
                     response.on('data', c => errBody += c);
                     response.on('end', () => {
                         const error = `HTTP ${response.statusCode}: ${errBody.slice(0, 300)}`;
+                        // A PROVIDER THAT DOES NOT KNOW stream_options. Ask
+                        // again without it - the usage is a nicety, the reply
+                        // is the job, and a provider that 400s on a field we
+                        // added must not cost the caller its answer.
+                        if (!retriedWithoutStreamOptions && /stream_options/i.test(errBody)) {
+                            retriedWithoutStreamOptions = true;
+                            let without = body;
+                            try {
+                                const parsed = JSON.parse(body);
+                                delete parsed.stream_options;
+                                without = JSON.stringify(parsed);
+                            } catch (_e) { /* not JSON - send it as it is */ }
+                            send(without);
+                            return;
+                        }
                         console.log(`Provider ${this.provider.name} error: ${error}`);
                         resolve({ ok: false, error, status: response.statusCode, latency });
                     });
@@ -911,16 +951,64 @@ class ProviderClient {
                         return;
                     }
 
-                    // cheap stream accounting: each non-empty SSE content delta ≈ 1 token
+                    // THE USAGE, FROM THE STREAM.
+                    //
+                    // A stream that ends without its usage is a stream that
+                    // costs nothing to know about — and that is exactly what
+                    // happened: the hub talks to a cloud provider through a
+                    // CAPTURE (not the socket), so the cloud took the
+                    // STREAMING branch, which reported only a rough delta
+                    // count and NO usage at all. The owner's tokens were
+                    // therefore counted as ZERO, the share's base ("2% of YOUR
+                    // daily tokens") was therefore always zero, and the hive's
+                    // share could never open — no matter how much the owner
+                    // spent.
+                    //
+                    // Most OpenAI-compatible providers put the usage block in
+                    // the LAST frame (and null in the ones before it). So the
+                    // usage is KEPT as it arrives, and the last real one wins.
                     let streamTokens = 0;
+                    let streamUsage = null;
+                    // THE BUFFER. A TCP read can end in the MIDDLE of an SSE
+                    // frame — and the usage block is the frame we most want.
+                    // Parsing each chunk on its own therefore found nothing
+                    // half the time, and the reply's size fell back to the
+                    // delta count. The buffer keeps the incomplete tail and
+                    // only the COMPLETE frames are parsed.
+                    let streamBuf = '';
                     response.on('data', chunk => {
                         streamToRes.write(chunk);
-                        const m = chunk.toString().match(/"content":\s*"[^"]+"/g);
+                        const text = chunk.toString();
+                        const m = text.match(/"content":\s*"[^"]+"/g);
                         if (m) {streamTokens += m.length;}
+                        streamBuf += text;
+                        const frames = streamBuf.split('data: ');
+                        // The LAST part has no terminator yet — keep it.
+                        streamBuf = frames.pop();
+                        for (const part of frames) {
+                            const payload = part.trim();
+                            if (!payload || payload === '[DONE]') {continue;}
+                            if (payload.startsWith('event:')) {continue;}
+                            if (payload.startsWith(':')) {continue;}
+                            try {
+                                const frame = JSON.parse(payload);
+                                if (frame && frame.usage && frame.usage.total_tokens) {
+                                    streamUsage = frame.usage;
+                                }
+                            } catch (_e) { /* a half-frame is not a failure */ }
+                        }
                     });
                     response.on('end', () => {
                         streamToRes.end();
-                        resolve({ ok: true, latency, totalTokens: streamTokens });
+                        const usage = streamUsage
+                            ? {
+                                inputTokens: streamUsage.prompt_tokens || 0,
+                                outputTokens: streamUsage.completion_tokens || 0,
+                                totalTokens: streamUsage.total_tokens
+                                    || ((streamUsage.prompt_tokens || 0) + (streamUsage.completion_tokens || 0)),
+                            }
+                            : { inputTokens: 0, outputTokens: 0, totalTokens: streamTokens };
+                        resolve({ ok: true, latency, totalTokens: usage.totalTokens, usage });
                     });
                     response.on('error', e => resolve({ ok: false, error: e.message, latency }));
                 } else {
@@ -982,8 +1070,10 @@ class ProviderClient {
             req.on('error', e => resolve({ ok: false, error: e.message, latency: Date.now() - startTime }));
             req.setTimeout(timeout, () => { req.destroy(); resolve({ ok: false, error: 'timeout', latency: timeout }); });
 
-            req.write(body);
+            req.write(bodyText);
             req.end();
+            };
+            send(body);
         });
     }
 
