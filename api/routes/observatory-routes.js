@@ -1666,14 +1666,26 @@ function verdictOf(p) {
 // Each gate, with the evidence. `pass` is derived from the SAME fields the
 // router enforces — never restated from an env var we hope is set.
 function gatesOf(p) {
+  // Labels describe what the flag ACTUALLY gates. p.hive.enabled is "does
+  // this instance JOIN the public hub" — on hivv.org itself that is false
+  // (the hub does not join itself), and labelling it merely "public hive"
+  // read as "this box is not part of the public hive", which is the exact
+  // dishonesty the privacy docs forbid. Say the verb.
   const g = [
-    { id: 'public_hive', label: 'public hive', allowed: p.hive.enabled },
-    { id: 'cloud_ai', label: 'cloud AI', allowed: p.cloud.enabled },
-    { id: 'telemetry', label: 'telemetry', allowed: p.telemetry.enabled },
-    { id: 'external_tools', label: 'external tools', allowed: p.external_tools.enabled },
-    { id: 'egress', label: 'external egress', allowed: p.egress.mode === 'allow' },
+    { id: 'public_hive', label: 'join the public hive', allowed: p.hive.enabled,
+      detail: p.hive.enabled ? 'registers and heartbeats' : 'never registers' },
+    { id: 'cloud_ai', label: 'cloud AI', allowed: p.cloud.enabled,
+      detail: p.cloud.enabled ? 'external providers reachable' : 'blocked' },
+    { id: 'telemetry', label: 'telemetry', allowed: p.telemetry.enabled,
+      detail: p.telemetry.enabled ? 'reports outward' : 'silent' },
+    { id: 'external_tools', label: 'external tools', allowed: p.external_tools.enabled,
+      detail: p.external_tools.enabled ? 'web search / fetch permitted' : 'disabled' },
+    { id: 'egress', label: 'external egress', allowed: p.egress.mode === 'allow',
+      detail: p.egress.mode === 'allow' ? 'open by default' : 'deny by default' },
     { id: 'mesh', label: 'private mesh peers', allowed: p.mesh.enabled,
-      detail: p.mesh.enabled ? p.mesh.peer_count + ' peer(s)' : 'not a mesh' },
+      detail: p.mesh.enabled
+        ? p.mesh.peer_count + ' allowlisted peer(s)'
+        : 'not a mesh — single box, nothing to reach' },
   ];
   return g.map((x) => ({
     ...x,
