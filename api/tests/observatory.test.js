@@ -121,8 +121,8 @@ test('manifest names all five capabilities and the read-only law', async () => {
   assert.deepEqual(
     body.capabilities.map((c) => c.id),
     ['see', 'understand', 'predict', 'improve', 'measure', 'system', 'privacy',
-     'network', 'code', 'workflow', 'governance', 'intelligence', 'models',
-     'recommendations', 'control'],
+     'crypto', 'network', 'code', 'workflow', 'governance', 'intelligence',
+     'models', 'recommendations', 'control'],
     'every phase of the roadmap, in order — models is K2.6 of the knowledge '
     + 'observatory; privacy sits beside system because "may anything leave?" '
     + 'is asked alongside "is it healthy?" before anything goes on a box');
@@ -140,6 +140,100 @@ test('manifest names all five capabilities and the read-only law', async () => {
 
 
 // ══════════════════════════════════════════════════════════════════════════
+
+// ══════════════════════════════════════════════════════════════════════════
+// the crypto door — called, not just read (the A9.5 lesson, applied)
+//
+// C9's encryption status + key expiry were the only two signals with no
+// home. This test exists for the same reason the privacy one does: a door
+// that is read but never called can be broken indefinitely — the first
+// version of /privacy 500'd in production while every source-text test
+// passed. It also pins the two laws that are easy to break by accident:
+// law 6 (a read-only door must not CREATE a key) and S4 (no key names,
+// paths or material in a public response).
+// ══════════════════════════════════════════════════════════════════════════
+test('the crypto door actually answers, with the shape it promises', async () => {
+  const { status, body } = await call('/crypto');
+  assert.equal(status, 200,
+    'the door must not 500 — a source-text test cannot catch a runtime crash');
+  assert.equal(body.ok, true);
+  assert.equal(body.capability, 'crypto');
+  assert.equal(body.question, 'is our data actually protected?');
+
+  // keystore: an honest backend + a reason, never a bare claim (S1)
+  assert.ok(['keyring', 'file'].includes(body.keystore.backend),
+    'backend must be keyring or file, got ' + body.keystore.backend);
+  assert.ok(body.keystore.reason, 'the backend says WHY it is the backend');
+  assert.ok(Array.isArray(body.keystore.excludes) && body.keystore.excludes.length,
+    'the door states what it deliberately omits');
+
+  // protection: counts, never names
+  assert.equal(typeof body.protection.keys, 'number', 'key count is a number');
+  assert.equal(typeof body.protection.fallbacks, 'number', 'fallback count is a number');
+  assert.ok(body.protection.by_backend && typeof body.protection.by_backend === 'object');
+  if (body.protection.fallbacks > 0) {
+    assert.ok(body.protection.note, 'a fallback is surfaced, never hidden (S1)');
+  }
+
+  // algorithms: all four, each sourced
+  for (const k of ['at_rest', 'key_agreement', 'kdf', 'signatures']) {
+    assert.ok(body.algorithms[k], k + ' must name an algorithm');
+  }
+  assert.ok(body.algorithms.evidence, 'every claim points at the code that enforces it');
+
+  // rotation: the freshness window + the model, not a fake expiry
+  assert.equal(typeof body.rotation.key_present, 'boolean',
+    'key_present must be a boolean, got ' + body.rotation.key_present);
+  assert.ok(Number.isFinite(body.rotation.freshness_s) && body.rotation.freshness_s > 0,
+    'the freshness window is a real number');
+  assert.match(body.rotation.model, /rotate/,
+    'keys rotate — saying only "no expiry" would read as no control');
+  assert.equal(body.rotation.stale_is.includes('refused'), true,
+    'a stale rotation is refused even when the signature is perfect');
+
+  // expiry: the artifact TTL, and the honest "keys do not expire"
+  assert.equal(body.expiry.manifest_ttl_ms, 300000);
+  assert.equal(body.expiry.keys_expire, false, 'keys rotate, they do not expire');
+  assert.ok(body.expiry.rule, 'the refusal rule travels with the number');
+
+  // per-source degradation: every source is named, none silently missing
+  for (const s of ['keystore', 'protection', 'algorithms', 'rotation', 'expiry']) {
+    assert.ok(body.sources[s], 'source health recorded for ' + s + ' — got ' + body.sources[s]);
+  }
+});
+
+test('the crypto door never leaks key names, paths or material (S4)', async () => {
+  const { body } = await call('/crypto');
+  const text = JSON.stringify(body);
+  // a filesystem path would be an inventory hint
+  assert.ok(!//(home|Users|etc|var|root)//.test(text),
+    'no absolute path may appear in a public crypto report: ' + text.slice(0, 200));
+  // a 32-byte seed or 64-hex private value
+  assert.ok(!/"[0-9a-f]{64}"/.test(text),
+    'no raw key material may appear: ' + text.slice(0, 200));
+  // the per-key NAMES live in meta() — counts only may leave
+  assert.equal(typeof body.protection.keys, 'number');
+  assert.ok(!('names' in body.protection) && !('keys_list' in body.protection),
+    'aggregation only — a name list would be an inventory');
+});
+
+test('law 6: calling the crypto door must not CREATE a signing key', async () => {
+  // hubSigningKey() generates AND writes when the file is absent. A
+  // read-only observatory door must not mutate the thing it observes.
+  const hubKeyPath = process.env.HIVV_IDENTITY_HUB_KEY
+    || path.join(__dirname, '..', '.keys', 'identity-key');
+  const existedBefore = fs.existsSync(hubKeyPath);
+  const { status } = await call('/crypto');
+  assert.equal(status, 200);
+  const existedAfter = fs.existsSync(hubKeyPath);
+  if (!existedBefore) {
+    assert.equal(existedAfter, false,
+      'the door must not mint a key — law 6 forbids mutation from a GET');
+  } else {
+    assert.equal(existedAfter, true, 'an existing key is untouched');
+  }
+});
+
 // the privacy door — called, not just read
 //
 // This test exists because the first version of this door 500'd in

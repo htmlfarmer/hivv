@@ -683,12 +683,34 @@ HIVV_ALLOWED_PEERS=node2.corp,node3.corp,10.0.0.5,node:9f3a…
 - [ ] rate-limit job creation · replay prevention · local audit · versioning
 - [ ] OpenAPI generated
 
-## C9 · Observatory ⬜
+## C9 · Observatory 🚧 (every signal mapped; encryption/key-expiry shipped 2026-12-04)
 
-[ ] topology · peers · compute · active jobs · task execution · GPU/CPU · RAM/VRAM ·
-throughput · peer latency · trust scores · encryption status · key expiry · worker
-reliability · job completion · contributions · **privacy violations** · blocked requests
-— **live, without transmitting private job payloads**
+- [x] **the signals, mapped and verified (2026-12-04)** — every C9 item now has
+      a live home, and each was checked rather than assumed:
+      topology/peers/worker-reliability → `/network` · compute/GPU/CPU/RAM/VRAM
+      → `/system` (29 RAM mentions) · throughput/latency → `/measure` (18) ·
+      trust → `/understand` (11) · active jobs/task execution/completion →
+      `/workflow` · contributions → `/see` · **privacy violations + blocked
+      requests → `/privacy`** (23/7) · **encryption status + key expiry →
+      `/crypto` (NEW)**.
+- [x] **encryption status · key expiry** — the only two with no home, now
+      `GET /api/observatory/crypto` + a CRYPTO tab. Fills the actual gap
+      rather than re-reporting what exists. Three laws, all pinned by LIVE
+      tests (the A9.5 lesson: a door read but never called can be broken
+      indefinitely — all three call it over HTTP):
+      **law 6** — `identity.hubKeyInfo()` is NOT called unconditionally
+      because `hubSigningKey()` **generates and writes** a key when absent;
+      the door checks existence read-only first, and a test asserts calling
+      it does not mint a key · **S4** — reports backend + COUNTS, never key
+      names/paths/material, and a test greps the response for a path and a
+      64-hex value · **S1 inherited** — a keyring that refused a write is
+      *counted as a fallback, never hidden*.
+      Also states the honest model: **keys rotate, they do not expire** —
+      freshness is fatal (±300s), only signed *artifacts* carry `expires_at`.
+      Saying "no expiry" alone would read as "no control".
+- [ ] *drill-down*: the tab renders backend/counts/algorithms/rotation — a
+      per-key list is deliberately absent (S4); the CLI is where an operator
+      asks "which key fell back?"
 
 ## C10 · Security testing ⬜
 
