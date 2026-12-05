@@ -243,13 +243,25 @@ Wave 1 starts immediately after this commit.
       shipped, linked from the page and the agent guide, and covered by a
       dead-link guard that now scans **all** of `public_html` (the two dead
       links found earlier both lived in files nobody had listed)
-- [ ] **A5.21** ⬜ **`/openapi.yaml` auto-generated** from the routes (stops drift)
-      — **no generator exists**; `scripts/audit.py` only DETECTS drift and says
-      "regenerate from the route table". Hand-rolling one is a real project:
-      the spec is curated and `tests/test_api_contract.py` pins that every
-      documented endpoint is genuinely registered, so a naive generator would
-      either emit phantom routes or drop curated descriptions. Do it properly,
-      not as a drive-by.
+- [x] **A5.21** ✅ **drift stopped — but as a PIN, not a generator, and here is
+      why.** Measured 2026-12-04: **504 registered routes, 39 documented,
+      465 undocumented, 0 phantoms.** `openapi.yaml` is a curated PUBLIC
+      surface (its own docstring: *"not an inventory"*). Generating all 504
+      would explode a 39-path surface, bury the endpoints an integrator
+      needs, and contradict `test_api_contract.py`, which asserts
+      documented ⇒ registered *precisely because the spec is a subset*. The
+      reverse direction is no better: *"documented or exempt"* needs a
+      **465-entry exemption list** — unmaintainable by construction and
+      rubber-stamped on every PR.
+      **What actually rots silently is neither direction — it is SHRINKAGE:**
+      an endpoint quietly dropped while the code still serves it, so an
+      integrator following yesterday's docs gets a 404 and nobody notices.
+      Shipped `tests/test_openapi_drift.py` + `tests/openapi_pin.py` (3 tests,
+      canaried): the documented set is an explicit, reviewable pin; changing
+      it must be a deliberate diff. Plus a subset guard (≤25% of routes) that
+      fails loudly if anyone mistakes the spec for an inventory.
+      **If the team ever WANTS full generation**, that is a design decision to
+      make deliberately — not a drive-by.
 - [x] **A5.22** ✅ Homepage explore-grid door for `/companies/` (added)
 
 ## A6 · Security verification & testing 🚧
