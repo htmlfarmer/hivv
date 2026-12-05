@@ -135,6 +135,11 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
+    # NO job-level services: GitHub service containers need Docker, and the
+    # macOS runner has none (the job died at "docker: command not found").
+    # Postgres starts as a Linux-only STEP below — macOS keeps its
+    # historical offline-only unit run (LIVE coverage is the required
+    # ubuntu leg), and the boot step follows the same OS gate.
     # A HANGING job is worse than a failing one: it gives no signal and
     # burns GitHub's default 6 hours. The suite runs ~40 test files in
     # parallel against one gateway, and a file waiting on a contended port
@@ -174,15 +179,83 @@ jobs:
         # before a single assertion is reached (it did, on every push to
         # main, for 3 straight runs on 2026-11-25).
         run: python -m pip install --quiet pytest pyyaml
+      - name: Postgres for the LIVE suites (Linux only)
+        # A STEP, not a service container (see the note above): ubuntu
+        # runners have Docker, macOS runners have nothing to run it on.
+        if: runner.os == 'Linux'
+        run: |
+          docker run -d --name pg16 \
+            -e POSTGRES_USER=postgres -e POSTGRES_PASSWORD=postgres \
+            -e POSTGRES_DB=postgres -p 5432:5432 postgres:16
+          for i in $(seq 1 30); do
+            docker exec pg16 pg_isready -U postgres >/dev/null 2>&1 && break
+            sleep 1
+          done
+          docker exec pg16 pg_isready -U postgres
+      - name: Fresh schema for the LIVE suites
+        # The same from-scratch gate migrations.yml runs, kept (--keep) so
+        # the gateway below connects to a complete, current schema.
+        if: runner.os == 'Linux'
+        env:
+          PGHOST: 127.0.0.1
+          PGPORT: "5432"
+          PGUSER: postgres
+          PGPASSWORD: postgres
+        run: HIVV_MIG_DB=hivv_ci ./scripts/check-migrations.sh --keep
+      - name: Boot a gateway for the LIVE suites
+        # K5.2 (HIVV_BACKLOG §K5): 18 test files check gatewayUp() on :3011
+        # and SKIP when it is absent — so "CI green" meant "the offline tests
+        # are green", the blind spot that hid the browser-sign bug until
+        # production. NOT local mode: the LIVE suites were written against
+        # gateways WITH a database (pool=null fails every DB-backed door —
+        # found on the first-ever run), so this boots production-like: real
+        # Postgres, hive join still off (HIVV_HIVE_JOIN never set here) —
+        # and health-gated, so a boot that never comes up FAILS the job
+        # instead of quietly restoring the old blind spot.
+        # Linux only: no Docker on the macOS runner means no database, and
+        # a pool=null gateway would fail every DB-backed LIVE test — macOS
+        # keeps skipping them (its historical contract) instead.
+        if: runner.os == 'Linux'
+        run: |
+          # gateway.log/.pid live OUTSIDE the repo: gen_file_index.py
+          # indexes untracked files too (ls-files --others), so a log in
+          # the checkout made FILE_INDEX stale for every later test —
+          # found as a cascade through test_verify_drift.
+          GW_LOG="${RUNNER_TEMP}/gateway.log"
+          GW_PID="${RUNNER_TEMP}/gateway.pid"
+          DB_HOST=127.0.0.1 DB_PORT=5432 DB_NAME=hivv_ci DB_USER=postgres \
+            HIVV_DB_PASSWORD=postgres node api/server.js > "$GW_LOG" 2>&1 &
+          echo $! > "$GW_PID"
+          for i in $(seq 1 90); do
+            if curl -fsS http://127.0.0.1:3011/api/health >/dev/null 2>&1; then
+              echo "gateway healthy after ${i}s"
+              curl -fsS http://127.0.0.1:3011/api/health
+              echo
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "::error::gateway never became healthy in 90s"
+          tail -60 "$GW_LOG"
+          exit 1
       - name: Node tests
         working-directory: api
         # --test-timeout is the fix for an indefinite hang: node defaults to
         # 0 (never time out), so a test file stuck on a contended port stalls
         # the whole run. Measured on this box: without it the suite never
-        # finished; with it, 540 tests completed.
+        # finished; with it, 540 tests completed. With the gateway up, the
+        # LIVE suites run instead of skipping (K5.2).
         run: node --test --test-timeout=60000
       - name: Python tests
         # Only tests/test_upgrade_review.py is pytest-shaped; the other
         # tests/*.py files are standalone scripts (main() guards), and
         # tests/local_install is a gateway harness driven by its own job.
         run: python -m pytest tests/ -q
+      - name: Gateway log + teardown
+        # always(): a red step must still leave its evidence behind — the
+        # gateway log is the first thing to read when a LIVE test fails.
+        if: always()
+        run: |
+          kill "$(cat "${RUNNER_TEMP}/gateway.pid" 2>/dev/null)" 2>/dev/null || true
+          echo "===== gateway.log (last 80 lines) ====="
+          tail -80 "${RUNNER_TEMP}/gateway.log" || true

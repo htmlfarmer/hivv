@@ -105,10 +105,15 @@ test('LIVE: the samples are still reachable, and still labelled', async (t) => {
   for (const a of j.agents) {
     assert.equal(a.is_demo, true, a.public_name + ' must be flagged as a sample');
   }
-  // A sample is still a sample: it is never silently promoted.
+  // A sample is still a sample: it is never silently promoted. The real
+  // set is whatever demo=exclude reports — comparing against demo=only's
+  // non-demo count was comparing against ALWAYS-ZERO (that filter exists
+  // to show only samples), so any real row at all (an e2e registration,
+  // a real bee) failed the test. Both doors must agree on the real set.
   const all = await fetch(BASE + '/api/dashboard/agents?perspective=public&demo=all').then((x) => x.json());
-  const real = all.agents.filter((a) => !a.is_demo).length;
-  assert.equal(real, j.agents.filter((a) => !a.is_demo).length,
+  const exclude = await fetch(BASE + '/api/dashboard/agents?perspective=public&demo=exclude').then((x) => x.json());
+  assert.equal(all.agents.filter((a) => !a.is_demo).length,
+    exclude.agents.filter((a) => !a.is_demo).length,
     'demo=all must not change which rows are real');
 });
 
