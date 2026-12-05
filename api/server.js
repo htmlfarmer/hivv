@@ -2655,6 +2655,88 @@ app.patch('/api/keys/state', async (req, res) => {
     }
 });
 
+// ── THE ACCESS DOOR — who may spend this key ─────────────────────────────
+// PATCH /api/keys/:id/access { access_scope, share_to? }
+//
+// THREE SCOPES, because "mine" and "the hive" are not the only answers:
+//   owner  only the verified owner
+//   hive   the owner plus the whole hive — bounded by share_pct
+//   list   the owner plus EXACTLY the principals named in share_to
+//
+// Only the OWNER may change it — the same rule that decides who may SPEND
+// the key. Widening a key is a privilege, so it takes the key's privilege.
+app.patch('/api/keys/:id/access', async (req, res) => {
+    const { id } = req.params;
+    const { access_scope, share_to } = req.body || {};
+
+    const scopes = await keyScopesOf(req);
+    if (!scopes.length) {
+        return res.status(401).json({
+            error: 'a key needs a verified identity',
+            code: 'IDENTITY_REQUIRED',
+            hint: 'log in on hivv.org, or send Authorization: Bearer <your api key>',
+        });
+    }
+
+    const scope = String(access_scope || '').trim().toLowerCase();
+    if (!['owner', 'hive', 'list'].includes(scope)) {
+        return res.status(400).json({
+            error: 'access_scope must be owner, hive or list',
+            code: 'BAD_SCOPE',
+        });
+    }
+    const granted = String(share_to || '')
+        .split(',').map((x) => x.trim()).filter(Boolean);
+    if (granted.length > 50) {
+        return res.status(400).json({ error: 'share_to may name at most 50 principals' });
+    }
+    for (const g of granted) {
+        if (!/^[A-Za-z0-9_.:-]{1,120}$/.test(g)) {
+            return res.status(400).json({ error: 'that is not a principal: ' + g });
+        }
+    }
+    if (scope === 'list' && !granted.length) {
+        return res.status(400).json({
+            error: 'the list scope needs at least one principal in share_to',
+        });
+    }
+
+    try {
+        const found = await pool.query(
+            'SELECT id, principal, user_id, key_name, access_scope FROM ai_keys WHERE id = $1',
+            [id]);
+        if (!found.rows.length) {return res.status(404).json({ error: 'Key not found' });}
+        const row = found.rows[0];
+        if (!_ownsKeyRow(row, scopes)) {
+            return res.status(403).json({ error: 'not your key', code: 'NOT_OWNER' });
+        }
+
+        // The WHO only means anything for the list scope — so switching away
+        // from it CLEARS the list, or a key would carry a stale allowlist
+        // that reads like a permission it no longer has.
+        const who = scope === 'list' ? granted.join(',') : '';
+        const upd = await pool.query(
+            'UPDATE ai_keys SET access_scope = $1, share_to = $2 WHERE id = $3 '
+            + 'RETURNING id, key_name, access_scope, share_to',
+            [scope, who, id]);
+        await router.loadKeys();
+        res.json({
+            success: true,
+            id: upd.rows[0].id,
+            name: upd.rows[0].key_name,
+            access_scope: upd.rows[0].access_scope,
+            share_to: String(upd.rows[0].share_to || '').split(',')
+                .map((x) => x.trim()).filter(Boolean),
+            note: scope === 'owner'
+                ? 'only you can spend it'
+                : (scope === 'hive'
+                    ? 'the hive may spend it, up to your share'
+                    : 'the hive may spend it only if it is one of the named principals'),
+        });
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
 app.put('/api/keys/:id', requireAuth, csrfValidate, async (req, res) => {
     const { id } = req.params;
     const { key_name, api_endpoint, model, priority, weight, max_requests_per_hour, max_tokens_per_day, is_active, is_shared, notes } = req.body;
@@ -4565,7 +4647,7 @@ app.post('/api/keys/donate', async (req, res) => {
     // THE SHARE (055) — how much of the owner's key the hive may spend.
     // A SEPARATE destructure, so the line above stays exactly as the S7
     // feature left it: its shape is pinned by tests/test_key_spend_controls.py.
-    const { share_pct, share_max_tokens_per_day } = req.body || {};
+    const { share_pct, share_max_tokens_per_day, access_scope, share_to } = req.body || {};
 
     if (!provider || !api_key) {
         return res.status(400).json({
@@ -4591,7 +4673,7 @@ app.post('/api/keys/donate', async (req, res) => {
         // THE GUARD-RAILS — live as of K2 (this endpoint used to skip all of it).
         const v = await keyDonation.validateDonation(req,
             { provider, api_key, endpoint, name, model,
-              share_pct, share_max_tokens_per_day,
+              share_pct, share_max_tokens_per_day, access_scope, share_to,
               max_requests_per_hour, max_tokens_per_day, max_tokens_per_month, model_deny },
             { personal: isPersonal });
         if (!v.ok) {
@@ -4650,6 +4732,7 @@ app.post('/api/keys/donate', async (req, res) => {
                  priority, is_active, is_shared, principal,
                  max_requests_per_hour, max_tokens_per_day,
                  share_pct, share_max_tokens_per_day,
+                 access_scope, share_to,
                  max_tokens_per_month, model_deny, usage_token)
              VALUES ($1, $2, $3, $4, $5, $6, 10, TRUE, FALSE, $7, $8, $9, $10, $11,
                      $12, $13, $14)
@@ -4657,6 +4740,7 @@ app.post('/api/keys/donate', async (req, res) => {
             [prov.id, boundUserId, encryptedKey, keyName, plan.endpoint, plan.model,
              boundPrincipal, plan.max_requests_per_hour, plan.max_tokens_per_day,
              plan.share_pct, plan.share_max_tokens_per_day,
+             plan.access_scope, plan.share_to,
              plan.max_tokens_per_month, plan.model_deny.join(',') || null, usageToken]
         );
 

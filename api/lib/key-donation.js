@@ -115,7 +115,8 @@ function noteDonorKey(fingerprint) {
 async function validateDonation(req, { provider, api_key, endpoint, name, model,
                                         max_requests_per_hour, max_tokens_per_day,
                                         max_tokens_per_month, model_deny,
-                                        share_pct, share_max_tokens_per_day },
+                                        share_pct, share_max_tokens_per_day,
+                                        access_scope, share_to },
                                 opts = {}) {
     const personal = !!opts.personal;
     // ── provider ─────────────────────────────────────────────────────
@@ -244,10 +245,37 @@ async function validateDonation(req, { provider, api_key, endpoint, name, model,
         }
     }
 
+    // ── the ACCESS SCOPE (056) — WHO may spend this key ─────────────────
+    // A closed vocabulary. An unknown scope is the OWNER's scope: a typo
+    // must never widen a key to the hive.
+    const scope = String(access_scope || 'owner').trim().toLowerCase();
+    if (!['owner', 'hive', 'list'].includes(scope)) {
+        return { ok: false, status: 400,
+                 error: 'access_scope must be owner, hive or list — got ' + scope };
+    }
+    // The list scope names the principals that may use the key.
+    const granted = String(share_to || '')
+        .split(',').map((x) => x.trim()).filter(Boolean);
+    if (granted.length > 50) {
+        return { ok: false, status: 400, error: 'share_to may name at most 50 principals' };
+    }
+    for (const g of granted) {
+        if (!/^[A-Za-z0-9_.:-]{1,120}$/.test(g)) {
+            return { ok: false, status: 400, error: 'that is not a principal: ' + g };
+        }
+    }
+    if (scope === 'list' && !granted.length) {
+        return { ok: false, status: 400,
+                 error: 'the list scope needs at least one principal in share_to' };
+    }
+
     return {
         ok: true,
         plan: {
             provider: p,
+            access_scope: scope,
+            share_to: granted.join(','),
+
             api_key: key,
             endpoint: ep || null,
             name: String(name || `${p}-donated`).slice(0, 100),

@@ -120,10 +120,12 @@ test('manifest names all five capabilities and the read-only law', async () => {
   assert.equal(body.ok, true);
   assert.deepEqual(
     body.capabilities.map((c) => c.id),
-    ['see', 'understand', 'predict', 'improve', 'measure', 'system', 'network',
-     'code', 'workflow', 'governance', 'intelligence', 'models',
+    ['see', 'understand', 'predict', 'improve', 'measure', 'system', 'privacy',
+     'network', 'code', 'workflow', 'governance', 'intelligence', 'models',
      'recommendations', 'control'],
-    'every phase of the roadmap, in order — models is K2.6 of the knowledge observatory');
+    'every phase of the roadmap, in order — models is K2.6 of the knowledge '
+    + 'observatory; privacy sits beside system because "may anything leave?" '
+    + 'is asked alongside "is it healthy?" before anything goes on a box');
   for (const c of body.capabilities) {
     assert.match(c.door, /^GET \/api\/observatory\//, c.id + ' names its door');
     assert.ok(c.question, c.id + ' states the question it answers');
@@ -134,6 +136,70 @@ test('manifest names all five capabilities and the read-only law', async () => {
   }
   assert.match(body.law, /read-only/, 'the manifest states it is read-only');
   assert.match(body.law, /null means no data/, 'and the null law');
+});
+
+
+// ══════════════════════════════════════════════════════════════════════════
+// the privacy door — called, not just read
+//
+// This test exists because the first version of this door 500'd in
+// production: gatesOf() wanted the POLICY shape (p.hive.enabled) and was
+// handed privacyMode.status(), where hive is a boolean. Every source-text
+// test passed — they check that the door mentions privacyMode and does not
+// self-fetch, neither of which executes it. A door that is read but never
+// called can be broken indefinitely.
+// ══════════════════════════════════════════════════════════════════════════
+test('the privacy door actually answers, with the shape it promises', async () => {
+  const { status, body } = await call('/privacy');
+  assert.equal(status, 200,
+    'the door must not 500 — a source-text test cannot catch a runtime crash');
+  assert.equal(body.ok, true);
+  assert.equal(body.capability, 'privacy');
+  assert.ok(body.question, 'it states the question it answers');
+
+  // the verdict is one of the five, never undefined
+  assert.ok(['locked_down', 'closed', 'partial', 'open', 'unknown']
+    .includes(body.verdict), 'verdict must be one of the five, got ' + body.verdict);
+
+  // gates must be real rows, each with an id and a secure flag — a null
+  // gates array would render an empty panel that reads as 'all clear'.
+  assert.ok(Array.isArray(body.gates) && body.gates.length > 0,
+    'gates must be present — an empty list reads as all-clear');
+  for (const g of body.gates) {
+    assert.ok(g.id, 'every gate names itself');
+    assert.equal(typeof g.secure, 'boolean',
+      g.id + ' must say whether it is secure, got ' + g.secure);
+    assert.ok(g.label, g.id + ' must carry a human label');
+  }
+
+  // destinations come from the live classifier
+  const dest = body.egress && body.egress.destinations;
+  assert.ok(Array.isArray(dest) && dest.length > 0, 'the destination matrix must be present');
+  for (const d of dest) {
+    assert.equal(typeof d.allowed, 'boolean', d.class + ' must have a verdict');
+    assert.ok(d.reason, d.class + ' must say WHY');
+  }
+
+  // an invalid config must SAY SO rather than render a clean-looking panel
+  assert.ok('config_error' in body,
+    'config_error must always be present — absent means we cannot tell');
+  if (body.verdict === 'unknown') {
+    assert.ok(body.config_error,
+      'an unknown verdict must carry the reason, not just a blank panel');
+  }
+
+  // every claim carries its evidence (the law this panel exists to keep)
+  // sources is a MAP of name -> health ('ok' | 'absent' | 'degraded'), the
+  // same shape every other door uses for law 9 — not a list.
+  assert.ok(body.sources && typeof body.sources === 'object',
+    'the source map must be present');
+  for (const src of ['posture', 'egress', 'blocked']) {
+    assert.ok(src in body.sources, 'the ' + src + ' source must be recorded');
+  }
+  assert.equal(typeof body.blocked.total, 'number',
+    'the blocked count must be a measured number');
+  assert.ok(Array.isArray(body.blocked.excludes),
+    'the door must say what its audit omits');
 });
 
 // ══════════════════════════════════════════════════════════════════════════

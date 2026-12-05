@@ -104,3 +104,11 @@ public_html/bridge-status.json
 # indexes untracked files, so these would stale FILE_INDEX for everyone
 gateway.log
 gateway.pid
+
+# scratch commit-message files (a worktree habit, not a deliverable)
+msg.txt
+commit-msg*.txt
+pin*.py
+fix-*.py
+move-*.py
+_*.txt

@@ -318,8 +318,23 @@ async function board(subject) {
         else if (n === bestN) tied = true;
     }
     if (!best || tied) {
-        return { ok: false, reason: 'the board did not agree', votes, answered: answered.length,
-            split: [...counts.entries()].map(([k, n]) => ({ cls: k, n })) };
+        // A SPLIT is not no-data: the board answered, and the answers
+        // disagree. That is exactly what "needs-human" means — the models
+        // cannot tell whether this is a code fix or a question, so a person
+        // should. (No data — nobody answered at all — is the case that
+        // leaves the report ALONE.)
+        return {
+            ok: true,
+            cls: 'needs-human',
+            severity: 'medium',
+            answered: answered.length,
+            families: [...new Set(answered.map(v => v.family))],
+            votes,
+            basis: 'model-board-split',
+            split: [...counts.entries()].map(([k, n]) => ({ cls: k, n })),
+            why: 'the board did not agree on what this report is',
+            next: 'a person should read it',
+        };
     }
     // Severity rides the winning class: the worst severity among the votes
     // that chose it. A loud minority does not get to inflate it.
@@ -391,7 +406,7 @@ async function queue({ status = null, type = null, q = null, limit = 50, offset 
         );
         const waiting = await _pool.query(
             `SELECT count(*)::int AS n FROM hivv_feedback
-              WHERE status = 'open' AND metadata->'triage'->>'at' IS NULL`
+              WHERE status = 'open' AND metadata->'triage'->>'cls' IS NULL`
         );
         const byStatus = {}; const byType = {};
         for (const r of counts.rows) {
@@ -459,7 +474,13 @@ async function _candidates(limit) {
         `SELECT id, type, subject, message, status, created_at, metadata
            FROM hivv_feedback
           WHERE status = 'open'
-            AND metadata->'triage'->>'at' IS NULL
+            -- A VERDICT means the row is read. A FAILED ATTEMPT does not:
+            -- the board that could not answer it was the board of five
+            -- minutes ago, and the next pass may do better. Keying the
+            -- filter on the attempt timestamp made every failed row look
+            -- TRIAGED and it was never retried — the live run proved it:
+            -- ten reports sat with attempts=1 and no reply for ever.
+            AND metadata->'triage'->>'cls' IS NULL
             AND created_at <= NOW() - make_interval(secs => $1::int)
           ORDER BY created_at ASC
           LIMIT $2`,

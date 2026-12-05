@@ -496,11 +496,11 @@ class TestServerSurface(unittest.TestCase):
     def test_the_donation_door_carries_the_share(self):
         body = self._section("app.post('/api/keys/donate'", "app.get('/api/keys/usage'")
         flat = body.replace(" ", "").replace("\n", "")
-        self.assertIn("share_pct,share_max_tokens_per_day}=req.body||{}", flat)
-        self.assertIn("share_pct,share_max_tokens_per_day,max_requests_per_hour", flat,
+        self.assertIn("share_pct,share_max_tokens_per_day,access_scope,share_to}=req.body||{}", flat)
+        self.assertIn("share_pct,share_max_tokens_per_day,access_scope,share_to,max_requests_per_hour", flat,
                       "validateDonation must receive the share or it is a dead param")
-        self.assertIn("share_pct,share_max_tokens_per_day,max_tokens_per_month,model_deny,usage_token)",
-                      flat, "the INSERT must persist the share columns")
+        self.assertIn("access_scope,share_to,max_tokens_per_month,model_deny,usage_token)",
+                      flat, "the INSERT must persist the share and the access scope")
         self.assertIn("share_pct:plan.share_pct", flat,
                       "the donor must be told what the hive may spend")
 
@@ -725,3 +725,123 @@ class TestTheDonationReturnsItsId(unittest.TestCase):
     def test_the_cli_reads_the_id(self):
         src = (REPO / "public_html" / "hivv-cli.py").read_text()
         self.assertIn('resp.get("id") or resp.get("key_id")', src)
+
+
+class TestTheSetupKnowsYourKeys(unittest.TestCase):
+    """hivv setup must mention the keys, and doctor must check them."""
+
+    def setUp(self):
+        self.src = (REPO / "public_html" / "hivv-cli.py").read_text()
+
+    def test_the_pieces_are_there(self):
+        self.assertIn("def _key_opencode_providers", self.src)
+        self.assertIn("def _key_wire_opencode", self.src)
+        self.assertIn("def _doctor_keys_section", self.src)
+        self.assertIn("def _key_offer_wiring", self.src)
+        self.assertIn("def cmd_keys_wire", self.src)
+
+    def test_the_wiring_never_puts_a_key_in_the_config(self):
+        i = self.src.index("def _key_opencode_providers")
+        j = self.src.index("def _key_wire_opencode", i)
+        body = self.src[i:j]
+        self.assertIn("{file:", body, "the config points at the key FILE")
+        self.assertNotIn("'api_key': ", body, "never the key itself")
+        self.assertNotIn('"api_key": "', body, "never the key itself")
+
+    def test_the_doctor_checks_the_whole_chain(self):
+        i = self.src.index("def _doctor_keys_section")
+        body = self.src[i:i + 6000]
+        self.assertIn("hub accepts the api key", body,
+                      "a rotated key the file still holds is the quietest failure")
+        self.assertIn("opencode config", body,
+                      "a provider whose key file is missing is a 401 waiting to happen")
+        self.assertIn("0700", body)
+        self.assertIn("0600", body)
+
+    def test_a_bare_url_is_an_add(self):
+        # "hivv setup keys https://..." is the same flow one word shorter
+        i = self.src.index("def cmd_keys(args)")
+        body = self.src[i:i + 2000]
+        self.assertIn('action.startswith(("http://", "https://"))', body)
+
+class TestTheAccessScope(unittest.TestCase):
+    """WHO may spend a key - owner, hive, or a named list."""
+
+    def setUp(self):
+        self.src = (API / "server.js").read_text()
+        self.cli = (REPO / "public_html" / "hivv-cli.py").read_text()
+
+    def test_the_migration_exists_and_is_bounded(self):
+        mig = (API / "migrations" / "056_ai_key_access.sql").read_text()
+        self.assertIn("ALTER TABLE ai_keys ADD COLUMN IF NOT EXISTS access_scope", mig)
+        self.assertIn("ALTER TABLE ai_keys ADD COLUMN IF NOT EXISTS share_to", mig)
+        self.assertIn("CHECK (access_scope IS NULL OR access_scope IN ('owner', 'hive', 'list'))", mig)
+        # a key that already carried a share MEANT the hive could use it
+        self.assertIn("access_scope = 'hive'  WHERE access_scope IS NULL AND COALESCE(share_pct, 0) > 0", mig)
+
+    def test_the_access_door_exists_and_is_owner_only(self):
+        self.assertIn("app.patch('/api/keys/:id/access'", self.src)
+        i = self.src.index("app.patch('/api/keys/:id/access'")
+        body = self.src[i:i + 3000]
+        self.assertIn("await keyScopesOf(req)", body)
+        self.assertIn("_ownsKeyRow(row, scopes)", body,
+                      "only the OWNER may widen a key")
+        self.assertIn("code: 'NOT_OWNER'", body)
+
+    def test_the_donation_carries_the_scope(self):
+        self.assertIn("access_scope, share_to", self.src)
+
+    def test_the_router_honours_the_scope(self):
+        r = (API / "lib" / "router.js").read_text()
+        self.assertIn("keyShare.maySpend", r,
+                      "the access scope must be a HARD filter in the selection")
+        ks = (API / "lib" / "key-share.js").read_text()
+        self.assertIn("function maySpend", ks)
+        self.assertIn("function grantees", ks)
+
+
+    def test_the_doctor_names_who_may_spend_a_key(self):
+        # A key that says "share 2%" but "owner" is PRIVATE with a number on
+        # it - and the doctor must not hide that behind the share.
+        self.assertIn('_scope = str(_r.get("access_scope") or "owner")', self.cli)
+        self.assertIn('_line += f"  {_scope}"', self.cli)
+
+    def test_the_cli_has_the_verbs(self):
+        for verb in ("cmd_keys_access", "cmd_keys_grant", "cmd_keys_revoke", "cmd_keys_who"):
+            self.assertIn(f"def {verb}(", self.cli, f"the CLI needs {verb}")
+        self.assertIn("--watch", self.cli, "the live numbers must be watchable")
+        self.assertIn("--access", self.cli)
+
+    def test_hivv_now_shows_the_keys(self):
+        # one screen: the hive AND the keys that serve it
+        self.assertIn("KEYS", self.cli)
+
+class TestTheLiveStatus(unittest.TestCase):
+    """hivv keys status --watch: the LIVE numbers, every key, no name needed."""
+
+    def setUp(self):
+        self.cli = (REPO / "public_html" / "hivv-cli.py").read_text()
+
+    def test_status_with_no_name_covers_every_key(self):
+        # The question behind "status" is usually "is my share being spent",
+        # and that is a question about ALL of the keys - not one.
+        self.assertIn("def _key_status_all(", self.cli,
+                      "there must be a screen for every key at once")
+        self.assertIn("if not name:", self.cli,
+                      "a bare hivv keys status must not demand a name")
+
+    def test_status_can_watch(self):
+        self.assertIn('sp_k.add_argument("--watch"', self.cli)
+        self.assertIn("watching -- ctrl-c to stop", self.cli)
+
+    def test_the_numbers_are_the_measured_ones(self):
+        # The ceiling is a CEILING: the percentage of the owner's OWN measured
+        # spend, and never more than the absolute cap.
+        self.assertIn("ratio_cap = -(-owner_tokens * share_pct // 100)", self.cli)
+        self.assertIn("ceiling = ratio_cap if share_max is None else min(ratio_cap, int(share_max))",
+                      self.cli)
+        self.assertIn("left = max(0, ceiling - used)", self.cli)
+
+    def test_a_dead_door_is_named_not_guessed(self):
+        self.assertIn("the hub window door did not answer", self.cli,
+                      "a door that does not answer must be named, never zeroed")

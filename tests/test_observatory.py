@@ -294,6 +294,103 @@ class EndpointsExist(unittest.TestCase):
         self.assertIn("app.use('/api/hive', HoneyRoutes)", server)
 
 
+class PrivacyDoor(unittest.TestCase):
+    """A9.5 — the Privacy Observatory panel.
+
+    The contract, the matrix and the log each answer ONE question. This door
+    gives a human a single verdict with the evidence under it, and tells an
+    agent whether this box is safe for company data without joining three
+    dots by hand.
+
+    Two laws are asserted here because they are the ones that quietly rot:
+      * assembled from LIBS, never by HTTP self-fetch — a loopback request is
+        an operator (proposal-routes.js:169), so a self-fetching door would
+        turn a public read into an admin read;
+      * never claim PASS for a control it did not observe — the verdict comes
+        from the same gates the router enforces, not from a hope.
+    """
+
+    def test_the_door_is_registered(self):
+        src = ROUTES.read_text(encoding="utf-8")
+        self.assertRegex(src, r"router\.get\('/privacy'",
+                         "the privacy door must exist in observatory-routes.js")
+
+    def test_it_is_in_the_manifest_so_an_agent_can_find_it(self):
+        """The manifest IS the agent contract — a door not in CAPABILITIES is
+        invisible to anything that reads /api/observatory/manifest first."""
+        src = ROUTES.read_text(encoding="utf-8")
+        cap = src[src.index("const CAPABILITIES"):src.index("router.get('/manifest'")]
+        self.assertIn("id: 'privacy'", cap,
+                      "CAPABILITIES must advertise the privacy door")
+        self.assertIn("GET /api/observatory/privacy", cap,
+                      "the manifest must carry the exact door URL")
+
+    def test_assembles_from_libs_never_by_self_fetch(self):
+        """Law: a door never HTTP-self-fetches. See proposal-routes.js:169 for
+        why — a loopback request counts as an operator, so a self-fetching
+        door would silently elevate a public read to an admin one."""
+        src = ROUTES.read_text(encoding="utf-8")
+        door = src[src.index("router.get('/privacy'"):]
+        door = door[:door.index("router.use(")]
+        self.assertIn("privacyMode.status()", door,
+                      "the door must read the privacy LIB, not a URL")
+        self.assertIn("egressPolicy.", door,
+                      "the door must read the egress LIB, not a URL")
+        self.assertNotIn("fetch(", door, "no HTTP self-fetch")
+        self.assertNotIn("/api/privacy/", door,
+                         "the door must not call its own siblings over HTTP")
+
+    def test_the_verdict_is_derived_from_gates_not_hardcoded(self):
+        src = ROUTES.read_text(encoding="utf-8")
+        self.assertIn("function verdictOf(", src, "a verdict must be computed")
+        self.assertIn("p.hive.enabled", src, "the verdict reads the hive gate")
+        self.assertIn("p.cloud.enabled", src, "the verdict reads the cloud gate")
+        self.assertIn("p.egress.mode", src, "the verdict reads the egress mode")
+        # 'locked_down' must be reachable only when strict AND closed.
+        self.assertIn("p.privacyMode === 'strict'", src,
+                      "locked_down requires strict, not merely 'no cloud'")
+
+    def test_every_claim_carries_evidence(self):
+        """A check that cannot say WHERE it came from is indistinguishable
+        from a guess — and a privacy panel full of unattributed PASSes is
+        exactly the marketing this edition exists to avoid."""
+        src = ROUTES.read_text(encoding="utf-8")
+        self.assertIn("evidence:", src, "each check must name its source")
+        self.assertIn("'privacy-mode.status()'", src,
+                      "the evidence must be the real resolver")
+
+    def test_blocked_attempts_never_carry_content(self):
+        """egress-policy law E4: host + purpose + time only. An audit that
+        contains what it was protecting is worse than none."""
+        src = ROUTES.read_text(encoding="utf-8")
+        door = src[src.index("router.get('/privacy'"):]
+        door = door[:door.index("router.use(")]
+        self.assertIn("excludes:", door, "the door must say what it omits")
+        self.assertIn("URL paths", door)
+
+        # Assert the SHAPE of what is emitted rather than searching the whole
+        # door for the word "body" — the first version of this test split the
+        # source on the wrong marker and failed on its own comment.
+        # The block runs from "recent:" to the "excludes:" line that follows it.
+        recent = door[door.index("recent:"):door.index("excludes:")]
+        for field in ("host", "purpose", "category", "at"):
+            self.assertIn(f"{field}: b.{field}", recent,
+                          f"a blocked attempt may carry {field}")
+        for forbidden in ("body:", "path:", "url:", "prompt:", "query:"):
+            self.assertNotIn(forbidden, recent,
+                             f"a blocked attempt must never carry {forbidden}")
+
+    def test_the_source_map_is_populated(self):
+        """Law 9: one dead source never 500s a door — every source must go
+        through the helper that records health under sources[name]."""
+        src = ROUTES.read_text(encoding="utf-8")
+        door = src[src.index("router.get('/privacy'"):]
+        door = door[:door.index("router.use(")]
+        for name in ("posture", "egress", "blocked"):
+            self.assertIn(f"sources, '{name}'", door,
+                          f"the {name} source must be recorded in sources")
+
+
 class NavInventory(unittest.TestCase):
     def test_inventory_lists_the_page_at_the_directory_url(self):
         """The canonical URL is /observatory/ — the directory page, listed

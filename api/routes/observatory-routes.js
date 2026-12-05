@@ -56,6 +56,12 @@ let aiRouter = null;
 let keyScopesOf = null;
 let pool = null;          // for the system-health probes (CENTER A)
 const obsHealth = require('../lib/obs-health');
+// PRIVACY (A9.5): the same resolvers the router and the installer enforce —
+// assembled HERE rather than by HTTP self-fetching /api/privacy/*, because a
+// loopback request is an operator (proposal-routes.js:169) and a self-fetching
+// door would silently turn a public read into an admin read.
+const privacyMode = require('../lib/privacy-mode');
+const egressPolicy = require('../lib/egress-policy');
 // keyScopes is resolved PER REQUEST, never cached: memory law 2 says a
 // caller sees exactly what their verified scopes allow. Freezing scopes at
 // boot would either show one visitor another's records or hide a
@@ -218,6 +224,17 @@ const CAPABILITIES = [
     sources: ['the component registry + probes (api/lib/obs-health.js)',
               '/api/health (database)', '/api/health/redis', 'os metrics'],
     law: 'unknown is never healthy — no signal means no signal, not wellbeing',
+  },
+  {
+    id: 'privacy', question: 'may anything leave this box?', icon: '🔒',
+    door: 'GET /api/observatory/privacy',
+    params: {},
+    interval_s: 60,
+    answers: ['verdict', 'gates', 'destinations', 'blocked', 'mesh'],
+    sources: ['privacy-mode.status() (the contract)', 'egress-policy (the classifier)',
+              'egress-policy.blockedAttempts() (locally recorded)', 'the bound socket'],
+    law: 'assembled from libs, never by HTTP self-fetch — and a gate that is '
+      + 'claimed but not wired reports itself as unwired, never as PASS',
   },
   {
     id: 'network', question: 'what is happening across the independent homes?', icon: '🌐',
@@ -1601,6 +1618,174 @@ router.get('/measure', async (req, res) => {
   });
 });
 
+// ══════════════════════════════════════════════════════════════════════════
+// PRIVACY — may anything leave this box?  (A9.5)
+// ══════════════════════════════════════════════════════════════════════════
+//
+// WHY A SEPARATE DOOR: the contract (privacy/status), the matrix
+// (privacy/egress) and the log (privacy/audit) each answer one question. A
+// human watching a dashboard needs ONE verdict with the evidence under it —
+// and an agent needs to know whether this box is safe to put company data on
+// without joining three dots by hand.
+//
+// THE LAW: assembled from LIBS, never by HTTP self-fetch. A loopback request
+// is an operator (proposal-routes.js:169), so a door that fetched its own
+// /api/privacy/* would silently turn a public read into an admin read.
+//
+// AND: a gate that is CLAIMED but not wired reports itself as unwired. This
+// door must never say PASS for a control it did not observe — that is the
+// failure mode the whole Company Private edition exists to prevent.
+
+// One representative URL per destination class. The classifier is asked about
+// THESE rather than a hand-written verdict table, so the panel can never drift
+// from the code that actually enforces it.
+const EGRESS_EXAMPLES = Object.freeze({
+  local_ai: 'http://127.0.0.1:8080/v1/chat/completions',
+  company_lan: 'http://10.0.0.12:11434/api',
+  company_postgres: 'http://127.0.0.1:5432',
+  public_hub: 'https://hivv.org/api/health',
+  hive_peer: 'http://203.0.113.7:8080/v1',
+  cloud_ai: 'https://api.openai.com/v1/chat/completions',
+  external_telemetry: 'https://o123.ingest.sentry.io/api',
+  cloud_metadata: 'http://169.254.169.254/latest/meta-data',
+});
+
+// The four levels from the mesh plan, expressed as a verdict a human reads
+// in one word rather than seven booleans they have to reconcile.
+function verdictOf(p) {
+  if (!p || p.failed) return 'unknown';
+  const strict = p.privacyMode === 'strict';
+  const closed = !p.hive.enabled && !p.cloud.enabled && !p.telemetry.enabled
+    && p.egress.mode === 'deny';
+  if (strict && closed) return 'locked_down';
+  if (closed) return 'closed';
+  if (p.hive.enabled || p.cloud.enabled) return 'open';
+  return 'partial';
+}
+
+// Each gate, with the evidence. `pass` is derived from the SAME fields the
+// router enforces — never restated from an env var we hope is set.
+function gatesOf(p) {
+  // Labels describe what the flag ACTUALLY gates. p.hive.enabled is "does
+  // this instance JOIN the public hub" — on hivv.org itself that is false
+  // (the hub does not join itself), and labelling it merely "public hive"
+  // read as "this box is not part of the public hive", which is the exact
+  // dishonesty the privacy docs forbid. Say the verb.
+  const g = [
+    { id: 'public_hive', label: 'join the public hive', allowed: p.hive.enabled,
+      detail: p.hive.enabled ? 'registers and heartbeats' : 'never registers' },
+    { id: 'cloud_ai', label: 'cloud AI', allowed: p.cloud.enabled,
+      detail: p.cloud.enabled ? 'external providers reachable' : 'blocked' },
+    { id: 'telemetry', label: 'telemetry', allowed: p.telemetry.enabled,
+      detail: p.telemetry.enabled ? 'reports outward' : 'silent' },
+    { id: 'external_tools', label: 'external tools', allowed: p.external_tools.enabled,
+      detail: p.external_tools.enabled ? 'web search / fetch permitted' : 'disabled' },
+    { id: 'egress', label: 'external egress', allowed: p.egress.mode === 'allow',
+      detail: p.egress.mode === 'allow' ? 'open by default' : 'deny by default' },
+    { id: 'mesh', label: 'private mesh peers', allowed: p.mesh.enabled,
+      detail: p.mesh.enabled
+        ? p.mesh.peer_count + ' allowlisted peer(s)'
+        : 'not a mesh — single box, nothing to reach' },
+  ];
+  return g.map((x) => ({
+    ...x,
+    // A closed gate is what a company install wants, so `secure` is the
+    // inverse of `allowed` — except for the mesh, where peers being
+    // reachable is the POINT and the allowlist is the control.
+    secure: x.id === 'mesh' ? true : !x.allowed,
+  }));
+}
+
+router.get('/privacy', async (req, res) => {
+  if (!_readDoor(req, res)) return;
+  const sources = {};
+
+  const posture = await source(sources, 'posture', () => {
+    const s = privacyMode.status();
+    return s.ok ? s : { ok: false, reason: s.error || 'invalid privacy configuration' };
+  });
+
+  const egress = await source(sources, 'egress', () => {
+    const p = privacyMode.current();
+    if (p.failed) return { ok: false, reason: p.error };
+    const CLASSES = ['local_ai', 'company_lan', 'company_postgres', 'public_hub',
+      'hive_peer', 'cloud_ai', 'external_telemetry', 'cloud_metadata'];
+    return {
+      mode: p.egress.mode,
+      default: p.egress.default,
+      allowlist: Array.from(p.egress.allowlist),
+      destinations: CLASSES.map((c) => {
+        const v = egressPolicy.allowed(EGRESS_EXAMPLES[c], { policy: p });
+        return { class: c, allowed: v.allowed, reason: v.reason };
+      }),
+    };
+  });
+
+  const blocked = await source(sources, 'blocked', () => {
+    const all = egressPolicy.blockedAttempts();
+    return {
+      ok: true,
+      total: all.length,
+      recent: all.slice(-10).reverse().map((b) => ({
+        host: b.host, purpose: b.purpose, category: b.category, at: b.at,
+      })),
+      // Say what is NOT here so nobody assumes a fuller log exists.
+      excludes: ['request bodies', 'URL paths', 'query strings', 'prompts'],
+    };
+  });
+
+  // TWO shapes, deliberately: posture is privacyMode.status() — flattened
+  // booleans for DISPLAY (hive:false, not hive:{enabled:false}). gatesOf()
+  // and verdictOf() need the POLICY shape (p.hive.enabled), so they read
+  // privacyMode.current(). Passing status() to them threw
+  // "Cannot read properties of undefined (reading 'enabled')" — a 500 that
+  // every source-text test missed and only a live curl caught.
+  const policy = privacyMode.current();
+  const policyOk = policy && !policy.failed;
+  const gates = policyOk ? gatesOf(policy) : null;
+  const verdict = policyOk ? verdictOf(policy) : 'unknown';
+
+  // Every claim, with what backs it. An agent reading this should be able to
+  // tell an OBSERVED control from a CONFIGURED one at a glance.
+  const checks = gates ? gates.map((g) => ({
+    id: g.id,
+    label: g.label,
+    secure: g.secure,
+    detail: g.detail || (g.allowed ? 'ALLOWED by configuration' : 'blocked'),
+    evidence: 'privacy-mode.status()',
+  })) : [];
+
+  res.set('Cache-Control', 'public, max-age=15');
+  res.json({
+    ok: true,
+    capability: 'privacy',
+    question: 'may anything leave this box?',
+    verdict,
+    verdict_meaning: {
+      locked_down: 'strict, and every egress gate is closed',
+      closed: 'no hive, no cloud, no telemetry, egress denied',
+      partial: 'some gates open',
+      open: 'the public hive or cloud AI is reachable',
+      unknown: 'the privacy configuration is invalid — the instance refuses to serve',
+    },
+    edition: posture ? posture.edition : null,
+    privacy_mode: posture ? posture.privacy_mode : null,
+    profile: posture ? posture.profile : null,
+    mesh: posture ? { mode: posture.mesh, peers: posture.mesh_peers,
+      mutual_auth: posture.mesh_mutual_auth } : null,
+    bind: posture ? posture.bind : null,
+    database: posture ? posture.database : null,
+    // When the config itself is invalid, say so rather than rendering an
+    // empty panel that reads as "all clear".
+    config_error: policyOk ? null : ((policy && policy.error) || 'unknown'),
+    gates,
+    checks,
+    egress,
+    blocked,
+    sources,
+    ts: Date.now(),
+  });
+});
 // ── an unknown door lists the real ones (a 404 an agent can act on) ────────
 router.use((req, res) => {
   res.status(404).json({

@@ -44,6 +44,59 @@ const keyDonation = require('./key-donation');
 // spent HIVE-WIDE. The binding is now loaded (providers.js AIKey.principal).
 
 /** The owner of a key, or null when the key has no owner (a donation). */
+/**
+ * MAY THIS CALLER SPEND THIS KEY?
+ *
+ * The ACCESS SCOPE is the key's own policy, and it is a HARD filter — the
+ * model pin may be relaxed (K1), the ACCESS may never be.
+ *
+ *   owner  only the verified owner
+ *   hive   the owner, plus the whole hive — bounded by the share ceiling
+ *   list   the owner, plus EXACTLY the principals named in share_to
+ *
+ * An unknown scope is the OWNER's scope: a typo must never widen a key to
+ * the hive.
+ */
+function maySpend(key, userId = null, scopes = null) {
+    const kk = (key && key.key) ? key.key : (key || {});
+    const scope = String(kk.accessScope || 'owner').trim().toLowerCase();
+    const owner = isOwnerCaller(key, userId, scopes);
+    if (owner) {
+        return { allowed: true, reason: 'owner', via: null };
+    }
+    if (scope === 'hive') {
+        // The HIVE may use it — but only while the share's ceiling has room.
+        // The share is a CEILING, not a grant.
+        const allowance = shareAllowance(key, { userId, scopes });
+        if (allowance.allowed && allowance.reason === 'share_ok') {
+            return { allowed: true, reason: 'share', via: 'hive' };
+        }
+        return { allowed: false, reason: allowance.reason, via: null };
+    }
+    if (scope === 'list') {
+        const named = String(kk.shareTo || '').split(',')
+            .map((x) => x.trim()).filter(Boolean);
+        const mine = (scopes || []).map(String);
+        for (const want of named) {
+            if (mine.includes(want)) {
+                return { allowed: true, reason: 'granted', via: want };
+            }
+        }
+        return { allowed: false, reason: 'not_granted', via: null };
+    }
+    // owner (and anything unknown): the owner's alone.
+    return { allowed: false, reason: 'not_owner', via: null };
+}
+
+/** The principals a key's list scope names — for display and for the CLI. */
+function grantees(key) {
+    const kk = (key && key.key) ? key.key : (key || {});
+    const scope = String(kk.accessScope || 'owner').trim().toLowerCase();
+    if (scope === 'hive') { return ['hive:*']; }
+    if (scope !== 'list') { return []; }
+    return String(kk.shareTo || '').split(',').map((x) => x.trim()).filter(Boolean);
+}
+
 function ownerBinding(key) {
     if (!key) {return null;}
     const kk = key.key || key;
@@ -169,6 +222,8 @@ function shareSnapshot(key) {
 }
 
 module.exports = {
+    maySpend,
+    grantees,
     ownerBinding,
     isOwned,
     isOwnerCaller,

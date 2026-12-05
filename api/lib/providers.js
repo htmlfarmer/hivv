@@ -377,6 +377,16 @@ class AIKey {
             ? Math.max(0, Math.min(100, parseInt(config.share_pct, 10))) : 0;
         this.shareMaxTokensPerDay = Number.isFinite(parseInt(config.share_max_tokens_per_day, 10))
             ? Math.max(0, parseInt(config.share_max_tokens_per_day, 10)) : null;
+        // THE ACCESS SCOPE (056) — WHO may spend this key:
+        //   owner  only the verified owner (the default, and the safe one)
+        //   hive   the owner, plus the whole hive — bounded by the share
+        //   list   the owner, plus EXACTLY the principals in shareTo
+        // An unknown scope is the OWNER's scope: a typo must never widen a
+        // key to the hive.
+        const _scope = String(config.access_scope || 'owner').trim().toLowerCase();
+        this.accessScope = ['owner', 'hive', 'list'].includes(_scope) ? _scope : 'owner';
+        this.shareTo = String(config.share_to || '').split(',')
+            .map((x) => x.trim()).filter(Boolean);
         this.costPer1kInput = parseFloat(config.cost_per_1k_input_tokens) || 0;
         this.costPer1kOutput = parseFloat(config.cost_per_1k_output_tokens) || 0;
         this.lastUsedAt = config.last_used_at;

@@ -56,10 +56,13 @@
   ],
   "api/lib/attest.js": [
    "api/tests/identity.test.js",
+   "api/tests/job-envelope.test.js",
+   "api/tests/peer-auth.test.js",
    "api/tests/proposal-auth.test.js",
    "api/tests/proposal-funnel.test.js",
    "api/tests/proposal-sign.test.js",
    "api/tests/trust.test.js",
+   "api/tests/work-dispatch.test.js",
    "tests/test_identity_cli.py"
   ],
   "api/lib/bee-identity.js": [
@@ -93,6 +96,10 @@
   ],
   "api/lib/crypto-utils.js": [
    "api/tests/crypto-utils.test.js"
+  ],
+  "api/lib/crypto/job-envelope.js": [
+   "api/tests/job-envelope.test.js",
+   "api/tests/work-dispatch.test.js"
   ],
   "api/lib/db-analysis.js": [
    "tests/test_database_analysis.py"
@@ -248,6 +255,9 @@
   "api/lib/moon.js": [
    "api/tests/ritual.test.js"
   ],
+  "api/lib/network/peer-authentication.js": [
+   "api/tests/peer-auth.test.js"
+  ],
   "api/lib/obs-advice.js": [
    "tests/test_obs_advice.py"
   ],
@@ -297,7 +307,9 @@
   ],
   "api/lib/privacy-mode.js": [
    "api/tests/local-mode.test.js",
+   "api/tests/peer-auth.test.js",
    "api/tests/privacy-mode.test.js",
+   "api/tests/work-dispatch.test.js",
    "tests/test_company_privacy.py"
   ],
   "api/lib/private-mode.js": [
@@ -395,6 +407,7 @@
   ],
   "api/lib/toolkit.js": [
    "api/tests/feedback-ledger.test.js",
+   "api/tests/mcp-tool-registration.test.js",
    "api/tests/place-tz.test.js",
    "api/tests/polite.test.js",
    "api/tests/tool-profiles.test.js",
@@ -411,6 +424,12 @@
   ],
   "api/lib/warmer.js": [
    "api/tests/warm-cache.test.js"
+  ],
+  "api/lib/work/job-manager.js": [
+   "api/tests/work-dispatch.test.js"
+  ],
+  "api/lib/work/task-dispatcher.js": [
+   "api/tests/work-dispatch.test.js"
   ],
   "api/migrations": [
    "tests/test_eval_bench.py",
@@ -507,6 +526,8 @@
    "tests/test_policy_bypass.py"
   ],
   "api/routes/mcp-routes.js": [
+   "api/tests/feedback-ledger.test.js",
+   "api/tests/mcp-tool-registration.test.js",
    "tests/test_policy_bypass.py",
    "tests/test_submission.py"
   ],
@@ -860,6 +881,7 @@
   ],
   "public_html/openapi.yaml": [
    "tests/test_api_contract.py",
+   "tests/test_openapi_drift.py",
    "tests/test_private_docs.py"
   ],
   "public_html/panel.html": [
@@ -1032,7 +1054,8 @@
   "api/tests/feedback-ledger.test.js": [
    "api/lib/capabilities.js",
    "api/lib/feedback.js",
-   "api/lib/toolkit.js"
+   "api/lib/toolkit.js",
+   "api/routes/mcp-routes.js"
   ],
   "api/tests/feedback-triage.test.js": [
    "api/lib/feedback-triage.js"
@@ -1083,6 +1106,10 @@
    "api/lib/ssrf.js",
    "api/routes/a2a-routes.js"
   ],
+  "api/tests/job-envelope.test.js": [
+   "api/lib/attest.js",
+   "api/lib/crypto/job-envelope.js"
+  ],
   "api/tests/key-donation.test.js": [
    "api/lib/key-donation.js",
    "api/lib/ssrf.js"
@@ -1130,6 +1157,10 @@
    "api/lib/match.js",
    "api/lib/mind.js"
   ],
+  "api/tests/mcp-tool-registration.test.js": [
+   "api/lib/toolkit.js",
+   "api/routes/mcp-routes.js"
+  ],
   "api/tests/memory.test.js": [
    "api/lib/hivv-mem.js",
    "api/routes/memory-routes.js"
@@ -1164,6 +1195,11 @@
   "api/tests/outbound-guards.test.js": [],
   "api/tests/owner-first.test.js": [
    "api/lib/router.js"
+  ],
+  "api/tests/peer-auth.test.js": [
+   "api/lib/attest.js",
+   "api/lib/network/peer-authentication.js",
+   "api/lib/privacy-mode.js"
   ],
   "api/tests/place-tz.test.js": [
    "api/lib/place-tz.js",
@@ -1296,6 +1332,13 @@
    "api/lib/router.js",
    "api/lib/toolkit.js",
    "api/lib/warmer.js"
+  ],
+  "api/tests/work-dispatch.test.js": [
+   "api/lib/attest.js",
+   "api/lib/crypto/job-envelope.js",
+   "api/lib/privacy-mode.js",
+   "api/lib/work/job-manager.js",
+   "api/lib/work/task-dispatcher.js"
   ],
   "tests/test_add_personal.py": [
    "public_html/hivv-cli.py"
@@ -1703,6 +1746,9 @@
    "public_html/js/observatory.js",
    "public_html/observatory.html",
    "public_html/observatory/index.html"
+  ],
+  "tests/test_openapi_drift.py": [
+   "public_html/openapi.yaml"
   ],
   "tests/test_packaging_manifests.py": [
    "github/workflows/build-cli-binaries.yml",
