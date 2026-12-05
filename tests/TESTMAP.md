@@ -14,7 +14,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `FILE_INDEX.md` | `tests/test_file_index.py` |
 | `OWNERS.md` | `tests/test_board.py` |
 | `PUSHLOG.md` | `tests/test_pushlog.py` |
-| `README.md` | `tests/test_airgap_bundle.py`, `tests/test_private_docs.py`, `tests/test_repo_scripts.py`, `tests/test_ship_event.py` |
+| `README.md` | `tests/test_airgap_bundle.py`, `tests/test_curl_free_install.py`, `tests/test_private_docs.py`, `tests/test_repo_scripts.py`, `tests/test_ship_event.py` |
 | `api` | `tests/test_contribution.py`, `tests/test_eval_bench.py`, `tests/test_eval_parity.py`, `tests/test_eval_routes.py`, `tests/test_feedback_triage.py`, `tests/test_free_pools.py`, `tests/test_graph.py`, `tests/test_hivv_key_share.py`, `tests/test_knowledge_observatory.py`, `tests/test_leaderboard.py`, `tests/test_memory.py`, `tests/test_mind.py`, `tests/test_system_activity.py`, `tests/test_telemetry_tasks_a2a.py`, `tests/test_toolkit.py` |
 | `api/ecosystem.config.js` | `tests/test_location_independence.py` |
 | `api/lib/a2a-client.js` | `api/tests/interop.test.js` |
@@ -176,7 +176,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `packaging/check_deps.py` | `tests/test_binary_contract.py` |
 | `packaging/homebrew/hivv.rb` | `tests/test_packaging_manifests.py` |
 | `packaging/winget` | `tests/test_packaging_manifests.py` |
-| `public_html` | `tests/test_bridge.py`, `tests/test_cli_install.py`, `tests/test_cli_link.py`, `tests/test_console_noise.py`, `tests/test_inline_handlers.py`, `tests/test_models_page.py`, `tests/test_private_docs.py`, `tests/test_tailscale_install.py`, `tests/test_telemetry_tasks_a2a.py`, `tests/test_windows_install.py` |
+| `public_html` | `tests/test_bridge.py`, `tests/test_cli_install.py`, `tests/test_cli_link.py`, `tests/test_console_noise.py`, `tests/test_curl_free_install.py`, `tests/test_inline_handlers.py`, `tests/test_models_page.py`, `tests/test_private_docs.py`, `tests/test_tailscale_install.py`, `tests/test_telemetry_tasks_a2a.py`, `tests/test_windows_install.py` |
 | `public_html/.well-known/skills/hivv/SKILL.md` | `tests/test_submission.py` |
 | `public_html/api.html` | `tests/test_api_contract.py`, `tests/test_api_url_guard.py` |
 | `public_html/chat.html` | `tests/test_chat_attachments.py` |
@@ -201,7 +201,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `public_html/hivv.cmd` | `tests/test_install_handoff.py` |
 | `public_html/index.html` | `tests/test_repo_scripts.py` |
 | `public_html/install-hivv.ps1` | `tests/test_install_handoff.py`, `tests/test_installer_ci.py`, `tests/test_windows_install.py` |
-| `public_html/install-hivv.sh` | `tests/test_dev_tools.py`, `tests/test_fallback.py`, `tests/test_install_handoff.py`, `tests/test_installer_ci.py`, `tests/test_installer_path.py`, `tests/test_llm_build_tools.py`, `tests/test_rescue.py`, `tests/test_tailscale_install.py`, `tests/test_tailscale_ladder.py` |
+| `public_html/install-hivv.sh` | `tests/test_curl_free_install.py`, `tests/test_dev_tools.py`, `tests/test_fallback.py`, `tests/test_install_handoff.py`, `tests/test_installer_ci.py`, `tests/test_installer_path.py`, `tests/test_llm_build_tools.py`, `tests/test_rescue.py`, `tests/test_tailscale_install.py`, `tests/test_tailscale_ladder.py` |
 | `public_html/install-tailscale.sh` | `tests/test_tailscale_install.py`, `tests/test_tailscale_ladder.py` |
 | `public_html/js/hivv-cadence.js` | `api/tests/live-stream.test.js` |
 | `public_html/js/hivv-guard-panel.js` | `tests/test_console_noise.py` |
@@ -380,6 +380,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `tests/test_contribution.py` | `api`, `api/lib/honey.js`, `api/routes/eval-routes.js`, `api/routes/honey-routes.js`, `api/routes/mind-routes.js`, `api/server.js`, `public_html/hivv-cli.py` |
 | `tests/test_contributors.py` | `api/lib/contributors.js`, `public_html/hivv-cli.py` |
 | `tests/test_cross_network.py` | `docs/INTEGRATION-CONTRACT.md` |
+| `tests/test_curl_free_install.py` | `README.md`, `public_html`, `public_html/install-hivv.sh` |
 | `tests/test_data_catalog.py` | `scripts/gen_data_catalog.py` |
 | `tests/test_database_analysis.py` | `api/lib/db-analysis.js`, `api/routes/database-routes.js`, `public_html/database.html` |
 | `tests/test_database_page.py` | `public_html/database.html` |

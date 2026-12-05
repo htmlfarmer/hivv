@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**862 files** · **823 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**863 files** · **824 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -1092,6 +1092,7 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_contribution.py` — HIVV AI CONTRIBUTION SCORE — honey read by KIND, not as one number.
 - `tests/test_contributors.py` — Tests for the contributor stats — the hub module and the CLI command.
 - `tests/test_cross_network.py` — Cross-network integration test: HIVV ↔ BLNQ.
+- `tests/test_curl_free_install.py` — The install must not require curl.
 - `tests/test_data_catalog.py` — Tests for scripts/gen_data_catalog.py + HIVV_DATA_CATALOG.md.
 - `tests/test_database_analysis.py` — Database analysis — the laws, pinned where the deploy gate can see them.
 - `tests/test_database_page.py` — Database page — the click law, and the zero law, pinned.

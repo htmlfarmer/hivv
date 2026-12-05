@@ -23,6 +23,7 @@
   ],
   "README.md": [
    "tests/test_airgap_bundle.py",
+   "tests/test_curl_free_install.py",
    "tests/test_private_docs.py",
    "tests/test_repo_scripts.py",
    "tests/test_ship_event.py"
@@ -678,6 +679,7 @@
    "tests/test_cli_install.py",
    "tests/test_cli_link.py",
    "tests/test_console_noise.py",
+   "tests/test_curl_free_install.py",
    "tests/test_inline_handlers.py",
    "tests/test_models_page.py",
    "tests/test_private_docs.py",
@@ -854,6 +856,7 @@
    "tests/test_windows_install.py"
   ],
   "public_html/install-hivv.sh": [
+   "tests/test_curl_free_install.py",
    "tests/test_dev_tools.py",
    "tests/test_fallback.py",
    "tests/test_install_handoff.py",
@@ -1515,6 +1518,11 @@
   ],
   "tests/test_cross_network.py": [
    "docs/INTEGRATION-CONTRACT.md"
+  ],
+  "tests/test_curl_free_install.py": [
+   "README.md",
+   "public_html",
+   "public_html/install-hivv.sh"
   ],
   "tests/test_data_catalog.py": [
    "scripts/gen_data_catalog.py"
