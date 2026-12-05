@@ -2,7 +2,7 @@
 
 > **Generated** by scripts/gen_data_catalog.py - the measured table is
 > not hand-edited. Regenerate after adding a table.
-> Measured: **2026-12-05 00:37 UTC**
+> Measured: **2026-12-05 00:39 UTC**
 
 ## Why this file exists
 
@@ -21,12 +21,12 @@ DATABASE. **Read the data, not the schema**: a gap described as
 
 | table | rows | span | what it holds | trains | privacy |
 |---|---:|---|---|---|---|
-| usage_logs | 57,933 | 2026-09-06 to 2026-12-04 | the long ledger: model, tokens, cost, latency, status, feature, peer_hive, tokens_per_sec, endpoint | NN-4 output-length, NN-15 feature discovery, cost/capacity models | no prompts; ip + user-agent retained |
-| hivv_request_provenance | 6,938 | 2026-11-17 to 2026-12-04 | per-request: which bee answered, ttfb, duration, tokens, transport, route_mode, geo, policy receipt - raw prompts never stored, only sha256 digests and byte/token counts | HIVV-NET labels, NN-4, PULSE v1 task-duration, routing | digests only; private half in hivv_review_registry |
-| hivv_honey_events | 274,473 | 2026-09-25 to 2026-12-04 | one event per minute a bee is online, plus job / tokens_served / proposal_merged | HIVV-PULSE presence (v0: persistence still wins) | node-level, no user content |
+| usage_logs | 57,936 | 2026-09-06 to 2026-12-04 | the long ledger: model, tokens, cost, latency, status, feature, peer_hive, tokens_per_sec, endpoint | NN-4 output-length, NN-15 feature discovery, cost/capacity models | no prompts; ip + user-agent retained |
+| hivv_request_provenance | 6,941 | 2026-11-17 to 2026-12-04 | per-request: which bee answered, ttfb, duration, tokens, transport, route_mode, geo, policy receipt - raw prompts never stored, only sha256 digests and byte/token counts | HIVV-NET labels, NN-4, PULSE v1 task-duration, routing | digests only; private half in hivv_review_registry |
+| hivv_honey_events | 274,480 | 2026-09-25 to 2026-12-04 | one event per minute a bee is online, plus job / tokens_served / proposal_merged | HIVV-PULSE presence (v0: persistence still wins) | node-level, no user content |
 | hivv_incidents | 620 | 2026-09-21 to 2026-12-04 | LABELLED outcomes: type, severity, state, node, evidence, detected_at, resolved_at | NN-6 anomaly, GUARD trust, any supervised failure predictor | node-level evidence |
 | hivv_upgrade_reviews | 999 | 2026-11-14 to 2026-12-04 | human and model votes on whether an upgrade is safe (verdict, votes, static_findings, attempts) | a quality/safety judge - the richest feedback table we have | findings, no user content |
-| hivv_audit | 7,668 | 2026-09-27 to 2026-12-04 | hash-chained policy decisions: capability, tier, verdict, rule, risk | NN-3 injection/policy learning, grant prediction | args summarised, never raw |
+| hivv_audit | 7,669 | 2026-09-27 to 2026-12-04 | hash-chained policy decisions: capability, tier, verdict, rule, risk | NN-3 injection/policy learning, grant prediction | args summarised, never raw |
 | hivv_grants | 3,352 | - | approval lifecycle: pending/approved/denied/used/expired, scope, decided_by | NN-2 tool selection, approval-workflow prediction | args_summary only |
 | hivv_telemetry_counters | 384 | - | metric x labels, exact percentiles, 18-class error taxonomy | capacity and demand forecasting, anomaly baselines | LABEL_ALLOW is the privacy boundary |
 | hivv_telemetry_spans | 0 / not live | - | trace/span tree with duration and error_class | task-duration and bottleneck prediction | attributes allow-listed |
@@ -40,8 +40,8 @@ DATABASE. **Read the data, not the schema**: a gap described as
 | hivv_bridge_attempts | 4,546 | 2026-11-22 to 2026-12-04 | hive-to-hive bridge attempts and outcomes | federation reliability models | endpoint metadata |
 | hivv_node_stats | 28 | - | per-node honey, minutes_online, jobs, tokens, rank, streak | trust and reputation features | node-level |
 | hivv_memory | 4 | - | memory tool store: key, value, tags, expiry | MIND - keys and tags ONLY, values are forbidden as training input | keys ok, VALUES NEVER |
-| hivv_mem_items | 38 | - | HIVV-MEMORY records: title, body, category, scope, status, owner | retrieval ranking features - titles/tags/statuses/scopes only | metadata ok, BODIES NEVER |
-| hivv_mem_events | 59 | - | append-only history of memory operations (actor, action, before/after) | audit patterns - actions and actors only | action names ok, CONTENT NEVER |
+| hivv_mem_items | 39 | - | HIVV-MEMORY records: title, body, category, scope, status, owner | retrieval ranking features - titles/tags/statuses/scopes only | metadata ok, BODIES NEVER |
+| hivv_mem_events | 60 | - | append-only history of memory operations (actor, action, before/after) | audit patterns - actions and actors only | action names ok, CONTENT NEVER |
 | hivv_mem_evidence | 0 / not live | - | grounds attached to a memory (kind, ref, note) | evidence-quality models - kinds and counts only | kinds/counts ok, NOTES NEVER |
 | hivv_mem_access | 0 / not live | - | scope and per-item access grants (who may read/write what) | none - authorization rows are never features | NEVER (authorization truth) |
 | hivv_mem_relations | 0 / not live | - | declared relations between memories (related/supports/contradicts/...) | graph structure - kinds only | kinds ok, never paired with bodies |
@@ -53,14 +53,14 @@ DATABASE. **Read the data, not the schema**: a gap described as
 
 | table | rows |
 |---|---:|
-| hivv_honey_events | 274,473 |
-| usage_logs | 57,933 |
-| anonymous_sessions | 52,019 |
-| hivv_graph_edges | 13,419 |
-| hivv_audit | 7,668 |
-| hivv_request_provenance | 6,938 |
-| hivv_observatory_events | 5,642 |
-| system_load_history | 5,569 |
+| hivv_honey_events | 274,480 |
+| usage_logs | 57,936 |
+| anonymous_sessions | 52,021 |
+| hivv_graph_edges | 13,437 |
+| hivv_audit | 7,669 |
+| hivv_request_provenance | 6,941 |
+| hivv_observatory_events | 5,654 |
+| system_load_history | 5,571 |
 | hivv_pulse_samples | 4,628 |
 | hivv_bridge_attempts | 4,546 |
 | hivv_grants | 3,352 |
