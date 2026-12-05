@@ -1722,8 +1722,16 @@ router.get('/privacy', async (req, res) => {
     };
   });
 
-  const gates = posture ? gatesOf(posture) : null;
-  const verdict = posture ? verdictOf(posture) : 'unknown';
+  // TWO shapes, deliberately: posture is privacyMode.status() — flattened
+  // booleans for DISPLAY (hive:false, not hive:{enabled:false}). gatesOf()
+  // and verdictOf() need the POLICY shape (p.hive.enabled), so they read
+  // privacyMode.current(). Passing status() to them threw
+  // "Cannot read properties of undefined (reading 'enabled')" — a 500 that
+  // every source-text test missed and only a live curl caught.
+  const policy = privacyMode.current();
+  const policyOk = policy && !policy.failed;
+  const gates = policyOk ? gatesOf(policy) : null;
+  const verdict = policyOk ? verdictOf(policy) : 'unknown';
 
   // Every claim, with what backs it. An agent reading this should be able to
   // tell an OBSERVED control from a CONFIGURED one at a glance.
@@ -1755,6 +1763,9 @@ router.get('/privacy', async (req, res) => {
       mutual_auth: posture.mesh_mutual_auth } : null,
     bind: posture ? posture.bind : null,
     database: posture ? posture.database : null,
+    // When the config itself is invalid, say so rather than rendering an
+    // empty panel that reads as "all clear".
+    config_error: policyOk ? null : ((policy && policy.error) || 'unknown'),
     gates,
     checks,
     egress,
