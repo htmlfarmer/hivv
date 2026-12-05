@@ -63,7 +63,14 @@ PATTERNS = [
     ("Discord token",          r"[MN][A-Za-z0-9_\-]{23,}\.[A-Za-z0-9_\-]{6}\.[A-Za-z0-9_\-]{27,}", "BLOCK"),
     ("JWT",                    r"\beyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}", "WARN"),
     ("connection string pwd",  r"(?i)\b(?:postgres(?:ql)?|mongodb(?:\+srv)?|mysql|redis|amqp)://[^\s:/@]+:[^\s@/]{3,}@", "BLOCK"),
-    ("assigned password",      r"(?i)(?:password|passwd|pwd)[ \t]*[=:][ \t]*['\"][^'\"\s]{4,}['\"]", "BLOCK"),
+    # A VALUE starting with a dollar sign is a VARIABLE REFERENCE
+    # (shell DB_PASSWORD="$HIVV_DB_PASSWORD", JS "$(openssl rand)"), not a
+    # credential — the file holds no secret, the environment does.
+    # Flagging it rot-blocked setup.sh three times as the password block
+    # MOVED (66 -> 167 -> 274 -> 281): every merge that added a line above
+    # it broke the line-numbered ignore entry, and the finding was never
+    # real. A literal ("hunter2") still blocks — only the reference is exempt.
+    ("assigned password",      r"(?i)(?:password|passwd|pwd)[ \t]*[=:][ \t]*['\"](?!\$)[^'\"\s]{4,}['\"]", "BLOCK"),
     ("assigned secret/token",  r"(?i)(?:secret|api_key|apikey|api[_-]key|access[_-]token|auth[_-]token|private[_-]key)[ \t]*[=:][ \t]*['\"][^'\"\s]{6,}['\"]", "BLOCK"),
     ("hardcoded bearer",       r"(?i)\bBearer\s+[A-Za-z0-9._\-]{24,}", "BLOCK"),
     # HIVV-specific: the env vars that carry real material.

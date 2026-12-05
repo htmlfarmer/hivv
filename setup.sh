@@ -13,7 +13,7 @@
 #   ./setup.sh                 # local-first (recommended)
 #   ./setup.sh --db            # hosted mode with PostgreSQL
 #   ./setup.sh --check         # check only, change nothing
-#   ./setup.sh --with-llm      # also offer to install a local model server
+#   ./setup.sh --with-llm      # local model prompt defaults to YES (llama.cpp)
 #   ./setup.sh --help
 
 set -uo pipefail
@@ -172,11 +172,18 @@ if [[ "$FOUND_MODELS" -eq 0 ]]; then
     echo ""
 
     # Offer the install. Skipped in --check mode (nothing may change).
+    # A1.15: --with-llm WIRES the flag — the prompt still appears (the
+    # header promises an offer), but the answer defaults to YES/llama.cpp
+    # instead of No. Without the flag a non-TTY run (curl | bash -s -- …)
+    # silently takes d_ask_choice's default of 3 = "No" — so a scripted
+    # --with-llm used to parse and then install nothing.
     if [[ "$CHECK_ONLY" -eq 0 ]] && [[ "$MODE" == "local" ]]; then
+        LLM_DEFAULT=3
+        [[ "$WITH_LLM" -eq 1 ]] && LLM_DEFAULT=1
         LLM_CHOICE="$(d_ask_choice \
             "Install a local AI model?" \
             "Yes — install llama.cpp + a recommended open model (best fit for this CPU, ~1-2GB)|Yes — install Ollama instead (simpler, one session at a time)|No — I'll add a cloud API key later (no local model)" \
-            3)"
+            "$LLM_DEFAULT")"
         case "$LLM_CHOICE" in
             1)
                 print_step "Installing llama.cpp + a recommended model..."

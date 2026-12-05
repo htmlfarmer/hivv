@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**845 files** · **806 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**847 files** · **808 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -462,6 +462,7 @@ _live-gateway test suite (node:test — needs a running gateway)_
 - `api/tests/live-numbers.test.js` — api/tests/live-numbers.test.js — the site must never lie about the hive.
 - `api/tests/live-stream.test.js` — api/tests/live-stream.test.js — the instant LIVE layer.
 - `api/tests/local-budget.test.js` — api/tests/local-budget.test.js — the four fixes for "traffic is never routed
+- `api/tests/local-file-keys.test.js` — api/tests/local-file-keys.test.js — P6's gateway seam.
 - `api/tests/local-mode.test.js` — api/tests/local-mode.test.js — local-first mode + partner surface contracts.
 - `api/tests/locked-llm.test.js` — node:test suite for the locked-LLM path
 - `api/tests/match.test.js` — api/tests/match.test.js — HIVV-MATCH: the ontology, the engine, the learner.
@@ -1075,6 +1076,7 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_cli_spinner.py` — The CLI's waiting screen — an animated line on STDERR, never on stdout.
 - `tests/test_codemem.py` — hivv learn / hivv recall — CODEMEM v0, the shared engineering memory.
 - `tests/test_company_privacy.py` — tests/test_company_privacy.py — the network-isolation suite.
+- `tests/test_company_provider_cli.py` — tests/test_company_provider_cli.py — P6: the company provider commands.
 - `tests/test_console_noise.py` — tests/test_console_noise.py — three browser-reported console errors on
 - `tests/test_contribution.py` — HIVV AI CONTRIBUTION SCORE — honey read by KIND, not as one number.
 - `tests/test_contributors.py` — Tests for the contributor stats — the hub module and the CLI command.

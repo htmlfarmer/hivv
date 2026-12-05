@@ -1733,10 +1733,17 @@ class AIRouter {
     // Format (one JSON file per provider in $HIVV_DATA_DIR/keys):
     //   { "api_key": "...", "api_endpoint": "https://api.openai.com/v1",
     //     "model": "gpt-4o-mini", "name": "openai" }
-    async loadLocalFileKeys(keys) {
+    async loadLocalFileKeys(keys, opts) {
         if (!Array.isArray(keys) || !keys.length) return;
-        this.keysByProvider.clear();
-        this.localProviderKeys.clear();
+        // P6: merge mode APPENDS (used at the end of loadKeys, where the DB
+        // fill has just cleared the maps) — without it a company install
+        // (which REQUIRES Postgres) never read keys/*.json at all: the file
+        // path only ran when there was no database.
+        const merge = !!(opts && opts.merge);
+        if (!merge) {
+            this.keysByProvider.clear();
+            this.localProviderKeys.clear();
+        }
         for (const spec of keys) {
             const name = String(spec.name || 'local-provider').toLowerCase();
             const providerDef = PROVIDER_DEFAULTS[name] || {};
@@ -1769,7 +1776,21 @@ class AIRouter {
     }
 
     async loadKeys() {
-        if (!this.pool) return;
+        if (!this.pool) {
+            // No database: the FILE is the only key source — refresh it on
+            // every cycle too (boot already loaded it in server.js), so
+            // `hivv company provider add` lands without a restart here as
+            // well. Empty dir → keep what we have (a deleted file is
+            // removed by the next non-empty refresh only if others remain;
+            // full removal is a restart — documented, not silently stale).
+            try {
+                const fk = require('./local-mode').readLocalKeys();
+                if (fk.length) await this.loadLocalFileKeys(fk);
+            } catch (err) {
+                console.error('Failed to refresh local file keys:', err.message);
+            }
+            return;
+        }
         try {
             const result = await this.pool.query(`
                 SELECT k.*, p.name as provider_name, p.api_format, p.default_endpoint, p.is_cloud
@@ -1827,6 +1848,20 @@ class AIRouter {
             }
         } catch (err) {
             console.error('Failed to load keys:', err.message);
+        }
+        // P6: the file is the operator's LOCAL truth even WITH a database —
+        // the company install requires Postgres, so before this merge
+        // keys/*.json was read only in no-database mode and pointing a
+        // company gateway at a provider meant hand-editing the database.
+        // loadKeys just cleared + refilled, so merging here is duplicate-
+        // free within a cycle; the 60s refresh re-reads the file, which
+        // makes `hivv company provider add` land live (and a deleted file
+        // disappear on the next cycle).
+        try {
+            const fileKeys = require('./local-mode').readLocalKeys();
+            if (fileKeys.length) await this.loadLocalFileKeys(fileKeys, { merge: true });
+        } catch (err) {
+            console.error('Failed to merge local file keys:', err.message);
         }
     }
 
