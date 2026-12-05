@@ -186,3 +186,12 @@ jobs:
         # tests/*.py files are standalone scripts (main() guards), and
         # tests/local_install is a gateway harness driven by its own job.
         run: python -m pytest tests/ -q
+      - name: Privacy acceptance (company harness + verify-privacy)
+        # A6.7: tests/private_install has NO test_* functions, so pytest
+        # collects nothing from it — it must be INVOKED. It spawns a real
+        # company gateway in a temp dir, runs the isolation battery (fake
+        # hub, zero egress) and runs "hivv company verify-privacy" against
+        # it (the CLI exits 1 on any FAIL). Linux only: the macOS leg is
+        # the congested one and this harness is Linux-flavoured.
+        if: runner.os == 'Linux'
+        run: python tests/private_install/test_private_install.py --skip-install

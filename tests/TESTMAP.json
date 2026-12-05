@@ -377,6 +377,7 @@
    "api/tests/key-spend-counters.test.js",
    "api/tests/key-spend.test.js",
    "api/tests/local-budget.test.js",
+   "api/tests/local-file-keys.test.js",
    "api/tests/owner-first.test.js",
    "api/tests/privacy-mode.test.js",
    "api/tests/route-factors.test.js",
@@ -750,6 +751,7 @@
    "tests/test_cli_private_refusal.py",
    "tests/test_cli_spinner.py",
    "tests/test_codemem.py",
+   "tests/test_company_provider_cli.py",
    "tests/test_contribution.py",
    "tests/test_contributors.py",
    "tests/test_details_and_llm_switch.py",
@@ -993,6 +995,7 @@
    "tests/test_cli_install.py",
    "tests/test_install_handoff.py",
    "tests/test_repo_scripts.py",
+   "tests/test_scan_secrets.py",
    "tests/test_setup_auto.py",
    "tests/test_setup_prompts.py",
    "tests/test_setup_scripts.py"
@@ -1158,6 +1161,9 @@
   ],
   "api/tests/local-budget.test.js": [
    "api/lib/perf.js",
+   "api/lib/router.js"
+  ],
+  "api/tests/local-file-keys.test.js": [
    "api/lib/router.js"
   ],
   "api/tests/local-mode.test.js": [
@@ -1448,6 +1454,9 @@
    "api/lib/router.js",
    "api/server.js",
    "public_html/companies/install-hivv.sh"
+  ],
+  "tests/test_company_provider_cli.py": [
+   "public_html/hivv-cli.py"
   ],
   "tests/test_console_noise.py": [
    "api/routes/guard-routes.js",
@@ -1886,7 +1895,8 @@
   "tests/test_scan_secrets.py": [
    "api/server.js",
    "api/x.js",
-   "scripts/scan_secrets.py"
+   "scripts/scan_secrets.py",
+   "setup.sh"
   ],
   "tests/test_set_command.py": [
    "api/lib/orchestrator.js",
