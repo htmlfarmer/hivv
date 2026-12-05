@@ -425,7 +425,20 @@ HIVV_ALLOWED_PEERS=node2.corp,node3.corp,10.0.0.5,node:9f3a…
 - [ ] NAT traversal · relay · CGNAT · outbound-only connections
 - [ ] private company networks AND public distributed networks
 - [ ] capability discovery · network health · revocation · reconnect · graceful shutdown
-- [ ] **company-private nodes invisible to public discovery**
+- [x] **company-private nodes invisible to public discovery** — built and
+      pinned (verified 2026-12-04, `tests/test_cli_private_refusal.py` 9/9):
+      **the belt** — a private install rewrites `HUB` to
+      `http://127.0.0.1:<port>`, so every hub-facing call lands on THIS
+      box's kept-or-404'd doors and nothing reaches hivv.org even on a path
+      that forgets the refusal; **the braces** — `_HIVE_ONLY_COMMANDS`
+      refuses `start`/`restart` (the agent that registers + heartbeats),
+      `volunteer`, `nodes`, `support`, `update` with exit 3 and a reason
+      ("this install runs the gateway as a service — no agent, no
+      heartbeat"). The company installer starts `server.js` as its systemd
+      unit — never the agent. A control test proves a non-private install is
+      untouched. Detection reads BOTH contracts (`HIVV_PRIVATE=1` or
+      `HIVV_EDITION=company`) from the env file, and exports the file's
+      `HIVV_*` so every reader sees one truth.
 
 ## C2 · HIVV-CRYPT 🚧 (job envelope shipped 2026-12-04)
 
