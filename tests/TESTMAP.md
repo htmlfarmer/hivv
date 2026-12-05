@@ -31,6 +31,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/lib/conversation-affinity.js` | `api/tests/cloud-tier.test.js` |
 | `api/lib/crypto-utils.js` | `api/tests/crypto-utils.test.js` |
 | `api/lib/crypto/job-envelope.js` | `api/tests/job-envelope.test.js`, `api/tests/work-dispatch.test.js` |
+| `api/lib/crypto/key-exchange.js` | `api/tests/key-exchange.test.js` |
 | `api/lib/db-analysis.js` | `tests/test_database_analysis.py` |
 | `api/lib/degenerate.js` | `api/tests/degenerate.test.js` |
 | `api/lib/edge.js` | `api/tests/edge.test.js` |
@@ -84,6 +85,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/lib/orchestrator.js` | `api/tests/control-metrics.test.js`, `api/tests/quarantine-recovery.test.js`, `api/tests/traffic-count.test.js`, `tests/test_hw_fingerprint.py`, `tests/test_resume_not_reregister.py`, `tests/test_set_command.py` |
 | `api/lib/perf.js` | `api/tests/local-budget.test.js`, `api/tests/warm-cache.test.js` |
 | `api/lib/place-tz.js` | `api/tests/place-tz.test.js` |
+| `api/lib/plane.js` | `api/tests/plane.test.js` |
 | `api/lib/policy.js` | `api/tests/github-relay.test.js`, `api/tests/proposal-funnel.test.js`, `tests/test_chat_attachments.py` |
 | `api/lib/polite.js` | `api/tests/polite.test.js` |
 | `api/lib/privacy-mode.js` | `api/tests/local-mode.test.js`, `api/tests/peer-auth.test.js`, `api/tests/privacy-mode.test.js`, `api/tests/work-dispatch.test.js`, `tests/test_company_privacy.py` |
@@ -279,6 +281,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/tests/interop.test.js` | `api/lib/a2a-client.js`, `api/lib/hive-clients.js`, `api/lib/mcp-client.js`, `api/lib/ssrf.js`, `api/routes/a2a-routes.js` |
 | `api/tests/job-envelope.test.js` | `api/lib/attest.js`, `api/lib/crypto/job-envelope.js` |
 | `api/tests/key-donation.test.js` | `api/lib/key-donation.js`, `api/lib/ssrf.js` |
+| `api/tests/key-exchange.test.js` | `api/lib/crypto/key-exchange.js` |
 | `api/tests/key-isolation.test.js` | `api/lib/key-donation.js`, `api/lib/router.js` |
 | `api/tests/key-share.test.js` | `api/lib/key-donation.js`, `api/lib/key-share.js`, `api/lib/providers.js`, `api/lib/router.js` |
 | `api/tests/key-spend-counters.test.js` | `api/lib/router.js` |
@@ -306,6 +309,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/tests/owner-first.test.js` | `api/lib/router.js` |
 | `api/tests/peer-auth.test.js` | `api/lib/attest.js`, `api/lib/network/peer-authentication.js`, `api/lib/privacy-mode.js` |
 | `api/tests/place-tz.test.js` | `api/lib/place-tz.js`, `api/lib/toolkit.js` |
+| `api/tests/plane.test.js` | `api/lib/plane.js` |
 | `api/tests/polite.test.js` | `api/lib/polite.js`, `api/lib/toolkit.js` |
 | `api/tests/privacy-mode.test.js` | `api/lib/egress-policy.js`, `api/lib/privacy-mode.js`, `api/lib/private-mode.js`, `api/lib/router.js` |
 | `api/tests/private-mode.test.js` | `api/lib/local-mode.js`, `api/lib/private-mode.js` |
