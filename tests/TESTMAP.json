@@ -23,6 +23,7 @@
   ],
   "README.md": [
    "tests/test_airgap_bundle.py",
+   "tests/test_curl_free_install.py",
    "tests/test_private_docs.py",
    "tests/test_repo_scripts.py",
    "tests/test_ship_event.py"
@@ -89,6 +90,9 @@
   ],
   "api/lib/code-store.js": [
    "api/tests/code-store.test.js"
+  ],
+  "api/lib/company-instance.js": [
+   "api/tests/company-instance.test.js"
   ],
   "api/lib/compute.js": [
    "api/tests/compute.test.js"
@@ -236,7 +240,8 @@
   ],
   "api/lib/local-mode.js": [
    "api/tests/local-mode.test.js",
-   "api/tests/private-mode.test.js"
+   "api/tests/private-mode.test.js",
+   "tests/test_key_encryption.py"
   ],
   "api/lib/locked-llm.js": [
    "api/tests/locked-llm.test.js"
@@ -675,6 +680,7 @@
    "tests/test_cli_install.py",
    "tests/test_cli_link.py",
    "tests/test_console_noise.py",
+   "tests/test_curl_free_install.py",
    "tests/test_inline_handlers.py",
    "tests/test_models_page.py",
    "tests/test_private_docs.py",
@@ -752,6 +758,7 @@
    "tests/test_bee_chat.py",
    "tests/test_board.py",
    "tests/test_boot_command.py",
+   "tests/test_chat_degrade.py",
    "tests/test_cli_chat_diagnostics.py",
    "tests/test_cli_discovery.py",
    "tests/test_cli_install.py",
@@ -789,9 +796,12 @@
    "tests/test_hive_insight.py",
    "tests/test_hivv_keys.py",
    "tests/test_hivv_pulse.py",
+   "tests/test_hub_breaker.py",
    "tests/test_hw_fingerprint.py",
    "tests/test_identity_cli.py",
+   "tests/test_install_scope.py",
    "tests/test_installer_ci.py",
+   "tests/test_key_encryption.py",
    "tests/test_llm_build_tools.py",
    "tests/test_llm_factory.py",
    "tests/test_llm_selfcheck.py",
@@ -800,6 +810,7 @@
    "tests/test_mind.py",
    "tests/test_nodes_offline.py",
    "tests/test_nodes_table.py",
+   "tests/test_os_egress_profile.py",
    "tests/test_prefs_cli.py",
    "tests/test_propose_cli.py",
    "tests/test_propose_funnel_cli.py",
@@ -821,6 +832,7 @@
    "tests/test_testmap.py",
    "tests/test_tools_test_cmd.py",
    "tests/test_traffic_count.py",
+   "tests/test_upgrade_privacy.py",
    "tests/test_upgrade_review.py",
    "tests/test_user_install_cmd.py",
    "tests/test_verify_drift.py",
@@ -849,6 +861,7 @@
    "tests/test_windows_install.py"
   ],
   "public_html/install-hivv.sh": [
+   "tests/test_curl_free_install.py",
    "tests/test_dev_tools.py",
    "tests/test_fallback.py",
    "tests/test_install_handoff.py",
@@ -960,6 +973,7 @@
    "tests/test_cli_link.py",
    "tests/test_dev_tools.py",
    "tests/test_install_handoff.py",
+   "tests/test_install_scope.py",
    "tests/test_llm_build_tools.py",
    "tests/test_setup_prompts.py",
    "tests/test_setup_scripts.py",
@@ -989,12 +1003,14 @@
   ],
   "scripts/setup-local.ps1": [
    "tests/test_cli_install.py",
+   "tests/test_install_scope.py",
    "tests/test_setup_scripts.py"
   ],
   "scripts/setup-local.sh": [
    "tests/test_cli_install.py",
    "tests/test_dev_tools.py",
    "tests/test_install_handoff.py",
+   "tests/test_install_scope.py",
    "tests/test_setup_scripts.py"
   ],
   "scripts/sync-mirrors.sh": [
@@ -1004,6 +1020,7 @@
    "tests/test_airgap_bundle.py",
    "tests/test_cli_install.py",
    "tests/test_install_handoff.py",
+   "tests/test_install_scope.py",
    "tests/test_repo_scripts.py",
    "tests/test_scan_secrets.py",
    "tests/test_setup_auto.py",
@@ -1037,6 +1054,9 @@
    "api/routes/code-routes.js"
   ],
   "api/tests/command-theme.test.js": [],
+  "api/tests/company-instance.test.js": [
+   "api/lib/company-instance.js"
+  ],
   "api/tests/company-privacy.test.js": [],
   "api/tests/compute.test.js": [
    "api/lib/compute.js",
@@ -1433,6 +1453,9 @@
    "public_html/control.html",
    "public_html/js/hivv-nav.js"
   ],
+  "tests/test_chat_degrade.py": [
+   "public_html/hivv-cli.py"
+  ],
   "tests/test_cli_chat_diagnostics.py": [
    "public_html/hivv-cli.py"
   ],
@@ -1503,6 +1526,11 @@
   ],
   "tests/test_cross_network.py": [
    "docs/INTEGRATION-CONTRACT.md"
+  ],
+  "tests/test_curl_free_install.py": [
+   "README.md",
+   "public_html",
+   "public_html/install-hivv.sh"
   ],
   "tests/test_data_catalog.py": [
    "scripts/gen_data_catalog.py"
@@ -1654,6 +1682,9 @@
   "tests/test_hivv_pulse.py": [
    "public_html/hivv-cli.py"
   ],
+  "tests/test_hub_breaker.py": [
+   "public_html/hivv-cli.py"
+  ],
   "tests/test_hw_fingerprint.py": [
    "api/lib/bee-identity.js",
    "api/lib/guard.js",
@@ -1679,6 +1710,13 @@
    "scripts/setup-local.sh",
    "setup.sh"
   ],
+  "tests/test_install_scope.py": [
+   "public_html/hivv-cli.py",
+   "scripts/lib/deps.sh",
+   "scripts/setup-local.ps1",
+   "scripts/setup-local.sh",
+   "setup.sh"
+  ],
   "tests/test_installer_ci.py": [
    "github/workflows/installers.yml",
    "public_html/hivv-cli.py",
@@ -1689,6 +1727,10 @@
    "public_html/install-hivv.sh"
   ],
   "tests/test_isolation_fixes.py": [],
+  "tests/test_key_encryption.py": [
+   "api/lib/local-mode.js",
+   "public_html/hivv-cli.py"
+  ],
   "tests/test_key_spend_controls.py": [
    "api/lib/key-donation.js",
    "api/lib/providers.js",
@@ -1797,6 +1839,9 @@
   ],
   "tests/test_openapi_drift.py": [
    "public_html/openapi.yaml"
+  ],
+  "tests/test_os_egress_profile.py": [
+   "public_html/hivv-cli.py"
   ],
   "tests/test_packaging_manifests.py": [
    "github/workflows/build-cli-binaries.yml",
@@ -2003,6 +2048,9 @@
   ],
   "tests/test_trust_proxy.py": [
    "api/server.js"
+  ],
+  "tests/test_upgrade_privacy.py": [
+   "public_html/hivv-cli.py"
   ],
   "tests/test_upgrade_review.py": [
    "api/migrations/020_feedback_grants.sql",

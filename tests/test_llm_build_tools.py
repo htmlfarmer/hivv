@@ -48,7 +48,9 @@ Run:
 from __future__ import annotations
 
 import ast
+import contextlib
 import importlib.util
+import io
 import os
 import re
 import shutil
@@ -1528,6 +1530,117 @@ class TestOllamaFamilyResolution:
 
 
 
+class TestSuggestFitAndInstallAdvice:
+    """hivv llm suggest must tell the TRUTH about fit and print commands
+    THIS box can actually run (2026-12-05, ezra):
+      · a box that already had llama.cpp was told "to get ollama first",
+      · GGUF registry keys were handed to `ollama pull` — it cannot serve
+        them (`ollama pull gemma-4:e2b-q3` fails on the ollama registry),
+      · a measured-0-VRAM iGPU was advised "~2.5 GB VRAM" models,
+      · nothing ever said whether the model FIT (free RAM / disk / CPU)."""
+
+    MODELS = [("qwen3:8b", "~5 GB VRAM"), ("gemma-4:e2b-q3", "~3 GB VRAM")]
+
+    def test_llama_box_gets_llama_commands_not_ollama(self):
+        mod = _load_cli()
+        text = "\n".join(mod._llm_install_lines(self.MODELS, has_llama=True, has_ollama=False))
+        assert "to get ollama first" not in text
+        assert f"{mod.APP} llm pull-gguf qwen3:8b" in text
+        assert "ollama pull gemma-4:e2b-q3" not in text   # a GGUF key → never ollama
+        assert f"{mod.APP} llm setup --model qwen3:8b" in text
+
+    def test_ollama_box_gets_only_pullable_tags(self):
+        mod = _load_cli()
+        text = "\n".join(mod._llm_install_lines(self.MODELS, has_llama=False, has_ollama=True))
+        assert "ollama pull qwen3:8b" in text             # a real ollama tag
+        assert "ollama pull gemma-4:e2b-q3" not in text   # GGUF key, not an ollama model
+        assert "llama.cpp path" in text                   # says why, and what to run instead
+
+    def test_neither_runtime_gets_the_one_shot_path(self):
+        mod = _load_cli()
+        text = "\n".join(mod._llm_install_lines([("qwen3:8b", "")],
+                                                 has_llama=False, has_ollama=False))
+        assert f"{mod.APP} llm setup --model qwen3:8b" in text
+        assert "llama.cpp first" in text
+
+    def test_ollama_has_separates_the_two_registries(self):
+        mod = _load_cli()
+        assert mod._ollama_has("qwen3:8b") is True
+        assert mod._ollama_has("gemma-4:e2b-q3") is False   # the reported broken pull
+        assert mod._ollama_has("not-a-model:1b") is False
+
+    def test_fit_reports_pass_and_fail_with_numbers(self):
+        mod = _load_cli()
+        ok = "\n".join(mod._llm_fit_lines(
+            {"cpu_count": 8, "ram_gb": 46.8, "mem_available_gb": 40.0}, self.MODELS))
+        assert "✓ RAM" in ok and "fits" in ok
+        small = "\n".join(mod._llm_fit_lines(
+            {"cpu_count": 4, "ram_gb": 4, "mem_available_gb": 3.5}, self.MODELS))
+        assert "✗ RAM" in small and "Smallest option" in small
+        lowfree = "\n".join(mod._llm_fit_lines(
+            {"cpu_count": 8, "ram_gb": 46.8, "mem_available_gb": 2.0}, self.MODELS))
+        assert "✗ FREE RAM" in lowfree and "only 2.0 GB available" in lowfree
+
+    def test_fit_never_fakes_a_measurement(self):
+        mod = _load_cli()
+        # free RAM unmeasurable here → "?" with the total, never a fake ✓
+        nofree = "\n".join(mod._llm_fit_lines(
+            {"cpu_count": 8, "ram_gb": 46.8}, self.MODELS))
+        assert "? RAM" in nofree and "✓ RAM" not in nofree
+        # no picks, or a model we cannot size → no verdict at all (no guessing)
+        assert mod._llm_fit_lines({"cpu_count": 8, "ram_gb": 46.8}, []) == []
+        assert mod._llm_fit_lines({"cpu_count": 8, "ram_gb": 46.8},
+                                  [("mystery:10b", "")]) == []
+
+    def test_fit_flags_a_tiny_cpu(self):
+        mod = _load_cli()
+        out = "\n".join(mod._llm_fit_lines(
+            {"cpu_count": 2, "ram_gb": 46.8, "mem_available_gb": 40.0}, self.MODELS))
+        assert "⚠ CPU 2 thread(s)" in out
+
+    def test_zero_vram_igpu_falls_to_cpu_tiers(self):
+        # ezra's Intel HD 4600 measures 0.0 GB VRAM — a MEASURED zero, so
+        # the CPU tiers are the honest answer, never "~2.5 GB VRAM" advice.
+        mod = _load_cli()
+        tier, _models, reason = mod._llm_pick_model(
+            {"cpu_count": 4, "ram_gb": 8,
+             "gpu": {"vram_gb": 0.0, "name": "Intel HD 4600", "vendor": "intel"}})
+        assert not tier.startswith("gpu"), f"0-VRAM iGPU got GPU advice: {tier}"
+        assert "system RAM" in reason          # says WHY it fell through
+        # a real 6 GB card still gets the GPU tier
+        tier6, _, _ = mod._llm_pick_model(
+            {"cpu_count": 16, "ram_gb": 46, "gpu": {"vram_gb": 6.0, "name": "RTX 3050"}})
+        assert tier6.startswith("gpu")
+
+    def test_install_accepts_a_positional_model(self):
+        """`hivv llm install qwen3:0.6b` is what people TYPE after suggest
+        prints a model — it died in argparse with "unrecognized arguments"
+        (reported 2026-12-05). It must parse AND name the next step."""
+        a = _load_cli().build_parser().parse_args(["llm", "install", "qwen3:0.6b"])
+        assert getattr(a, "model_pos", None) == "qwen3:0.6b"
+        b = _load_cli().build_parser().parse_args(["llm", "install", "--model", "qwen"])
+        assert b.model == "qwen" and b.model_pos is None   # --model keeps working
+        r = subprocess.run([sys.executable, str(CLI), "llm", "install", "qwen3:0.6b"],
+                           capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+        out = r.stdout + r.stderr
+        assert "unrecognized arguments" not in out, out[:500]
+        assert r.returncode == 0, out[:500]
+        assert "qwen3:0.6b" in out              # the model IS named — a next step exists
+
+    def test_llama_fail_msg_brings_the_log_and_a_fix(self, tmp_path):
+        mod = _load_cli()
+        log = tmp_path / "llama-setup.log"
+        log.write_text("main: build info\nllama-server: error: invalid magic in 'model.gguf'\n")
+        msg = mod._llama_fail_msg(str(log), 1)
+        assert "rc=1" in msg
+        assert "invalid magic" in msg           # the log's last words, on screen
+        assert str(log) in msg                  # where the rest lives
+        assert "{APP}" not in msg               # placeholders rendered, never raw
+        # no log at all → honest about it, never a traceback
+        msg2 = mod._llama_fail_msg(str(tmp_path / "absent.log"), 1)
+        assert "never wrote one" in msg2
+
+
 class TestMacosPrebuilt:
     """macOS must install llama.cpp WITHOUT a compiler, cmake or Homebrew.
 
@@ -2304,6 +2417,282 @@ class TestLegacyMacPath:
         body = src.split("def _ensure_build_tools(", 1)[1].split("\ndef ", 1)[0]
         assert 'os.environ.get("PYTEST_CURRENT_TEST")' in body
         assert "pip install --user cmake" in body
+
+
+# ── WHICH model? the hardware picks, the PERSON chooses ──────────────────────
+#
+# 2026-12-05 report: `hivv llm setup` and `hivv llm install-llama` hardcoded
+# gemma-4:e2b (3.1 GB) as the thing to download on EVERY box — a 2-core
+# laptop and a 512 MB card included — while `llm suggest` already had the
+# tier engine that answers the question properly. The fix reuses that
+# engine instead of inventing a second heuristic, and hands the DECISION to
+# the person with what fits printed next to each option.
+
+
+class TestModelChoiceAtDownloadTime:
+    """The download step must ask, and must offer something this box can run."""
+
+    SPECS_512 = {
+        "system": "Linux", "machine": "x86_64", "cpu_count": 4,
+        "ram_gb": 8.0, "apple_silicon": False,
+        "gpu": {"vendor": "amd", "name": "Ellesmere", "vram_gb": 0.5},
+        "gpus": [{"index": 0, "vendor": "amd", "name": "Ellesmere",
+                  "vram_mib": 512, "backend": "vulkan"}],
+        "gpu_backend": "vulkan",
+    }
+    # The band BELOW the 768 MiB KV floor is handled by ai-llm-ux's
+    # `has_gpu` / measured-zero note; this one sits ABOVE it, where the tier
+    # range still matches and `gpu_too_small` is the only thing that keeps
+    # the box from dropping out of classification entirely.
+    SPECS_1GIB = {
+        "system": "Linux", "machine": "x86_64", "cpu_count": 4,
+        "ram_gb": 8.0, "apple_silicon": False,
+        "gpu": {"vendor": "amd", "name": "old card", "vram_gb": 1.0},
+        "gpus": [{"index": 0, "vendor": "amd", "name": "old card",
+                  "vram_mib": 1024, "backend": "vulkan"}],
+        "gpu_backend": "vulkan",
+    }
+    SPECS_BIG = {
+        "system": "Linux", "machine": "x86_64", "cpu_count": 16,
+        "ram_gb": 64.0, "apple_silicon": False,
+        "gpu": {"vendor": "nvidia", "name": "RTX 4090", "vram_gb": 24.0},
+        "gpus": [{"index": 0, "vendor": "nvidia", "name": "RTX 4090",
+                  "vram_mib": 24576, "backend": "cuda"}],
+        "gpu_backend": "cuda",
+    }
+
+    def test_a_512mb_card_is_never_handed_the_3gb_default(self):
+        """THE REPORT. The old default was `or "gemma-4:e2b"` — a 3.1 GB
+        download handed to hardware that cannot hold a fifth of it."""
+        mod = _load_cli()
+        pick = mod._llm_default_pick(self.SPECS_512)
+        assert pick in mod._GGUF_MODELS
+        assert pick != "gemma-4:e2b", "the hardcoded 3.1 GB default is back"
+        assert float(mod._GGUF_MODELS[pick]["size_gb"]) < 2.0, (
+            f"{pick} is no small-model pick for a 512 MB card")
+
+    def test_a_big_gpu_still_gets_a_big_model(self):
+        """The fix must not degenerate into "always suggest the tiny one" —
+        a 24 GB card should still be pointed at something worth running."""
+        mod = _load_cli()
+        pick = mod._llm_default_pick(self.SPECS_BIG)
+        assert pick in mod._GGUF_MODELS
+        assert float(mod._GGUF_MODELS[pick]["size_gb"]) >= 5.0, (
+            f"{pick} is too small to be a 24 GB card's first pick")
+
+    def test_the_reason_admits_the_card_cannot_hold_anything(self):
+        """Honesty: a GPU that cannot run the model must be NAMED, not
+        quietly skipped — otherwise the box looks like it has no GPU.
+
+        TWO BANDS, TWO FIXES, BOTH REQUIRED. Below the 768 MiB KV floor
+        `has_gpu` is already False, so the measured-zero note (ai-llm-ux)
+        explains the fall-through. At or above it the tier range still
+        matches, so `gpu_too_small` is the only thing standing between this
+        box and a non-answer. Drop either and one of these two rows goes
+        back to lying."""
+        mod = _load_cli()
+        for specs in (self.SPECS_512, self.SPECS_1GIB):
+            name = specs["gpu"]["name"]
+            tier, _models, why = mod._llm_pick_model(specs)
+            assert tier.startswith("no-gpu") or tier == "fallback", (
+                f"{name}: a card that holds nothing must reach a CPU tier, got {tier}")
+            assert name in why, f"{name} was not named: {why}"
+            assert ("holds no model" in why) or ("system RAM" in why), why
+
+    def test_the_one_gib_band_is_not_left_to_the_floor_rule(self):
+        """The exact case only `gpu_too_small` covers: 1024 MiB is AT or
+        above the 768 MiB floor, so `has_gpu` stays True and the gpu-small
+        tier still matches its VRAM range — yet no model fits (0.46 GB +
+        768 MiB > 1024). Without the flag the CPU tiers are skipped too and
+        the answer degrades to the old could-not-classify non-answer."""
+        mod = _load_cli()
+        tier, _models, why = mod._llm_pick_model(self.SPECS_1GIB)
+        assert not tier.startswith("gpu"), tier
+        assert tier != "fallback", why      # classified, not a non-answer
+        assert "holds no model" in why, why
+        assert mod._llm_default_pick(self.SPECS_1GIB) == "qwen3:1.7b"
+
+    def test_the_menu_is_printed_and_answers_what_fits(self):
+        """Several choices, and the 512 MB question answered out loud."""
+        mod = _load_cli()
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            got = mod._llm_choose_download(mod._llm_default_pick(self.SPECS_512),
+                                           self.SPECS_512)
+        text = out.getvalue()
+        assert got in mod._GGUF_MODELS
+        assert "which model should this box download?" in text
+        # the 512 MB answer, stated honestly:
+        assert "NONE of these fit your Ellesmere (512 MiB)" in text, text
+        assert "runs on the CPU" in text
+        # several real choices — the 0.5B/1B class the report asked for:
+        assert "qwen2.5:0.5b" in text and "llama-3.2:1b" in text, text
+        # and the hardware's own pick is labelled, so Enter is meaningful:
+        assert "your hardware's pick" in text, text
+
+    def test_a_card_that_fits_says_so_per_option(self):
+        """The same menu on a big card must NOT claim nothing fits."""
+        mod = _load_cli()
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            mod._llm_choose_download(mod._llm_default_pick(self.SPECS_BIG),
+                                     self.SPECS_BIG)
+        text = out.getvalue()
+        assert "NONE of these fit" not in text, text
+        assert "fit your RTX 4090" in text, text
+        assert "fits the GPU" in text, text
+
+    def test_a_non_tty_takes_the_default_without_hanging(self):
+        """A menu is a courtesy, never a wall: stdin under pytest is not a
+        TTY, and the caller must get the default back, not a prompt."""
+        mod = _load_cli()
+        assert not sys.stdin.isatty()
+        dflt = mod._llm_default_pick(self.SPECS_512)
+        with contextlib.redirect_stdout(io.StringIO()):
+            assert mod._llm_choose_download(dflt, self.SPECS_512) == dflt
+
+    def test_fit_note_tells_gpu_from_ram_truth(self):
+        mod = _load_cli()
+        assert mod._llm_fit_note("qwen2.5:0.5b", self.SPECS_BIG) == "fits the GPU"
+        # does not fit the card, but has the RAM to run on the CPU:
+        assert mod._llm_fit_note("gemma-4:e2b", self.SPECS_512) == "runs on the CPU"
+        # no card at all → judged on RAM:
+        nogpu = {"cpu_count": 4, "ram_gb": 8.0, "gpu": None}
+        assert mod._llm_fit_note("qwen2.5:0.5b", nogpu) == "fits this box"
+
+    def test_vram_is_read_from_either_spelling(self):
+        """`_llm_sys_specs()` reports gpu.vram_gb (rounded); the inventory
+        rows carry gpu.vram_mib (exact). Reading only one of them is how a
+        fit check silently answers "no card" on a good GPU box."""
+        mod = _load_cli()
+        assert mod._llm_specs_vram_mib({"gpu": {"vram_mib": 512}}) == 512
+        assert mod._llm_specs_vram_mib({"gpu": {"vram_gb": 0.5}}) == 512
+        assert mod._llm_specs_vram_mib({"gpu": {}}) == 0
+        assert mod._llm_specs_vram_mib(None) == 0
+
+    def test_setup_asks_rather_than_hardcoding_the_default(self):
+        """Source shape — `cmd_llm_setup` resolves the default from the
+        hardware and offers the menu; the literal is gone."""
+        src = CLI.read_text(encoding="utf-8", errors="replace")
+        body = src.split("def cmd_llm_setup(", 1)[1].split("\ndef ", 1)[0]
+        assert "_llm_default_pick(" in body, "setup must pick from the tiers"
+        assert "_llm_choose_download(" in body, "setup must OFFER the choices"
+        assert 'or "gemma-4:e2b"' not in body, "the hardcoded default is back"
+
+    def test_install_llama_next_hints_follow_the_hardware(self):
+        """The three `next:` lines after a build/prebuilt install used to
+        name gemma-4:e2b on every box."""
+        src = CLI.read_text(encoding="utf-8", errors="replace")
+        body = src.split("def cmd_llm_install_llama(", 1)[1].split("\ndef ", 1)[0]
+        assert "llm pull-gguf gemma-4:e2b" not in body, (
+            "an install hint still hardcodes the 3.1 GB model")
+        assert body.count("_llm_default_pick(") >= 3, (
+            "every `next:` hint should name THIS box's pick")
+
+    def test_start_and_doctor_adopt_whatever_is_on_disk(self):
+        """A box that downloaded anything other than gemma-4:e2b looked
+        unconfigured forever, because only that one key was ever checked."""
+        src = CLI.read_text(encoding="utf-8", errors="replace")
+        assert src.count('dflt = "gemma-4:e2b"') == 0
+        assert src.count("dflt = _llm_model_on_disk()") == 2
+
+
+class TestOffloadIsOnlyRequestedWhenItCanWork:
+    """`-ngl 99` on a card that cannot hold the smallest model we ship is
+    offload requested of nothing — the model belongs on the CPU."""
+
+    def _gpus(self, mod, mib, backend="vulkan"):
+        mod._GPU_CACHE = [{"index": 0, "vendor": "amd", "name": "tiny",
+                           "vram_mib": mib, "backend": backend}]
+
+    def test_a_card_too_small_for_anything_gets_no_offload(self, monkeypatch):
+        mod = _load_cli()
+        self._gpus(mod, 512)
+        assert mod._llm_gpu_offload_default() is False, (
+            "a 512 MB card was handed -ngl 99 and aborted at load")
+
+    def test_a_card_that_fits_the_smallest_model_still_offloads(self):
+        mod = _load_cli()
+        self._gpus(mod, 4096)
+        assert mod._llm_gpu_offload_default() is True
+
+    def test_unknown_vram_gets_the_benefit_of_the_doubt(self):
+        """A size we could not read is not evidence of a tiny card."""
+        mod = _load_cli()
+        mod._GPU_CACHE = [{"index": 0, "vendor": "amd", "name": "odd",
+                           "vram_mib": 0, "backend": "cuda"}]
+        assert mod._llm_gpu_offload_default() is True
+
+    def test_no_gpu_at_all_gets_no_offload(self):
+        mod = _load_cli()
+        mod._GPU_CACHE = []
+        assert mod._llm_gpu_offload_default() is False
+
+    def test_effective_offload_walks_the_same_ladder_as_the_launcher(self,
+                                                                    monkeypatch):
+        """The VRAM gate must gate the launch that is actually going to
+        happen: config ngl > $HIVV_LLM_NGL > the platform default."""
+        mod = _load_cli()
+        monkeypatch.setattr(mod, "_llm_config", lambda: {"ngl": 0})
+        assert mod._llm_effective_offload() is False
+        monkeypatch.setattr(mod, "_llm_config", lambda: {"ngl": 99})
+        assert mod._llm_effective_offload() is True
+        monkeypatch.setattr(mod, "_llm_config", lambda: {})
+        monkeypatch.setenv("HIVV_LLM_NGL", "0")
+        assert mod._llm_effective_offload() is False
+        monkeypatch.delenv("HIVV_LLM_NGL")
+        monkeypatch.setattr(mod, "_llm_gpu_offload_default", lambda: False)
+        assert mod._llm_effective_offload() is False
+
+    def test_the_gate_skips_a_cpu_launch(self, monkeypatch, tmp_path):
+        """`offload=False` → the card is not involved, so a refusal would
+        be a false alarm about a model that never lands there."""
+        mod = _load_cli()
+        monkeypatch.setattr(mod, "_gpu_free_mib", lambda: (39, 4096))
+        monkeypatch.setattr(mod, "_llm_listener_pid", lambda p: None)
+        monkeypatch.delenv("HIVV_LLM_FORCE_START", raising=False)
+        f = tmp_path / "m.gguf"
+        f.write_bytes(b"\0" * (100 * 1024 * 1024))
+        ok, msg = mod._llm_vram_gate(str(f), 8080, offload=False)
+        assert ok and msg == ""
+
+    def test_the_gate_still_refuses_a_full_card_when_offloading(self,
+                                                               monkeypatch, tmp_path):
+        """The offload switch must not blind the gate: with the model bound
+        for the card, a full card is still a full card."""
+        mod = _load_cli()
+        monkeypatch.setattr(mod, "_gpu_free_mib", lambda: (39, 4096))
+        monkeypatch.setattr(mod, "_llm_listener_pid", lambda p: None)
+        monkeypatch.delenv("HIVV_LLM_FORCE_START", raising=False)
+        f = tmp_path / "m.gguf"
+        f.write_bytes(b"\0" * (100 * 1024 * 1024))
+        ok, msg = mod._llm_vram_gate(str(f), 8080, offload=True)
+        assert not ok and "GPU is full" in msg
+
+    def test_a_card_that_cannot_hold_the_model_says_too_small_not_full(self,
+                                                                      monkeypatch, tmp_path):
+        """THE 512 MB REPORT. The card is EMPTY (512 of 512 MiB free) —
+        "GPU is full" sends people hunting for stray processes on a card
+        that was never busy. No amount of reaping helps: the TOTAL is short."""
+        mod = _load_cli()
+        monkeypatch.setattr(mod, "_gpu_free_mib", lambda: (512, 512))
+        monkeypatch.setattr(mod, "_llm_listener_pid", lambda p: None)
+        monkeypatch.delenv("HIVV_LLM_FORCE_START", raising=False)
+        f = tmp_path / "m.gguf"
+        f.write_bytes(b"\0" * (1024 * 1024 * 1024))     # 1 GiB > 512 MiB total
+        ok, msg = mod._llm_vram_gate(str(f), 8080, offload=True)
+        assert not ok
+        assert "GPU too small" in msg, msg
+        assert "GPU is full" not in msg, "the honest message was replaced by the old lie"
+        assert "ngl=0" in msg and "llm suggest" in msg, "actionable: CPU, or a smaller model"
+
+    def test_every_spawn_site_passes_the_offload_decision(self):
+        """The gate only knows the truth if the callers tell it — an
+        unwired site would keep refusing CPU launches on small cards."""
+        src = CLI.read_text(encoding="utf-8", errors="replace")
+        assert src.count("_llm_vram_gate(") >= 6          # def + 5 call sites
+        assert src.count("offload=_llm_effective_offload") >= 5, (
+            "a spawn site gates without asking whether offload happens")
 
 
 if __name__ == "__main__":

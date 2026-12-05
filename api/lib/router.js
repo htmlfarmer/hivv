@@ -1747,11 +1747,21 @@ class AIRouter {
         for (const spec of keys) {
             const name = String(spec.name || 'local-provider').toLowerCase();
             const providerDef = PROVIDER_DEFAULTS[name] || {};
+            // THE LOOKUPS MUST MATCH WHAT PROVIDER_DEFAULTS CALLS THEM:
+            // `format` and `url`. The old `api_format` / `defaultEndpoint`
+            // names ALWAYS missed (4B) — so every local-file key was sent
+            // in the openai dialect (a local Anthropic key 404'd on
+            // /v1/messages) with no default endpoint at all. The FILE's
+            // own `format` (written by `hivv keys add`) wins first.
+            const defFormat = providerDef.format || providerDef.api_format || null;
+            const defEndpoint = providerDef.url || providerDef.defaultEndpoint || null;
+            const dialect = spec.format || spec.api_format || defFormat || 'openai';
+            const endpoint = spec.api_endpoint || spec.url || defEndpoint || null;
             const provider = new AIProvider({
                 name,
                 display_name: spec.name || name,
-                api_format: spec.api_format || providerDef.api_format || 'openai',
-                default_endpoint: spec.api_endpoint || providerDef.defaultEndpoint || null,
+                api_format: dialect,
+                default_endpoint: endpoint,
                 is_cloud: providerDef.isCloud !== false,
             });
             const key = new AIKey({
@@ -1759,7 +1769,7 @@ class AIRouter {
                 provider_id: `local:${name}`,
                 key_name: name,
                 key_value: spec.api_key,
-                api_endpoint: spec.api_endpoint || providerDef.defaultEndpoint || null,
+                api_endpoint: endpoint,
                 model: spec.model || null,
                 priority: spec.priority || 50,
                 weight: 1,
@@ -2677,6 +2687,29 @@ class AIRouter {
                     continue;
                 }
 
+                // BODY DEADLINE — headers are not an answer. A busy
+                // llama-server accepts (200), writes its SSE headers, then
+                // sits on a full slot for minutes: the old code cleared its
+                // timer at the headers and waited forever (live repro
+                // 2026-12-05 — provider frame received, then 45s of silence,
+                // client hung). NOTHING has been written to the client yet,
+                // so a stall here can still fail over to the next candidate.
+                const bodyTimer = setTimeout(() => controller.abort(), budgetMs);
+                const reader = response.body.getReader();
+                let firstChunk;
+                try {
+                    firstChunk = await reader.read();
+                } finally {
+                    clearTimeout(bodyTimer);
+                }
+                if (!firstChunk || firstChunk.done) {
+                    // 200 with an empty body is not an answer either.
+                    this.perf?.record({ node: this._routeLabel(local), model: AIRouter._prettyModel(local.model),
+                                        ok: false, timeout: true, latencyMs: budgetMs });
+                    console.log(`Local ${local.name} (${local.url}) sent headers then no data — failing over`);
+                    continue;
+                }
+
                 const routeNode = this._routeLabel(local);
                 const routeModel = AIRouter._prettyModel(modelName || local.model || 'local');
                 options.onRoute?.({ node: routeNode, model: routeModel, via: 'direct' });
@@ -2723,7 +2756,6 @@ class AIRouter {
                     streamToRes.write(`data: {"hivv_provider":"${providerName}"}\n\n`);
                 }
 
-                const reader = response.body.getReader();
                 const decoder = new TextDecoder();
                 let totalTokens = 0;
                 // TTFT: the instant the FIRST word reaches the client. Distinct
@@ -2860,14 +2892,24 @@ class AIRouter {
                     streamToRes.write(outputLine + '\n\n');
                 };
 
+                // IDLE DEADLINE — a stream that STOPS mid-answer is as dead as
+                // one that never started. Re-arm on every chunk: a stuck bee
+                // aborts into the catch (recorded as a timeout, EWMA-penalised)
+                // instead of holding the client's socket open forever.
+                let idleTimer = setTimeout(() => controller.abort(), budgetMs);
+                let pendingChunk = firstChunk;
                 while (true) {
-                    const { done, value } = await reader.read();
-                    if (done) {break;}
-                    const textChunk = lineBuf + decoder.decode(value, { stream: true });
+                    const chunk = pendingChunk || await reader.read();
+                    pendingChunk = null;
+                    if (chunk.done) {break;}
+                    clearTimeout(idleTimer);
+                    idleTimer = setTimeout(() => controller.abort(), budgetMs);
+                    const textChunk = lineBuf + decoder.decode(chunk.value, { stream: true });
                     const lines = textChunk.split('\n');
                     lineBuf = lines.pop(); // keep the trailing partial line for the next read
                     for (const line of lines) emitLine(line);
                 }
+                clearTimeout(idleTimer);
                 if (lineBuf) emitLine(lineBuf); // flush the final partial line
 
                 // Calculate tokens/sec
@@ -3094,6 +3136,10 @@ class AIRouter {
             streamToRes.setHeader('Connection', 'keep-alive');
             streamToRes.setHeader('X-Accel-Buffering', 'no');
 
+            // BODY DEADLINE — headers are not an answer (the same law as
+            // the local-bee path): a custom endpoint that accepts and then
+            // stalls must fail over, not hold the client's socket open.
+            let bodyTimer = setTimeout(() => controller.abort(), timeoutMs);
             const reader = response.body.getReader();
             const decoder = new TextDecoder();
             let totalTokens = 0;
@@ -3103,6 +3149,8 @@ class AIRouter {
             while (true) {
                 const { done, value } = await reader.read();
                 if (done) break;
+                clearTimeout(bodyTimer);
+                bodyTimer = setTimeout(() => controller.abort(), timeoutMs);
                 const chunk = decoder.decode(value, { stream: true });
                 streamToRes.write(chunk);
 
@@ -3125,6 +3173,7 @@ class AIRouter {
                 }
             }
 
+            clearTimeout(bodyTimer);
             const elapsed = (Date.now() - startTime) / 1000;
             // GENERATION speed, not wall clock. startTime is stamped before the
             // read loop, so `elapsed` swallowed prompt PREFILL: measured live, a

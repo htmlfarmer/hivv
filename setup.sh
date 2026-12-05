@@ -186,13 +186,63 @@ if [[ "$FOUND_MODELS" -eq 0 ]]; then
             "$LLM_DEFAULT")"
         case "$LLM_CHOICE" in
             1)
+                # ── WHERE should the model live? user vs system-wide ──────
+                # ASK (AGENTS rule: install scope is the user's decision).
+                # `--yes` below would otherwise pin a per-user install with
+                # no say, and on a box that serves the hive the shared
+                # choice is often the right one. Non-TTY takes the default
+                # silently, so a piped run never grows a prompt.
+                LLM_SCOPE="1"
+                # Only offer it where systemd can deliver the WHOLE promise
+                # (shared files AND machine boot). On macOS/Windows the option
+                # would describe something that does not exist.
+                if [[ "$CHECK_ONLY" -eq 0 ]] && [[ "$(uname -s 2>/dev/null)" == "Linux" ]]; then
+                    LLM_SCOPE="$(d_ask_choice \
+                        "Where should the model live?" \
+                        "Just for me — files in your home, starts when you log in (no password)|System-wide — ONE shared copy, starts at boot for everyone (asks for sudo)" \
+                        1)"
+                fi
+                LLM_SCOPE_FLAG="--scope user"
+                if [[ "$LLM_SCOPE" == "2" ]]; then
+                    LLM_SCOPE_FLAG="--scope system"
+                fi
+                echo ""
                 print_step "Installing llama.cpp + a recommended model..."
+                # System-wide writes outside $HOME, so it needs root — the
+                # SAME escalation ladder every other privileged step uses,
+                # and it degrades to user-local rather than dying halfway.
+                LLM_SUDO=""
+                if [[ "$LLM_SCOPE_FLAG" == "--scope system" ]]; then
+                    if [[ "$(id -u 2>/dev/null || echo 0)" -eq 0 ]]; then
+                        LLM_SUDO=""
+                    elif d_can_prompt_sudo; then
+                        print_step "System-wide needs administrator access…"
+                        if sudo -v 2>/dev/null; then
+                            LLM_SUDO="sudo"
+                            print_success "Administrator access granted"
+                        else
+                            print_warning "Administrator access was declined — installing for you only"
+                            LLM_SCOPE_FLAG="--scope user"
+                        fi
+                    else
+                        print_warning "System-wide needs administrator access — installing for you only"
+                        LLM_SCOPE_FLAG="--scope user"
+                    fi
+                fi
+                _LLM_RUN=""
                 if command -v hivv >/dev/null 2>&1; then
-                    hivv llm setup --yes && print_success "Local model installed" \
-                        || print_warning "llama.cpp setup did not finish — retry with: hivv llm setup"
-                elif [ -f "$PUBLIC_DIR/hivv-cli.py" ]; then
-                    python3 "$PUBLIC_DIR/hivv-cli.py" llm setup --yes && print_success "Local model installed" \
-                        || print_warning "llama.cpp setup did not finish — retry with: python3 public_html/hivv-cli.py llm setup"
+                    _LLM_RUN="hivv"
+                elif [ -f "$PUBLIC_DIR/hivv-cli.py" ] && command -v python3 >/dev/null 2>&1; then
+                    # ABSOLUTE path: this runs under sudo, whose secure_path
+                    # does not include pyenv/conda dirs — a bare `python3`
+                    # would vanish the moment we escalate.
+                    _LLM_RUN="$(command -v python3) $PUBLIC_DIR/hivv-cli.py"
+                fi
+                if [ -n "$_LLM_RUN" ]; then
+                    # shellcheck disable=SC2086
+                    $LLM_SUDO $_LLM_RUN llm setup --yes $LLM_SCOPE_FLAG \
+                        && print_success "Local model installed ($LLM_SCOPE_FLAG)" \
+                        || print_warning "llama.cpp setup did not finish — retry with: $_LLM_RUN llm setup $LLM_SCOPE_FLAG"
                 else
                     print_warning "hivv CLI not found — install a model manually:"
                     print_hint "curl -fsSL https://ollama.com/install.sh | sh"
@@ -411,9 +461,26 @@ if [[ "$MODE" == "local" ]]; then
     nohup node server.js > "$LOG" 2>&1 &
     GW_PID=$!
     echo "$GW_PID" > "$DATA_DIR/hivv.pid"
-    sleep 3
+    # ONE sleep+curl gave the gateway 8s total. Under the deploy gate's
+    # load (a full suite — often two sessions at once on this box) node
+    # can need longer: a HEALTHY gateway was declared dead and the flow
+    # died before the join question (the gate failure of 2026-12-05).
+    # Poll up to 30s — and stop early when the process itself is gone
+    # (a crashed bind, e.g. EADDRINUSE, will never answer; its log tail
+    # below is the diagnosis, not another 30s of hoping).
+    GW_OK=0
+    for _gw in $(seq 1 30); do
+        sleep 1
+        if ! kill -0 "$GW_PID" 2>/dev/null; then
+            break
+        fi
+        if curl -fsS --max-time 3 "http://127.0.0.1:$PORT/api/health" >/dev/null 2>&1; then
+            GW_OK=1
+            break
+        fi
+    done
 
-    if curl -fsS --max-time 5 "http://127.0.0.1:$PORT/api/health" >/dev/null 2>&1; then
+    if [ "$GW_OK" -eq 1 ]; then
         print_success "Gateway is healthy on http://127.0.0.1:$PORT"
     else
         print_warning "Gateway did not come up — see $LOG"

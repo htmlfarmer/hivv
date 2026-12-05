@@ -28,6 +28,8 @@ from __future__ import annotations
 
 import importlib.util
 import io
+import os
+import tempfile
 import time
 from pathlib import Path
 
@@ -37,6 +39,24 @@ ROOT = Path(__file__).resolve().parent.parent
 CLI = ROOT / "public_html" / "hivv-cli.py"
 
 FRAMES = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+
+# Isolate state BEFORE the module computes the CLI's paths — the same
+# contract as test_cli_install / test_failure_diagnostics. The CLI module
+# freezes STATE_DIR at import, and without this spinner inherited whatever
+# an earlier module had left in the env: another module's dead-hub trips
+# then rode into the in-process `_do_chat`'s circuit breaker and killed
+# the spinner tests before a frame was painted (2026-12-05).
+_PRE_STATE = os.environ.get("HIVV_STATE_DIR")
+os.environ["HIVV_STATE_DIR"] = tempfile.mkdtemp(prefix="hivv-test-spinner-")
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _restore_state_after_this_module():
+    yield
+    if _PRE_STATE is None:
+        os.environ.pop("HIVV_STATE_DIR", None)
+    else:
+        os.environ["HIVV_STATE_DIR"] = _PRE_STATE
 
 
 @pytest.fixture(scope="module")

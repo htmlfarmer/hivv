@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**855 files** · **816 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**866 files** · **827 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -41,12 +41,14 @@ Open work lives in **`HIVV_BACKLOG.md`**; the log of shipped features lives in
 
 _repository root — guides, plans, entry scripts_
 
+- `.dockerignore` — .dockerignore — what the company image does NOT need
 - `.gitignore` — HIVV — a distributed AI network (at home and around the world)
 - `.secret-guard-ignore` — .secret-guard-ignore — known false positives for scripts/scan_secrets.py
 - `.secret-guard-suppress` — .secret-guard-suppress — regex SUPPRESSIONS for the machine-wide guard hook
 - `056.sql` — 056_ai_key_access.sql — WHO may spend a key.
 - `AGENTS.md` — AGENTS.md — AI Guide for HIVV
 - `CONTRIBUTING.md` — Contributing to HIVV
+- `Dockerfile` — Dockerfile — HIVV Company Private edition
 - `FILE_INDEX.md` — FILE_INDEX.md — what every file in this repo is
 - `FUTURE_NOTES.md` — HIVV.org — Future Architecture Notes
 - `HIVV_ACCESS_PLAN.md` — HIVV Access Plan — free hive tier · private keys · sellable access · free-area controls
@@ -58,6 +60,7 @@ _repository root — guides, plans, entry scripts_
 - `HIVV_DASHBOARD_SPEC.md` — HIVV Dashboard — Complete Specification
 - `HIVV_DATA_CATALOG.md` — HIVV_DATA_CATALOG - what the hive recorded, and what it should record next
 - `HIVV_DIRECTION.md` — HIVV.org — Direction Notes
+- `HIVV_FAILOVER_PLAN.md` — HIVV_FAILOVER_PLAN — "hub down, your keys still work"
 - `HIVV_FREE_POOLS_PLAN.md` — HIVV FREE POOLS — the plan
 - `HIVV_GUARD_PLAN.md` — HIVV-GUARD — Trust & Anomaly Intelligence
 - `HIVV_KEYS_PLAN.md` — HIVV-KEYS — your keys, your box, one AI per conversation
@@ -165,6 +168,7 @@ _the engines — router, policy gate, toolkit, honey, telemetry, task queue, cli
 - `api/lib/circuit-breaker.js` — fault tolerance — stops hammering a provider that is failing, probes half-open
 - `api/lib/code-analysis.js` — api/lib/code-analysis.js — deterministic, signed source-analysis metadata.
 - `api/lib/code-store.js` — api/lib/code-store.js — the hub's shared engineering state (CODEMEM v0).
+- `api/lib/company-instance.js` — api/lib/company-instance.js — WHO owns this box, said once.
 - `api/lib/compute.js` — api/lib/compute.js — discovery, capability and accounting that cannot leak.
 - `api/lib/context-manager.js` — api/lib/context-manager.js — Context window manager for max-safe LLM operation
 - `api/lib/contributors.js` — api/lib/contributors.js — who is helping, published.
@@ -426,6 +430,7 @@ _live-gateway test suite (node:test — needs a running gateway)_
 - `api/tests/cloud-tier.test.js` — api/tests/cloud-tier.test.js — the cloud tier's two newest laws:
 - `api/tests/code-store.test.js` — api/tests/code-store.test.js — the shared-memory door (CODEMEM Stage 1).
 - `api/tests/command-theme.test.js` — api/tests/command-theme.test.js — the shared design system, and the
+- `api/tests/company-instance.test.js` — api/tests/company-instance.test.js — A2.3: who owns this box, said once.
 - `api/tests/company-privacy.test.js` — api/tests/company-privacy.test.js — A6.4: THE NETWORK-ISOLATION SUITE.
 - `api/tests/compute.test.js` — api/tests/compute.test.js — C4, discovery that cannot leak.
 - `api/tests/context-budget.test.js` — api/tests/context-budget.test.js — the prompt-too-big path.
@@ -542,7 +547,6 @@ _documentation — partner API, shipped log, audits, integration contracts_
 - `docs/INSTALL.md` — Installing HIVV
 - `docs/INTEGRATION-CONTRACT.md` — HIVV ↔ BLNQ Integration Contract
 - `docs/PARTNER-API.md` — HIVV Partner API
-- `docs/PRIVATE-FIREWALL.md` — Private Firewall — the OS egress profile (P8 · A0.10 · A0.12)
 - `docs/RELOCATING.md` — Relocating a bee to another machine
 - `docs/SHIPPED.md` — Shipped — the log of what landed
 - `docs/USABILITY-AUDIT.md` — Human Usability Audit — HIVV.org & BLNQ.org
@@ -773,7 +777,7 @@ _the advanced chat UI — shell, theme, app logic (3 files on purpose)_
 - `public_html/companies/AGENTS.md` — HIVV Company Private — setup guide for AI agents
 - `public_html/companies/API.md` — HIVV Company Private — API reference
 - `public_html/companies/ARCHITECTURE.md` — HIVV Company Private — architecture
-- `public_html/companies/DEPLOYMENT.md` — Deployment matrix — what is tested where (A6.6)
+- `public_html/companies/DEPLOYMENT.md` — Deployment matrix — where this runs, and what is actually tested
 - `public_html/companies/INSTALL.md` — Installing HIVV Company Private
 - `public_html/companies/MCP.md` — MCP against a company-private HIVV
 - `public_html/companies/PRIVACY.md` — HIVV Company Private — the privacy architecture
@@ -1074,6 +1078,7 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_boot_command.py` — Tests for `hivv boot` — the auto-start-at-login toggle — and for the
 - `tests/test_bridge.py` — Bridge tests — the kwaai <-> hivv.org hive-to-hive link (open-hives/0.1).
 - `tests/test_chat_attachments.py` — Chat attachments — the laws, pinned.
+- `tests/test_chat_degrade.py` — The degraded chat ladder — HIVV_FAILOVER_PLAN Phase 2.
 - `tests/test_cli_chat_diagnostics.py` — Regression tests for the CLI's chat-silence diagnostic + volunteer copy.
 - `tests/test_cli_discovery.py` — Discovery + surgery: `hivv help <anything>` (fuzzy search) and `hivv remove`.
 - `tests/test_cli_install.py` — Regression tests: the `hivv` COMMAND must exist, and `hivv update` must
@@ -1089,6 +1094,7 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_contribution.py` — HIVV AI CONTRIBUTION SCORE — honey read by KIND, not as one number.
 - `tests/test_contributors.py` — Tests for the contributor stats — the hub module and the CLI command.
 - `tests/test_cross_network.py` — Cross-network integration test: HIVV ↔ BLNQ.
+- `tests/test_curl_free_install.py` — The install must not require curl.
 - `tests/test_data_catalog.py` — Tests for scripts/gen_data_catalog.py + HIVV_DATA_CATALOG.md.
 - `tests/test_database_analysis.py` — Database analysis — the laws, pinned where the deploy gate can see them.
 - `tests/test_database_page.py` — Database page — the click law, and the zero law, pinned.
@@ -1123,13 +1129,16 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_hivv_keys.py` — tests/test_hivv_keys.py — `hivv keys`: the operator's OWN API keys.
 - `tests/test_hivv_net.py` — tests/test_hivv_net.py — HIVV-NET's python gate.
 - `tests/test_hivv_pulse.py` — tests/test_hivv_pulse.py — HIVV-PULSE data laws (plan: HIVV_PULSE_PLAN.md §2, §11).
+- `tests/test_hub_breaker.py` — Hub circuit breaker — HIVV_FAILOVER_PLAN.md Phase 1A.
 - `tests/test_hw_fingerprint.py` — Regression tests: hardware fingerprinting — MAC digest + platform specs.
 - `tests/test_identity_cli.py` — Regression tests: the bee's Ed25519 identity (Phase 1) in hivv-cli.py.
 - `tests/test_inline_handlers.py` — Inline handlers — the repo-wide guard, after database.html broke twice.
 - `tests/test_install_handoff.py` — The install must leave you ABLE to run `hivv` — and SAY SO (2026-12-03).
+- `tests/test_install_scope.py` — Regression tests: install SCOPE — user-only vs system-wide, asked not assumed.
 - `tests/test_installer_ci.py` — CI must run the ONE-LINE installers on every OS we ship them for.
 - `tests/test_installer_path.py` — The installer must leave `hivv` working in the NEXT terminal, not this one.
 - `tests/test_isolation_fixes.py` — The cross-user isolation fixes — pinned where the deploy gate can see them.
+- `tests/test_key_encryption.py` — P7 — keys AT REST: sealed records, one envelope, two languages.
 - `tests/test_key_spend_controls.py` — S7 — donor spend controls (HIVV_BACKLOG §S7): pins for what the node
 - `tests/test_knowledge_observatory.py` — tests/test_knowledge_observatory.py — the CROSS-CUTTING laws of
 - `tests/test_leaderboard.py` — tests/test_leaderboard.py — THE AI LEADERBOARD (hivv.org/leaderboard/).
@@ -1151,6 +1160,7 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_obs_health.py` — tests/test_obs_health.py — CENTER A: the SYSTEM health registry.
 - `tests/test_observatory.py` — tests/test_observatory.py — HIVV-OBSERVATORY (HIVV_OBSERVATORY_PLAN.md).
 - `tests/test_openapi_drift.py` — tests/test_openapi_drift.py — the documented set cannot change silently.
+- `tests/test_os_egress_profile.py` — A0.10 + A0.12 + P8 — the OS-level egress profile, tested honestly.
 - `tests/test_packaging_manifests.py` — tests/test_packaging_manifests.py — the winget + homebrew manifests are
 - `tests/test_panel_update.py` — Tests for the POCKET PANEL (public_html/panel.html) + POST
 - `tests/test_personas.py` — Tests for PERSONAS — named personalities that stay private.
@@ -1191,6 +1201,7 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_tools_test_cmd.py` — tests/test_tools_test_cmd.py — `hivv tools test` / `hivv test [all|tools]`.
 - `tests/test_traffic_count.py` — The SERVED-TRAFFIC accounting — why `hivv stats` showed REQS 0.
 - `tests/test_trust_proxy.py` — `trust proxy` must trust LOOPBACK ONLY — the admin bypass stays closed.
+- `tests/test_upgrade_privacy.py` — A7.9 + A8.17 - an upgrade must never silently change privacy settings.
 - `tests/test_upgrade_review.py` — Regression tests for the hivv CLI upgrade-review machinery + display helpers.
 - `tests/test_user_install_cmd.py` — Tests for the ONE no-sudo command: root-owned installs, regular users.
 - `tests/test_verify_drift.py` — Tests for `hivv verify` (run the shipped suite against YOUR changes) and

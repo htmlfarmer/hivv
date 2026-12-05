@@ -143,10 +143,11 @@ the config file. Lines are marked **VERIFIED** (probed) or **CONFIGURED**
 
 ## OS-level egress (recommended, not automated)
 
-> **Full recipes — nftables · pf · Windows · Docker · DNS (A0.12) — live in
-> [`docs/PRIVATE-FIREWALL.md`](https://github.com/htmlfarmer/hivv/blob/main/docs/PRIVATE-FIREWALL.md).
-> `hivv company verify-privacy` reports whether the backstop is applied
-> (the `OS egress backstop` line — informational, never scored).**
+> **Full recipes — systemd · nftables · pf · Windows · DNS (A0.12) — live in
+> [`PRIVACY.md` §7](PRIVACY.md).
+> `hivv company verify-privacy` probes them and reports
+> `Layer 2 (OS egress profile): ACTIVE · NOT APPLIED · UNKNOWN` —
+> advisory, never part of the verdict.**
 
 ```ini
 # systemd unit

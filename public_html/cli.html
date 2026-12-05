@@ -88,6 +88,8 @@ footer a{color:var(--honey-dim)}
     <button class="copy" onclick="copyCmd(this)">copy</button>
     <div class="install-label">Install · macOS / Linux / WSL</div>
     <pre class="install-cmd" data-tab="unix">curl <span class="flag">-sSL</span> https://hivv.org/install-hivv.sh | bash</pre>
+    <pre class="install-cmd" data-tab="unix" style="display:block;font-size:.82rem;opacity:.72;margin-top:6px">no curl? <span style="color:#8a8a8a"># Ubuntu Desktop &amp; Debian ship wget instead</span>
+wget -qO- https://hivv.org/install-hivv.sh | bash</pre>
     <pre class="install-cmd" data-tab="win" style="display:none">iwr <span class="flag">-useb</span> https://hivv.org/install-hivv.ps1 | iex</pre>
 
     <div class="platform-tabs">

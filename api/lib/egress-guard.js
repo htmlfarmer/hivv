@@ -94,9 +94,22 @@ function isPrivateIp(ip) {
     const v = String(ip).replace(/^\[|\]$/g, '');
     if (v === '::1' || v === '127.0.0.1' || v === '::ffff:127.0.0.1') return true;
     if (v.startsWith('fe80:') || v.startsWith('fc') || v.startsWith('fd')) return true; // v6 link-local + ULA
+    // 0.0.0.0/8 ("this network", RFC 1122) and :: (v6 unspecified) are NOT
+    // egress — packets to them never leave the host, and as a CONNECT target
+    // 0.0.0.0 means localhost. They matter because Node resolves a BIND host
+    // through this same dns.lookup: server.listen(0, '0.0.0.0') was being
+    // refused as an outbound connection to 0.0.0.0, so a private gateway with
+    // HIVV_BIND=0.0.0.0 — the Docker image, and any --bind install — logged
+    // "running on 0.0.0.0:3011" and then served NOTHING, with no error. A
+    // guard that blocks the socket it is supposed to protect is worse than no
+    // guard: it fails silently and the operator sees a healthy-looking start.
+    // Found by building the company image (2026-12-05); the workaround was
+    // HIVV_EGRESS_ALLOW=0.0.0.0, which is a config crutch for a wrong answer.
+    if (v === '::') return true;
     const m = v.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
     if (!m) return false;
     const [a, b] = [Number(m[1]), Number(m[2])];
+    if (a === 0) return true;                                   // 0.0.0.0/8 — never routed off-host
     if (a === 10) return true;                                  // 10.0.0.0/8
     if (a === 172 && b >= 16 && b <= 31) return true;           // 172.16.0.0/12
     if (a === 192 && b === 168) return true;                    // 192.168.0.0/16

@@ -41,6 +41,69 @@ function freshGuard(env = {}) {
     };
 }
 
+
+
+// ── 0.0.0.0 is a BIND address, not an egress target (found 2026-12-05) ──────
+//
+// The company image set HIVV_BIND=0.0.0.0 (Docker needs it for port
+// mapping). Node resolves a BIND host through the same dns.lookup the guard
+// patches, so the guard refused the gateway's OWN socket: the log said
+// "running on 0.0.0.0:3011", the listen callback fired, and then nothing
+// was listening — no error, no crash, a healthy-looking start that served
+// nothing. Found by building the image; the crutch was
+// HIVV_EGRESS_ALLOW=0.0.0.0, which papers over a wrong answer.
+//
+// 0.0.0.0/8 is "this network" (RFC 1122) and :: is v6 unspecified: neither
+// is routed off the host, and as a CONNECT target 0.0.0.0 means localhost.
+
+test('isPrivateIp: 0.0.0.0/8 and :: never leave the host, so they are not egress', () => {
+    const t = freshGuard({ HIVV_PRIVATE: '1' });
+    try {
+        for (const ip of ['0.0.0.0', '0.1.2.3', '0.255.255.255', '::']) {
+            assert.equal(t.guard.isPrivateIp(ip), true, ip + ' cannot leave the host');
+        }
+        // and the guard still refuses what ACTUALLY leaves it
+        for (const ip of ['1.1.1.1', '8.8.8.8', '203.0.113.7', '2606:4700::1111']) {
+            assert.equal(t.guard.isPrivateIp(ip), false, ip + ' is real egress');
+        }
+    } finally {
+        t.restore();
+    }
+});
+
+test('a private gateway can LISTEN on 0.0.0.0 — the bind must not be blocked', async () => {
+    // The regression itself: install the guard, then bind the way
+    // app.listen(PORT, '0.0.0.0') does. Before the fix this threw
+    // "egress blocked: 0.0.0.0" from inside the listen path.
+    const t = freshGuard({ HIVV_PRIVATE: '1' });
+    try {
+        const server = require('http').createServer((req, res) => res.end('ok'));
+        await new Promise((resolve, reject) => {
+            server.once('error', reject);
+            server.listen(0, '0.0.0.0', resolve);
+        });
+        const addr = server.address();
+        assert.equal(addr.address, '0.0.0.0', 'the socket must be bound to all interfaces');
+        assert.equal(typeof addr.port, 'number');
+        await new Promise((r) => server.close(r));
+    } finally {
+        t.restore();
+    }
+});
+
+test('allowing 0.0.0.0 does NOT open real egress — 1.1.1.1 still throws', () => {
+    const t = freshGuard({ HIVV_PRIVATE: '1' });
+    try {
+        assert.equal(t.guard.checkHost('0.0.0.0'), true, 'bind-all is not egress');
+        assert.throws(() => t.guard.checkHost('1.1.1.1'), (e) => {
+            assert.equal(e.name, 'EgressBlockedError');
+            return true;
+        }, 'the fix must not become a hole');
+    } finally {
+        t.restore();
+    }
+});
+
 // ── the decision function ──────────────────────────────────────────────────
 
 test('checkHost: loopback and RFC1918 always allowed', () => {

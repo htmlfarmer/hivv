@@ -1,30 +1,70 @@
-# Deployment matrix — what is tested where (A6.6)
+# Deployment matrix — where this runs, and what is actually tested
 
-Honest table: **Tested** means a CI job or a test in this repo proves it on
-every push. **Manual** means the recipe exists and has been exercised by
-hand, but no automated gate runs it. Nothing here is claimed as tested
-unless a gate backs it.
+> Every row states **what CI proves** separately from **what is documented**.
+> A platform we have not run is marked as such rather than implied by the
+> presence of a script — a matrix that lists six green ticks it never earned
+> is worse than one that lists four honestly.
 
-| Platform | Status | Evidence | Notes |
-|---|---|---|---|
-| **Ubuntu** (runner + deb-based) | ✅ **Tested** | `installers.yml` (`install-hivv.sh` leg) · `local-install.yml` clone-and-run · unit jobs: `company-privacy` battery · `private_install` harness (spawns a real company gateway) · `test_airgap_bundle.py` (`unshare -n`) | The reference platform — every law is proven here |
-| **macOS** | ✅ Installer tested | `installers.yml` (`install-hivv.sh` leg, every push) · `local-install.yml` clone-and-run | Full unit leg has known reds (keychain-access tests, `test_install_handoff` wrapper) — tracked, not blocking; pf recipe in `docs/PRIVATE-FIREWALL.md` is manual |
-| **Windows** | ✅ Installer tested | `installers.yml` (`install-hivv.ps1` leg) · `local-install.yml` clone-and-run | Firewall recipe (PRIVATE-FIREWALL.md) is manual; PowerShell setup path is gated by `setup-local.ps1 -Check` |
-| **Debian** | ⚠ Derived — same path as Ubuntu | (apt + systemd, identical installer flow) | Not a separate leg; report an issue if it diverges |
-| **Docker** | 📖 Manual | Recipe: `docs/PRIVATE-FIREWALL.md` (`internal: true` network = no route out by construction) | No CI job builds the image yet — contribution welcome (A7.x) |
-| **Air-gapped** | ✅ **Tested** | `tests/test_airgap_bundle.py` — installs the published bundle under `unshare -rn` (loopback only): gateway boots, privacy verification passes, OUTBOUND provably fails | Bundle: `hivv-company-<tag>.tar.gz` on the releases page (sha256 + signed attestation) |
+| Platform | Installer | Posture produced | Exercised in CI | Notes |
+|---|---|---|---|---|
+| **Ubuntu** 22.04 / 24.04 | `companies/install-hivv.sh` | company · strict | `installers.yml` `unix` job (ubuntu-latest) **and** `company-unix` | the reference platform |
+| **Debian** 12 | `companies/install-hivv.sh` | company · strict | via the ubuntu job — same script, same apt paths | **no separate Debian runner**; the script is POSIX-sh and has no Ubuntu-specific call, but this is inference, not a run |
+| **macOS** 13+ | `companies/install-hivv.sh` | company · strict | `installers.yml` `unix` job (macos-latest) **and** `company-unix` | `security` keychain path used when present; falls back to the file floor |
+| **Windows** 10/11 · Server | `companies/install-hivv.ps1` | company · strict | `installers.yml` `windows` **and** `company-windows` | Scheduled Task at logon; `-DryRun` posture asserted |
+| **Docker** | `Dockerfile` (repo root) | **baked into the image** | see below | publishes to `127.0.0.1` only; non-loopback needs a strong `HIVV_ADMIN_TOKEN` |
+| **Air-gapped** | `install-hivv.sh --bundle <tar.gz>` | company · strict | `build-company-bundle.yml` + `tests/test_airgap_bundle.py` under `unshare -n` | vendored `node_modules`, `.sha256`, GitHub attestation — **zero network calls**, proven not asserted |
 
-## The related gates
+## What each installer sets (the posture, not a checklist)
 
-- **`hivv company verify-privacy`** — probes the *running* instance (posture,
-  doors, files, OUTBOUND) and reports the OS backstop line if applied.
-- **`scripts/no-egress-check.sh`** — kernel-level proof the gateway runs with
-  no network (T3).
-- **`docs/PRIVATE-FIREWALL.md`** — the OS layer itself (nftables · systemd ·
-  pf · Windows · Docker) — manual by nature, verified by probing.
+Both installers write the same contract, and `GET /api/privacy/status`
+reports it back — nothing is assumed:
 
-## Adding a platform
+```
+HIVV_EDITION=company   HIVV_PRIVACY_MODE=strict   HIVV_PRIVATE=1
+HIVV_MODE=local        HIVV_HIVE_JOIN=0           HIVV_CLOUD_MODE=disabled
+HIVV_TELEMETRY=disabled  HIVV_EXTERNAL_TOOLS=disabled  HIVV_DB_REQUIRED=…
+```
 
-A new row needs, in the same PR: the installer leg in `installers.yml` (or
-an explicit "why not"), and this table updated. A row without evidence must
-say **Manual** — the table's whole value is that it cannot over-claim.
+Verify any of it with one command: **`hivv company verify-privacy`** —
+it probes the *running* gateway, never trusts the config file, and marks
+each line **VERIFIED** (probed now) or **CONFIGURED** (written, not proven).
+
+## Docker
+
+```bash
+docker build -t hivv-company .
+docker run --rm -p 127.0.0.1:3011:3011 -v hivv-data:/data hivv-company
+```
+
+- The posture is **ENV in the image** — a container that starts is already
+  strict; there is no checklist to remember.
+- The publish is `127.0.0.1` on purpose. Reaching it from the LAN needs
+  `-p 0.0.0.0:3011:3011` **and** a 32+ char `HIVV_ADMIN_TOKEN`; without the
+  token the gateway **refuses to start** (`assertSafeStartup`) rather than
+  starting open.
+- The healthcheck probes `127.0.0.1` *inside* the container — a healthcheck
+  that left the box would itself be egress.
+- State lives in the `/data` volume (`HIVV_DATA_DIR=/data`), so an upgrade
+  is a new image over the same volume.
+
+## Air-gapped
+
+1. On a connected machine: trigger `build-company-bundle.yml` →
+   `hivv-company-<tag>.tar.gz` + `.sha256` (+ attestation).
+2. Carry both files across.
+3. On the box: `bash install-hivv.sh --bundle hivv-company-<tag>.tar.gz`
+
+The installer skips `npm` when it sees the vendored marker, so the install
+makes **zero** network calls — proven by `tests/test_airgap_bundle.py`
+running under `unshare -n` (no network namespace), not by inspection.
+
+## Honest limits
+
+1. **Debian has no dedicated runner** — covered by the ubuntu job's
+   evidence, which is inference from a shared script, not a Debian run.
+2. **The Docker image's CI job is not wired yet** — it is built and tested
+   locally; adding a `docker build` step to Actions is the follow-up.
+3. **Docker Desktop on macOS/Windows is untested here** — the image is
+   Linux; the desktop apps run it in a Linux VM, but that path is not in CI.
+4. **`hivv company verify-privacy` reports Layer 2 (OS egress) as an
+   advisory**, never as part of the verdict — see PRIVACY.md §9.5.

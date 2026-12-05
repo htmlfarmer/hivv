@@ -27,6 +27,7 @@ Run:
 from __future__ import annotations
 
 import os
+import socket
 import subprocess
 import sys
 import tempfile
@@ -34,6 +35,18 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 PTY_DRIVE = ROOT / "tests" / "pty_drive.py"
+
+
+def _free_port() -> int:
+    """A port nobody else holds — the hardcoded 3099 collided with a
+    concurrent test run's gateway (and with this test's OWN leaked
+    gateway after an earlier failure), failing the deploy gate twice on
+    2026-12-05."""
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    p = s.getsockname()[1]
+    s.close()
+    return p
 
 
 def drive(cmd: str, answers: list[str], timeout: int = 300):
@@ -122,54 +135,65 @@ class TestSetupPrompts:
         with tempfile.TemporaryDirectory(prefix="hivv-prompt-") as td:
             data = os.path.join(td, "data")
             rc, out, err, raw = drive(
-                f"HIVV_DATA_DIR={data} bash ./setup.sh --port 3099",
+                f"HIVV_DATA_DIR={data} bash ./setup.sh --port {_free_port()}",
                 [
                     "Where should HIVV be installed?:1",
                     "Install a local AI model?:3",
                     "Join the hive now?:n",
                 ],
             )
-            all_out = out + err
-            assert "Where should HIVV be installed?" in all_out, (
-                "the install scope must be asked"
-            )
-            assert "Install scope: just for you" in all_out, (
-                "the answer 'just for me' must be honoured"
-            )
-            # The LLM offer only fires when NO server answers setup's probe
-            # (setup.sh: FOUND_MODELS -eq 0). On a box where llama/ollama
-            # already answers — every bee, and this dev box whenever
-            # llama.service is up — setup correctly skips the offer and
-            # acknowledges the server it found instead.
-            if "model server on 127.0.0.1" in all_out:
-                assert "Install a local AI model?" not in all_out, (
-                    "with a live model server setup must not re-offer the install"
-                )
-            else:
-                assert "Install a local AI model?" in all_out, (
-                    "the local LLM install must be offered when none exists"
-                )
-                assert ("Skipped — you can add one any time" in all_out
-                        or "cloud API key later" in all_out), (
-                    "the answer 'no local model' must be honoured"
-                )
-            assert "Join the hive now?" in all_out, (
-                "joining the hive must be asked"
-            )
-            assert "Not joining the hive" in all_out, (
-                "the answer 'do not join' must be honoured"
-            )
-            assert "HIVV_HIVE_JOIN=1 to" not in all_out, (
-                "the script must do the join, not print a manual instruction"
-            )
+            try:
+                self._assert_flow(out, err)
+            finally:
+                # CLEAN UP EVEN ON FAILURE: this block used to sit after
+                # the assertions, so a failed run leaked its gateway and
+                # the NEXT run collided on the port (two red gates).
+                pidf = os.path.join(data, "hivv.pid")
+                if os.path.exists(pidf):
+                    try:
+                        os.kill(int(Path(pidf).read_text().strip()), 15)
+                    except Exception:
+                        pass
 
-            # clean up the gateway this test started
-            pidf = os.path.join(data, "hivv.pid")
-            if os.path.exists(pidf):
-                try:
-                    os.kill(int(Path(pidf).read_text().strip()), 15)
-                except Exception:
-                    pass
+    def _assert_flow(self, out, err):
+        all_out = out + err
+        assert "Where should HIVV be installed?" in all_out, (
+            "the install scope must be asked"
+        )
+        assert "Install scope: just for you" in all_out, (
+            "the answer 'just for me' must be honoured"
+        )
+        # The LLM offer only fires when NO server answers setup's probe
+        # (setup.sh: FOUND_MODELS -eq 0). On a box where llama/ollama
+        # already answers — every bee, and this dev box whenever
+        # llama.service is up — setup correctly skips the offer and
+        # acknowledges the server it found instead.
+        if "model server on 127.0.0.1" in all_out:
+            assert "Install a local AI model?" not in all_out, (
+                "with a live model server setup must not re-offer the install"
+            )
+        else:
+            assert "Install a local AI model?" in all_out, (
+                "the local LLM install must be offered when none exists"
+            )
+            assert ("Skipped — you can add one any time" in all_out
+                    or "cloud API key later" in all_out), (
+                "the answer 'no local model' must be honoured"
+            )
+        # The STDOUT tail matters most: all_out is out+err, so a
+        # truncated assertion message ends on stderr (the menus) and
+        # hides WHERE the script stopped — twice now. Print both.
+        assert "Join the hive now?" in all_out, (
+            "joining the hive must be asked — "
+            f"STDOUT TAIL: {out[-900:]!r} STDERR TAIL: {err[-300:]!r}"
+        )
+        assert "Not joining the hive" in all_out, (
+            "the answer 'do not join' must be honoured — "
+            f"STDOUT TAIL: {out[-900:]!r}"
+        )
+        assert "HIVV_HIVE_JOIN=1 to" not in all_out, (
+            "the script must do the join, not print a manual instruction"
+        )
 
 
 if __name__ == "__main__":

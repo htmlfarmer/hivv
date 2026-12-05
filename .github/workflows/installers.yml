@@ -171,3 +171,57 @@ jobs:
           } finally {
             Stop-Process -Id $srv.Id -Force -ErrorAction SilentlyContinue
           }
+
+  # A7.2 - the COMPANY installer, not just the public one. installers.yml
+  # exercised install-hivv.sh/.ps1 (the hive-joining pair); nothing ran
+  # companies/install-hivv.sh at all, so the private posture path was
+  # untested on every OS. --dry-run keeps it changeless while still running
+  # every detection branch - and the assertions pin the POSTURE, so a script
+  # that silently reported the public hive's defaults would go red.
+  company-unix:
+    name: ${{ matrix.os }} - companies/install-hivv.sh (private posture)
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: runs non-interactively and reports the PRIVATE posture
+        shell: bash
+        run: |
+          set -euo pipefail
+          out=$(bash public_html/companies/install-hivv.sh --dry-run --yes --no-service)
+          printf '%s\n' "$out"
+          # the posture must be the private one, not the public hive's
+          printf '%s\n' "$out" | grep -q 'Edition:[[:space:]]*COMPANY'
+          printf '%s\n' "$out" | grep -q 'Privacy:[[:space:]]*STRICT'
+          printf '%s\n' "$out" | grep -q 'Global hive:[[:space:]]*DISABLED'
+          printf '%s\n' "$out" | grep -q 'Cloud AI:[[:space:]]*DISABLED'
+          printf '%s\n' "$out" | grep -q 'AI routing:[[:space:]]*LOCAL ONLY'
+          printf '%s\n' "$out" | grep -q 'DRY RUN'
+
+  company-windows:
+    name: windows-latest - companies/install-hivv.ps1 (private posture)
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: runs non-interactively and reports the PRIVATE posture
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $out = (& powershell -NoProfile -ExecutionPolicy Bypass -File public_html/companies/install-hivv.ps1 -DryRun -NoService -NoDatabase | Out-String)
+          Write-Output $out
+          # the same posture pins as the unix job - a script that fell back
+          # to the public hive's defaults would fail here too
+          foreach ($want in @('STRICT', 'DISABLED', 'LOCAL ONLY')) {
+            if ($out -notmatch [regex]::Escape($want)) { throw "posture line missing: $want" }
+          }
