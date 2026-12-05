@@ -799,6 +799,13 @@ class TestTheAccessScope(unittest.TestCase):
         self.assertIn("function maySpend", ks)
         self.assertIn("function grantees", ks)
 
+
+    def test_the_doctor_names_who_may_spend_a_key(self):
+        # A key that says "share 2%" but "owner" is PRIVATE with a number on
+        # it - and the doctor must not hide that behind the share.
+        self.assertIn('_scope = str(_r.get("access_scope") or "owner")', self.cli)
+        self.assertIn('_line += f"  {_scope}"', self.cli)
+
     def test_the_cli_has_the_verbs(self):
         for verb in ("cmd_keys_access", "cmd_keys_grant", "cmd_keys_revoke", "cmd_keys_who"):
             self.assertIn(f"def {verb}(", self.cli, f"the CLI needs {verb}")
@@ -808,3 +815,33 @@ class TestTheAccessScope(unittest.TestCase):
     def test_hivv_now_shows_the_keys(self):
         # one screen: the hive AND the keys that serve it
         self.assertIn("KEYS", self.cli)
+
+class TestTheLiveStatus(unittest.TestCase):
+    """hivv keys status --watch: the LIVE numbers, every key, no name needed."""
+
+    def setUp(self):
+        self.cli = (REPO / "public_html" / "hivv-cli.py").read_text()
+
+    def test_status_with_no_name_covers_every_key(self):
+        # The question behind "status" is usually "is my share being spent",
+        # and that is a question about ALL of the keys - not one.
+        self.assertIn("def _key_status_all(", self.cli,
+                      "there must be a screen for every key at once")
+        self.assertIn("if not name:", self.cli,
+                      "a bare hivv keys status must not demand a name")
+
+    def test_status_can_watch(self):
+        self.assertIn('sp_k.add_argument("--watch"', self.cli)
+        self.assertIn("watching -- ctrl-c to stop", self.cli)
+
+    def test_the_numbers_are_the_measured_ones(self):
+        # The ceiling is a CEILING: the percentage of the owner's OWN measured
+        # spend, and never more than the absolute cap.
+        self.assertIn("ratio_cap = -(-owner_tokens * share_pct // 100)", self.cli)
+        self.assertIn("ceiling = ratio_cap if share_max is None else min(ratio_cap, int(share_max))",
+                      self.cli)
+        self.assertIn("left = max(0, ceiling - used)", self.cli)
+
+    def test_a_dead_door_is_named_not_guessed(self):
+        self.assertIn("the hub window door did not answer", self.cli,
+                      "a door that does not answer must be named, never zeroed")
