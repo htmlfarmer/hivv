@@ -875,7 +875,14 @@ def die(msg: str, code: int = 1) -> None:
     if os.environ.get("HIVV_TIPS", "on").lower() not in ("off", "0", "no"):
         # FIRST line only — a multi-line usage message used to be sliced at 60
         # chars mid-sentence, spilling its own newlines into the footer.
-        _first = " ".join(msg.split())[:60]
+        # Then slice at a WORD boundary and drop any "— see <path>" tail: the
+        # old flat [:60] produced `support "...see /home/asher/.local/sh"` —
+        # a path cut mid-word that pointed at nothing (ezra, 2026-12-05).
+        _first = " ".join(msg.splitlines()[0].split())
+        if " — see " in _first:
+            _first = _first.split(" — see ")[0].rstrip()
+        if len(_first) > 60:
+            _first = _first[:60].rsplit(" ", 1)[0] or _first[:60]
         print(f"  \033[2mneed a human? {APP} support \"{_first}\" attaches diagnostics\033[0m", file=sys.stderr)
     sys.exit(code)
 
@@ -7221,25 +7228,38 @@ def _llm_listener_pid(port: int) -> int | None:
     """PID listening on `port` ONLY when its process is a llama — the comm
     guard is critical: 'ollama' CONTAINS 'llama', and a web app may squat the
     same port; our stop must never kill either of those."""
+    for pid, comm in _port_listeners(port):
+        if "llama" in comm and "ollama" not in comm:
+            return pid
+    return None
+
+
+def _port_listeners(port: int) -> list:
+    """[(pid, comm_lower), …] of EVERYTHING listening on `port` (best effort,
+    empty when lsof/ps are unavailable). The spawn preflight needs the
+    NON-llama squatter that `_llm_listener_pid` deliberately ignores: a web
+    app on 8080 makes `_llama_alive` say False, then llama-server dies rc=1
+    with 'address already in use' — the #1 opaque setup failure."""
     try:
         r = subprocess.run(["lsof", "-t", f"-iTCP:{port}", "-sTCP:LISTEN"],
                            capture_output=True, text=True, timeout=6)
     except Exception:
-        return None
+        return []
+    out = []
     for line in (r.stdout or "").split():
         try:
             pid = int(line)
         except ValueError:
             continue
+        comm = "?"
         try:
             c = subprocess.run(["ps", "-p", str(pid), "-o", "comm="],
                                capture_output=True, text=True, timeout=4)
-            comm = (c.stdout or "").strip().lower()
+            comm = (c.stdout or "").strip().lower() or "?"
         except Exception:
-            continue
-        if "llama" in comm and "ollama" not in comm:
-            return pid
-    return None
+            pass
+        out.append((pid, comm))
+    return out
 
 
 def _systemctl(scope: str, action: str, unit: str = "") -> int:
@@ -8073,7 +8093,7 @@ def _llm_start_component() -> tuple[bool, str]:
         time.sleep(0.5)
         if proc.poll() is not None:
             _llm_state_set(pid=None)
-            return False, f"llama-server exited (rc={proc.returncode}) — see {log_path}"
+            return False, _llama_fail_msg(log_path, proc.returncode)
         if _llm_alive_port(port):
             return True, f"{model} serving on http://{host}:{port} (pid {proc.pid})"
     return True, (f"{model} launching (pid {proc.pid}) — still loading; "
@@ -22741,7 +22761,14 @@ def _do_chat(msg: str, stream: bool = True, mode: str | None = None,
     if not hub_stream:
         _spin("🌐 asking hivv.org…")
         req_body["stream"] = False
-        code, p = http("POST", "/api/chat", body=req_body)
+        # THE CLIENT MUST OUTLAST THE HUB'S FAILOVER. The hub spends up to
+        # 15s on EACH local candidate before moving on (yalla burned its
+        # whole budget on a support prompt, then khoji refused, then masjid
+        # answered at 15.975s — provenance 2026-12-05). The old default
+        # timeout=15 gave up ONE SECOND BEFORE the answer arrived, so
+        # `hivv support` printed a timeout error and no reply for a hive
+        # that HAD answered. 90s covers several candidates + cloud.
+        code, p = http("POST", "/api/chat", body=req_body, timeout=90)
         _spin_off()
         if code == 202 and isinstance(p, dict) and p.get("verdict") == "MAYBE":
             _print_maybe(p)
@@ -28455,6 +28482,42 @@ def _llm_vulkan_raw_index(name: str, vram_mib: int = 0) -> int | None:
     return None
 
 
+def _mem_available_gb():
+    """Memory the OS says is genuinely FREE right now — not MemTotal.
+
+    A box can have 16 GB total and 800 MB available; recommending a 3 GB
+    model off the total is how you get an OOM at load (the user's ask:
+    "sometimes it might not make sense to install an llm … low RAM").
+    Returns None when unmeasurable — unknown never gets a fake number
+    (local-first law: no data is not 0)."""
+    try:
+        if sys.platform.startswith("linux"):
+            with open("/proc/meminfo") as f:
+                for line in f:
+                    if line.startswith("MemAvailable:"):
+                        return round(int(line.split()[1]) / 1024 / 1024, 1)
+            return None
+        if sys.platform == "darwin":
+            r = subprocess.run(["vm_stat"], capture_output=True, text=True, timeout=5)
+            page, free, inactive, spec = 4096, 0, 0, 0
+            for line in (r.stdout or "").splitlines():
+                if "page size of" in line:
+                    try:
+                        page = int(line.split()[-1].rstrip("."))
+                    except ValueError:
+                        pass
+                elif line.startswith("Pages free:"):
+                    free = int(line.split()[2].rstrip("."))
+                elif line.startswith("Pages inactive:"):
+                    inactive = int(line.split()[2].rstrip("."))
+                elif line.startswith("Pages speculative:"):
+                    spec = int(line.split()[2].rstrip("."))
+            return round((free + inactive + spec) * page / 1024**3, 1)
+    except Exception:
+        return None
+    return None
+
+
 def _llm_sys_specs():
     """Inspect host: OS, CPU, RAM, GPU."""
     import platform as _p
@@ -28465,6 +28528,7 @@ def _llm_sys_specs():
         "python":  _p.python_version(),
         "cpu_count": os.cpu_count() or 1,
         "ram_gb": None,
+        "mem_available_gb": _mem_available_gb(),
         "gpu": None,
         "apple_silicon": False,
     }
@@ -28772,12 +28836,23 @@ def _llm_model_fits(tag: str, vram_mib: int) -> bool:
 
 
 def _llm_pick_model(specs):
-    has_gpu   = specs.get("gpu") is not None
-    vram_gb   = float((specs.get("gpu") or {}).get("vram_gb") or 0)
+    gpu_spec  = specs.get("gpu") or {}
+    vram_gb   = float(gpu_spec.get("vram_gb") or 0)
     vram_mib  = int(vram_gb * 1024)
+    # A card that cannot hold the KV FLOOR holds nothing on it. 0.0 GB is a
+    # MEASURED zero (an iGPU with shared memory — ezra's Intel HD 4600),
+    # not "unknown": such a box runs the model from system RAM, so the CPU
+    # tiers are the honest answer. The old rule (`gpu is not None`) sent
+    # every iGPU into gpu-small and recommended "~2.5 GB VRAM" models for a
+    # card with no VRAM (reported 2026-12-05).
+    has_gpu   = specs.get("gpu") is not None and vram_mib >= _LLM_VRAM_FLOOR_MIB
     ram       = specs.get("ram_gb") or 0
     cpu_count = specs.get("cpu_count") or 1
     apple     = bool(specs.get("apple_silicon"))
+    _igpu_note = ""
+    if specs.get("gpu") and not has_gpu:
+        _igpu_note = (f" · {gpu_spec.get('name', 'GPU')} has {vram_gb} GB VRAM — "
+                      f"the model runs from system RAM")
 
     for t in _LLM_TIERS:
         req = t["require"]
@@ -28816,10 +28891,10 @@ def _llm_pick_model(specs):
                 why = f"{cpu_count}-core CPU, no GPU — gemma4:e2b is the sweet spot"
             else:
                 why = f"{cpu_count}-core CPU, {ram} GB RAM, no GPU — CPU-friendly models"
-            return (t["tier"], t["models"], why)
+            return (t["tier"], t["models"], why + _igpu_note)
     # Fallback — couldn't classify (very rare; e.g. ram is huge, no GPU, <8 cores).
     return ("fallback", _FALLBACK_TIER["models"],
-            "could not classify hardware — defaulting to smallest tier")
+            "could not classify hardware — defaulting to smallest tier" + _igpu_note)
 
 
 # ── hivv llm doctor — figure out what's wrong with the local LLM ─────────────
@@ -28854,6 +28929,32 @@ def _llm_diagnose(log_text: str) -> list:
     return [{"id": fid, "title": title, "fix": fix}
             for needle, fid, title, fix in _LLAMA_LOG_PATTERNS
             if needle in low]
+
+
+def _llama_fail_msg(log_path, rc: int, lines: int = 15) -> str:
+    """The full message for a llama-server that died before serving.
+
+    A bare "see <path>" made EVERY early exit a scavenger hunt: the rc is
+    always 1, the cause only lives in the log, and the path itself then got
+    sliced mid-word by the die() footer (ezra, 2026-12-05). So bring the
+    log's last words AND the known-signature diagnosis to the screen.
+    Pure of side effects — tests feed it a temp file."""
+    tail = ""
+    try:
+        from pathlib import Path as _P
+        tail = "\n".join(_P(str(log_path)).read_text(errors="replace").splitlines()[-lines:])
+    except OSError:
+        tail = ""
+    msg = f"llama-server exited before serving (rc={rc})"
+    if tail:
+        msg += "\n  last lines of the log:" + "\n" + "\n".join(
+            "    " + l for l in tail.splitlines())
+    else:
+        msg += f"\n  (no log at {log_path} — llama-server never wrote one)"
+    for f in _llm_diagnose(tail):
+        msg += f"\n  → {f['title']}\n    fix: {f['fix'].format(APP=APP)}"
+    msg += f"\n  full log: {log_path}"
+    return msg
 
 
 
@@ -29537,6 +29638,106 @@ def cmd_llm_detect(args):
         print(f"      endpoint: {r['url']}")
 
 
+def _ollama_has(tag: str) -> bool:
+    """True when `tag` is an ollama tag THIS CLI knows how to pull.
+
+    The tier lists are GGUF registry keys; most are not ollama models —
+    `ollama pull gemma-4:e2b-q3` fails on the ollama registry (reported
+    2026-12-05), so every printed command must match the runtime that can
+    actually serve it."""
+    return any(tag == t for entries in _OLLAMA_FAMILIES.values()
+               for t, _ in entries)
+
+
+def _llm_install_lines(models, has_llama: bool, has_ollama: bool, app: str = APP) -> list:
+    """Exact, runnable install commands for the top picks on THIS box.
+    Pure — tests pin it. The old block only ever printed ollama commands:
+    a box that already had llama.cpp (the hive's default path) was told to
+    "get ollama first", and GGUF registry keys were handed to `ollama pull`,
+    which cannot serve them."""
+    lines = []
+    picks = list(models[:2]) if models else []
+    if has_llama:
+        lines.append("  llama.cpp is on this box — add a model (the hive's default path):")
+        for name, _ in picks:
+            if name in _GGUF_MODELS:
+                lines.append(f"    {app} llm pull-gguf {name}"
+                             f"      # then: {app} llm serve-llama {name}")
+            else:
+                lines.append(f"    ollama pull {name}"
+                             f"           # (not a GGUF key — needs ollama: {app} llm install)")
+        if picks:
+            lines.append(f"  one-shot (download + serve + boot): {app} llm setup --model {picks[0][0]}")
+    elif has_ollama:
+        lines.append("  ollama is on this box:")
+        for name, _ in picks:
+            if _ollama_has(name):
+                lines.append(f"    ollama pull {name}")
+            else:
+                lines.append(f"    # {name} is a GGUF key, not an ollama model — llama.cpp path:")
+                lines.append(f"    {app} llm install-llama --auto && {app} llm pull-gguf {name}")
+    else:
+        lines.append("  neither runtime is installed yet — llama.cpp first (no docker, what the hive runs):")
+        if picks and picks[0][0] in _GGUF_MODELS:
+            lines.append(f"    {app} llm setup --model {picks[0][0]}"
+                         f"     # one-shot: build + download + serve")
+        lines.append("  or with ollama:")
+        lines.append(f"    {app} llm install --docker    # or: {app} llm install")
+        for name, _ in picks:
+            if _ollama_has(name):
+                lines.append(f"    ollama pull {name}")
+                break
+    return lines
+
+
+def _llm_fit_lines(specs: dict, picks) -> list:
+    """Honest fit verdicts for the top pick: RAM (total AND available),
+    download disk headroom, CPU threads. The user's ask — "sometimes it
+    might not make sense to install an llm … low RAM or low VRAM … not
+    enough CPU's/threads or free memory" (2026-12-05) — so the numbers are
+    printed whether they pass or fail. Unknown measurements print `?`,
+    never a fake ✓ (local-first: no data is not 0)."""
+    if not picks:
+        return []
+    name = picks[0][0]
+    key = name if name in _GGUF_MODELS else _gguf_for_tag(name)
+    size = float((_GGUF_MODELS.get(key) or {}).get("size_gb") or 0)
+    if not size:
+        return []                      # unsized → no verdict, no guessing
+    need = round(size + 0.75, 1)       # weights + the KV/compute floor
+    ram = float(specs.get("ram_gb") or 0)
+    avail = specs.get("mem_available_gb")   # None = unmeasurable here
+    cpu = int(specs.get("cpu_count") or 1)
+    out = [f"  fit of {name} (~{size} GB download, ~{need} GB RAM to run):"]
+    if ram and ram < need:
+        smallest = min(_GGUF_MODELS.items(),
+                       key=lambda kv: float((kv[1] or {}).get("size_gb") or 99))
+        out.append(f"    ✗ RAM needs ~{need} GB — this box has {ram} GB TOTAL. It will not load."
+                   f" Smallest option: {smallest[0]} ({smallest[1].get('size_gb')} GB)")
+    elif avail is not None and avail < need:
+        out.append(f"    ✗ FREE RAM needs ~{need} GB — only {avail} GB available right now."
+                   f" Free up memory, or pick a smaller model")
+    elif avail is not None:
+        out.append(f"    ✓ RAM {ram} GB total · {avail} GB available — fits (~{need} GB needed)")
+    else:
+        out.append(f"    ? RAM {ram} GB total · free unknown on this OS — needs ~{need} GB")
+    try:
+        base = _LLAMA_CPP_MODELS
+        while not os.path.exists(base) and os.path.dirname(base) != base:
+            base = os.path.dirname(base)
+        free_gb = shutil.disk_usage(base).free / 1024**3
+        if free_gb < size + 0.3:
+            out.append(f"    ✗ DISK needs {size} GB for the download — only {free_gb:.1f} GB free."
+                       f" Free space first (df -h)")
+        else:
+            out.append(f"    ✓ disk {free_gb:.0f} GB free — download needs {size} GB")
+    except OSError:
+        out.append("    ? disk free unknown on this OS")
+    if cpu <= 2:
+        out.append(f"    ⚠ CPU {cpu} thread(s) — small models only, and expect single-digit tok/s")
+    return out
+
+
 def cmd_llm_suggest(args):
     specs = _llm_sys_specs()
     tier, models, reason = _llm_pick_model(specs)
@@ -29562,6 +29763,7 @@ def cmd_llm_suggest(args):
                 "machine": specs["machine"],
                 "cpu":     specs["cpu_count"],
                 "ram_gb":  specs.get("ram_gb"),
+                "mem_available_gb": specs.get("mem_available_gb"),
                 "gpu":     specs.get("gpu"),
                 "gpus":    specs.get("gpus") or [],
                 "gpu_backend": specs.get("gpu_backend", ""),
@@ -29596,16 +29798,18 @@ def cmd_llm_suggest(args):
     for name, desc in models:
         print(f"    • {name:<20} {desc}")
     print()
-    has_ollama = any(r["name"] == "ollama" for r in _llm_detect())
-    if has_ollama:
-        print(f"  to install (ollama is already on this box):")
-        for name, _ in models[:2]:
-            print(f"    ollama pull {name}")
-    else:
-        print(f"  to get ollama first:")
-        print(f"    {APP} llm install --docker    # or: {APP} llm install")
-        print(f"  then:")
-        print(f"    ollama pull {models[0][0]}")
+    # FIT FIRST — installing a model this box cannot hold is the most
+    # expensive wrong answer (a 3 GB download + an OOM at load). Numbers,
+    # pass or fail, before any command (2026-12-05).
+    for line in _llm_fit_lines(specs, models):
+        print(line)
+    print()
+    detected = _llm_detect()
+    has_ollama = any(r["name"] == "ollama" for r in detected)
+    has_llama = (_llama_server_ready()
+                 or any(r["name"] == "llama.cpp" for r in detected))
+    for line in _llm_install_lines(models, has_llama, has_ollama):
+        print(line)
 
 
 def _llm_gen_probe(timeout: float = 60.0) -> dict | None:
@@ -30310,7 +30514,26 @@ def cmd_llm_install(args):
     import subprocess as _sp
     sysname = _sysname()
     do_auto  = bool(getattr(args, "auto", False))
-    pull_arg = getattr(args, "model", None)
+    raw_arg  = getattr(args, "model", None) or getattr(args, "model_pos", None)
+    pull_arg = raw_arg
+    # A box that ALREADY runs llama.cpp does not need ollama to get a
+    # model — and `install <model>` is what people type after `llm
+    # suggest` prints one (2026-12-05: `hivv llm install qwen3:0.6b`
+    # either died in argparse or printed ollama instructions for a box
+    # whose llama.cpp was already built). Point at the path that works.
+    # EXACT GGUF key only — _gguf_for_tag's "nearest smaller in family"
+    # fallback turned `install qwen3:235b` into `pull-gguf qwen3:0.6b`
+    # (silently a DIFFERENT model). A name we do not hold exactly takes the
+    # normal path: family resolution + the oversized-tag budget warning.
+    if (raw_arg and not do_auto and not getattr(args, "docker", False)
+            and _llama_server_ready() and raw_arg in _GGUF_MODELS):
+        _key = raw_arg
+        print(f"\033[1m{APP} llm install {raw_arg}\033[0m — llama.cpp is already on this box, ollama not needed")
+        print(f"    {APP} llm pull-gguf {_key}"
+              f"{' ' * max(1, 30 - len(_key))}# download ~{_GGUF_MODELS[_key]['size_gb']} GB")
+        print(f"    {APP} llm serve-llama {_key}"
+              f"{' ' * max(1, 28 - len(_key))}# serve it (one-shot: {APP} llm setup --model {_key})")
+        return
     # family name → best small/fast tag for this hardware; an oversized
     # EXPLICIT tag gets a warning + the switch offered as a CHOICE
     # (interactive) — non-interactive honors the explicit ask, loudly.
@@ -30398,6 +30621,17 @@ def cmd_llm_install(args):
         print(f"    {APP} llm install --docker       # ollama in a container")
         print(f"    curl -fsSL https://ollama.com/install.sh | sh   # native (Linux)")
         print(f"    brew install ollama                            # native (macOS)")
+        if pull_arg:
+            # Name the NEXT command for the model they asked for — a bare
+            # "install" printout that never mentions the model is why
+            # `hivv llm install qwen3:0.6b` looked like it did nothing.
+            _k = pull_arg if pull_arg in _GGUF_MODELS else _gguf_for_tag(pull_arg)
+            if _k and _k in _GGUF_MODELS and not _ollama_has(pull_arg):
+                print(f"\n  once a runtime is installed, get {pull_arg}:")
+                print(f"    {APP} llm install-llama --auto && {APP} llm pull-gguf {_k}")
+            else:
+                print(f"\n  after installing, get your model:")
+                print(f"    ollama pull {pull_arg}")
         return
 
     # --auto path: actually run the install.
@@ -32232,6 +32466,18 @@ def cmd_llm_pull_gguf(args):
 
     os.makedirs(out_dir, exist_ok=True)
 
+    # DISK PREFLIGHT — a 3 GB download onto a full disk dies mid-wget with
+    # an opaque rc; say it in GB first, before a minute of scrolling
+    # progress bar (2026-12-05).
+    try:
+        _free = shutil.disk_usage(out_dir).free / 1024**3
+    except OSError:
+        _free = None
+    if _free is not None and _free < float(info["size_gb"]) + 0.3:
+        die(f"not enough disk space to download {model_key}: needs ~{info['size_gb']} GB, "
+            f"only {_free:.1f} GB free on {out_dir}\n"
+            f"    free space first (df -h), or pick a smaller model: {APP} llm suggest")
+
     hf_cli = shutil.which("huggingface-cli") or shutil.which("hf-cli") or shutil.which("hf")
     if hf_cli:
         print(f"  trying huggingface-cli…")
@@ -33278,6 +33524,21 @@ def cmd_llm_setup(args) -> None:
 
     info = _GGUF_MODELS[model]
     model_path = os.path.join(_LLAMA_CPP_MODELS, info["file"])
+
+    # RAM PREFLIGHT — before the download, before the spawn. A doomed spawn
+    # is worse than a refusal: llama-server bad_allocs at load and the user
+    # only ever sees rc=1 (2026-12-05). Free RAM, not MemTotal — a 16 GB
+    # box with 800 MB available cannot hold a 3 GB model either.
+    _avail = _mem_available_gb()
+    _need = float(info.get("size_gb") or 0) + 0.75   # weights + KV/compute floor
+    if _avail is not None and _avail < _need:
+        if os.environ.get("HIVV_LLM_FORCE_START"):
+            warn(f"forcing start with only {_avail} GB free RAM (needs ~{_need} GB)")
+        else:
+            die(f"{model} needs ~{_need} GB FREE RAM to load, only {_avail} GB are available.\n"
+                f"    free up memory first ({APP} free), or pick a smaller model: {APP} llm suggest\n"
+                f"    (override: HIVV_LLM_FORCE_START=1)")
+
     if os.path.exists(model_path):
         reason = _gguf_sanity(model_path, float(info.get("size_gb") or 0))
         if reason:
@@ -33306,6 +33567,22 @@ def cmd_llm_setup(args) -> None:
         cmd_llm_serve_llama(_ArgNamespace(model=model, port=port, ctx=ctx, host=host))
         return
     else:
+        # PORT PREFLIGHT — spawn only into a FREE port. `_llama_alive` said
+        # False (nothing answers the llama API here), so any listener we
+        # find is a squatter or a half-dead llama; spawning anyway dies rc=1
+        # with 'address already in use', and the user never sees why
+        # (ezra, 2026-12-05: [3/3] starting… exited early (rc=1)).
+        _holders = _port_listeners(port)
+        if _holders:
+            _pid, _comm = _holders[0]
+            if "llama" in _comm and "ollama" not in _comm:
+                # Could be wedged — or still cold-loading (a listener that
+                # answers nothing YET). Say both; killing a loader is safe.
+                die(f"port {port} is held by a llama-server (pid {_pid}) that isn't answering yet —\n"
+                    f"    either it is still loading the model (wait ~60s and re-run this), or it is wedged:\n"
+                    f"    {APP} stop llm && {APP} start llm")
+            die(f"port {port} is in use by another program ({_comm}, pid {_pid}) — llama-server cannot bind it.\n"
+                f"    stop that program, or serve elsewhere: {APP} llm setup --port {port + 1} --yes")
         cmd = [srv_bin, "-m", model_path, "-c", str(ctx), "--host", host,
                "--port", str(port)] + _llm_extra_args()
         g_ok, g_msg = _llm_vram_gate(model_path, port)
@@ -33336,7 +33613,7 @@ def cmd_llm_setup(args) -> None:
         for _ in range(120):   # up to 60s — a 2.5 GB GGUF cold-loads slowly
             time.sleep(0.5)
             if proc.poll() is not None:
-                die(f"llama-server exited early (rc={proc.returncode}) — see {log_path}")
+                die(_llama_fail_msg(log_path, proc.returncode))
             if _llama_alive(port):
                 up = True
                 break
@@ -37517,6 +37794,11 @@ def build_parser() -> argparse.ArgumentParser:
     sp_i.add_argument("--auto",  action="store_true", help="actually run the install (instead of just printing)")
     sp_i.add_argument("--model", default=None, metavar="NAME",
                       help="after install, run `ollama pull <NAME>`")
+    # `hivv llm install qwen3:0.6b` is what people TYPE after `llm suggest`
+    # prints a model name — without this positional it died in argparse with
+    # "unrecognized arguments: qwen3:0.6b" (reported 2026-12-05).
+    sp_i.add_argument("model_pos", nargs="?", metavar="MODEL",
+                      help="model to get — same as --model NAME")
     sp_p = sp_llm.add_parser("pull", help="ollama pull <model>")
     sp_p.add_argument("model", help="model name, e.g. qwen3:1.7b")
     sp_sv = sp_llm.add_parser("serve", help="ollama serve [model]")
@@ -41673,8 +41955,13 @@ def main(argv: list[str]) -> None:
     # `hivv llm restart` (natural inversion of `hivv restart llm`) — without
     # this it fell into the smart-default CHAT trap and just TALKED to the
     # dying server instead of restarting it (Stuarts-iMac, 2026-11-18).
+    # UNPACK ORDER MATTERS: cmd_name is "llm start" (group first), so the
+    # scope comes FIRST — unpacking it as (_verb, _scope) made the rewrite a
+    # no-op (argv stayed ["llm","start"] and cmd_name became "llm"), which
+    # died in argparse with `invalid choice: 'start'` instead of restarting
+    # anything (ezra, 2026-12-05).
     if cmd_name in ("llm start", "llm stop", "llm restart"):
-        _verb, _scope = cmd_name.split()
+        _scope, _verb = cmd_name.split()
         argv = [_verb, _scope] + list(argv[2:])
         cmd_name = _verb
 
@@ -42132,7 +42419,8 @@ hub = {HUB}   version = {VERSION}
   llm upgrade        a MORE capable model than the one running (--yes switches)
   llm downgrade      a FASTER model than the one running (--yes switches)
   llm revert         back to the previous model (--yes switches)
-  llm install [--docker]   print install commands for the detected OS
+  llm install [--docker] [MODEL]   print install commands for the detected OS
+                             (MODEL: the model to get after installing, same as --model)
   llm pull <model>         ollama pull <model>
   llm serve [model] [--port]   ollama serve in the foreground
 
@@ -42416,7 +42704,7 @@ def _print_sub_help(cmd: str) -> None:
         "llm suggest": "recommend a model for this hardware (CPU/RAM/GPU)\n  flag: --json   emit machine-readable JSON",
         "llm bench":   "quick CPU sha256 + memory + disk benchmark",
         "llm status":  "detect + bench + suggest in one shot",
-        "llm install": "print install commands for the detected OS\n  flag: --docker   print the `docker run` for ollama\n  flag: --auto     actually run the install (instead of just printing)\n  flag: --model=X  after install, run `ollama pull X`",
+        "llm install": "print install commands for the detected OS\n  usage: hivv llm install [--docker] [--auto] [MODEL]\n  MODEL            the model to get (same as --model X): hivv llm install qwen3:0.6b\n  flag: --docker   print the `docker run` for ollama\n  flag: --auto     actually run the install (instead of just printing)\n  flag: --model=X  after install, run `ollama pull X`",
         "llm install-llama": "install llama.cpp — PREBUILT on macOS (no cmake, no compiler, no Homebrew)\n"
                              "  usage: hivv llm install-llama [--auto] [--no-prebuilt]\n"
                              "  flag: --no-prebuilt   skip the download and compile from source instead\n"
