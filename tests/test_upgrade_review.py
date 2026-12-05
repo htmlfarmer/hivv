@@ -2267,6 +2267,72 @@ class TestModelChoiceAndSwap:
         src = CLI_PATH.read_text()
         assert src.count("_model_swap_hint(") >= 6   # def +5 call sites
 
+    @staticmethod
+    def _specs(vram_mib, name="Ellesmere", backend="vulkan", vendor="amd"):
+        return {
+            "system": "Linux", "machine": "x86_64", "cpu_count": 4,
+            "ram_gb": 8.0, "apple_silicon": False,
+            "gpu": {"vendor": vendor, "name": name,
+                    "vram_gb": round(vram_mib / 1024, 1)},
+            "gpus": [{"index": 0, "vendor": vendor, "name": name,
+                      "vram_mib": vram_mib, "backend": backend}],
+            "gpu_backend": backend,
+        }
+
+    def test_suggest_says_nothing_fits_a_512mb_card(self, monkeypatch, capsys):
+        """The report's actual question — "i have a GPU with 512 mb so i
+        kinda want to see what fits on that" — answered by the command
+        every hint points at."""
+        monkeypatch.setattr(hivv, "_llm_sys_specs",
+                            lambda: self._specs(512))
+        monkeypatch.setattr(hivv, "_llm_detect", lambda: [])
+        hivv.cmd_llm_suggest(hivv._ArgNamespace())
+        out = capsys.readouterr().out
+        assert "fits on the GPU (512 MiB)" in out, out
+        assert "NOTHING" in out, out
+        assert "runs on the CPU" in out, out
+        # and the tier it fell through to is a CPU tier, honestly explained —
+        # EITHER wording counts: the measured-zero note (ai-llm-ux, for a card
+        # under the KV floor) or "holds no model" (ai-llm-suggest, above it).
+        assert ("holds no model" in out) or ("runs from system RAM" in out), out
+
+    def test_suggest_lists_what_a_big_card_can_hold(self, monkeypatch, capsys):
+        """The same line must not cry wolf on hardware that fits things."""
+        monkeypatch.setattr(hivv, "_llm_sys_specs",
+                            lambda: self._specs(24576, "RTX 4090",
+                                               "cuda", "nvidia"))
+        monkeypatch.setattr(hivv, "_llm_detect", lambda: [])
+        hivv.cmd_llm_suggest(hivv._ArgNamespace())
+        out = capsys.readouterr().out
+        assert "fits on the GPU (24576 MiB):" in out, out
+        assert "NOTHING" not in out, out
+        assert "qwen3:14b" in out, out
+
+    def test_every_vram_gate_call_site_tells_the_gate_where_it_lands(self):
+        """A gate that does not know the launch is CPU-only keeps refusing
+        models for a card they were never going to touch."""
+        src = CLI_PATH.read_text()
+        calls = [l for l in src.splitlines() if "_llm_vram_gate(" in l]
+        assert len(calls) >= 6, calls          # the def + 5 spawn sites
+        wired = src.count("offload=_llm_effective_offload")
+        assert wired >= 5, f"only {wired} of the spawn sites pass offload"
+
+    def test_a_small_card_gets_no_offload_request(self):
+        """`-ngl 99` on a card that cannot hold the smallest model we ship
+        is offload requested of nothing — llama.cpp aborts at load."""
+        real = hivv._llm_gpus
+        try:
+            hivv._llm_gpus = lambda: [{"index": 0, "vendor": "amd",
+                                       "name": "tiny", "vram_mib": 512,
+                                       "backend": "vulkan"}]
+            assert hivv._llm_gpu_offload_default() is False
+            hivv._llm_gpus = lambda: [{"index": 0, "vendor": "amd",
+                                       "name": "ok", "vram_mib": 4096,
+                                       "backend": "vulkan"}]
+            assert hivv._llm_gpu_offload_default() is True
+        finally:
+            hivv._llm_gpus = real
+
     def test_pull_surfaces_the_menu(self):
         src = CLI_PATH.read_text()
         assert src.count("_gguf_menu()") >= 3        # missing/unknown-model dies
