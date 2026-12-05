@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**853 files** · **814 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**854 files** · **815 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -1149,6 +1149,7 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_obs_health.py` — tests/test_obs_health.py — CENTER A: the SYSTEM health registry.
 - `tests/test_observatory.py` — tests/test_observatory.py — HIVV-OBSERVATORY (HIVV_OBSERVATORY_PLAN.md).
 - `tests/test_openapi_drift.py` — tests/test_openapi_drift.py — the documented set cannot change silently.
+- `tests/test_os_egress_profile.py` — A0.10 + A0.12 + P8 — the OS-level egress profile, tested honestly.
 - `tests/test_packaging_manifests.py` — tests/test_packaging_manifests.py — the winget + homebrew manifests are
 - `tests/test_panel_update.py` — Tests for the POCKET PANEL (public_html/panel.html) + POST
 - `tests/test_personas.py` — Tests for PERSONAS — named personalities that stay private.

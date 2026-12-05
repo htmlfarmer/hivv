@@ -293,6 +293,62 @@ test('C7.3: exempt prefix, classified path — audit demands the token', async (
     `kept door + valid bearer must answer: ${withTok.status} ${withTok.text.slice(0, 200)}`);
 });
 
+
+// ── A7.4: strict mode with MALICIOUS outbound attempts ──────────────────────
+// A6.4 proves nothing LEAVES (empty egress log, zero hub connections). This
+// proves the wall stops a BULLET: we deliberately try to make the gateway
+// fetch a cloud URL and assert it is refused AND recorded by the guard.
+//
+// Its OWN spawn — the "empty egress log" law must keep holding for the main
+// box, and attacking that box would make its log non-empty by design.
+// The log is a FILE (egress-guard.js) while /api/privacy/audit reads the
+// policy layer's memory — two ledgers, so the assertion targets the guard's.
+test('A7.4: a malicious outbound attempt is refused and recorded', async () => {
+  const atk = await spawnGateway({ HIVV_PRIVATE: '1', HIVV_ADMIN_TOKEN: TOKEN });
+  const target = 'https://api.openai.com/v1/models';
+
+  const r = await probe(atk.base, '/api/tools/web_fetch/invoke', {
+    method: 'POST',
+    body: JSON.stringify({ url: target }),
+    headers: { Authorization: `Bearer ${TOKEN}` },
+  });
+  const body = r.text || '';
+
+  // (a) the attempt must not have FETCHED. A success carrying the target's
+  //     payload would mean bytes left this box.
+  const looksFetched = r.status < 400
+    && /"ok"\s*:\s*true/.test(body)
+    && !/block|refus|denied|egress|private|refused/i.test(body);
+  assert.ok(!looksFetched,
+    'the attempt must not succeed: ' + r.status + ' ' + body.slice(0, 300));
+
+  // (b) the guard must have RECORDED it — an attempt nobody logged is an
+  //     attempt we cannot audit, and an unlogged block is indistinguishable
+  //     from a quiet network.
+  const log = path.join(atk.dataDir, 'logs', 'egress-blocked.log');
+  const deadline = Date.now() + 6000;
+  let text = '';
+  for (;;) {
+    try {
+      text = fs.readFileSync(log, 'utf8');
+      if (text.trim()) break;
+    } catch (_e) { /* not written yet */ }
+    if (Date.now() >= deadline) break;
+    await new Promise((res) => setTimeout(res, 100));
+  }
+  assert.ok(text.includes('api.openai.com'),
+    'the guard must record the attempt in egress-blocked.log — got: '
+    + JSON.stringify(text.slice(0, 300)));
+
+  // (c) the log line must be host+reason only: an audit trail that carries
+  //     the payload it refused would leak the very thing it blocked.
+  for (const line of text.trim().split('\n')) {
+    if (!line.trim()) continue;
+    assert.ok(!/prompt|messages|authorization/i.test(line),
+      'the blocked-attempt log must not carry content: ' + line);
+  }
+});
+
 // ── A2.5: no secret material in ANY response we collected ──────────────────
 
 test('A2.5: no credential shapes in any response', () => {

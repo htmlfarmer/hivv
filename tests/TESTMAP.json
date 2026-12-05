@@ -798,6 +798,7 @@
    "tests/test_mind.py",
    "tests/test_nodes_offline.py",
    "tests/test_nodes_table.py",
+   "tests/test_os_egress_profile.py",
    "tests/test_prefs_cli.py",
    "tests/test_propose_cli.py",
    "tests/test_propose_funnel_cli.py",
@@ -1795,6 +1796,9 @@
   ],
   "tests/test_openapi_drift.py": [
    "public_html/openapi.yaml"
+  ],
+  "tests/test_os_egress_profile.py": [
+   "public_html/hivv-cli.py"
   ],
   "tests/test_packaging_manifests.py": [
    "github/workflows/build-cli-binaries.yml",
