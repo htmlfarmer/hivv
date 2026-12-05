@@ -56,8 +56,11 @@ const RULES = Object.freeze([
   // content — and they are auth-exempt by design (session B's installer and
   // hivv company probe them before a token exists). /api/privacy/audit stays
   // DATA: it reveals attempted destinations, which is behavioural data.
-  { plane: 'control', re: /^\/api\/privacy\/(?:status|egress)/ },
-  { plane: 'control', re: /^\/api\/company\/manifest$/ },
+  { plane: 'control', re: /^\/api\/privacy\/(?:status|egress|manifest)/ },
+  // The SAME router serves both prefixes, so status/egress/manifest are
+  // control under either — classifying /api/company/status as data was a
+  // bug in the map, not in the door.
+  { plane: 'control', re: /^\/api\/company\/(?:status|egress|manifest)$/ },
 
   // DATA — carries content, credentials or identity
   { plane: 'data', re: /^\/v1\// },

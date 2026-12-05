@@ -234,6 +234,18 @@ def test_auth_exemptions_are_posture_not_data():
         f"AUTH_EXEMPT changed: {exempt} — only liveness/posture doors may "
         "skip bearer auth; a data door here bypasses R3 entirely"
     )
+    # C7.3: the PREFIX is a filter, classify() is the exemption. Prefix-only
+    # matching served /api/privacy/audit (DATA - a behavioural log) tokenless,
+    # because the prefix /api/privacy covers four doors of which one is data.
+    # The check must consult plane.classify before skipping auth; without this
+    # the list above is necessary but not sufficient.
+    after = src[src.find("const AUTH_EXEMPT"):]
+    window = after[:2000]
+    assert "planeLib.classify" in window and "publicSafe" in window, (
+        "AUTH_EXEMPT no longer consults plane.classify - the prefix match "
+        "alone would exempt data-plane doors under /api/privacy and "
+        "/api/company (C7.3: the prefix is a filter, classify is the exemption)"
+    )
 
 
 def test_gate_is_registered_before_the_api_mounts():

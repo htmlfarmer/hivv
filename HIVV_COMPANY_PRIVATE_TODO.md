@@ -575,8 +575,19 @@ HIVV_ALLOWED_PEERS=node2.corp,node3.corp,10.0.0.5,node:9f3a…
       that leaks.
 - [x] **P4: a company instance is not a hive node** — discovery must never
       advertise membership of a network the box deliberately did not join.
-- [ ] *wiring*: plug `plane.classify` / `plane.refuse` into the individual
-      public doors (classification ships; per-door middleware is not applied yet)
+- [x] *wiring* — **shipped 2026-12-04**: the private-mode bearer exemption
+      now consults `plane.classify(req.path).publicSafe`. The gap was real:
+      `AUTH_EXEMPT` matched by **prefix**, and `/api/privacy/*` covers four
+      doors of which `/api/privacy/audit` is DATA by rule (a behavioural log
+      of attempted destinations) — served **tokenless** to anyone who could
+      reach the socket. The prefix is now a filter; classify() is the
+      exemption (can only tighten: publicSafe is a subset of the prefix set).
+      Also fixed the map: `/api/company/{status,egress,manifest}` are the
+      SAME handlers as their `/api/privacy/*` twins, so they are control
+      under either prefix.
+      Proof: `api/tests/company-privacy.test.js` (real spawned gateway —
+      control doors 200 tokenless · audit tokenless **401** · audit+bearer
+      200) + source pin in `tests/test_private_routes.py` + plane lists.
 
 ## C8 · Work API groups ⬜
 
