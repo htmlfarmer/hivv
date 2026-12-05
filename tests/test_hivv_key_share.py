@@ -799,6 +799,13 @@ class TestTheAccessScope(unittest.TestCase):
         self.assertIn("function maySpend", ks)
         self.assertIn("function grantees", ks)
 
+
+    def test_the_doctor_names_who_may_spend_a_key(self):
+        # A key that says "share 2%" but "owner" is PRIVATE with a number on
+        # it - and the doctor must not hide that behind the share.
+        self.assertIn('_scope = str(_r.get("access_scope") or "owner")', self.cli)
+        self.assertIn('_line += f"  {_scope}"', self.cli)
+
     def test_the_cli_has_the_verbs(self):
         for verb in ("cmd_keys_access", "cmd_keys_grant", "cmd_keys_revoke", "cmd_keys_who"):
             self.assertIn(f"def {verb}(", self.cli, f"the CLI needs {verb}")
