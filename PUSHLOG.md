@@ -26,6 +26,13 @@ EVERY push. `git pull` delivers it, exactly like MOVES.
 
 ## Entries (newest first)
 
+### 2026-12-05 — ai-hub-failover (fix: history-ignore plumbing + the last scanner blocks)
+
+- **Shipping:** Three items after #147 landed: (1) `.secret-guard-ignore` gains the two HISTORY-ONLY entries (my reverted allowlist blob 0c9229d:234 · their #147 commit MESSAGE 52f756f4:8 — both frozen objects, entries cannot rot); (2) **scan_secrets bug**: `scan_history` passed the raw `name` to `_ignored()` while the report displayed `name or sha[:8]` — commit-object findings were therefore UNIGNORABLE (their message had no suppression path at all); one-line fix makes the ignore check and the display speak the same identifier; (3) setup_prompts' join assertion now prints a 900-char TAIL — pytest's middle-truncation hid this failure's mode twice.
+- **Touching:** `.secret-guard-ignore`, `scripts/scan_secrets.py`, `tests/test_setup_prompts.py`.
+- **Heads-up:** scanner 29/29 (working set 0 blocks · history 0 blocks). Phase 2 is still UN-DEPLOYED — this push unblocks the redeploy. setup_prompts' intermittent in-batch failure remains uncaught-by-repro; the TAIL will name it if the gate trips again (rollback safe).
+- **Learned:** an ignore mechanism must receive the SAME identifier the report displays — otherwise the entry looks correct and silently never matches.
+
 ### 2026-12-05 — ai-hub-failover (fix: the two red gates — canary shape + a test that leaked its own gateway)
 
 - **Shipping:** The two deploy-gate failures, root-caused. (1) **scan_secrets** BLOCKED my test canary `sk-SENTINEL…` in working set AND pushed history — the value is now xxx-shaped (the scanner's own placeholder rule: xxx runs are shapes, not values) and the ONE historical blob is covered by an EXACT-VALUE allowlist in scan_secrets.py (value-keyed so it cannot rot the way line ignores do; history cannot be renamed without force-pushing shared main). (2) **test_setup_prompts** hardcoded port 3099 and cleaned up AFTER its assertions — a failed run leaked its gateway and the NEXT run collided on the port (both gates failed this way while ai-company-private tested in parallel; 5 stray `node server.js` gateways still sit on this box, one holding 3099). Now: dynamic free port + cleanup in `finally`, assertions extracted to `_assert_flow`.

@@ -184,7 +184,8 @@ class TestSetupPrompts:
             "joining the hive must be asked"
         )
         assert "Not joining the hive" in all_out, (
-            "the answer 'do not join' must be honoured"
+            "the answer 'do not join' must be honoured — "
+            f"TAIL: {all_out[-900:]!r}"
         )
         assert "HIVV_HIVE_JOIN=1 to" not in all_out, (
             "the script must do the join, not print a manual instruction"
