@@ -786,6 +786,7 @@
    "tests/test_hive_insight.py",
    "tests/test_hivv_keys.py",
    "tests/test_hivv_pulse.py",
+   "tests/test_hub_breaker.py",
    "tests/test_hw_fingerprint.py",
    "tests/test_identity_cli.py",
    "tests/test_installer_ci.py",
@@ -1646,6 +1647,9 @@
    "api/lib/capabilities.js"
   ],
   "tests/test_hivv_pulse.py": [
+   "public_html/hivv-cli.py"
+  ],
+  "tests/test_hub_breaker.py": [
    "public_html/hivv-cli.py"
   ],
   "tests/test_hw_fingerprint.py": [
