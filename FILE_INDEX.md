@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**836 files** · **797 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**837 files** · **798 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -460,6 +460,7 @@ _live-gateway test suite (node:test — needs a running gateway)_
 - `api/tests/local-mode.test.js` — api/tests/local-mode.test.js — local-first mode + partner surface contracts.
 - `api/tests/locked-llm.test.js` — node:test suite for the locked-LLM path
 - `api/tests/match.test.js` — api/tests/match.test.js — HIVV-MATCH: the ontology, the engine, the learner.
+- `api/tests/mcp-tool-registration.test.js` — api/tests/mcp-tool-registration.test.js — ONE name, ONE seat.
 - `api/tests/memory.test.js` — api/tests/memory.test.js — HIVV-MEMORY HTTP surface (no gateway, no DB).
 - `api/tests/mind.test.js` — api/tests/mind.test.js — HIVV-MIND unit suite (no gateway, no DB).
 - `api/tests/models-page.test.js` — api/tests/models-page.test.js — the MODELS hub (/models/).
