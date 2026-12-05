@@ -23193,9 +23193,21 @@ def cmd_doctor(args) -> None:
         _gpus = _llm_gpus()
         if _gpus:
             _be = _llama_gpu_backend_present()
-            if _be:
-                print(f"  \033[32m✓\033[0m GPU backend: {_be} "
-                      f"({len(_gpus)} card(s)) — models run on the GPU")
+            _devs = _llama_usable_devices() if _be else []
+            if _be and _devs:
+                print(f"  \033[32m✓\033[0m GPU backend: {_be} — "
+                      f"{len(_devs)} device(s), models run on the GPU")
+            elif _be:
+                # The library is there and NO DEVICE comes up: the cards
+                # exist but llama.cpp cannot open them (no `render` group,
+                # or an ACL reset by a reboot). Saying "✓ models run on
+                # the GPU" here would be the exact false confidence this
+                # check exists to prevent.
+                print(f"  \033[33m!\033[0m llama.cpp has the {_be} library but "
+                      "NO usable device — models run on the CPU")
+                print("    the cards exist but llama.cpp cannot open them:")
+                print(f"      {APP} gpu")
+                print("    if they are unreadable: sudo usermod -aG render,video $USER")
             else:
                 print("  \033[33m!\033[0m the GPU is there but llama.cpp has NO "
                       "GPU backend — models run on the CPU")
@@ -28367,10 +28379,26 @@ def cmd_llm_doctor(args) -> None:
             for g in _gpus[:4])
         print(f"  ✓ GPU(s) on this box: {_names}")
         _backend = _llama_gpu_backend_present()
-        if _backend:
-            print(f"  ✓ llama.cpp GPU backend: {_backend} — models run on the GPU")
+        _devs = _llama_usable_devices() if _backend else []
+        if _backend and _devs:
+            _shown = ", ".join(d[:52] for d in _devs[:2])
+            print(f"  \033[32m✓\033[0m llama.cpp GPU backend: {_backend} — "
+                  f"{len(_devs)} device(s): {_shown}")
+        elif _backend:
+            # The library is there and NO DEVICE comes up — the exact case
+            # where the old check said "models run on the GPU": an
+            # unreadable render node (no `render` group, an ACL reset by a
+            # reboot) leaves the .so present and every model on the CPU.
+            print("  \033[31m✗\033[0m llama.cpp has the "
+                  f"{_backend} library but NO usable device — "
+                  "every model runs on the CPU")
+            print("      the cards exist but llama.cpp cannot open them")
+            print(f"      → {APP} gpu        # the cards, and why")
+            print("      → if they are unreadable: you are not in the")
+            print("        render/video group — sudo usermod -aG render,video $USER")
+            problems.append("no usable GPU device — see above")
         else:
-            print("  ✗ llama.cpp has NO GPU backend — every model runs on the CPU")
+            print("  \033[31m✗\033[0m llama.cpp has NO GPU backend — every model runs on the CPU")
             problems.append(f"{APP} llm install-llama --auto  "
                             f"(rebuilds with the GPU backend; add --no-prebuilt "
                             f"to force a source build)")
@@ -28383,10 +28411,15 @@ def cmd_llm_doctor(args) -> None:
                 except Exception as e:
                     print(f"  \033[31m✗\033[0m rebuild failed: {e}")
                 _backend = _llama_gpu_backend_present()
-                if _backend:
-                    print(f"  \033[32m✓\033[0m GPU backend: {_backend}")
+                _devs = _llama_usable_devices() if _backend else []
+                if _backend and _devs:
+                    print(f"  \033[32m✓\033[0m GPU backend: {_backend} — "
+                          f"{len(_devs)} device(s)")
                     problems[:] = [p for p in problems
-                                   if "install-llama" not in p]
+                                   if "install-llama" not in p
+                                   and "no usable GPU device" not in p]
+                elif _backend:
+                    print("  \033[31m✗\033[0m still no usable device — see above")
                 else:
                     print("  \033[31m✗\033[0m still no GPU backend — see above")
         # how the server is pinned
@@ -30513,6 +30546,33 @@ def _llm_ensure_ssl3() -> tuple[bool, str]:
     return False, (f"the official Linux llama.cpp build needs libssl.so.3 "
                    f"(OpenSSL 3) — install it and re-run:\n"
                    f"      {cmd}")
+
+
+def _llama_usable_devices() -> list:
+    """The devices llama.cpp can ACTUALLY use right now.
+
+    NOT the same question as `_llama_gpu_backend_present()`: that one asks
+    whether the shared library FILE exists, this one asks whether a DEVICE
+    comes up. A box whose /dev/dri render nodes are unreadable (not in the
+    `render` group, or an ACL reset by a reboot) has libggml-vulkan.so AND
+    no usable device — and the doctor said "✓ models run on the GPU" about
+    that box while `--list-devices` printed `(none)`. A false confidence
+    about the GPU is the one thing this must never do.
+
+    Returns the device names llama.cpp lists, or [] (no binary, no device,
+    or the probe itself failed — never raises).
+    """
+    exe = _llama_server_bin()
+    if not (os.path.isfile(exe) and os.access(exe, os.X_OK)):
+        return []
+    try:
+        r = subprocess.run([exe, "--list-devices"], capture_output=True,
+                           text=True, timeout=45)
+        out = (r.stdout or "") + (r.stderr or "")
+    except Exception:
+        return []
+    return [m.strip() for m in
+            re.findall(r"Vulkan\d+:\s*(.+?)\s*\(\d+\s*MiB", out)]
 
 
 def _llama_gpu_backend_present() -> str:
