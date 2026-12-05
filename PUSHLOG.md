@@ -26,6 +26,13 @@ EVERY push. `git pull` delivers it, exactly like MOVES.
 
 ## Entries (newest first)
 
+### 2026-12-05 — ai-hub-failover (fix(gateway): 4B — the local-file DIALECT was always lost)
+
+- **Shipping:** HIVV_FAILOVER_PLAN 4B. Two lookups that could never match: `readLocalKeys()` did not forward the file's `format` (which `hivv keys add` writes), and `loadLocalFileKeys` asked PROVIDER_DEFAULTS for `api_format` / `defaultEndpoint` — keys it calls `format` / `url`. Both always missed, so EVERY local-file key was sent in the openai dialect (a local Anthropic key 404'd on /v1/messages) with no default endpoint. Now: file dialect wins → PROVIDER_DEFAULTS.format → 'openai'; endpoint: file → PROVIDER_DEFAULTS.url. Pinned by3 tests in `api/tests/local-file-keys.test.js` (anthropic-not-openai · bare PROVIDER_DEFAULTS file gets its own url · file endpoint beats default).
+- **Touching:** `api/lib/local-mode.js` · `api/lib/router.js` · `api/tests/local-file-keys.test.js` (+3).
+- **Heads-up:** node mapped 325/325 · python mapped 67/67 · full pytest gate green on3ce31f3 (live). **NOT mine, flagged for the geography owners:** `live-numbers.test.js`'s LIVE hub-location test is red — `detectHubLocation()` runs ONCE at boot with a 4s ip-api timeout and never retries, so a boot under deploy load leaves `hub: null` for the process lifetime (posture is public, ip-api works from this box, no egress block — a boot-race, and the function's TTL guard implies re-calls that no path makes).
+- **Learned:** when a lookup key and the table's actual key names differ, BOTH sides compile happily — pin the field names in a test, not the outcome you hope for.
+
 ### 2026-12-05 — ai-hub-failover (fix: history-ignore plumbing + the last scanner blocks)
 
 - **Shipping:** Three items after #147 landed: (1) `.secret-guard-ignore` gains the two HISTORY-ONLY entries (my reverted allowlist blob 0c9229d:234 · their #147 commit MESSAGE 52f756f4:8 — both frozen objects, entries cannot rot); (2) **scan_secrets bug**: `scan_history` passed the raw `name` to `_ignored()` while the report displayed `name or sha[:8]` — commit-object findings were therefore UNIGNORABLE (their message had no suppression path at all); one-line fix makes the ignore check and the display speak the same identifier; (3) setup_prompts' join assertion now prints a 900-char TAIL — pytest's middle-truncation hid this failure's mode twice.

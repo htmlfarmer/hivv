@@ -124,3 +124,61 @@ test('P6: no-database mode refreshes file keys too (loadKeys, not just boot)', a
         assert.equal(n, 1, 'the 60s refresh must work without a database too');
     });
 });
+
+// ── 4B (HIVV_FAILOVER_PLAN): THE DIALECT WAS ALWAYS LOST ──────────────────
+//
+// Two lookups that could never match: readLocalKeys() did not forward the
+// file's `format` (which `hivv keys add` writes), and loadLocalFileKeys
+// asked PROVIDER_DEFAULTS for `api_format` / `defaultEndpoint` — keys it
+// calls `format` / `url`. Both always missed, so a local Anthropic key
+// was sent in the OPENAI dialect (404 on /v1/messages) with no default
+// endpoint. These pin the LOOKUPS (the fields themselves), red-before.
+
+test('4B: the file dialect reaches the provider — anthropic is not openai', async () => {
+    await withDataDir(async ({ writeKey, stubPool }) => {
+        // no endpoint on purpose: the default must come from PROVIDER_DEFAULTS
+        writeKey('anthropic', { api_key: 'fake-ant', format: 'anthropic' });
+        const r = new AIRouter(stubPool);
+        await r.loadKeys();
+        const entry = (r.keysByProvider.get('local:anthropic') || [])[0];
+        assert.ok(entry, 'the anthropic file key must load');
+        assert.equal(entry.provider.format, 'anthropic',
+            'the FILE dialect must win — openai-by-default is the bug');
+        assert.equal(entry.key.apiEndpoint,
+            'https://api.anthropic.com/v1/messages',
+            'a provider with no file endpoint gets PROVIDER_DEFAULTS.url');
+        assert.equal(entry.provider.defaultEndpoint,
+            'https://api.anthropic.com/v1/messages');
+    });
+});
+
+test('4B: a bare PROVIDER_DEFAULTS file loads its own format and url', async () => {
+    await withDataDir(async ({ writeKey, stubPool }) => {
+        writeKey('mimo', { api_key: 'fake-mimo' });
+        const r = new AIRouter(stubPool);
+        await r.loadKeys();
+        const entry = (r.keysByProvider.get('local:mimo') || [])[0];
+        assert.ok(entry, 'a key file with only api_key must still load');
+        assert.equal(entry.provider.format, 'openai',
+            'mimo speaks the openai dialect — PROVIDER_DEFAULTS.format');
+        assert.equal(entry.key.apiEndpoint,
+            'https://token-plan-sgp.xiaomimimo.com/v1/chat/completions',
+            'PROVIDER_DEFAULTS.url is the default endpoint (the old lookup asked for defaultEndpoint and got nothing)');
+    });
+});
+
+test('4B: the FILE endpoint beats the provider default', async () => {
+    await withDataDir(async ({ writeKey, stubPool }) => {
+        writeKey('anthropic', {
+            api_key: 'fake-ant', format: 'anthropic',
+            api_endpoint: 'https://proxy.example/v1',
+        });
+        const r = new AIRouter(stubPool);
+        await r.loadKeys();
+        const entry = (r.keysByProvider.get('local:anthropic') || [])[0];
+        assert.ok(entry);
+        assert.equal(entry.key.apiEndpoint, 'https://proxy.example/v1',
+            'an explicit file endpoint always wins');
+        assert.equal(entry.provider.format, 'anthropic');
+    });
+});

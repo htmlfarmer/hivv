@@ -1747,11 +1747,21 @@ class AIRouter {
         for (const spec of keys) {
             const name = String(spec.name || 'local-provider').toLowerCase();
             const providerDef = PROVIDER_DEFAULTS[name] || {};
+            // THE LOOKUPS MUST MATCH WHAT PROVIDER_DEFAULTS CALLS THEM:
+            // `format` and `url`. The old `api_format` / `defaultEndpoint`
+            // names ALWAYS missed (4B) — so every local-file key was sent
+            // in the openai dialect (a local Anthropic key 404'd on
+            // /v1/messages) with no default endpoint at all. The FILE's
+            // own `format` (written by `hivv keys add`) wins first.
+            const defFormat = providerDef.format || providerDef.api_format || null;
+            const defEndpoint = providerDef.url || providerDef.defaultEndpoint || null;
+            const dialect = spec.format || spec.api_format || defFormat || 'openai';
+            const endpoint = spec.api_endpoint || spec.url || defEndpoint || null;
             const provider = new AIProvider({
                 name,
                 display_name: spec.name || name,
-                api_format: spec.api_format || providerDef.api_format || 'openai',
-                default_endpoint: spec.api_endpoint || providerDef.defaultEndpoint || null,
+                api_format: dialect,
+                default_endpoint: endpoint,
                 is_cloud: providerDef.isCloud !== false,
             });
             const key = new AIKey({
@@ -1759,7 +1769,7 @@ class AIRouter {
                 provider_id: `local:${name}`,
                 key_name: name,
                 key_value: spec.api_key,
-                api_endpoint: spec.api_endpoint || providerDef.defaultEndpoint || null,
+                api_endpoint: endpoint,
                 model: spec.model || null,
                 priority: spec.priority || 50,
                 weight: 1,
