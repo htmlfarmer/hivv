@@ -63,9 +63,14 @@ jobs:
           tar -czf "hivv-company-$VER.tar.gz" -C "$STAGE" "hivv-company-$VER"
           sha256sum "hivv-company-$VER.tar.gz" | tee "hivv-company-$VER.sha256"
           # sanity: the layout --bundle expects (strip-components=1) and the
-          # vendored marker the installer's npm-skip keys on
-          tar -tzf "hivv-company-$VER.tar.gz" | grep -q "^hivv-company-$VER/api/package.json$"
-          tar -tzf "hivv-company-$VER.tar.gz" | grep -q "^hivv-company-$VER/api/node_modules/.package-lock.json$"
+          # vendored marker the installer's npm-skip keys on.
+          # Listing to a FILE, never "tar | grep -q": grep -q exits at the
+          # first match, tar then dies on EPIPE, and pipefail turns a
+          # PASSING check into exit 2 (found live on the first dispatch).
+          tar -tzf "hivv-company-$VER.tar.gz" > .bundle-listing
+          grep -q "^hivv-company-$VER/api/package.json$" .bundle-listing
+          grep -q "^hivv-company-$VER/api/node_modules/.package-lock.json$" .bundle-listing
+          rm -f .bundle-listing
           echo "bundle OK ($(du -h "hivv-company-$VER.tar.gz" | cut -f1))"
 
       - name: Sign (GitHub artifact attestation)
