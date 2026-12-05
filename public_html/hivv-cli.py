@@ -207,6 +207,11 @@ _ANSI_RE = re.compile(r"\033\[[0-9;]*[A-Za-z]")
 # Runtime flags (set from CLI args)
 PLAIN_OUTPUT = False
 NO_THINK = False
+# Phase 2 (HIVV_FAILOVER_PLAN): the degraded ladder runs when the hub is
+# unreachable — --no-degrade keeps the old hard failure, --key pins which
+# local key the ladder may use (default: every key on this box, in order).
+NO_DEGRADE = False
+DEGRADE_KEY = ""
 
 # ── the waiting screen ───────────────────────────────────────────────────
 # A chat spends ~0.8s on the roster + perf fetch + TCP/ctx probes before the
@@ -20735,12 +20740,12 @@ def _split_local_chat(message: list) -> tuple[bool, str]:
     return False, " ".join(parts)
 
 
-def _chat_local_only(msg: str, *, stream: bool = True, think_off: bool = True) -> None:
-    """Chat ONLY with this machine's LLM(s) — no peers, no hub, no network.
+def _local_chat_ports() -> list:
+    """The local LLM ports worth trying: the detector + HIVV_LOCAL_ENDPOINTS
+    (localhost only) + the common four, keyed (locked) servers skipped.
 
-    `hivv chat --local` (alias `hivv chat local …`): candidates come from the
-    local detector + HIVV_LOCAL_ENDPOINTS (localhost only) + the common ports;
-    the first server that streams real content wins. Works fully offline."""
+    Shared by `hivv chat --local` and the degraded ladder (Phase 2) so the
+    two can never disagree about what 'local' means."""
     ports: list = []
     for m in _detect_local_ai() or []:
         if m.get("locked"):
@@ -20764,6 +20769,16 @@ def _chat_local_only(msg: str, *, stream: bool = True, think_off: bool = True) -
     for p in (8080, 8090, 11434, 1234):
         if p not in ports:
             ports.append(p)
+    return ports
+
+
+def _chat_local_only(msg: str, *, stream: bool = True, think_off: bool = True) -> None:
+    """Chat ONLY with this machine's LLM(s) — no peers, no hub, no network.
+
+    `hivv chat --local` (alias `hivv chat local …`): candidates come from the
+    local detector + HIVV_LOCAL_ENDPOINTS (localhost only) + the common ports;
+    the first server that streams real content wins. Works fully offline."""
+    ports = _local_chat_ports()
 
     tried = []
     for port in ports:
@@ -20890,6 +20905,99 @@ def _chat_local_only(msg: str, *, stream: bool = True, think_off: bool = True) -
         f"    garbage output earlier = likely corrupt file: {APP} llm pull-gguf gemma-4:e2b"
         f" (resumes + verifies) then {APP} llm setup\n"
         f"    or chat with the hive: {APP} chat \"{msg[:40]}\"")
+
+
+def _degrade_chat(msg: str, *, stream: bool, think_off: bool,
+                  reason: str) -> None:
+    """THE LADDER — `hivv chat` when the HUB is unreachable (Phase 2).
+
+    1. this machine's LLM (the same probe as `hivv chat --local`)
+    2. the provider keys stored on THIS box — straight to the provider,
+       never through hivv.org (L2: the key never leaves this machine)
+    3. an honest report of every door tried (L1: degrade, never brick ·
+       L3: always say WHO answered) — never a hang, never silence.
+
+    Prints an answer and returns on success (exit 0); exits 1 after the
+    report. `--no-degrade` never reaches here — the caller keeps the old
+    hard failure instead."""
+    _spin_off()
+    notes: list = []
+
+    # ── rung 1: this machine's own LLM ─────────────────────────────
+    # Pre-probe first: _chat_local_only() dies (sys.exit) with a big
+    # "nothing listening" message when no port is open, and that noise
+    # must not precede a key that is about to answer.
+    open_ports = [p for p in _local_chat_ports()
+                  if _tcp_ok("127.0.0.1", p, timeout=0.4)]
+    if open_ports:
+        try:
+            _chat_local_only(msg, stream=stream, think_off=think_off)
+            return                      # answered (or printed its own truth)
+        except SystemExit as e:
+            if not e.code:
+                return
+            notes.append(f"local LLM ({', '.join(str(p) for p in open_ports)}): "
+                         "listening but gave nothing usable")
+    else:
+        notes.append("local LLM: none listening")
+
+    # ── rung 2: the keys on THIS box, direct to the provider ───────
+    keys = _key_list()
+    if DEGRADE_KEY:
+        keys = [k for k in keys
+                if str(k.get("name") or "").lower() == DEGRADE_KEY.lower()]
+        if not keys:
+            notes.append(f"key {DEGRADE_KEY!r}: not on this box")
+    elif not keys:
+        notes.append(f"keys: none on this box ({APP} keys add <provider> …)")
+    max_tok = int(os.environ.get("HIVV_DEGRADE_MAX_TOKENS", "1024"))
+    for rec in keys:
+        label = str(rec.get("name") or "key")
+        base = str(rec.get("api_endpoint") or "")
+        api_key = str(rec.get("api_key") or "")
+        if not base or not api_key:
+            notes.append(f"{label}: file has no endpoint or no key")
+            continue
+        dialect = str(rec.get("format") or "openai")
+        model = (str(rec.get("model") or "")
+                 or (_key_default_model(rec.get("provider")) or ""))
+        body = {"messages": [{"role": "user", "content": msg}],
+                "stream": False, "max_tokens": max_tok}
+        if model:
+            body["model"] = model
+        # _key_request talks ONLY to the provider — hivv.org is not involved.
+        cstatus, craw, _ms = _key_request(_key_chat_url(base, dialect), api_key,
+                                          dialect, method="POST", body=body,
+                                          timeout=60)
+        if cstatus == 200:
+            answer = _key_answer(craw)
+            if answer:
+                if not PLAIN_OUTPUT:
+                    print(f"\033[2m{HUB.rstrip('/')} unreachable — answering "
+                          f"from your {label} key (direct, no hub)\033[0m")
+                print(answer)
+                if (not PLAIN_OUTPUT and model
+                        and os.environ.get("HIVV_RECEIPTS", "on").lower()
+                        not in ("off", "0", "no")):
+                    print(f"\033[2m  — answered by "
+                          f"{rec.get('provider') or label}/{model} "
+                          f"(direct, local-key)\033[0m")
+                return
+            notes.append(f"{label}: HTTP 200 but no answer in the body")
+            continue
+        # Never the body, never the key (L2): status is the whole story here.
+        notes.append(f"{label}: "
+                     + ("network error" if cstatus == 0
+                        else f"HTTP {cstatus}"))
+
+    # ── rung 3: the honest report (L3) ─────────────────────────────
+    print(f"\033[33m✗ {HUB.rstrip('/')} unreachable — "
+          f"nothing local could answer\033[0m")
+    print(f"  hub:   {reason}")
+    for n in notes:
+        print(f"  · {n}")
+    print(f"  next:  {APP} keys status · {APP} chat --local · {APP} fallback")
+    sys.exit(1)
 
 
 # ── hivv exam — first-boot quality check for a new node's brain ─────────────
@@ -22727,16 +22835,21 @@ def _do_chat(msg: str, stream: bool = True, mode: str | None = None,
             print(f"  \033[1;33m→\033[0m or check the network:  \033[1m{APP} nodes\033[0m")
         print()
 
-    # ── circuit breaker: a hub we already KNOW is down must not cost a
-    #    60s hang — fail fast and honestly (Phase 1A). Phase 2 swaps this
-    #    block for the degraded ladder (local LLM → your own keys). ─────
+    # ── circuit breaker → THE LADDER (HIVV_FAILOVER_PLAN Phase 2): a hub
+    #    we already KNOW is down must not cost a 60s hang — degrade to
+    #    this machine's LLM, then the keys on this box, then say so.
+    #    --no-degrade keeps the Phase 1A fast failure instead. ──────────
     _hb, _hb_left = _hub_health_state()
     if _hb == "down":
         _spin_off()
-        print(f"\033[33m✗ {HUB.rstrip('/')} unreachable\033[0m — failing fast "
-              f"(circuit open, retry in {int(_hb_left) + 1}s)")
-        print(f"  probe now: {APP} health · offline chat: {APP} chat --local")
-        sys.exit(1)
+        if NO_DEGRADE:
+            print(f"\033[33m✗ {HUB.rstrip('/')} unreachable\033[0m — failing fast "
+                  f"(circuit open, retry in {int(_hb_left) + 1}s)")
+            print(f"  probe now: {APP} health · offline chat: {APP} chat --local")
+            sys.exit(1)
+        return _degrade_chat(msg, stream=direct_stream, think_off=think_off,
+                             reason=f"{HUB.rstrip('/')} unreachable — circuit "
+                                    f"open, retry in {int(_hb_left) + 1}s")
 
     if not hub_stream:
         _spin("🌐 asking hivv.org…")
@@ -22750,6 +22863,11 @@ def _do_chat(msg: str, stream: bool = True, mode: str | None = None,
             _print_no(p)
             return
         if not (200 <= code < 300):
+            if code == 0 and not NO_DEGRADE:
+                # code 0 = the hub NEVER answered (breaker fast-fail or a
+                # socket error) → THE LADDER (Phase 2).
+                return _degrade_chat(msg, stream=direct_stream,
+                                     think_off=think_off, reason=str(p))
             print(f"Error {code}: {p}")
             _print_tips(f"{p}")
             return
@@ -22904,7 +23022,13 @@ def _do_chat(msg: str, stream: bool = True, mode: str | None = None,
             _spin_off()
             err_msg = str(e)
             _hub_health_note_netfail(err_msg)
-            # Show exactly what was tried
+            # THE LADDER (Phase 2): the hub never answered — try this
+            # machine's LLM, then the keys on this box, then say so.
+            if not NO_DEGRADE:
+                return _degrade_chat(msg, stream=direct_stream,
+                                     think_off=think_off,
+                                     reason=f"network error: {err_msg}")
+            # Show exactly what was tried (--no-degrade: the old failure)
             route_path = f"{HUB}/api/chat"
             if provider:
                 route_path += f" → {provider}"
@@ -37343,6 +37467,10 @@ def build_parser() -> argparse.ArgumentParser:
                     help="routing strategy: smart=best model · cheap=free compute · fast=lowest latency · private=no cloud")
     sp.add_argument("--local", action="store_true",
                     help="ONLY this machine's LLM — no peers, no hub (works offline); alias: hivv chat local MSG")
+    sp.add_argument("--no-degrade", action="store_true",
+                    help="when the hub is unreachable, FAIL instead of falling back to this machine's LLM / stored keys")
+    sp.add_argument("--key", default=None, metavar="NAME",
+                    help="degraded path: answer from THIS stored key only (hivv keys list)")
     sp.add_argument("message", nargs=argparse.REMAINDER)
     sp = sub.add_parser("completions", help="POST /v1/chat/completions (OpenAI-compatible)")
     sp.add_argument("message", nargs=argparse.REMAINDER)
@@ -41877,6 +42005,8 @@ def main(argv: list[str]) -> None:
     global PLAIN_OUTPUT, NO_THINK
     PLAIN_OUTPUT = bool(getattr(args, "plain", False))
     NO_THINK = bool(getattr(args, "no_think", False))
+    NO_DEGRADE = bool(getattr(args, "no_degrade", False))
+    DEGRADE_KEY = str(getattr(args, "key", None) or "")
     # apply --hub override
     if getattr(args, "hub", None):
         HUB = args.hub

@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**854 files** · **815 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**858 files** · **819 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -41,12 +41,14 @@ Open work lives in **`HIVV_BACKLOG.md`**; the log of shipped features lives in
 
 _repository root — guides, plans, entry scripts_
 
+- `.dockerignore` — .dockerignore — what the company image does NOT need
 - `.gitignore` — HIVV — a distributed AI network (at home and around the world)
 - `.secret-guard-ignore` — .secret-guard-ignore — known false positives for scripts/scan_secrets.py
 - `.secret-guard-suppress` — .secret-guard-suppress — regex SUPPRESSIONS for the machine-wide guard hook
 - `056.sql` — 056_ai_key_access.sql — WHO may spend a key.
 - `AGENTS.md` — AGENTS.md — AI Guide for HIVV
 - `CONTRIBUTING.md` — Contributing to HIVV
+- `Dockerfile` — Dockerfile — HIVV Company Private edition
 - `FILE_INDEX.md` — FILE_INDEX.md — what every file in this repo is
 - `FUTURE_NOTES.md` — HIVV.org — Future Architecture Notes
 - `HIVV_ACCESS_PLAN.md` — HIVV Access Plan — free hive tier · private keys · sellable access · free-area controls
@@ -773,6 +775,7 @@ _the advanced chat UI — shell, theme, app logic (3 files on purpose)_
 - `public_html/companies/AGENTS.md` — HIVV Company Private — setup guide for AI agents
 - `public_html/companies/API.md` — HIVV Company Private — API reference
 - `public_html/companies/ARCHITECTURE.md` — HIVV Company Private — architecture
+- `public_html/companies/DEPLOYMENT.md` — Deployment matrix — where this runs, and what is actually tested
 - `public_html/companies/INSTALL.md` — Installing HIVV Company Private
 - `public_html/companies/MCP.md` — MCP against a company-private HIVV
 - `public_html/companies/PRIVACY.md` — HIVV Company Private — the privacy architecture
@@ -1072,6 +1075,7 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_boot_command.py` — Tests for `hivv boot` — the auto-start-at-login toggle — and for the
 - `tests/test_bridge.py` — Bridge tests — the kwaai <-> hivv.org hive-to-hive link (open-hives/0.1).
 - `tests/test_chat_attachments.py` — Chat attachments — the laws, pinned.
+- `tests/test_chat_degrade.py` — The degraded chat ladder — HIVV_FAILOVER_PLAN Phase 2.
 - `tests/test_cli_chat_diagnostics.py` — Regression tests for the CLI's chat-silence diagnostic + volunteer copy.
 - `tests/test_cli_discovery.py` — Discovery + surgery: `hivv help <anything>` (fuzzy search) and `hivv remove`.
 - `tests/test_cli_install.py` — Regression tests: the `hivv` COMMAND must exist, and `hivv update` must

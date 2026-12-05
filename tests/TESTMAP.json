@@ -749,6 +749,7 @@
    "tests/test_bee_chat.py",
    "tests/test_board.py",
    "tests/test_boot_command.py",
+   "tests/test_chat_degrade.py",
    "tests/test_cli_chat_diagnostics.py",
    "tests/test_cli_discovery.py",
    "tests/test_cli_install.py",
@@ -1431,6 +1432,9 @@
    "public_html/command-center.html",
    "public_html/control.html",
    "public_html/js/hivv-nav.js"
+  ],
+  "tests/test_chat_degrade.py": [
+   "public_html/hivv-cli.py"
   ],
   "tests/test_cli_chat_diagnostics.py": [
    "public_html/hivv-cli.py"

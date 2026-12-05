@@ -42,11 +42,16 @@ REPO = Path(__file__).resolve().parents[1]
 CLI_PATH = REPO / "public_html" / "hivv-cli.py"
 
 # Isolate state/config/HUB before the module computes its paths (the
-# contract from test_failure_diagnostics / test_cli_install).
+# contract from test_failure_diagnostics / test_cli_install). The dirs are
+# kept as MODULE VARS: another module's restore fixture may pop these env
+# vars before our subprocess tests run, and reading the live env then
+# raises KeyError (found running alongside test_chat_degrade, 2026-12-05).
 _PRE = {v: os.environ.get(v) for v in
         ("HIVV_STATE_DIR", "HIVV_CONFIG_DIR", "HIVV_HUB")}
-os.environ["HIVV_STATE_DIR"] = tempfile.mkdtemp(prefix="hivv-test-breaker-")
-os.environ["HIVV_CONFIG_DIR"] = tempfile.mkdtemp(prefix="hivv-test-breaker-cfg-")
+_OWN_STATE = tempfile.mkdtemp(prefix="hivv-test-breaker-")
+_OWN_CONFIG = tempfile.mkdtemp(prefix="hivv-test-breaker-cfg-")
+os.environ["HIVV_STATE_DIR"] = _OWN_STATE
+os.environ["HIVV_CONFIG_DIR"] = _OWN_CONFIG
 os.environ["HIVV_HUB"] = "http://127.0.0.1:9"   # closed port, never a real hub
 
 
@@ -281,7 +286,7 @@ class TestStateFileDiscipline:
 def _run_whoami(state_dir: str) -> subprocess.CompletedProcess:
     env = dict(os.environ)
     env["HIVV_STATE_DIR"] = state_dir
-    env["HIVV_CONFIG_DIR"] = os.environ["HIVV_CONFIG_DIR"]
+    env["HIVV_CONFIG_DIR"] = _OWN_CONFIG       # ours, not the live env's
     env["HIVV_HUB"] = "http://127.0.0.1:9"     # closed port
     return subprocess.run(
         [sys.executable, str(CLI_PATH), "whoami"],
