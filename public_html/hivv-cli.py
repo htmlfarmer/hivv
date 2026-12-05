@@ -7680,7 +7680,8 @@ def cmd_gpu(args):
 
 
 def _llm_vram_gate(model_path: str, port: int,
-                    gpu: int | None = None) -> tuple[bool, str]:
+                    gpu: int | None = None,
+                    offload: bool = True) -> tuple[bool, str]:
     """Pre-flight before spawning llama-server → (ok, msg).
 
     masjid 2026-11-18: a stray qwen on :8081 plus a full 4 GB card meant the
@@ -7688,7 +7689,12 @@ def _llm_vram_gate(model_path: str, port: int,
     SIGABRT → systemd restart-storm forever. This gate refuses the two
     GROSS mistakes (card already full · another llama owns a tight card) and
     warns on thin headroom; StartLimit bounds whatever slips through.
-    ok=False → do not start (message says what to do). Override: HIVV_LLM_FORCE_START=1."""
+    ok=False → do not start (message says what to do). Override: HIVV_LLM_FORCE_START=1.
+
+    `offload=False` says the model is NOT going onto this card (CPU launch —
+    `_llm_effective_offload()`), so every check below would be a false alarm
+    about a card the model never touches. The callers pass it because the
+    default here is the SAFE one: gate when in doubt."""
     if os.environ.get("HIVV_LLM_FORCE_START"):
         return True, ""
     # THE CARD MATTERS. Asking for the machine-wide minimum refuses a
@@ -7705,12 +7711,25 @@ def _llm_vram_gate(model_path: str, port: int,
             return True, ""
     except (TypeError, ValueError):
         pass
+    if not offload:
+        return True, ""                  # no -ngl → llama.cpp runs it on the CPU
     free, total = free_total
     try:
         file_mib = os.path.getsize(model_path) // (1024 * 1024)
     except OSError:
         return True, ""                  # caller already validated the file
     headroom = file_mib + 768            # weights (worst case full offload) + KV/compute floor
+    # TOO SMALL is not FULL. A 512 MiB card with 512 MiB free has nothing on
+    # it — it simply cannot hold this model, and "GPU is full" sent people
+    # hunting for stray processes on a card that was never busy (512 MB
+    # report, 2026-12-05). No amount of reaping helps: the TOTAL is short.
+    if total < headroom:
+        return False, (f"GPU too small for {os.path.basename(model_path)}: "
+                       f"{total} MiB total, ~{headroom} MiB needed "
+                       f"(weights + the 768 MiB KV floor) — nothing fits this "
+                       f"card. Run it on the CPU: {APP} llm config --set ngl=0 "
+                       f"&& {APP} restart llm · or pick a model that fits: "
+                       f"{APP} llm suggest · override: HIVV_LLM_FORCE_START=1")
     if free < 1024:
         return False, (f"GPU is full: {free}/{total} MiB free — llama-server "
                        f"would abort on its first prompt. consumers: "
@@ -7745,7 +7764,10 @@ def _llm_start_component() -> tuple[bool, str]:
     cfg = _llm_config()
     model = str(cfg.get("model") or llm.get("model") or "")
     if not model:
-        dflt = "gemma-4:e2b"
+        # Adopt whatever GGUF is actually HERE — never one hardcoded model.
+        # A box that downloaded qwen3:0.6b looked unconfigured forever,
+        # because only gemma-4:e2b was ever checked.
+        dflt = _llm_model_on_disk()      # "" when nothing is here — see below
         info = _GGUF_MODELS.get(dflt)
         if info and os.path.exists(os.path.join(_LLAMA_CPP_MODELS, info["file"])):
             llm = {"model": dflt, "port": 8080, "host": "127.0.0.1", "ctx": 4096}
@@ -7813,7 +7835,8 @@ def _llm_start_component() -> tuple[bool, str]:
                         _gpu = int(_unit[len("llama-gpu"):].split(".")[0])
                     except ValueError:
                         _gpu = None
-                g_ok, g_msg = _llm_vram_gate(_mp, port, gpu=_gpu)
+                g_ok, g_msg = _llm_vram_gate(
+                    _mp, port, gpu=_gpu, offload=_llm_effective_offload())
                 if not g_ok:
                     return False, g_msg
                 if g_msg:
@@ -7920,7 +7943,8 @@ def _llm_start_component() -> tuple[bool, str]:
         return False, f"model file problem: {reason} — {APP} llm pull-gguf {model}"
     cmd = [srv, "-m", model_path, "-c", str(ctx), "--host", host,
            "--port", str(port)] + _llm_extra_args()
-    g_ok, g_msg = _llm_vram_gate(model_path, port)
+    g_ok, g_msg = _llm_vram_gate(model_path, port,
+                                 offload=_llm_effective_offload())
     if not g_ok:
         return False, g_msg
     if g_msg:
@@ -20696,7 +20720,7 @@ def _chat_local_only(msg: str, *, stream: bool = True, think_off: bool = True) -
         + ", ".join(str(p) for p in ports[:6]) + ")\n"
         f"    just installed / not started yet: {APP} llm setup\n"
         f"    was it running before? it DIED — check: tail -20 {STATE_DIR}/llama-setup.log\n"
-        f"    garbage output earlier = likely corrupt file: {APP} llm pull-gguf gemma-4:e2b"
+        f"    garbage output earlier = likely corrupt file: {APP} llm pull-gguf {_llm_model_on_disk() or _llm_default_pick()}"
         f" (resumes + verifies) then {APP} llm setup\n"
         f"    or chat with the hive: {APP} chat \"{msg[:40]}\"")
 
@@ -28050,15 +28074,58 @@ def _llm_gpu_offload_default() -> bool:
     there. Same rule on a legacy Mac (macOS < 11): it builds CPU-only, so
     `-ngl 99` would be offload requested of a binary with nothing to
     offload to.
+
+    And the same rule for a card too SMALL for anything we ship: a 512 MB
+    card cannot hold the weights plus the 768 MiB KV floor, so `-ngl 99`
+    asks it to allocate what it never had — the model runs on the CPU
+    instead, and `hivv llm suggest` says so out loud. At least one card
+    must fit at least one model. An UNKNOWN vram gets the benefit of the
+    doubt (a size we could not read is not evidence of a tiny card).
     """
     if sys.platform == "darwin":
         return not _darwin_legacy()
-    for g in _llm_gpus():
-        if g.get("backend") in ("cuda", "vulkan", "hip"):
-            return True
-        if g.get("vram_mib"):
+    gpus = _llm_gpus()
+    if not gpus:
+        return False
+    try:
+        smallest = _llm_ladder()[0]      # smallest catalog key, by size
+    except Exception:
+        smallest = None
+    for g in gpus:
+        if not (g.get("backend") in ("cuda", "vulkan", "hip")
+                or g.get("vram_mib")):
+            continue
+        vram = int(g.get("vram_mib") or 0)
+        if not vram or smallest is None:
+            return True                  # size unknown → benefit of the doubt
+        if _llm_model_fits(smallest, vram):
             return True
     return False
+
+
+def _llm_effective_offload(cfg: dict | None = None) -> bool:
+    """Will the NEXT launch put the model ON the GPU? (the -ngl decision)
+
+    The same ladder `_llm_extra_args` walks — config ngl > $HIVV_LLM_NGL >
+    the platform default — because the VRAM gate must gate the launch that
+    is actually going to happen. Gating a CPU launch refuses models for a
+    card they were never going to touch, and a launch with no -ngl at all
+    is llama.cpp's own default of 0 (CPU).
+    """
+    cfg = _llm_config() if cfg is None else cfg
+    try:
+        n = cfg.get("ngl")
+        if n not in (None, ""):
+            return int(n) != 0
+    except (TypeError, ValueError):
+        pass
+    env = os.environ.get("HIVV_LLM_NGL", "").strip()
+    if env:
+        try:
+            return int(env) != 0
+        except ValueError:
+            pass
+    return _llm_gpu_offload_default()
 
 
 def _llm_gpu_pin_env(gpus: list, gpu_index: int) -> tuple[str, str]:
@@ -28449,6 +28516,11 @@ def _llm_pick_model(specs):
     ram       = specs.get("ram_gb") or 0
     cpu_count = specs.get("cpu_count") or 1
     apple     = bool(specs.get("apple_silicon"))
+    # A GPU that matched its VRAM range but holds NO model (512 MB: even the
+    # 0.46 GB model needs weights + the 768 MiB KV floor). Such a box runs
+    # on the CPU — remember it so the CPU tiers below can answer honestly
+    # instead of falling through to "could not classify hardware".
+    gpu_too_small = None      # (name, vram_gb) once proven
 
     for t in _LLM_TIERS:
         req = t["require"]
@@ -28470,27 +28542,248 @@ def _llm_pick_model(specs):
             # nothing does (a 2 GB card must not be handed a 3 GB model).
             fits = [m for m in t["models"] if _llm_model_fits(m[0], vram_mib)]
             if not fits:
+                gname = (specs.get("gpu") or {}).get("name", "GPU")
+                gpu_too_small = (gname, vram_gb)
                 continue
             gname = (specs.get("gpu") or {}).get("name", "GPU")
             gven  = (specs.get("gpu") or {}).get("vendor", "gpu")
             return (t["tier"], fits,
                     f"{gname} ({gven}) with {vram_gb} GB VRAM detected")
-        # CPU-only tiers — explicitly skip when the box has a GPU
-        # (so GPU boxes can't accidentally fall into a CPU tier).
-        if has_gpu:
+        # CPU-only tiers — skip when the box has a USABLE GPU (so GPU boxes
+        # can't accidentally fall into a CPU tier). A GPU too small for ANY
+        # model is no GPU for our purposes: the model will run on the CPU.
+        if has_gpu and not gpu_too_small:
             continue
         # Match on RAM + CPU core count.
         min_r = t.get("min_ram_gb", 0); max_r = t.get("max_ram_gb", 9999)
         min_c = t.get("min_cpu", 0);    max_c = t.get("max_cpu", 9999)
         if min_r <= ram <= max_r and min_c <= cpu_count <= max_c:
-            if t["tier"] == "no-gpu-8core":
+            if gpu_too_small:
+                why = (f"{gpu_too_small[0]} with {gpu_too_small[1]} GB VRAM holds no "
+                       f"model — CPU picks ({cpu_count} cores / {ram} GB RAM)")
+            elif t["tier"] == "no-gpu-8core":
                 why = f"{cpu_count}-core CPU, no GPU — gemma4:e2b is the sweet spot"
             else:
                 why = f"{cpu_count}-core CPU, {ram} GB RAM, no GPU — CPU-friendly models"
             return (t["tier"], t["models"], why)
     # Fallback — couldn't classify (very rare; e.g. ram is huge, no GPU, <8 cores).
+    if gpu_too_small:
+        return ("fallback", _FALLBACK_TIER["models"],
+                f"{gpu_too_small[0]} with {gpu_too_small[1]} GB VRAM holds no model "
+                f"— defaulting to smallest tier (CPU)")
     return ("fallback", _FALLBACK_TIER["models"],
             "could not classify hardware — defaulting to smallest tier")
+
+
+# ── WHICH model? the hardware picks, the PERSON chooses ──────────────────────
+#
+# `llm setup` used to hardcode gemma-4:e2b (3.1 GB) as the thing to download
+# on EVERY box — a 2-core laptop and a 512 MB card included — while `llm
+# suggest` already had the tier engine that answers the question properly.
+# These three helpers hand that answer to the download step, and hand the
+# DECISION to the person, with what fits printed next to each option.
+
+
+def _llm_specs_vram_mib(specs: dict | None) -> int:
+    """The biggest card's VRAM in MiB, from EITHER spelling.
+
+    `_llm_sys_specs()` reports `gpu.vram_gb` (rounded) while the inventory
+    rows carry `gpu.vram_mib` (exact). Reading only one of them is how a
+    fit check silently answers "no card" on a perfectly good GPU box.
+    """
+    g = ((specs or {}).get("gpu")) or {}
+    try:
+        if g.get("vram_mib"):
+            return int(g["vram_mib"])
+        return int(round(float(g.get("vram_gb") or 0) * 1024))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _llm_ram_budget_gb(specs: dict | None) -> float:
+    """GB a model may occupy when it must run on the CPU.
+
+    `_ollama_budget`'s CPU branch exactly — minus its GPU term, which
+    would answer the wrong question on a box whose card is too small to
+    hold anything (0.5 GB of "budget" from a 512 MB card is not a budget).
+    """
+    specs = specs or {}
+    ram = float(specs.get("ram_gb") or 8)
+    cpu = int(specs.get("cpu_count") or 1)
+    return round(min(ram * 0.5, 4.0 if cpu < 8 else 8.0), 1)
+
+
+def _llm_default_pick(specs: dict | None = None) -> str:
+    """The catalog key THIS box should download by default.
+
+    The hardware's own tier answer — the same engine `llm suggest` uses —
+    resolved to a catalog key. `gemma-4:e2b` survives only as the
+    FALLBACK when the tier engine has nothing to say; it is no longer the
+    first guess. A 512 MB card or a 2-core box must not be handed a 3.1 GB
+    download just because the hive likes it (it is a fine model — on a box
+    that can hold it).
+    """
+    try:
+        if specs is None:
+            specs = _llm_sys_specs()
+        tier, models, _why = _llm_pick_model(specs)
+        resolved = [k for k in (_gguf_for_tag(n) for n, _d in models)
+                    if k and k in _GGUF_MODELS]
+        if tier == "fallback" and resolved:
+            # The engine could NOT classify this box — "smallest tier" is a
+            # safe default, not an opinion (a 128 GB box would otherwise be
+            # handed a 0.4 GB model). Let the RAM budget decide instead:
+            # half of RAM, capped, is exactly the "still fast here" ceiling
+            # `_ollama_budget` defines, so the biggest model under it is the
+            # most capable pick that is still a sensible one.
+            budget = _llm_ram_budget_gb(specs)
+            for k in reversed(_llm_ladder()):
+                if float((_GGUF_MODELS.get(k) or {}).get("size_gb") or 0) <= budget:
+                    return k
+        for key in resolved:
+            return key
+    except Exception:
+        pass
+    return "gemma-4:e2b"
+
+
+def _llm_fit_note(key: str, specs: dict | None) -> str:
+    """One honest phrase about whether `key` belongs on THIS box."""
+    specs = specs or {}
+    size = float((_GGUF_MODELS.get(key) or {}).get("size_gb") or 0)
+    vram = _llm_specs_vram_mib(specs)
+    if vram:
+        if _llm_model_fits(key, vram):
+            return "fits the GPU"
+        return ("runs on the CPU" if size <= _llm_ram_budget_gb(specs)
+                else "too big for this box")
+    if not specs:
+        return ""
+    return "fits this box" if size <= _llm_ram_budget_gb(specs) else "too big for this box"
+
+
+def _llm_choose_download(default_key: str, specs: dict | None = None) -> str:
+    """WHICH model to download — several choices, smallest first.
+
+    The tier engine already said what the hardware should run
+    (`_llm_default_pick`); this puts the options in front of the person
+    with one honest line about what fits the card, and lets them pick.
+    Enter keeps the hardware's pick. A non-TTY, a closed stdin and any
+    surprise all fall straight back to `default_key` — a menu is a
+    courtesy, never a wall.
+    """
+    specs = dict(specs or _llm_sys_specs() or {})
+    try:
+        _tier, models, _why = _llm_pick_model(specs)
+        tier_keys = [k for k in (_gguf_for_tag(n) for n, _d in models) if k]
+    except Exception:
+        tier_keys = []
+    try:
+        ladder = _llm_ladder()
+    except Exception:
+        ladder = []
+    vram = _llm_specs_vram_mib(specs)
+
+    def _affordable(k):
+        """Fits the card, or fits the RAM it would fall back to."""
+        if vram and _llm_model_fits(k, vram):
+            return True
+        size = float((_GGUF_MODELS.get(k) or {}).get("size_gb") or 0)
+        return size <= _llm_ram_budget_gb(specs)
+
+    # A SPREAD, not a wall of near-identical tiny models: the tier's own
+    # picks, the tiniest (a slow box deserves a real 0.5B option), and the
+    # biggest this box could still run — so the menu spans what is possible
+    # instead of four models that differ by 300 MB.
+    biggest = None
+    for k in reversed(ladder):
+        if _affordable(k):
+            biggest = k
+            break
+
+    keys: list = []
+
+    def _add(k):
+        if k and k in _GGUF_MODELS and k not in keys and len(keys) < 8:
+            keys.append(k)
+
+    # ORDER IS PRIORITY: the fillers at the end are the ones a cap drops.
+    for k in tier_keys:            # 1. what THIS hardware says it should run
+        _add(k)
+    _add(default_key)              # 2. the pick itself (usually already #1)
+    _add(biggest)                  # 3. the top of what this box can run
+    for k in ladder[:4]:           # 4. the small end — the 0.5B / 1B class
+        _add(k)
+    keys.sort(key=lambda k: (float((_GGUF_MODELS[k] or {}).get("size_gb") or 0), k))
+    if not keys:
+        return default_key
+
+    gname = str(((specs.get("gpu") or {}).get("name")) or "GPU")
+    print()
+    print(f"  \033[1mwhich model should this box download?\033[0m")
+    if vram:
+        fits = [k for k in keys if _llm_model_fits(k, vram)]
+        if fits:
+            print(f"  \033[2m{len(fits)} of these fit your {gname} ({vram} MiB); "
+                  f"the others run on the CPU\033[0m")
+        else:
+            print(f"  \033[33mNONE of these fit your {gname} ({vram} MiB) — "
+                  f"every option below runs on the CPU\033[0m")
+    for i, k in enumerate(keys, 1):
+        info = _GGUF_MODELS[k]
+        mark = "   \033[1m← your hardware's pick\033[0m" if k == default_key else ""
+        print(f"    {i}) {k:<16} ~{info.get('size_gb', '?')} GB   "
+              f"{_llm_fit_note(k, specs)}{mark}")
+    if not sys.stdin.isatty():
+        return default_key
+    while True:
+        try:
+            ans = input(f"  model [1-{len(keys)}] (Enter = {default_key}): ").strip()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            return default_key
+        if not ans:
+            return default_key
+        if ans.isdigit() and 1 <= int(ans) <= len(keys):
+            return keys[int(ans) - 1]
+        if ans in _GGUF_MODELS:
+            return ans
+        print(f"  ? type 1-{len(keys)}, or a model key")
+
+
+def _llm_model_on_disk() -> str:
+    """A catalog key whose GGUF really is in the models dir — or "".
+
+    Hints and defaults must name a file that EXISTS. "download
+    gemma-4:e2b" on a box that already has qwen3:0.6b is advice about the
+    wrong machine, and `hivv start llm` used to adopt ONLY gemma-4:e2b —
+    so a box that downloaded anything else looked unconfigured forever.
+    """
+    try:
+        have = set(os.listdir(_LLAMA_CPP_MODELS))
+    except OSError:
+        return ""
+    if not have:
+        return ""
+    # config first (operator intent), then state — and NO hardware probe:
+    # the ladder scan below already covers every key, so asking the tier
+    # engine here would shell out to find out what a directory listing
+    # already knows.
+    order = [str(_llm_config().get("model") or "")]
+    try:
+        order.append(str((read_state() or {}).get("llm") or {}).get("model") or "")
+    except Exception:
+        pass
+    for cand in order:
+        k = _gguf_for_tag(cand)
+        f = (_GGUF_MODELS.get(k) or {}).get("file") or ""
+        if k and f in have:
+            return k
+    for k in _llm_ladder():                 # anything else that is here
+        f = (_GGUF_MODELS.get(k) or {}).get("file") or ""
+        if f in have:
+            return k
+    return ""
 
 
 # ── hivv llm doctor — figure out what's wrong with the local LLM ─────────────
@@ -28616,7 +28909,10 @@ def cmd_llm_doctor(args) -> None:
     st = read_state() or {}
     llm = dict(st.get("llm") or {})
     if not llm.get("model"):
-        dflt = "gemma-4:e2b"
+        # Adopt whatever GGUF is actually HERE — never one hardcoded model.
+        # A box that downloaded qwen3:0.6b looked unconfigured forever,
+        # because only gemma-4:e2b was ever checked.
+        dflt = _llm_model_on_disk()      # "" when nothing is here — see below
         info = _GGUF_MODELS.get(dflt)
         if info and os.path.exists(os.path.join(_LLAMA_CPP_MODELS, info["file"])):
             llm = {"model": dflt, "port": 8080}
@@ -28864,7 +29160,8 @@ def cmd_llm_config(args) -> None:
                           "ctx": st_llm.get("ctx") or cfg.get("ctx") or 4096,
                           "port": st_llm.get("port") or cfg.get("port") or 8080,
                           "host": st_llm.get("host") or cfg.get("host") or "127.0.0.1",
-                          "model": st_llm.get("model") or cfg.get("model") or "gemma-4:e2b"},
+                          "model": st_llm.get("model") or cfg.get("model")
+                                   or _llm_default_pick()},
             "api_key_set": bool(cfg.get("api_key")),
         }, indent=2, default=str))
         return
@@ -28939,10 +29236,10 @@ your box. works with ollama or hand-built llama.cpp.
   llm revert [--yes]             back to the previous model
                              (default SUGGESTS and changes nothing; --yes switches)
 
-\033[1mllama.cpp quickstart (gemma-4:e2b example):\033[0m
-  {APP} llm setup                       # all three steps in one command
+\033[1mllama.cpp quickstart (llm setup picks a model for YOUR hardware):\033[0m
+  {APP} llm setup                       # all three steps — and it ASKS which model
   {APP} llm install-llama --auto        # ─ or step by step ─
-  {APP} llm pull-gguf gemma-4:e2b
+  {APP} llm pull-gguf <key>             # any key from the menu below (gemma-4:e2b is the hive default)
   small (<3B) choices: {APP} llm setup --model qwen3:1.7b  (or llama-3.2:3b · llama-3.2:1b · qwen3:0.6b · gemma-1b)
   {APP} llm serve-llama gemma-4:e2b
   (each step prints the NEXT command when it finishes)
@@ -29194,8 +29491,9 @@ def cmd_llm_detect(args):
         print()
         print(f"  \033[1mllama.cpp (native GGUF, no container):\033[0m")
         print(f"    {APP} llm install-llama --auto    # build from source")
-        print(f"    {APP} llm pull-gguf gemma-4:e2b     # download GGUF model")
-        print(f"    {APP} llm serve-llama gemma-4:e2b  # launch server")
+        _hm = _llm_default_pick()
+        print(f"    {APP} llm pull-gguf {_hm}     # download a GGUF model (this box's pick)")
+        print(f"    {APP} llm serve-llama {_hm}  # launch server")
         print()
         print(f"  \033[1mthen:\033[0m")
         print(f"    {APP} llm suggest            # see recommended models")
@@ -29262,6 +29560,19 @@ def cmd_llm_suggest(args):
         print(f"  gpu=Apple Silicon  (Metal)")
     else:
         print(f"  gpu=(none detected)")
+    # WHAT FITS ON THE CARD — the question a 512 MB box actually has.
+    # `_llm_pick_model` already refuses to recommend a model the card
+    # cannot hold; this says the RESULT out loud, including the honest
+    # "nothing fits, so these run on the CPU" answer.
+    _vram = _llm_specs_vram_mib(specs)
+    if _vram:
+        _fits = [n for n, _d in models
+                 if _llm_model_fits(_gguf_for_tag(n) or n, _vram)]
+        if _fits:
+            print(f"  fits on the GPU ({_vram} MiB): {' · '.join(_fits)}")
+        else:
+            print(f"  fits on the GPU ({_vram} MiB): \033[33mNOTHING\033[0m — "
+                  f"every model above runs on the CPU here")
     print()
     print(f"  \033[1mrecommendation (tier: {tier}):\033[0m")
     for name, desc in models:
@@ -30061,7 +30372,7 @@ def cmd_llm_install(args):
         print()
         print(f"  \033[1mRecommended — llama.cpp (what the whole hive runs, no brew/docker):")
         print(f"    {APP} llm install-llama --auto     # build from source")
-        print(f"    {APP} llm pull-gguf gemma-4:e2b     # download a model")
+        print(f"    {APP} llm pull-gguf {_llm_default_pick()}     # download a model (this box's pick)")
         print(f"    {APP} llm setup                   # serve + verify in one shot\033[0m")
         print(_gguf_menu())
         print()
@@ -31366,8 +31677,11 @@ def cmd_llm_install_llama(args):
         print(f"    llama-cli --help   # verify it works")
         print()
         print("  \033[1mstep 6 — model + server (the hivv part):\033[0m")
-        print(f"    {APP} llm pull-gguf gemma-4:e2b      # ~3.1 GB (gemma-4 — latest, proven in-hive)")
-        print(f"    {APP} llm serve-llama gemma-4:e2b   # launch the API on :8080")
+        _hm = _llm_default_pick()
+        _hs = (_GGUF_MODELS.get(_hm) or {}).get("size_gb", "?")
+        print(f"    {APP} llm pull-gguf {_hm}      # ~{_hs} GB — what THIS box should run")
+        print(f"    {APP} llm serve-llama {_hm}   # launch the API on :8080")
+        print(f"    (want other sizes? {APP} llm setup asks you — or {APP} llm suggest)")
         print()
         print("  Run \033[1m--auto\033[0m to execute steps automatically:")
         print(f"    {APP} llm install-llama --auto")
@@ -31384,9 +31698,11 @@ def cmd_llm_install_llama(args):
     if not getattr(args, "no_prebuilt", False):
         if _llama_prebuilt_install():
             print()
-            print(f"  \033[1mnext:\033[0m {APP} llm pull-gguf gemma-4:e2b   "
-                  f"\033[2m(~3.1 GB)\033[0m")
-            print(f"        {APP} llm serve-llama gemma-4:e2b")
+            _hm = _llm_default_pick()
+            _hs = (_GGUF_MODELS.get(_hm) or {}).get("size_gb", "?")
+            print(f"  \033[1mnext:\033[0m {APP} llm pull-gguf {_hm}   "
+                  f"\033[2m(~{_hs} GB — this box's pick; {APP} llm setup offers choices)\033[0m")
+            print(f"        {APP} llm serve-llama {_hm}")
             return
         if _llama_prebuilt_arch():
             # Say WHY we are about to compile — silence here reads as a hang.
@@ -31498,9 +31814,11 @@ def cmd_llm_install_llama(args):
             print(advice)
         print()
         print(f"  \033[1m→ next: grab a model, then serve it:\033[0m")
-        print(f"    {APP} llm pull-gguf gemma-4:e2b      # ~3.1 GB (gemma-4 — latest)")
-        print(f"    {APP} llm serve-llama gemma-4:e2b   # launch the API on :8080")
-        print(f"  (or skip the ceremony — do all steps in one command: {APP} llm setup)")
+        _hm = _llm_default_pick()
+        _hs = (_GGUF_MODELS.get(_hm) or {}).get("size_gb", "?")
+        print(f"    {APP} llm pull-gguf {_hm}      # ~{_hs} GB — what THIS box should run")
+        print(f"    {APP} llm serve-llama {_hm}   # launch the API on :8080")
+        print(f"  (or skip the ceremony — it asks you which model: {APP} llm setup)")
     else:
         die(f"build succeeded but llama-server not found at {bin_path}")
 
@@ -32545,7 +32863,8 @@ def cmd_llm_serve_llama(args):
 
     cmd = [srv_bin, "-m", model_path, "-c", str(ctx_size), "--host", host,
            "--port", str(port)] + _llm_extra_args(_cfg)
-    g_ok, g_msg = _llm_vram_gate(model_path, port)
+    g_ok, g_msg = _llm_vram_gate(model_path, port,
+                                 offload=_llm_effective_offload(_cfg))
     if not g_ok:
         die(g_msg)
     if g_msg:
@@ -32811,7 +33130,8 @@ def cmd_llm_setup_multi(args, report: bool = True) -> None:
             except Exception:
                 pass
         # NOW the gate — the card is free, or the model is already on it.
-        g_ok, g_msg = _llm_vram_gate(mp, p["port"], gpu=p["gpu"])
+        g_ok, g_msg = _llm_vram_gate(mp, p["port"], gpu=p["gpu"],
+                                     offload=_llm_effective_offload())
         if not g_ok:
             warn(g_msg)
             continue
@@ -32880,7 +33200,16 @@ def cmd_llm_setup(args) -> None:
     next. Each step is skipped when it's already done, so re-running is cheap
     and safe."""
     _cfg = _llm_config()
-    model = str(getattr(args, "model", None) or _cfg.get("model") or "gemma-4:e2b")
+    # WHO DECIDES. An explicit --model, or a model already saved in the
+    # config, is a choice already made — honor it. Otherwise the HARDWARE
+    # picks the default (the tier engine, never a hardcoded 3.1 GB) and the
+    # person makes the real choice at the download step below.
+    _explicit = bool(getattr(args, "model", None)) or bool(_cfg.get("model"))
+    _specs = None
+    model = str(getattr(args, "model", None) or _cfg.get("model") or "")
+    if not model:
+        _specs = _llm_sys_specs()
+        model = _llm_default_pick(_specs)
     port = int(getattr(args, "port", None) or _cfg.get("port") or 8080)
     ctx = int(getattr(args, "ctx", None) or _cfg.get("ctx") or 4096)
     host = str(getattr(args, "host", None) or _cfg.get("host") or "127.0.0.1")
@@ -32947,6 +33276,18 @@ def cmd_llm_setup(args) -> None:
         if not os.access(srv_bin, os.X_OK):
             die("build finished but llama-server is missing — see output above")
 
+    # NOTHING ON DISK YET, and nobody named a model → this is the moment
+    # to choose. The hardware picked the default; now several options go in
+    # front of the person (smallest first, with what fits the card printed
+    # beside each), so a slow box is never handed a 3.1 GB download it
+    # never asked for. `--yes`, an explicit choice and a non-TTY all skip
+    # the menu and take the hardware's pick.
+    if not _explicit and not yes and sys.stdin.isatty():
+        if _specs is None:
+            _specs = _llm_sys_specs()
+        if not os.path.exists(os.path.join(_LLAMA_CPP_MODELS,
+                                           _GGUF_MODELS[model]["file"])):
+            model = _llm_choose_download(model, _specs)
     info = _GGUF_MODELS[model]
     model_path = os.path.join(_LLAMA_CPP_MODELS, info["file"])
     if os.path.exists(model_path):
@@ -32979,7 +33320,8 @@ def cmd_llm_setup(args) -> None:
     else:
         cmd = [srv_bin, "-m", model_path, "-c", str(ctx), "--host", host,
                "--port", str(port)] + _llm_extra_args()
-        g_ok, g_msg = _llm_vram_gate(model_path, port)
+        g_ok, g_msg = _llm_vram_gate(model_path, port,
+                                     offload=_llm_effective_offload())
         if not g_ok:
             die(g_msg)
         if g_msg:
@@ -37143,7 +37485,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp_su = sp_llm.add_parser("setup",
                               help="ONE-SHOT: build llama.cpp + download GGUF + serve + ask about boot (hivv install llm)")
     sp_su.add_argument("--model", default=None, metavar="KEY",
-                       help="GGUF model key (default: gemma-4:e2b — latest, proven in-hive)")
+                       help="GGUF model key (default: picked for THIS hardware — "
+                            "hivv llm suggest; setup ASKS you when you do not pass one)")
     sp_su.add_argument("--port", type=int, default=None,
                        help="serve port (default: llm config, else 8080)")
     sp_su.add_argument("--host", default=None,
