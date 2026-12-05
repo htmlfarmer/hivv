@@ -22760,6 +22760,13 @@ def _doctor_keys_section() -> None:
             else:
                 _line += _warn("not registered on the hub")
             _line += f"  share {_share}%" if _share else "  share 0%"
+            # WHO may spend it - the scope is the door; the share is the
+            # amount. A key that says "share 2%" but "owner" is private
+            # with a number on it, and the doctor must not hide that.
+            _scope = str(_r.get("access_scope") or "owner").strip().lower()
+            _line += f"  {_scope}"
+            if _scope == "list" and _r.get("share_to"):
+                _line += " (" + ", ".join(_r.get("share_to")) + ")"
             print(_line)
         # IS THE HUB STILL ACCEPTING THE API KEY? A rotated key that the file
         # still holds is the quietest failure there is.
