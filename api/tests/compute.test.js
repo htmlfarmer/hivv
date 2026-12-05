@@ -135,3 +135,141 @@ test('scheduling puts ALLOWED backends first, never the fastest-but-forbidden', 
     assert.equal(ordered[ordered.length - 1].allowed, false);
   });
 });
+
+// ── D6/D7: measurement joins (C4 remainder) ─────────────────────────────────
+// WHY: perf.js and system-metrics.js already measure this box. Scheduling
+// that reads a config field instead is reading a rumor — and a join that
+// borrows ANOTHER node's row is the sibling-borrowing bug the router already
+// learned (a model that failed 6/6 must not look fast because a healthy
+// sibling shares its name).
+
+test('D6: a backend\'s own MEASUREMENT overrides its own claim', () => {
+  strictCompany(() => {
+    const perfRows = [
+      { node: 'bee-a', model: 'gemma-4', tps: 40, samples: 9 },
+      { node: 'bee-b', model: 'gemma-4', tps: 120, samples: 9 },
+    ];
+    const [first] = compute.orderBackends(
+      [{ url: 'http://10.0.0.5:8000/v1', model: 'gemma-4', tps: 900, node: 'bee-a' }],
+      { perfRows });
+    assert.equal(first.tps, 40, 'bee-a\'s measurement (40) beats its config claim (900)');
+    assert.equal(first.tps_source, 'measured');
+    assert.equal(first.tps_claimed, 900, 'the claim is kept, just demoted');
+    assert.equal(first.measured.join, 'node+model');
+  });
+});
+
+test('D6: a node-named backend NEVER borrows a sibling row (the sibling-borrowing law)', () => {
+  strictCompany(() => {
+    const perfRows = [
+      { node: 'bee-dead', model: 'gemma-4', tps: 0, samples: 6, ok: 0 },
+      { node: 'bee-well', model: 'gemma-4', tps: 500, samples: 6 },
+    ];
+    const [row] = compute.orderBackends(
+      [{ url: 'http://10.0.0.6:8000/v1', model: 'gemma-4', node: 'bee-dead' }],
+      { perfRows });
+    assert.equal(row.tps, 0, 'bee-dead\'s own 0 must stand — a healthy sibling cannot mask it');
+    assert.equal(row.tps_source, 'measured', 'a measured 0 is still measured');
+    assert.equal(row.measured.join, 'node+model');
+    assert.equal(row.measured.node, 'bee-dead');
+  });
+});
+
+test('D6: no node id → model join, and the label admits it might be another box', () => {
+  strictCompany(() => {
+    const perfRows = [{ node: 'someone-else', model: 'gemma-4', tps: 77, samples: 3 }];
+    const [row] = compute.orderBackends(
+      [{ url: 'http://127.0.0.1:8080/v1', model: 'gemma-4' }],
+      { perfRows });
+    assert.equal(row.tps, 77);
+    assert.equal(row.measured.join, 'model', 'labelled weaker than node+model');
+  });
+});
+
+test('D6: fragment join is the weakest label; unknown stays 0/none', () => {
+  strictCompany(() => {
+    const perfRows = [{ node: 'x', model: 'gemma-4-E2B', tps: 55, samples: 2 }];
+    const [frag] = compute.orderBackends(
+      [{ url: 'http://127.0.0.1:8080/v1', model: 'gemma-4' }],
+      { perfRows });
+    assert.equal(frag.tps, 55);
+    assert.equal(frag.measured.join, 'model_fragment');
+
+    const [unknown] = compute.orderBackends(
+      [{ url: 'http://127.0.0.1:8080/v1', model: 'never-heard-of-it' }],
+      { perfRows });
+    assert.equal(unknown.tps, 0, 'never-measured sorts as 0');
+    assert.equal(unknown.tps_source, 'none', 'and SAYS so — no data, not zero speed');
+    assert.equal(unknown.measured, null);
+  });
+});
+
+test('D6: measurement never mutates the perf rows it reads (input is read-only)', () => {
+  strictCompany(() => {
+    const perfRows = [{ node: 'bee-a', model: 'gemma-4', tps: 40, samples: 9 }];
+    const before = JSON.stringify(perfRows);
+    compute.orderBackends(
+      [{ url: 'http://10.0.0.5:8000/v1', model: 'gemma-4', node: 'bee-a' }],
+      { perfRows });
+    assert.equal(JSON.stringify(perfRows), before, 'the join must not stamp fields onto caller data');
+  });
+});
+
+test('D6: perfRows [] forces claim-only (the test seam, and a valid degraded mode)', () => {
+  strictCompany(() => {
+    const [row] = compute.orderBackends(
+      [{ url: 'http://10.0.0.5:8000/v1', model: 'gemma-4', tps: 88 }],
+      { perfRows: [] });
+    assert.equal(row.tps, 88);
+    assert.equal(row.tps_source, 'claimed');
+  });
+});
+
+test('D7: capacity joins host + models; a GPU-less box reports available:false, not 0', async () => {
+  const cap = await compute.capacity({
+    getGpu: async () => { throw new Error('nvidia-smi absent'); },
+    perfRows: [
+      { node: 'me', model: 'gemma-4', tps: 42, latency_ms: 900, ttfb_ms: null, samples: 7 },
+      { node: 'me', model: 'gemma-4', tps: 40, samples: 7 },   // slower twin: fastest wins
+      { node: 'me', model: 'nomic-embed', tps: 300, samples: 2 },
+    ],
+  });
+  assert.equal(cap.ok, true);
+  assert.ok(cap.host, 'host block present (rowFor ran with the injected probe)');
+  assert.equal(cap.host.gpu.available, false,
+    'probe threw → available:false with a reason — never utilization 0');
+  assert.match(cap.host.gpu.reason, /null, not zero/);
+  assert.equal(cap.models.length, 2, 'one row per model');
+  const g = cap.models.find((m) => m.model === 'gemma-4');
+  assert.equal(g.tps, 42, 'the FASTEST measured pair represents the model');
+  assert.equal(g.ttfb_ms, null, 'never-measured TTFT stays null, not 0');
+  assert.equal(cap.measured_models, 2);
+  assert.equal(cap.note, undefined, 'with data there is no caveat note');
+});
+
+test('D7: a host probe that fails entirely → host null WITH a reason, never a crash', async () => {
+  const cap = await compute.capacity({
+    getGpu: undefined,
+    perfRows: [],
+  });
+  // rowFor() with the REAL probe: either it returns a host block (box has os)
+  // or it threw and we reported null+reason. Both are legal; a THROW is not.
+  assert.equal(cap.ok, true);
+  if (cap.host === null) {
+    assert.match(cap.host_reason, /no data, not zero/);
+  } else {
+    assert.ok(cap.host.sampled_at !== undefined, 'a real host block carries its sample time');
+  }
+  assert.deepEqual(cap.models, []);
+  assert.equal(cap.measured_models, 0);
+  assert.match(cap.note, /no data, not zero speed/, 'empty measurements carry the caveat');
+});
+
+test('D7: capacity never rejects — even a hostile getGpu cannot take the door down', async () => {
+  const cap = await compute.capacity({
+    getGpu: async () => 'not-a-gpu-object',
+    perfRows: null,   // hostile: not an array
+  });
+  assert.equal(cap.ok, true);
+  assert.deepEqual(cap.models, [], 'null perfRows → empty list, not a crash');
+});

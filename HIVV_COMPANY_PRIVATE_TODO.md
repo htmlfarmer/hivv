@@ -523,8 +523,21 @@ HIVV_ALLOWED_PEERS=node2.corp,node3.corp,10.0.0.5,node:9f3a…
 - [x] **resource contribution accounting** — `createLedger()` is a LOCAL
       ledger with **no send/report/flush/post/publish/upload method at all**
       (D3). A usage counter that reports outward is telemetry with extra steps.
-- [ ] measure GPU/CPU · RAM/VRAM · context · throughput · latency
-      (measurement lives in `perf.js` / `system-metrics.js` — needs wiring here)
+- [x] **measure GPU/CPU · RAM/VRAM · throughput · latency** —
+      `capacity()` joins the two sticks that ALREADY measure (perf.js EWMA
+      + system-metrics rowFor) in one call; `orderBackends()` now reads
+      `perf.ranking()` by default so scheduling orders on EVIDENCE, not a
+      config claim. Two laws, both pinned: **D6 measured-beats-claimed with
+      the join on its own key** (a node-named backend NEVER borrows a
+      sibling's row — the sibling-borrowing bug the router already learned;
+      every weaker join is labelled `model` / `model_fragment`) and
+      **D7 capacity reports null, never zero** (GPU probe throws →
+      `available:false` with a reason, never utilization 0; empty
+      measurements carry a note). Input rows are never mutated. 9 new
+      tests → compute suite 16/16.
+- [ ] **context window** per model — not wired: neither stick records it
+      (perf measures speed, system-metrics measures the BOX). Needs a
+      source decision (model registry? probe?) before it can be honest.
 - [ ] whole-model inference first, then investigate **block-sharded inference**
 - [ ] session pinning · failover · local fallback
 - [ ] worker health checks
