@@ -120,10 +120,12 @@ test('manifest names all five capabilities and the read-only law', async () => {
   assert.equal(body.ok, true);
   assert.deepEqual(
     body.capabilities.map((c) => c.id),
-    ['see', 'understand', 'predict', 'improve', 'measure', 'system', 'network',
-     'code', 'workflow', 'governance', 'intelligence', 'models',
+    ['see', 'understand', 'predict', 'improve', 'measure', 'system', 'privacy',
+     'network', 'code', 'workflow', 'governance', 'intelligence', 'models',
      'recommendations', 'control'],
-    'every phase of the roadmap, in order — models is K2.6 of the knowledge observatory');
+    'every phase of the roadmap, in order — models is K2.6 of the knowledge '
+    + 'observatory; privacy sits beside system because "may anything leave?" '
+    + 'is asked alongside "is it healthy?" before anything goes on a box');
   for (const c of body.capabilities) {
     assert.match(c.door, /^GET \/api\/observatory\//, c.id + ' names its door');
     assert.ok(c.question, c.id + ' states the question it answers');
