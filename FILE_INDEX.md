@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**837 files** · **798 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**836 files** · **797 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -91,7 +91,6 @@ _repository root — guides, plans, entry scripts_
 - `OWNERS.md` — OWNERS — hot-file zones and append points
 - `PUSHLOG.md` — PUSHLOG.md — what each push is doing, for the OTHER sessions
 - `README.md` — HIVV — A Distributed AI Network (both at home and global)
-- `_cmdhelp_patch.py` — _(no description yet — add one to EXTRA in scripts/gen_file_index.py)_
 - `coder-test` — nested git repo used by coder-job tests (excluded from the zip) *(not in hivv.zip: not a regular file (nested repo / symlink))*
 - `hivv_init_node.sh` — bootstrap script for a fresh node (installs + starts the agent)
 - `hivv_node.js` — standalone node-agent prototype (the modern agent lives in public_html/hivv-cli.py)

@@ -479,7 +479,6 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 
 Editing one of these has no dedicated test — the full suite is your gate.
 
-- `_cmdhelp_patch.py`
 - `api/_keyless.js`
 - `api/eslint.config.js`
 - `api/lib/attestation-contract.js`
