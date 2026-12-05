@@ -1,0 +1,14 @@
+# .dockerignore — what the company image does NOT need
+.git
+.gitignore
+node_modules
+**/node_modules
+*.md
+!public_html/companies/*.md
+.opencode
+.secret-guard-*
+.deploy.lock
+.hivv-production
+logs
+**/logs
+*.log

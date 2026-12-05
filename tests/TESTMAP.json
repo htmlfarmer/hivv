@@ -90,6 +90,9 @@
   "api/lib/code-store.js": [
    "api/tests/code-store.test.js"
   ],
+  "api/lib/company-instance.js": [
+   "api/tests/company-instance.test.js"
+  ],
   "api/lib/compute.js": [
    "api/tests/compute.test.js"
   ],
@@ -821,6 +824,7 @@
    "tests/test_testmap.py",
    "tests/test_tools_test_cmd.py",
    "tests/test_traffic_count.py",
+   "tests/test_upgrade_privacy.py",
    "tests/test_upgrade_review.py",
    "tests/test_user_install_cmd.py",
    "tests/test_verify_drift.py",
@@ -1037,6 +1041,9 @@
    "api/routes/code-routes.js"
   ],
   "api/tests/command-theme.test.js": [],
+  "api/tests/company-instance.test.js": [
+   "api/lib/company-instance.js"
+  ],
   "api/tests/company-privacy.test.js": [],
   "api/tests/compute.test.js": [
    "api/lib/compute.js",
@@ -2009,6 +2016,9 @@
   ],
   "tests/test_trust_proxy.py": [
    "api/server.js"
+  ],
+  "tests/test_upgrade_privacy.py": [
+   "public_html/hivv-cli.py"
   ],
   "tests/test_upgrade_review.py": [
    "api/migrations/020_feedback_grants.sql",
