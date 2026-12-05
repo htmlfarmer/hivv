@@ -207,6 +207,11 @@ _ANSI_RE = re.compile(r"\033\[[0-9;]*[A-Za-z]")
 # Runtime flags (set from CLI args)
 PLAIN_OUTPUT = False
 NO_THINK = False
+# Phase 2 (HIVV_FAILOVER_PLAN): the degraded ladder runs when the hub is
+# unreachable — --no-degrade keeps the old hard failure, --key pins which
+# local key the ladder may use (default: every key on this box, in order).
+NO_DEGRADE = False
+DEGRADE_KEY = ""
 
 # ── the waiting screen ───────────────────────────────────────────────────
 # A chat spends ~0.8s on the roster + perf fetch + TCP/ctx probes before the
@@ -875,7 +880,14 @@ def die(msg: str, code: int = 1) -> None:
     if os.environ.get("HIVV_TIPS", "on").lower() not in ("off", "0", "no"):
         # FIRST line only — a multi-line usage message used to be sliced at 60
         # chars mid-sentence, spilling its own newlines into the footer.
-        _first = " ".join(msg.split())[:60]
+        # Then slice at a WORD boundary and drop any "— see <path>" tail: the
+        # old flat [:60] produced `support "...see /home/asher/.local/sh"` —
+        # a path cut mid-word that pointed at nothing (ezra, 2026-12-05).
+        _first = " ".join(msg.splitlines()[0].split())
+        if " — see " in _first:
+            _first = _first.split(" — see ")[0].rstrip()
+        if len(_first) > 60:
+            _first = _first[:60].rsplit(" ", 1)[0] or _first[:60]
         print(f"  \033[2mneed a human? {APP} support \"{_first}\" attaches diagnostics\033[0m", file=sys.stderr)
     sys.exit(code)
 
@@ -1870,10 +1882,121 @@ def _mark_auth_rejected(v: bool = True) -> None:
     except OSError:
         pass
 
+# ── hub circuit breaker ─────────────────────────────────────────────────
+# HIVV_FAILOVER_PLAN.md Phase 1A — "hub down, your keys still work" needs
+# to KNOW the hub is down before anything can degrade. The laws it keeps
+# (pinned by tests/test_hub_breaker.py):
+#   L1 degrade, never brick — a fast honest failure, never a 60s hang.
+#   L4 fail-open on our own state — a corrupt/missing file reads HEALTHY.
+#   L5 HTTP errors are NOT hub-down — 401/403/429/5xx mean "reachable but
+#      unhappy" and must never trip this (the 401 auto-degrade below
+#      depends on it). Only socket-level failures (dns/refused/timeout)
+#      count, and only for the HUB — a local-gateway call neither
+#      consults nor feeds the breaker.
+# Two consecutive network failures trip a 60s window: every hub call then
+# fast-fails in milliseconds instead of re-hanging the full timeout. The
+# first call after the window is a half-open probe (short timeout); one
+# more failure re-trips — but an attempt made DURING an open window never
+# EXTENDS it, or a probing shim would re-trip forever. One success clears.
+# The file carries counters only — never key material (L2).
+HUB_HEALTH_FILE = STATE_DIR / "hub-health.json"
+HUB_DOWN_MSG = "hub-down"          # marker so callers can branch on it
+_HUB_FAIL_THRESHOLD = 2
+_HUB_DOWN_SECONDS = 60.0
+_HUB_PROBE_TIMEOUT = 2.0           # a half-open probe fails fast, not at 15s
+
+
+def _hub_health_load() -> dict:
+    """Breaker state; missing/corrupt reads as HEALTHY (L4).
+
+    The state is KEYED TO THE HUB IT DESCRIBES: a file written while HUB
+    was some other target does not apply here — switching HIVV_HUB must
+    never inherit another target's breaker, and (the failure this pinned)
+    a dead fixture's record must never fast-fail a live one."""
+    try:
+        st = json.loads(HUB_HEALTH_FILE.read_text())
+        if not isinstance(st, dict):
+            return {}
+        keyed = st.get("hub")
+        if keyed and keyed != HUB.rstrip("/"):
+            return {}
+        return st
+    except (OSError, json.JSONDecodeError, ValueError):
+        return {}
+
+
+def _hub_health_save(st: dict) -> None:
+    """Atomic + 0600 (the same discipline as write_state). Bookkeeping
+    must never break a request — OSError is swallowed on purpose."""
+    try:
+        ensure_dirs()
+        tmp = HUB_HEALTH_FILE.with_name(HUB_HEALTH_FILE.name + ".tmp")
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            json.dump(st, f)
+        os.replace(tmp, HUB_HEALTH_FILE)
+    except OSError:
+        pass
+
+
+def _hub_health_note_ok() -> None:
+    """The hub answered. Only WRITES when there is something to clear —
+    a permanently healthy box keeps no file at all."""
+    st = _hub_health_load()
+    if int(st.get("failures") or 0) or float(st.get("down_until") or 0.0):
+        st["failures"] = 0
+        st["down_until"] = 0.0
+        st["last_ok"] = time.time()
+        st["hub"] = HUB.rstrip("/")
+        _hub_health_save(st)
+
+
+def _hub_health_note_netfail(err) -> None:
+    """Count a NETWORK-class hub failure. Callers pass only socket-level
+    errors (http() passes code==0, which _do() produces from nothing
+    else). An attempt during an OPEN window never extends it."""
+    st = _hub_health_load()
+    st["failures"] = int(st.get("failures") or 0) + 1
+    e = str(err or "").lower()
+    if "timed out" in e or "timeout" in e:
+        cls = "timeout"
+    elif "refused" in e:
+        cls = "refused"
+    elif "resolve" in e or "name or service" in e or "nodename" in e:
+        cls = "dns"
+    else:
+        cls = "conn"
+    st["last_error_class"] = cls
+    st["last_fail"] = time.time()
+    st["hub"] = HUB.rstrip("/")
+    now = time.time()
+    if st["failures"] >= _HUB_FAIL_THRESHOLD and float(st.get("down_until") or 0.0) <= now:
+        st["down_until"] = now + _HUB_DOWN_SECONDS
+    _hub_health_save(st)
+
+
+def _hub_health_state() -> tuple[str, float]:
+    """('up' | 'down' | 'probe', seconds_left).
+
+    down  = window still open → fast-fail, dial nothing.
+    probe = window expired with failures still ≥ threshold → attempt ONCE
+            with the short timeout; success clears, failure re-trips.
+    """
+    st = _hub_health_load()
+    down_until = float(st.get("down_until") or 0.0)
+    now = time.time()
+    if down_until > now:
+        return "down", down_until - now
+    if int(st.get("failures") or 0) >= _HUB_FAIL_THRESHOLD:
+        return "probe", 0.0
+    return "up", 0.0
+
+
 def http(method: str, path: str, *, body=None, token: str | None = None,
          timeout: float = 15.0, sign: bool = True,
          base_url: str | None = None,
-         with_headers: bool = False) -> tuple[int, dict | str] | tuple[int, dict | str, dict]:
+         with_headers: bool = False,
+         force: bool = False) -> tuple[int, dict | str] | tuple[int, dict | str, dict]:
     """Make an authenticated, signed request to the hub.
 
     Auto-degrades:
@@ -1881,11 +2004,26 @@ def http(method: str, path: str, *, body=None, token: str | None = None,
         without auth/signing and remember via state.auth_rejected=True so we
         don't re-send every request.
       • token is auto-loaded from AUTH_FILE if not passed explicitly.
+      • a hub the CIRCUIT BREAKER already knows is down fast-fails with
+        (0, "hub-down: …") WITHOUT opening a socket — callers branch on
+        the marker; force=True bypasses it (hivv health probes regardless
+        and a 200 there clears the breaker).
 
     `base_url` lets a command talk to a LOCAL gateway instead of the public
-    hub (used by `hivv fast-scan --hub http://127.0.0.1:3011`).
+    hub (used by `hivv fast-scan --hub http://127.0.0.1:3011`) — a non-hub
+    target neither consults nor feeds the breaker.
     """
-    url = (base_url or HUB).rstrip("/") + path
+    _target = (base_url or HUB).rstrip("/")
+    _is_hub = _target == HUB.rstrip("/")
+    if _is_hub and not force:
+        _hb, _hb_left = _hub_health_state()
+        if _hb == "down":
+            _msg = (f"{HUB_DOWN_MSG}: {HUB.rstrip('/')} unreachable "
+                    f"(circuit open, retry in {int(_hb_left) + 1}s)")
+            return (0, _msg, {}) if with_headers else (0, _msg)
+        if _hb == "probe":
+            timeout = min(timeout, _HUB_PROBE_TIMEOUT)
+    url = _target + path
     headers = {
         "user-agent": f"{APP}/{VERSION}",
         "accept": "application/json",
@@ -1979,6 +2117,14 @@ def http(method: str, path: str, *, body=None, token: str | None = None,
         # An EXPLICIT token WORKED — the hub accepts auth again, so the stale
         # flag goes away instead of silencing the next request.
         _mark_auth_rejected(False)
+
+    if _is_hub:
+        # code==0 comes ONLY from the socket-level branch in _do() — an
+        # HTTP status (even 5xx) proves the hub answered (L5).
+        if code == 0:
+            _hub_health_note_netfail(payload)
+        else:
+            _hub_health_note_ok()
 
     if with_headers:
         return code, payload, dict(_hdrs)
@@ -7087,25 +7233,38 @@ def _llm_listener_pid(port: int) -> int | None:
     """PID listening on `port` ONLY when its process is a llama — the comm
     guard is critical: 'ollama' CONTAINS 'llama', and a web app may squat the
     same port; our stop must never kill either of those."""
+    for pid, comm in _port_listeners(port):
+        if "llama" in comm and "ollama" not in comm:
+            return pid
+    return None
+
+
+def _port_listeners(port: int) -> list:
+    """[(pid, comm_lower), …] of EVERYTHING listening on `port` (best effort,
+    empty when lsof/ps are unavailable). The spawn preflight needs the
+    NON-llama squatter that `_llm_listener_pid` deliberately ignores: a web
+    app on 8080 makes `_llama_alive` say False, then llama-server dies rc=1
+    with 'address already in use' — the #1 opaque setup failure."""
     try:
         r = subprocess.run(["lsof", "-t", f"-iTCP:{port}", "-sTCP:LISTEN"],
                            capture_output=True, text=True, timeout=6)
     except Exception:
-        return None
+        return []
+    out = []
     for line in (r.stdout or "").split():
         try:
             pid = int(line)
         except ValueError:
             continue
+        comm = "?"
         try:
             c = subprocess.run(["ps", "-p", str(pid), "-o", "comm="],
                                capture_output=True, text=True, timeout=4)
-            comm = (c.stdout or "").strip().lower()
+            comm = (c.stdout or "").strip().lower() or "?"
         except Exception:
-            continue
-        if "llama" in comm and "ollama" not in comm:
-            return pid
-    return None
+            pass
+        out.append((pid, comm))
+    return out
 
 
 def _systemctl(scope: str, action: str, unit: str = "") -> int:
@@ -7116,6 +7275,12 @@ def _systemctl(scope: str, action: str, unit: str = "") -> int:
     started (the file existed) but was never ENABLED, so the box looked
     fixed and silently lost its LLM on reboot (yalla, 2026-11-19)."""
     cmd = ["systemctl"] + (["--user"] if scope == "--user" else []) +           [action] + ([unit] if unit else [])
+    # A SYSTEM unit belongs to root. `sudo -n` (never a prompt — a password
+    # question would hang the agent and CI, the repo's own rule) lets
+    # `hivv stop llm` work on a box with passwordless sudo, and fails fast
+    # with a real rc everywhere else. User units are untouched by this.
+    if scope != "--user" and not _llm_is_root() and shutil.which("sudo"):
+        cmd = ["sudo", "-n"] + cmd
     try:
         return subprocess.run(cmd, capture_output=True, text=True, timeout=30).returncode
     except Exception:
@@ -7680,7 +7845,8 @@ def cmd_gpu(args):
 
 
 def _llm_vram_gate(model_path: str, port: int,
-                    gpu: int | None = None) -> tuple[bool, str]:
+                    gpu: int | None = None,
+                    offload: bool = True) -> tuple[bool, str]:
     """Pre-flight before spawning llama-server → (ok, msg).
 
     masjid 2026-11-18: a stray qwen on :8081 plus a full 4 GB card meant the
@@ -7688,7 +7854,12 @@ def _llm_vram_gate(model_path: str, port: int,
     SIGABRT → systemd restart-storm forever. This gate refuses the two
     GROSS mistakes (card already full · another llama owns a tight card) and
     warns on thin headroom; StartLimit bounds whatever slips through.
-    ok=False → do not start (message says what to do). Override: HIVV_LLM_FORCE_START=1."""
+    ok=False → do not start (message says what to do). Override: HIVV_LLM_FORCE_START=1.
+
+    `offload=False` says the model is NOT going onto this card (CPU launch —
+    `_llm_effective_offload()`), so every check below would be a false alarm
+    about a card the model never touches. The callers pass it because the
+    default here is the SAFE one: gate when in doubt."""
     if os.environ.get("HIVV_LLM_FORCE_START"):
         return True, ""
     # THE CARD MATTERS. Asking for the machine-wide minimum refuses a
@@ -7705,12 +7876,25 @@ def _llm_vram_gate(model_path: str, port: int,
             return True, ""
     except (TypeError, ValueError):
         pass
+    if not offload:
+        return True, ""                  # no -ngl → llama.cpp runs it on the CPU
     free, total = free_total
     try:
         file_mib = os.path.getsize(model_path) // (1024 * 1024)
     except OSError:
         return True, ""                  # caller already validated the file
     headroom = file_mib + 768            # weights (worst case full offload) + KV/compute floor
+    # TOO SMALL is not FULL. A 512 MiB card with 512 MiB free has nothing on
+    # it — it simply cannot hold this model, and "GPU is full" sent people
+    # hunting for stray processes on a card that was never busy (512 MB
+    # report, 2026-12-05). No amount of reaping helps: the TOTAL is short.
+    if total < headroom:
+        return False, (f"GPU too small for {os.path.basename(model_path)}: "
+                       f"{total} MiB total, ~{headroom} MiB needed "
+                       f"(weights + the 768 MiB KV floor) — nothing fits this "
+                       f"card. Run it on the CPU: {APP} llm config --set ngl=0 "
+                       f"&& {APP} restart llm · or pick a model that fits: "
+                       f"{APP} llm suggest · override: HIVV_LLM_FORCE_START=1")
     if free < 1024:
         return False, (f"GPU is full: {free}/{total} MiB free — llama-server "
                        f"would abort on its first prompt. consumers: "
@@ -7745,7 +7929,10 @@ def _llm_start_component() -> tuple[bool, str]:
     cfg = _llm_config()
     model = str(cfg.get("model") or llm.get("model") or "")
     if not model:
-        dflt = "gemma-4:e2b"
+        # Adopt whatever GGUF is actually HERE — never one hardcoded model.
+        # A box that downloaded qwen3:0.6b looked unconfigured forever,
+        # because only gemma-4:e2b was ever checked.
+        dflt = _llm_model_on_disk()      # "" when nothing is here — see below
         info = _GGUF_MODELS.get(dflt)
         if info and os.path.exists(os.path.join(_LLAMA_CPP_MODELS, info["file"])):
             llm = {"model": dflt, "port": 8080, "host": "127.0.0.1", "ctx": 4096}
@@ -7813,7 +8000,8 @@ def _llm_start_component() -> tuple[bool, str]:
                         _gpu = int(_unit[len("llama-gpu"):].split(".")[0])
                     except ValueError:
                         _gpu = None
-                g_ok, g_msg = _llm_vram_gate(_mp, port, gpu=_gpu)
+                g_ok, g_msg = _llm_vram_gate(
+                    _mp, port, gpu=_gpu, offload=_llm_effective_offload())
                 if not g_ok:
                     return False, g_msg
                 if g_msg:
@@ -7920,7 +8108,8 @@ def _llm_start_component() -> tuple[bool, str]:
         return False, f"model file problem: {reason} — {APP} llm pull-gguf {model}"
     cmd = [srv, "-m", model_path, "-c", str(ctx), "--host", host,
            "--port", str(port)] + _llm_extra_args()
-    g_ok, g_msg = _llm_vram_gate(model_path, port)
+    g_ok, g_msg = _llm_vram_gate(model_path, port,
+                                 offload=_llm_effective_offload())
     if not g_ok:
         return False, g_msg
     if g_msg:
@@ -7939,7 +8128,7 @@ def _llm_start_component() -> tuple[bool, str]:
         time.sleep(0.5)
         if proc.poll() is not None:
             _llm_state_set(pid=None)
-            return False, f"llama-server exited (rc={proc.returncode}) — see {log_path}"
+            return False, _llama_fail_msg(log_path, proc.returncode)
         if _llm_alive_port(port):
             return True, f"{model} serving on http://{host}:{port} (pid {proc.pid})"
     return True, (f"{model} launching (pid {proc.pid}) — still loading; "
@@ -14125,7 +14314,9 @@ def cmd_sync(args) -> None:
 
 
 def cmd_health(args) -> None:
-    code, p = http("GET", "/api/health")
+    # force: `hivv health` is THE probe — it rings the door even when the
+    # breaker is open, and a 200 clears it (the manual recovery lever).
+    code, p = http("GET", "/api/health", force=True)
     print(json.dumps(p, indent=2) if isinstance(p, (dict, list)) else p)
     sys.exit(0 if code == 200 else 2)
 
@@ -16036,6 +16227,9 @@ def cmd_node_chat(args) -> None:
     # Find the bee
     code, p = http("GET", "/api/control/nodes")
     if code != 200 or not isinstance(p, dict):
+        if isinstance(p, str) and p.startswith(HUB_DOWN_MSG):
+            _fail("hivv.org is unreachable (circuit open) — pinning a bee "
+                  f"needs the hub; {APP} chat degrades automatically")
         _fail(f"failed to fetch nodes: {p}")
     nodes = p.get("nodes", [])
     match = _find_node(name, nodes)
@@ -16452,6 +16646,49 @@ def cmd_add(args) -> None:
     if not api_key:
         die(f"api_key required for {provider}\n  usage: {APP} add {provider} <api-key>")
 
+    # ── Phase 4A (HIVV_FAILOVER_PLAN): prove it, keep a LOCAL copy, THEN
+    # donate. The hub being DOWN must not lose the key (K4), and a key the
+    # PROVIDER rejects must never be stored (K3 — the proof is direct,
+    # never via hivv.org). A provider the CLI has no endpoint for and no
+    # --endpoint given keeps the OLD hub-only path: an endpoint-less local
+    # file could not call anyone when the outage comes, so we never
+    # pretend otherwise — the success path names what to run instead.
+    prov = str(provider or "").lower()
+    base = ""
+    dialect = "openai"
+    if endpoint:
+        base, dialect = _key_endpoint_for(endpoint)
+        if not base:
+            die(f"{endpoint!r} is not an endpoint I can talk to")
+    else:
+        row = _KEY_PROVIDER_DEFAULTS.get(prov)
+        if row:
+            base, dialect = row[0], row[1]
+            # the one place the URL rule bends (same as 'hivv keys add')
+            if prov == "anthropic" and dialect != "anthropic":
+                dialect = "anthropic"
+                base = base.rstrip("/")
+                if base.endswith("/v1"):
+                    base = base[:-3]
+    local_path = None
+    if base:
+        model = (str(getattr(args, "model", None) or "")
+                 or (_key_default_model(prov) or None))
+        _key_prove(base, api_key, dialect, prov, model)
+        rec = {
+            "name": _key_slug(name or provider),
+            "provider": prov,
+            "api_key": api_key,
+            "api_endpoint": base,
+            "format": dialect,
+            "model": model,
+            "added_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "hub_key_id": None,
+        }
+        local_path = _key_write(rec)
+        print(f"  \033[32m✓\033[0m saved locally: {local_path} "
+              f"\033[2m(mode 0600 — works offline)\033[0m")
+
     body = {"provider": provider, "api_key": api_key, "name": name}
     if endpoint:
         body["endpoint"] = endpoint
@@ -16473,6 +16710,11 @@ def cmd_add(args) -> None:
             print(f"    \033[2mkeep it yours: {APP} add {provider} --personal\033[0m")
         print(f"    name:     {p.get('name', '?')}")
         print(f"    endpoint: {p.get('endpoint', '?')}")
+        if not local_path:
+            # No offline copy was possible (no endpoint known) — say what
+            # would make one, instead of implying the fallback exists.
+            print(f"    \033[2moffline fallback: {APP} keys add https://<{prov}-host>/v1 "
+                  f"keeps a local copy for hub outages\033[0m")
         print(f"    {p.get('message', '')}\n")
     else:
         print(f"\n  \033[31m✗ failed to add {provider}\033[0m")
@@ -16480,6 +16722,11 @@ def cmd_add(args) -> None:
             print(f"    {p.get('error', p)}")
             if p.get("code") == "IDENTITY_REQUIRED" and p.get("hint"):
                 print(f"    \033[2m{p['hint']}\033[0m")
+        if code == 0 and local_path:
+            # K4: the hub's silence (or refusal to reach it) must never
+            # read as a lost key — the local copy IS the point of 4A.
+            print(f"    \033[33mthe key IS saved on this box\033[0m "
+                  f"(proven, mode 0600) — bind it later: {APP} keys list")
         print()
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -16561,7 +16808,7 @@ _KEY_PROVIDER_HOSTS = {
 # the only honest way to name those.
 _KEY_PROVIDER_DEFAULTS = {
     "openai":     ("https://api.openai.com/v1", "openai", "gpt-4o"),
-    "anthropic":  ("https://api.anthropic.com", "anthropic", "claude-sonnet-4-20250514"),
+    "anthropic":  ("https://api.anthropic.com/v1", "anthropic", "claude-sonnet-4-20250514"),
     "google":     ("https://generativelanguage.googleapis.com/v1beta", "openai", "gemini-flash-lite-latest"),
     "minimax":    ("https://api.minimax.io/v1", "openai", "MiniMax-M3.1-Flash"),
     "mimo":       ("https://token-plan-sgp.xiaomimimo.com/v1", "openai", "mimo-v2.6-pro"),
@@ -16695,17 +16942,29 @@ def _key_endpoint_for(url: str) -> tuple:
 
 
 def _key_chat_url(base: str, dialect: str) -> str:
-    """Where a completion goes for this dialect."""
+    """Where a completion goes for this dialect.
+
+    A base that ALREADY names a version keeps it: appending /v1 to a base
+    that ends in /v1 asks for a path that does not exist (/v1/v1/messages).
+    """
+    b = str(base or "").rstrip("/")
     if dialect == "anthropic":
-        return base.rstrip("/") + "/v1/messages"
-    return base.rstrip("/") + "/chat/completions"
+        return b + ("/messages" if b.endswith("/v1") else "/v1/messages")
+    return b + "/chat/completions"
 
 
 def _key_models_url(base: str, dialect: str) -> str:
-    """Where the model's list lives for this dialect."""
+    """Where the model's list lives for this dialect.
+
+    The same rule as the chat url: a base that already names a version
+    keeps it.
+    """
+    b = str(base or "").rstrip("/")
     if dialect == "anthropic":
-        return base.rstrip("/") + "/v1/models"
-    return base.rstrip("/") + "/models"
+        return b + ("/models" if b.endswith("/v1") else "/v1/models")
+    return b + "/models"
+
+
 
 
 def _key_auth_headers(api_key: str, dialect: str) -> dict:
@@ -16789,12 +17048,42 @@ def _key_path(name: str) -> Path:
     return _key_store_dir() / (f"{_key_slug(name)}.json")
 
 
+# The OpenCode package a provider's DIALECT needs.
+#
+# The openai-compatible package speaks /chat/completions with a Bearer
+# header. Anthropic speaks /v1/messages with x-api-key — pointed at
+# Anthropic with the openai-compatible package, the request 404s (the
+# path does not exist) even with a PERFECT key. So the package is chosen
+# by the DIALECT, never by a guess.
+_KEY_OPENCODE_PACKAGES = {
+    "openai": "@opencode/ai/providers/openai-compatible",
+    "anthropic": "@opencode/ai/providers/anthropic",
+    "google": "@opencode/ai/providers/google",
+}
+
+# The provider names OpenCode already has BUILT IN. Writing one of these
+# into the config would SHADOW the built-in provider (and its own
+# credential handling) — so a key for one of them is written under a
+# distinct name. "openai" becomes "openai-yours".
+_KEY_OPENCODE_RESERVED = frozenset(("openai", "anthropic", "google", "github-copilot"))
+
 def _key_opencode_providers() -> dict:
     """The OpenCode provider entries for the keys on THIS box.
 
     Each provider points at the RAW key file ({file:...}), so the config
     never contains a key and OpenCode reads it fresh. A key added here is
     one command away from being usable in OpenCode.
+
+    THE PACKAGE FOLLOWS THE DIALECT. The openai-compatible package speaks
+    /chat/completions with a Bearer header; Anthropic speaks /v1/messages
+    with x-api-key. Pointed at Anthropic with the openai-compatible
+    package, a PERFECT key gets a 404 — the path does not exist — which
+    looks exactly like a bad key and is not one.
+
+    THE NAME NEVER SHADOWS A BUILT-IN. OpenCode has its own openai,
+    anthropic and google providers; writing one of those names would
+    replace the built-in (and its credential handling), so a key for one
+    of them is written as "<name>-yours".
     """
     out = {}
     for rec in _key_list():
@@ -16806,9 +17095,20 @@ def _key_opencode_providers() -> dict:
         kf = _key_raw_path(name)
         if not kf.exists():
             continue   # the raw file is written with the record
+        dialect = str(rec.get("format") or "").strip().lower()
+        if not dialect:
+            row = _KEY_PROVIDER_DEFAULTS.get(provider)
+            dialect = (row[1] if row else "") or "openai"
+        package = _KEY_OPENCODE_PACKAGES.get(dialect,
+                                             "@opencode/ai/providers/openai-compatible")
+        # The config key: the provider, unless that would shadow a
+        # built-in OpenCode provider.
+        cfg_name = provider
+        if provider in _KEY_OPENCODE_RESERVED:
+            cfg_name = provider + "-yours"
         entry = {
             "name": provider.capitalize() + " (yours)",
-            "package": "@opencode/ai/providers/openai-compatible",
+            "package": package,
             "settings": {
                 "baseURL": endpoint,
                 "apiKey": "{file:" + str(kf) + "}",
@@ -16819,9 +17119,8 @@ def _key_opencode_providers() -> dict:
         ids = [m] + [str(x) for x in (rec.get("models") or []) if str(x) != m]
         for mid in ids[:6]:
             entry["models"][mid] = {"name": mid, "capabilities": {"tools": True}}
-        out[provider] = entry
+        out[cfg_name] = entry
     return out
-
 
 def _key_wire_opencode(target=None, *, dry_run=False) -> dict:
     """Wire the keys on this box into the OpenCode config.
@@ -17772,6 +18071,45 @@ def cmd_key_auto(args) -> None:
     cmd_keys_add(args)
 
 
+def _key_prove(base: str, api_key: str, dialect: str, provider: str,
+               model: str | None = None) -> tuple:
+    """K3 — a key that does not work is not stored: prove it DIRECTLY
+    against the provider (never hivv.org) BEFORE anything is written.
+
+    The model's list when the provider has one, else ONE 1-token
+    completion. Dies with a REDACTED reason; returns (models,
+    list_status) for the caller's record. Shared by 'hivv keys add' and
+    'hivv add' (Phase 4A) so the two can never prove differently."""
+    models, mstatus, _mraw = _key_models(base, api_key, dialect)
+    if models:
+        print(f"  \033[32m✓\033[0m the key works — {len(models)} model(s)")
+        for m in models[:12]:
+            print(f"      \033[2m{m}\033[0m")
+        if len(models) > 12:
+            print(f"      \033[2m… and {len(models) - 12} more\033[0m")
+        return models, mstatus
+    # /models would not say → prove the key with ONE 1-token completion
+    probe_model = model or _key_default_model(provider)
+    body = {"messages": [{"role": "user", "content": "hi"}], "max_tokens": 1}
+    if probe_model:
+        body["model"] = probe_model
+    status, raw, _ms = _key_request(
+        _key_chat_url(base, dialect), api_key, dialect,
+        method="POST", body=body, timeout=45)
+    if status == 0:
+        die(f"could not reach {base} — {raw}")
+    if status in (401, 403):
+        die(f"the provider refused the key (HTTP {status}) — nothing was stored\n"
+            f"  {_key_redact(raw, api_key)[:300]}")
+    if 200 <= status < 300:
+        print(f"  \033[32m✓\033[0m the key works (HTTP {status}) — "
+              f"this provider has no model list (its /models answered {mstatus})")
+        return [], mstatus
+    die(f"the provider answered HTTP {status} — nothing was stored\n"
+        f"  {_key_redact(raw, api_key)[:300]}")
+    return [], mstatus
+
+
 def cmd_keys_add(args) -> None:
     """hivv keys add <url|provider> — give it a URL, it works out the rest."""
     target = str(getattr(args, "name", None) or "").strip()
@@ -17845,33 +18183,9 @@ def cmd_keys_add(args) -> None:
             f"{' or '.join(_key_env_names(provider))}")
 
     # ── 4 · prove it works BEFORE storing anything ───────────────────
-    models, mstatus, _mraw = _key_models(base, api_key, dialect)
-    if models:
-        print(f"  \033[32m✓\033[0m the key works — {len(models)} model(s)")
-        for m in models[:12]:
-            print(f"      \033[2m{m}\033[0m")
-        if len(models) > 12:
-            print(f"      \033[2m… and {len(models) - 12} more\033[0m")
-    else:
-        # /models would not say → prove the key with ONE 1-token completion
-        probe_model = str(getattr(args, "model", None) or "") or _key_default_model(provider)
-        body = {"messages": [{"role": "user", "content": "hi"}], "max_tokens": 1}
-        if probe_model:
-            body["model"] = probe_model
-        status, raw, _ms = _key_request(
-            _key_chat_url(base, dialect), api_key, dialect,
-            method="POST", body=body, timeout=45)
-        if status == 0:
-            die(f"could not reach {base} — {raw}")
-        if status in (401, 403):
-            die(f"the provider refused the key (HTTP {status}) — nothing was stored\n"
-                f"  {_key_redact(raw, api_key)[:300]}")
-        if 200 <= status < 300:
-            print(f"  \033[32m✓\033[0m the key works (HTTP {status}) — "
-                  f"this provider has no model list (its /models answered {mstatus})")
-        else:
-            die(f"the provider answered HTTP {status} — nothing was stored\n"
-                f"  {_key_redact(raw, api_key)[:300]}")
+    models, mstatus = _key_prove(
+        base, api_key, dialect, provider,
+        str(getattr(args, "model", None) or "") or None)
 
     # ── 5 · the privacy ───────────────────────────────────────────────
     if getattr(args, "private", False):
@@ -20544,12 +20858,12 @@ def _split_local_chat(message: list) -> tuple[bool, str]:
     return False, " ".join(parts)
 
 
-def _chat_local_only(msg: str, *, stream: bool = True, think_off: bool = True) -> None:
-    """Chat ONLY with this machine's LLM(s) — no peers, no hub, no network.
+def _local_chat_ports() -> list:
+    """The local LLM ports worth trying: the detector + HIVV_LOCAL_ENDPOINTS
+    (localhost only) + the common four, keyed (locked) servers skipped.
 
-    `hivv chat --local` (alias `hivv chat local …`): candidates come from the
-    local detector + HIVV_LOCAL_ENDPOINTS (localhost only) + the common ports;
-    the first server that streams real content wins. Works fully offline."""
+    Shared by `hivv chat --local` and the degraded ladder (Phase 2) so the
+    two can never disagree about what 'local' means."""
     ports: list = []
     for m in _detect_local_ai() or []:
         if m.get("locked"):
@@ -20573,6 +20887,16 @@ def _chat_local_only(msg: str, *, stream: bool = True, think_off: bool = True) -
     for p in (8080, 8090, 11434, 1234):
         if p not in ports:
             ports.append(p)
+    return ports
+
+
+def _chat_local_only(msg: str, *, stream: bool = True, think_off: bool = True) -> None:
+    """Chat ONLY with this machine's LLM(s) — no peers, no hub, no network.
+
+    `hivv chat --local` (alias `hivv chat local …`): candidates come from the
+    local detector + HIVV_LOCAL_ENDPOINTS (localhost only) + the common ports;
+    the first server that streams real content wins. Works fully offline."""
+    ports = _local_chat_ports()
 
     tried = []
     for port in ports:
@@ -20696,9 +21020,102 @@ def _chat_local_only(msg: str, *, stream: bool = True, think_off: bool = True) -
         + ", ".join(str(p) for p in ports[:6]) + ")\n"
         f"    just installed / not started yet: {APP} llm setup\n"
         f"    was it running before? it DIED — check: tail -20 {STATE_DIR}/llama-setup.log\n"
-        f"    garbage output earlier = likely corrupt file: {APP} llm pull-gguf gemma-4:e2b"
+        f"    garbage output earlier = likely corrupt file: {APP} llm pull-gguf {_llm_model_on_disk() or _llm_default_pick()}"
         f" (resumes + verifies) then {APP} llm setup\n"
         f"    or chat with the hive: {APP} chat \"{msg[:40]}\"")
+
+
+def _degrade_chat(msg: str, *, stream: bool, think_off: bool,
+                  reason: str) -> None:
+    """THE LADDER — `hivv chat` when the HUB is unreachable (Phase 2).
+
+    1. this machine's LLM (the same probe as `hivv chat --local`)
+    2. the provider keys stored on THIS box — straight to the provider,
+       never through hivv.org (L2: the key never leaves this machine)
+    3. an honest report of every door tried (L1: degrade, never brick ·
+       L3: always say WHO answered) — never a hang, never silence.
+
+    Prints an answer and returns on success (exit 0); exits 1 after the
+    report. `--no-degrade` never reaches here — the caller keeps the old
+    hard failure instead."""
+    _spin_off()
+    notes: list = []
+
+    # ── rung 1: this machine's own LLM ─────────────────────────────
+    # Pre-probe first: _chat_local_only() dies (sys.exit) with a big
+    # "nothing listening" message when no port is open, and that noise
+    # must not precede a key that is about to answer.
+    open_ports = [p for p in _local_chat_ports()
+                  if _tcp_ok("127.0.0.1", p, timeout=0.4)]
+    if open_ports:
+        try:
+            _chat_local_only(msg, stream=stream, think_off=think_off)
+            return                      # answered (or printed its own truth)
+        except SystemExit as e:
+            if not e.code:
+                return
+            notes.append(f"local LLM ({', '.join(str(p) for p in open_ports)}): "
+                         "listening but gave nothing usable")
+    else:
+        notes.append("local LLM: none listening")
+
+    # ── rung 2: the keys on THIS box, direct to the provider ───────
+    keys = _key_list()
+    if DEGRADE_KEY:
+        keys = [k for k in keys
+                if str(k.get("name") or "").lower() == DEGRADE_KEY.lower()]
+        if not keys:
+            notes.append(f"key {DEGRADE_KEY!r}: not on this box")
+    elif not keys:
+        notes.append(f"keys: none on this box ({APP} keys add <provider> …)")
+    max_tok = int(os.environ.get("HIVV_DEGRADE_MAX_TOKENS", "1024"))
+    for rec in keys:
+        label = str(rec.get("name") or "key")
+        base = str(rec.get("api_endpoint") or "")
+        api_key = str(rec.get("api_key") or "")
+        if not base or not api_key:
+            notes.append(f"{label}: file has no endpoint or no key")
+            continue
+        dialect = str(rec.get("format") or "openai")
+        model = (str(rec.get("model") or "")
+                 or (_key_default_model(rec.get("provider")) or ""))
+        body = {"messages": [{"role": "user", "content": msg}],
+                "stream": False, "max_tokens": max_tok}
+        if model:
+            body["model"] = model
+        # _key_request talks ONLY to the provider — hivv.org is not involved.
+        cstatus, craw, _ms = _key_request(_key_chat_url(base, dialect), api_key,
+                                          dialect, method="POST", body=body,
+                                          timeout=60)
+        if cstatus == 200:
+            answer = _key_answer(craw)
+            if answer:
+                if not PLAIN_OUTPUT:
+                    print(f"\033[2m{HUB.rstrip('/')} unreachable — answering "
+                          f"from your {label} key (direct, no hub)\033[0m")
+                print(answer)
+                if (not PLAIN_OUTPUT and model
+                        and os.environ.get("HIVV_RECEIPTS", "on").lower()
+                        not in ("off", "0", "no")):
+                    print(f"\033[2m  — answered by "
+                          f"{rec.get('provider') or label}/{model} "
+                          f"(direct, local-key)\033[0m")
+                return
+            notes.append(f"{label}: HTTP 200 but no answer in the body")
+            continue
+        # Never the body, never the key (L2): status is the whole story here.
+        notes.append(f"{label}: "
+                     + ("network error" if cstatus == 0
+                        else f"HTTP {cstatus}"))
+
+    # ── rung 3: the honest report (L3) ─────────────────────────────
+    print(f"\033[33m✗ {HUB.rstrip('/')} unreachable — "
+          f"nothing local could answer\033[0m")
+    print(f"  hub:   {reason}")
+    for n in notes:
+        print(f"  · {n}")
+    print(f"  next:  {APP} keys status · {APP} chat --local · {APP} fallback")
+    sys.exit(1)
 
 
 # ── hivv exam — first-boot quality check for a new node's brain ─────────────
@@ -22536,10 +22953,33 @@ def _do_chat(msg: str, stream: bool = True, mode: str | None = None,
             print(f"  \033[1;33m→\033[0m or check the network:  \033[1m{APP} nodes\033[0m")
         print()
 
+    # ── circuit breaker → THE LADDER (HIVV_FAILOVER_PLAN Phase 2): a hub
+    #    we already KNOW is down must not cost a 60s hang — degrade to
+    #    this machine's LLM, then the keys on this box, then say so.
+    #    --no-degrade keeps the Phase 1A fast failure instead. ──────────
+    _hb, _hb_left = _hub_health_state()
+    if _hb == "down":
+        _spin_off()
+        if NO_DEGRADE:
+            print(f"\033[33m✗ {HUB.rstrip('/')} unreachable\033[0m — failing fast "
+                  f"(circuit open, retry in {int(_hb_left) + 1}s)")
+            print(f"  probe now: {APP} health · offline chat: {APP} chat --local")
+            sys.exit(1)
+        return _degrade_chat(msg, stream=direct_stream, think_off=think_off,
+                             reason=f"{HUB.rstrip('/')} unreachable — circuit "
+                                    f"open, retry in {int(_hb_left) + 1}s")
+
     if not hub_stream:
         _spin("🌐 asking hivv.org…")
         req_body["stream"] = False
-        code, p = http("POST", "/api/chat", body=req_body)
+        # THE CLIENT MUST OUTLAST THE HUB'S FAILOVER. The hub spends up to
+        # 15s on EACH local candidate before moving on (yalla burned its
+        # whole budget on a support prompt, then khoji refused, then masjid
+        # answered at 15.975s — provenance 2026-12-05). The old default
+        # timeout=15 gave up ONE SECOND BEFORE the answer arrived, so
+        # `hivv support` printed a timeout error and no reply for a hive
+        # that HAD answered. 90s covers several candidates + cloud.
+        code, p = http("POST", "/api/chat", body=req_body, timeout=90)
         _spin_off()
         if code == 202 and isinstance(p, dict) and p.get("verdict") == "MAYBE":
             _print_maybe(p)
@@ -22548,6 +22988,11 @@ def _do_chat(msg: str, stream: bool = True, mode: str | None = None,
             _print_no(p)
             return
         if not (200 <= code < 300):
+            if code == 0 and not NO_DEGRADE:
+                # code 0 = the hub NEVER answered (breaker fast-fail or a
+                # socket error) → THE LADDER (Phase 2).
+                return _degrade_chat(msg, stream=direct_stream,
+                                     think_off=think_off, reason=str(p))
             print(f"Error {code}: {p}")
             _print_tips(f"{p}")
             return
@@ -22611,6 +23056,7 @@ def _do_chat(msg: str, stream: bool = True, mode: str | None = None,
                                               "x-visitor-id": _get_visitor_id()})
         try:
             with urllib.request.urlopen(req, timeout=60) as r:
+                _hub_health_note_ok()   # the hub answered — reachability (L5)
                 # Read provider info from headers
                 provider = r.headers.get("X-AI-Provider", "")
                 routed = r.headers.get("X-AI-Routed", "")
@@ -22676,6 +23122,7 @@ def _do_chat(msg: str, stream: bool = True, mode: str | None = None,
                 return  # Success
         except urllib.error.HTTPError as e:
             _spin_off()
+            _hub_health_note_ok()   # the hub ANSWERED — unhappy ≠ down (L5)
             body = e.read().decode("utf-8", errors="replace") if e.fp else ""
             if e.code in (202, 403):
                 try:
@@ -22699,7 +23146,14 @@ def _do_chat(msg: str, stream: bool = True, mode: str | None = None,
         except (urllib.error.URLError, socket.timeout, ConnectionError, OSError) as e:
             _spin_off()
             err_msg = str(e)
-            # Show exactly what was tried
+            _hub_health_note_netfail(err_msg)
+            # THE LADDER (Phase 2): the hub never answered — try this
+            # machine's LLM, then the keys on this box, then say so.
+            if not NO_DEGRADE:
+                return _degrade_chat(msg, stream=direct_stream,
+                                     think_off=think_off,
+                                     reason=f"network error: {err_msg}")
+            # Show exactly what was tried (--no-degrade: the old failure)
             route_path = f"{HUB}/api/chat"
             if provider:
                 route_path += f" → {provider}"
@@ -23050,6 +23504,109 @@ def _company_provider(argv) -> None:
     print(f"  post-add:    {APP} company provider list\n")
 
 
+
+def _detect_os_egress_profile(run=None, which=None):
+    """A0.10 + P8 - is the OS-LEVEL egress profile applied? ADVISORY only.
+
+    Application policy (Layer 1) is enforced by the gateway. Layer 2 is the
+    OS refusing outbound for the service itself, and PRIVACY.md section 9.5
+    is explicit: the installer does NOT apply it - firewall changes are the
+    administrator's decision, not ours. So this is REPORTED, never scored:
+    folding it into the verdict would fail every default install for a choice
+    we deliberately do not make, and would train operators to ignore the
+    verdict (a check that cries wolf is worse than no check).
+
+    Returns {state, evidence, layer} where state is one of:
+      ACTIVE      - a real OS rule was observed enforcing egress denial
+      NOT APPLIED - no such rule found (the default install)
+      UNKNOWN     - could not determine (no permission / no tooling)
+
+    "run" is the probe seam (cmd -> (rc, out)) so tests exercise the REAL
+    branching without needing a firewall on the box.
+    """
+    import shutil as _shutil
+
+    def _default_run(cmd):
+        try:
+            p = subprocess.run(cmd, capture_output=True, text=True, timeout=6)
+            return p.returncode, (p.stdout or "") + (p.stderr or "")
+        except Exception:  # noqa: BLE001 - any probe failure is unknown
+            return 127, ""
+
+    r = run or _default_run
+    # Tool presence is a seam too: without it the Windows and macOS branches
+    # are unreachable in a Linux test, and an untested branch is a branch we
+    # only believe works.
+    w = which or _shutil.which
+    evidence = []
+
+    # 1) systemd: does the SERVICE unit carry IPAddressDeny? This is the
+    #    exact unit PRIVACY.md section 7 shows, so finding it is the
+    #    strongest signal we can read without root.
+    units = ["hivv-company.service", "hivv-gateway.service", "hivv.service"]
+    for u in units:
+        rc, out = r(["systemctl", "show", u, "-p", "IPAddressDeny", "--value"])
+        val = (out or "").strip()
+        if rc == 0 and val and val != "any":
+            evidence.append(f"systemd {u}: IPAddressDeny={val}")
+            return {"state": "ACTIVE", "evidence": evidence, "layer": "systemd"}
+        if rc == 0 and val == "any":
+            evidence.append(f"systemd {u}: IPAddressDeny=any (no allow-list)")
+            return {"state": "ACTIVE", "evidence": evidence, "layer": "systemd"}
+        # A unit that DECLARES the directive but is not running is
+        # configured, not active - say which, never conflate them.
+        rc2, out2 = r(["systemctl", "cat", u])
+        if rc2 == 0 and "IPAddressDeny" in (out2 or ""):
+            evidence.append(f"systemd {u}: declares IPAddressDeny but is not active")
+            return {"state": "NOT APPLIED", "evidence": evidence, "layer": "systemd"}
+
+    # 2) nftables / iptables: an OUTPUT drop policy. A presence signal,
+    #    not a full rule audit - reading the ruleset needs root.
+    if w("nft"):
+        rc, out = r(["nft", "list", "ruleset"])
+        if rc == 0 and out:
+            low = out.lower()
+            if "hook output" in low and "drop" in low:
+                evidence.append("nftables: OUTPUT hook policy drop present")
+                return {"state": "ACTIVE", "evidence": evidence, "layer": "nftables"}
+            evidence.append("nftables: ruleset readable, no OUTPUT drop observed")
+        else:
+            evidence.append("nftables: present but ruleset unreadable (needs root)")
+    if w("iptables"):
+        rc, out = r(["iptables", "-S", "OUTPUT"])
+        if rc == 0 and out and "-P OUTPUT DROP" in out:
+            evidence.append("iptables: OUTPUT policy DROP")
+            return {"state": "ACTIVE", "evidence": evidence, "layer": "iptables"}
+
+    # 3) Windows: a firewall rule named for HIVV on outbound.
+    if w("netsh"):
+        rc, out = r(["netsh", "advfirewall", "show", "allprofiles", "state"])
+        if rc == 0 and out and "ON" in out.upper():
+            rc2, out2 = r(["netsh", "advfirewall", "show", "rule", "name=HIVV"])
+            if rc2 == 0 and out2 and "No rules" not in out2:
+                evidence.append("windows firewall: HIVV rule present")
+                return {"state": "ACTIVE", "evidence": evidence, "layer": "windows"}
+            evidence.append("windows firewall: on, no HIVV egress rule found")
+            return {"state": "NOT APPLIED", "evidence": evidence, "layer": "windows"}
+
+    # 4) macOS: the application firewall is inbound by default; outbound
+    #    filtering is a separate path. Say UNKNOWN rather than guess.
+    if w("socketfilterfw"):
+        rc, out = r(["socketfilterfw", "--getglobalstate"])
+        if rc == 0 and out:
+            first = out.strip().splitlines()[0]
+            evidence.append("macOS application firewall: " + first)
+            evidence.append("macOS: outbound filtering needs its own profile (PRIVACY.md 7)")
+            return {"state": "UNKNOWN", "evidence": evidence, "layer": "macos"}
+
+    if not evidence:
+        evidence.append("no systemd unit, nftables, iptables, netsh or socketfilterfw observed")
+        return {"state": "UNKNOWN", "evidence": evidence, "layer": "none"}
+    # Something WAS probed but nothing could be confirmed: name the tool we
+    # reached, never "none" — "none" would read as "no enforcement exists",
+    # which state=UNKNOWN does not establish.
+    _tool = evidence[0].split(":")[0].split()[0]
+    return {"state": "UNKNOWN", "evidence": evidence, "layer": _tool}
 def cmd_company(args) -> None:
     """Company-private install: status · privacy · verify-privacy.
 
@@ -23224,6 +23781,27 @@ def cmd_company(args) -> None:
     if not all_pass:
         print("  A FAIL here means data could still leave this box.")
         print("  Fix it, or do not put company data on it.")
+
+    # A0.10 + P8 — Layer 2 (OS-level), ADVISORY and deliberately AFTER the
+    # verdict. PRIVACY.md 9.5: the installer does not apply the OS profile;
+    # firewall changes are the administrator's decision. Folding this into
+    # the scored list would fail every default install for a choice we
+    # explicitly do not make — and a check that cries wolf trains operators
+    # to ignore the verdict. So it is reported loudly, and left out of the
+    # score on purpose.
+    _os2 = _detect_os_egress_profile()
+    _state = _os2.get("state", "UNKNOWN")
+    _tag = {"ACTIVE": "\033[32m", "NOT APPLIED": "\033[33m"}.get(_state, "\033[2m")
+    print(f"  Layer 2 (OS egress profile): {_tag}{_state}\033[0m  "
+          f"\033[2m[advisory — not part of the verdict]\033[0m")
+    for _ln in _os2.get("evidence", []):
+        print(f"         \033[2m{_ln}\033[0m")
+    if _state == "NOT APPLIED":
+        print("         apply it: companies/PRIVACY.md section 7 "
+              "(systemd IPAddressDeny / nftables / firewall rule)")
+    elif _state == "UNKNOWN":
+        print("         could not determine without root — check manually: "
+              "companies/PRIVACY.md section 7")
     print()
     if not all_pass:
         raise SystemExit(1)
@@ -28050,15 +28628,58 @@ def _llm_gpu_offload_default() -> bool:
     there. Same rule on a legacy Mac (macOS < 11): it builds CPU-only, so
     `-ngl 99` would be offload requested of a binary with nothing to
     offload to.
+
+    And the same rule for a card too SMALL for anything we ship: a 512 MB
+    card cannot hold the weights plus the 768 MiB KV floor, so `-ngl 99`
+    asks it to allocate what it never had — the model runs on the CPU
+    instead, and `hivv llm suggest` says so out loud. At least one card
+    must fit at least one model. An UNKNOWN vram gets the benefit of the
+    doubt (a size we could not read is not evidence of a tiny card).
     """
     if sys.platform == "darwin":
         return not _darwin_legacy()
-    for g in _llm_gpus():
-        if g.get("backend") in ("cuda", "vulkan", "hip"):
-            return True
-        if g.get("vram_mib"):
+    gpus = _llm_gpus()
+    if not gpus:
+        return False
+    try:
+        smallest = _llm_ladder()[0]      # smallest catalog key, by size
+    except Exception:
+        smallest = None
+    for g in gpus:
+        if not (g.get("backend") in ("cuda", "vulkan", "hip")
+                or g.get("vram_mib")):
+            continue
+        vram = int(g.get("vram_mib") or 0)
+        if not vram or smallest is None:
+            return True                  # size unknown → benefit of the doubt
+        if _llm_model_fits(smallest, vram):
             return True
     return False
+
+
+def _llm_effective_offload(cfg: dict | None = None) -> bool:
+    """Will the NEXT launch put the model ON the GPU? (the -ngl decision)
+
+    The same ladder `_llm_extra_args` walks — config ngl > $HIVV_LLM_NGL >
+    the platform default — because the VRAM gate must gate the launch that
+    is actually going to happen. Gating a CPU launch refuses models for a
+    card they were never going to touch, and a launch with no -ngl at all
+    is llama.cpp's own default of 0 (CPU).
+    """
+    cfg = _llm_config() if cfg is None else cfg
+    try:
+        n = cfg.get("ngl")
+        if n not in (None, ""):
+            return int(n) != 0
+    except (TypeError, ValueError):
+        pass
+    env = os.environ.get("HIVV_LLM_NGL", "").strip()
+    if env:
+        try:
+            return int(env) != 0
+        except ValueError:
+            pass
+    return _llm_gpu_offload_default()
 
 
 def _llm_gpu_pin_env(gpus: list, gpu_index: int) -> tuple[str, str]:
@@ -28126,6 +28747,42 @@ def _llm_vulkan_raw_index(name: str, vram_mib: int = 0) -> int | None:
     return None
 
 
+def _mem_available_gb():
+    """Memory the OS says is genuinely FREE right now — not MemTotal.
+
+    A box can have 16 GB total and 800 MB available; recommending a 3 GB
+    model off the total is how you get an OOM at load (the user's ask:
+    "sometimes it might not make sense to install an llm … low RAM").
+    Returns None when unmeasurable — unknown never gets a fake number
+    (local-first law: no data is not 0)."""
+    try:
+        if sys.platform.startswith("linux"):
+            with open("/proc/meminfo") as f:
+                for line in f:
+                    if line.startswith("MemAvailable:"):
+                        return round(int(line.split()[1]) / 1024 / 1024, 1)
+            return None
+        if sys.platform == "darwin":
+            r = subprocess.run(["vm_stat"], capture_output=True, text=True, timeout=5)
+            page, free, inactive, spec = 4096, 0, 0, 0
+            for line in (r.stdout or "").splitlines():
+                if "page size of" in line:
+                    try:
+                        page = int(line.split()[-1].rstrip("."))
+                    except ValueError:
+                        pass
+                elif line.startswith("Pages free:"):
+                    free = int(line.split()[2].rstrip("."))
+                elif line.startswith("Pages inactive:"):
+                    inactive = int(line.split()[2].rstrip("."))
+                elif line.startswith("Pages speculative:"):
+                    spec = int(line.split()[2].rstrip("."))
+            return round((free + inactive + spec) * page / 1024**3, 1)
+    except Exception:
+        return None
+    return None
+
+
 def _llm_sys_specs():
     """Inspect host: OS, CPU, RAM, GPU."""
     import platform as _p
@@ -28136,6 +28793,7 @@ def _llm_sys_specs():
         "python":  _p.python_version(),
         "cpu_count": os.cpu_count() or 1,
         "ram_gb": None,
+        "mem_available_gb": _mem_available_gb(),
         "gpu": None,
         "apple_silicon": False,
     }
@@ -28393,10 +29051,199 @@ def _gguf_for_tag(tag: str):
     cands = [k for k in _GGUF_MODELS if k.split(":")[0] == fam]
     return sorted(cands)[0] if cands else None
 
+# ── install SCOPE: this user's home, or the WHOLE MACHINE ──────────────────
+# `hivv llm setup --scope system` builds llama.cpp and downloads the GGUF ONCE
+# under _LLM_SYSTEM_ROOT and serves it from a SYSTEM boot unit, so every account
+# on the box shares one copy and the model comes up at boot with nobody logged
+# in. `--scope user` (the default) is the old behaviour: files under the
+# invoking user's home, starting at their login.
+#
+# The scope is RESOLVED, never assumed: an explicit --scope wins, then
+# HIVV_LLM_SCOPE, then the unit FILE on disk (a system unit HIVV wrote carries
+# _LLM_UNIT_MARKER), then "user". Reading the file rather than a setting is
+# what keeps `hivv llm status` looking at the tree that is actually installed.
+_LLM_SYSTEM_ROOT = os.environ.get("HIVV_SYSTEM_LLM_DIR") or (
+    os.path.join(os.environ.get("PROGRAMDATA", r"C:\ProgramData"), "hivv")
+    if sys.platform == "win32" else
+    "/Library/Application Support/hivv" if sys.platform == "darwin" else
+    "/var/lib/hivv")
+# Overridable so a test can point at a temp dir instead of /etc — a test
+# suite that writes real unit files would be a test suite with root.
+_LLM_SYSTEM_UNIT_DIR = os.environ.get("HIVV_SYSTEM_UNIT_DIR") or "/etc/systemd/system"
+_LLM_SYSTEM_USER = "hivv"
+_LLM_SYSTEM_PLIST = Path("/Library/LaunchDaemons/org.hivv.llm.plist")
+# Written into every system-scope unit we create. It is what lets
+# `_llm_boot_probe` tell OUR unit from a system unit somebody else installed —
+# the old code called every system unit `foreign` and refused to touch it,
+# which was right for theirs and would have been wrong for ours.
+_LLM_UNIT_MARKER = "# hivv: scope=system"
+_LLM_SCOPE = "user"
+
+
+def _llm_unit_is_ours(path) -> bool:
+    """Does this boot-unit file carry our marker? Never raises."""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return _LLM_UNIT_MARKER in f.read()
+    except OSError:
+        return False
+
+
+def _llm_system_unit_file(unit: str = "llama.service") -> str:
+    return os.path.join(_LLM_SYSTEM_UNIT_DIR, unit)
+
+
+def _llm_detect_scope() -> str:
+    """Which scope is this box actually running: 'user' | 'system'.
+
+    Never raises — an unreadable box answers 'user', the historical default."""
+    env = (os.environ.get("HIVV_LLM_SCOPE") or "").strip().lower()
+    if env in ("user", "system"):
+        return env
+    if sys.platform.startswith("linux") and _llm_unit_is_ours(
+            _llm_system_unit_file()):
+        return "system"
+    # darwin: the path is a constant here because this runs at import, before
+    # `_llm_launchd_plist` exists — one constant, no drift (see _LLM_SYSTEM_PLIST).
+    if sys.platform == "darwin" and _llm_unit_is_ours(_LLM_SYSTEM_PLIST):
+        return "system"
+    return "user"
+
+
+def _llm_config_path_for(scope: str) -> str:
+    """Config lives WITH the install: a shared model has one shared config,
+    or `hivv llm status` as a second user reports a model that is not there."""
+    return (os.path.join(_LLM_SYSTEM_ROOT, "llm-config.json")
+            if scope == "system" else os.path.join(STATE_DIR, "llm-config.json"))
+
+
+def _llm_paths_for(scope: str) -> tuple[str, str, str, str]:
+    """(llama.cpp dir, build/bin, models, models-index) for a scope.
+
+    user   → the INVOKING user's home (sudo-aware, as always)
+    system → _LLM_SYSTEM_ROOT, shared by every account on the box"""
+    root = _LLM_SYSTEM_ROOT if scope == "system" else _LLM_HOME
+    d = os.path.join(root, "llama.cpp")
+    idx = (os.path.join(_LLM_SYSTEM_ROOT, "models-index.json")
+           if scope == "system" else os.path.join(STATE_DIR, "models", "index.json"))
+    return d, os.path.join(d, "build", "bin"), os.path.join(d, "models"), idx
+
+
+def _llm_set_scope(scope: str) -> str:
+    """Point every llama.cpp path at `scope`. Returns the scope actually set.
+
+    Called once at import (from the unit file on disk) and again whenever
+    `--scope` is passed. Rebinding the globals — instead of threading a scope
+    argument through ~60 call sites — keeps every existing caller and every
+    test that monkeypatches `_LLAMA_CPP_DIR` working unchanged."""
+    global _LLM_SCOPE, _LLAMA_CPP_DIR, _LLAMA_CPP_BIN, _LLAMA_CPP_MODELS
+    global _MODELS_INDEX, _LLM_CONFIG_FILE
+    scope = "system" if scope == "system" else "user"
+    _LLM_SCOPE = scope
+    (_LLAMA_CPP_DIR, _LLAMA_CPP_BIN,
+     _LLAMA_CPP_MODELS, _MODELS_INDEX) = _llm_paths_for(scope)
+    # _LLM_CONFIG_FILE does not exist yet at the import-time call; the
+    # assignment at its own definition site picks _LLM_SCOPE up instead.
+    if "_LLM_CONFIG_FILE" in globals():
+        _LLM_CONFIG_FILE = _llm_config_path_for(scope)
+    return scope
+
+
 _LLAMA_CPP_DIR  = os.path.join(_LLM_HOME, "llama.cpp")   # sudo-aware: the INVOKING user's home
 _LLAMA_CPP_BIN = os.path.join(_LLAMA_CPP_DIR, "build", "bin")
 _LLAMA_CPP_MODELS = os.path.join(_LLAMA_CPP_DIR, "models")
 _MODELS_INDEX = os.path.join(STATE_DIR, "models", "index.json")
+_llm_set_scope(_llm_detect_scope())   # a system install is visible to EVERY user
+
+
+def _llm_ask_scope(want: str | None, *, yes: bool = False) -> str:
+    """Resolve the install scope for this run, ASKING when a human is present.
+
+    Order: an explicit --scope · then the saved/detected scope · then, only
+    on a real TTY, the menu · then "user". `--yes` and a piped run both take
+    the default silently — a scripted install must never grow a prompt, and
+    answering "system-wide" for somebody who did not choose it would hand
+    their machine a root-owned service they never asked for.
+
+    Returns 'user' or 'system' (already applied via _llm_set_scope)."""
+    if want:
+        w = str(want).strip().lower()
+        if w not in ("user", "system"):
+            die(f"unknown --scope {want!r} — use --scope user or --scope system")
+        _llm_scope_supported(w)
+        return _llm_set_scope(w)
+    # No explicit flag: the scope already on disk IS the answer. Never ask
+    # again and risk downgrading a box someone set up system-wide.
+    cur = _llm_detect_scope()
+    if cur == "system" or yes or not sys.stdin.isatty():
+        return _llm_set_scope(cur)
+    # Offer the menu on any Linux box — root is needed to ACCEPT "system",
+    # not to be asked about it. Gating the menu on root would hide the
+    # choice from exactly the people it is for (everyone who is not root).
+    if not sys.platform.startswith("linux"):
+        return _llm_set_scope(cur)
+    print("  \033[1mWhere should the model live?\033[0m")
+    print("    \033[36m1)\033[0m Just for me   — files in your home, starts when you log in (no password)")
+    print("    \033[36m2)\033[0m System-wide   — ONE shared copy in " + _LLM_SYSTEM_ROOT + ",")
+    print("                     starts at boot for everyone (asks for sudo)")
+    try:
+        ans = input("  \033[36m?\033[0m choice [1]: ").strip()
+    except EOFError:
+        ans = ""
+    scope = "system" if ans == "2" else "user"
+    # Answered 2 without root → say so NOW, before a 2 GB download lands in
+    # a directory this user cannot write.
+    _llm_scope_supported(scope)
+    return _llm_set_scope(scope)
+
+
+def _llm_is_root() -> bool:
+    """Running elevated? root on POSIX, an admin token on Windows.
+
+    `os.geteuid` does not exist on Windows — calling it there is an
+    AttributeError, which is why every privilege check in this file goes
+    through a helper instead of testing euid inline."""
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            return bool(ctypes.windll.shell32.IsUserAnAdmin())
+        except Exception:
+            return False
+    if not hasattr(os, "geteuid"):
+        return False
+    return os.geteuid() == 0
+
+
+def _llm_scope_supported(scope: str, *, boot: bool = False,
+                         quiet: bool = False, cmd: str = "llm setup") -> bool:
+    """Can this box do "scope" AT ALL? Refuses loudly rather than half-installing.
+
+    System-wide writes outside $HOME, so it needs elevation on every
+    platform. The MACHINE-BOOT half additionally needs systemd: on macOS and
+    Windows the files still go shared, but nothing starts them at boot, and
+    promising otherwise would be the lie this repo refuses to tell — so
+    `boot=True` refuses there with the exact reason.
+
+    `quiet=True` answers the question without dying (used to decide whether
+    a menu option should be offered at all)."""
+    if scope != "system":
+        return True
+    why = ""
+    if boot and not sys.platform.startswith("linux"):
+        why = (f"auto-start at boot needs systemd (linux) — this is {sys.platform}. "
+               f"The files are shared, but start it yourself: {APP} start llm")
+    elif not _llm_is_root():
+        _cmd = "sudo " if sys.platform != "win32" else ""
+        # Name the command the user ACTUALLY ran — telling someone who typed
+        # `llm boot on` to run `llm setup` sends them somewhere else entirely.
+        why = (f"system-wide needs administrator access — re-run: "
+               f"{_cmd}{APP} {cmd} --scope system")
+    if not why:
+        return True
+    if quiet:
+        return False
+    die(why)
+
 
 def _read_models_index():
     try:
@@ -28443,12 +29290,32 @@ def _llm_model_fits(tag: str, vram_mib: int) -> bool:
 
 
 def _llm_pick_model(specs):
-    has_gpu   = specs.get("gpu") is not None
-    vram_gb   = float((specs.get("gpu") or {}).get("vram_gb") or 0)
+    gpu_spec  = specs.get("gpu") or {}
+    vram_gb   = float(gpu_spec.get("vram_gb") or 0)
     vram_mib  = int(vram_gb * 1024)
+    # A card that cannot hold the KV FLOOR holds nothing on it. 0.0 GB is a
+    # MEASURED zero (an iGPU with shared memory — ezra's Intel HD 4600),
+    # not "unknown": such a box runs the model from system RAM, so the CPU
+    # tiers are the honest answer. The old rule (`gpu is not None`) sent
+    # every iGPU into gpu-small and recommended "~2.5 GB VRAM" models for a
+    # card with no VRAM (reported 2026-12-05).
+    has_gpu   = specs.get("gpu") is not None and vram_mib >= _LLM_VRAM_FLOOR_MIB
     ram       = specs.get("ram_gb") or 0
     cpu_count = specs.get("cpu_count") or 1
     apple     = bool(specs.get("apple_silicon"))
+    # MINE (ai-llm-suggest): a GPU that matched its VRAM RANGE but holds NO
+    # model (a 1 GiB card: even the 0.46 GB model needs weights + the 768 MiB
+    # KV floor). `has_gpu` above only rules out cards BELOW the floor, so this
+    # is the band it cannot see — without it those boxes skip the CPU tiers
+    # too and fall through to "could not classify hardware".
+    gpu_too_small = None      # (name, vram_gb) once proven
+    # THEIRS (ai-llm-ux): the measured-zero note. A 0.0 GB iGPU makes
+    # `has_gpu` False, so the CPU tiers answer — say WHY, naming the card,
+    # instead of pretending the box has no GPU at all.
+    _igpu_note = ""
+    if specs.get("gpu") and not has_gpu:
+        _igpu_note = (f" · {gpu_spec.get('name', 'GPU')} has {vram_gb} GB VRAM — "
+                      f"the model runs from system RAM")
 
     for t in _LLM_TIERS:
         req = t["require"]
@@ -28470,27 +29337,248 @@ def _llm_pick_model(specs):
             # nothing does (a 2 GB card must not be handed a 3 GB model).
             fits = [m for m in t["models"] if _llm_model_fits(m[0], vram_mib)]
             if not fits:
+                gname = (specs.get("gpu") or {}).get("name", "GPU")
+                gpu_too_small = (gname, vram_gb)
                 continue
             gname = (specs.get("gpu") or {}).get("name", "GPU")
             gven  = (specs.get("gpu") or {}).get("vendor", "gpu")
             return (t["tier"], fits,
                     f"{gname} ({gven}) with {vram_gb} GB VRAM detected")
-        # CPU-only tiers — explicitly skip when the box has a GPU
-        # (so GPU boxes can't accidentally fall into a CPU tier).
-        if has_gpu:
+        # CPU-only tiers — skip when the box has a USABLE GPU (so GPU boxes
+        # can't accidentally fall into a CPU tier). A GPU too small for ANY
+        # model is no GPU for our purposes: the model will run on the CPU.
+        if has_gpu and not gpu_too_small:
             continue
         # Match on RAM + CPU core count.
         min_r = t.get("min_ram_gb", 0); max_r = t.get("max_ram_gb", 9999)
         min_c = t.get("min_cpu", 0);    max_c = t.get("max_cpu", 9999)
         if min_r <= ram <= max_r and min_c <= cpu_count <= max_c:
-            if t["tier"] == "no-gpu-8core":
+            if gpu_too_small:
+                why = (f"{gpu_too_small[0]} with {gpu_too_small[1]} GB VRAM holds no "
+                       f"model — CPU picks ({cpu_count} cores / {ram} GB RAM)")
+            elif t["tier"] == "no-gpu-8core":
                 why = f"{cpu_count}-core CPU, no GPU — gemma4:e2b is the sweet spot"
             else:
                 why = f"{cpu_count}-core CPU, {ram} GB RAM, no GPU — CPU-friendly models"
-            return (t["tier"], t["models"], why)
+            return (t["tier"], t["models"], why + _igpu_note)
     # Fallback — couldn't classify (very rare; e.g. ram is huge, no GPU, <8 cores).
+    if gpu_too_small:
+        return ("fallback", _FALLBACK_TIER["models"],
+                f"{gpu_too_small[0]} with {gpu_too_small[1]} GB VRAM holds no model "
+                f"— defaulting to smallest tier (CPU)")
     return ("fallback", _FALLBACK_TIER["models"],
-            "could not classify hardware — defaulting to smallest tier")
+            "could not classify hardware — defaulting to smallest tier" + _igpu_note)
+
+
+# ── WHICH model? the hardware picks, the PERSON chooses ──────────────────────
+#
+# `llm setup` used to hardcode gemma-4:e2b (3.1 GB) as the thing to download
+# on EVERY box — a 2-core laptop and a 512 MB card included — while `llm
+# suggest` already had the tier engine that answers the question properly.
+# These three helpers hand that answer to the download step, and hand the
+# DECISION to the person, with what fits printed next to each option.
+
+
+def _llm_specs_vram_mib(specs: dict | None) -> int:
+    """The biggest card's VRAM in MiB, from EITHER spelling.
+
+    `_llm_sys_specs()` reports `gpu.vram_gb` (rounded) while the inventory
+    rows carry `gpu.vram_mib` (exact). Reading only one of them is how a
+    fit check silently answers "no card" on a perfectly good GPU box.
+    """
+    g = ((specs or {}).get("gpu")) or {}
+    try:
+        if g.get("vram_mib"):
+            return int(g["vram_mib"])
+        return int(round(float(g.get("vram_gb") or 0) * 1024))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _llm_ram_budget_gb(specs: dict | None) -> float:
+    """GB a model may occupy when it must run on the CPU.
+
+    `_ollama_budget`'s CPU branch exactly — minus its GPU term, which
+    would answer the wrong question on a box whose card is too small to
+    hold anything (0.5 GB of "budget" from a 512 MB card is not a budget).
+    """
+    specs = specs or {}
+    ram = float(specs.get("ram_gb") or 8)
+    cpu = int(specs.get("cpu_count") or 1)
+    return round(min(ram * 0.5, 4.0 if cpu < 8 else 8.0), 1)
+
+
+def _llm_default_pick(specs: dict | None = None) -> str:
+    """The catalog key THIS box should download by default.
+
+    The hardware's own tier answer — the same engine `llm suggest` uses —
+    resolved to a catalog key. `gemma-4:e2b` survives only as the
+    FALLBACK when the tier engine has nothing to say; it is no longer the
+    first guess. A 512 MB card or a 2-core box must not be handed a 3.1 GB
+    download just because the hive likes it (it is a fine model — on a box
+    that can hold it).
+    """
+    try:
+        if specs is None:
+            specs = _llm_sys_specs()
+        tier, models, _why = _llm_pick_model(specs)
+        resolved = [k for k in (_gguf_for_tag(n) for n, _d in models)
+                    if k and k in _GGUF_MODELS]
+        if tier == "fallback" and resolved:
+            # The engine could NOT classify this box — "smallest tier" is a
+            # safe default, not an opinion (a 128 GB box would otherwise be
+            # handed a 0.4 GB model). Let the RAM budget decide instead:
+            # half of RAM, capped, is exactly the "still fast here" ceiling
+            # `_ollama_budget` defines, so the biggest model under it is the
+            # most capable pick that is still a sensible one.
+            budget = _llm_ram_budget_gb(specs)
+            for k in reversed(_llm_ladder()):
+                if float((_GGUF_MODELS.get(k) or {}).get("size_gb") or 0) <= budget:
+                    return k
+        for key in resolved:
+            return key
+    except Exception:
+        pass
+    return "gemma-4:e2b"
+
+
+def _llm_fit_note(key: str, specs: dict | None) -> str:
+    """One honest phrase about whether `key` belongs on THIS box."""
+    specs = specs or {}
+    size = float((_GGUF_MODELS.get(key) or {}).get("size_gb") or 0)
+    vram = _llm_specs_vram_mib(specs)
+    if vram:
+        if _llm_model_fits(key, vram):
+            return "fits the GPU"
+        return ("runs on the CPU" if size <= _llm_ram_budget_gb(specs)
+                else "too big for this box")
+    if not specs:
+        return ""
+    return "fits this box" if size <= _llm_ram_budget_gb(specs) else "too big for this box"
+
+
+def _llm_choose_download(default_key: str, specs: dict | None = None) -> str:
+    """WHICH model to download — several choices, smallest first.
+
+    The tier engine already said what the hardware should run
+    (`_llm_default_pick`); this puts the options in front of the person
+    with one honest line about what fits the card, and lets them pick.
+    Enter keeps the hardware's pick. A non-TTY, a closed stdin and any
+    surprise all fall straight back to `default_key` — a menu is a
+    courtesy, never a wall.
+    """
+    specs = dict(specs or _llm_sys_specs() or {})
+    try:
+        _tier, models, _why = _llm_pick_model(specs)
+        tier_keys = [k for k in (_gguf_for_tag(n) for n, _d in models) if k]
+    except Exception:
+        tier_keys = []
+    try:
+        ladder = _llm_ladder()
+    except Exception:
+        ladder = []
+    vram = _llm_specs_vram_mib(specs)
+
+    def _affordable(k):
+        """Fits the card, or fits the RAM it would fall back to."""
+        if vram and _llm_model_fits(k, vram):
+            return True
+        size = float((_GGUF_MODELS.get(k) or {}).get("size_gb") or 0)
+        return size <= _llm_ram_budget_gb(specs)
+
+    # A SPREAD, not a wall of near-identical tiny models: the tier's own
+    # picks, the tiniest (a slow box deserves a real 0.5B option), and the
+    # biggest this box could still run — so the menu spans what is possible
+    # instead of four models that differ by 300 MB.
+    biggest = None
+    for k in reversed(ladder):
+        if _affordable(k):
+            biggest = k
+            break
+
+    keys: list = []
+
+    def _add(k):
+        if k and k in _GGUF_MODELS and k not in keys and len(keys) < 8:
+            keys.append(k)
+
+    # ORDER IS PRIORITY: the fillers at the end are the ones a cap drops.
+    for k in tier_keys:            # 1. what THIS hardware says it should run
+        _add(k)
+    _add(default_key)              # 2. the pick itself (usually already #1)
+    _add(biggest)                  # 3. the top of what this box can run
+    for k in ladder[:4]:           # 4. the small end — the 0.5B / 1B class
+        _add(k)
+    keys.sort(key=lambda k: (float((_GGUF_MODELS[k] or {}).get("size_gb") or 0), k))
+    if not keys:
+        return default_key
+
+    gname = str(((specs.get("gpu") or {}).get("name")) or "GPU")
+    print()
+    print(f"  \033[1mwhich model should this box download?\033[0m")
+    if vram:
+        fits = [k for k in keys if _llm_model_fits(k, vram)]
+        if fits:
+            print(f"  \033[2m{len(fits)} of these fit your {gname} ({vram} MiB); "
+                  f"the others run on the CPU\033[0m")
+        else:
+            print(f"  \033[33mNONE of these fit your {gname} ({vram} MiB) — "
+                  f"every option below runs on the CPU\033[0m")
+    for i, k in enumerate(keys, 1):
+        info = _GGUF_MODELS[k]
+        mark = "   \033[1m← your hardware's pick\033[0m" if k == default_key else ""
+        print(f"    {i}) {k:<16} ~{info.get('size_gb', '?')} GB   "
+              f"{_llm_fit_note(k, specs)}{mark}")
+    if not sys.stdin.isatty():
+        return default_key
+    while True:
+        try:
+            ans = input(f"  model [1-{len(keys)}] (Enter = {default_key}): ").strip()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            return default_key
+        if not ans:
+            return default_key
+        if ans.isdigit() and 1 <= int(ans) <= len(keys):
+            return keys[int(ans) - 1]
+        if ans in _GGUF_MODELS:
+            return ans
+        print(f"  ? type 1-{len(keys)}, or a model key")
+
+
+def _llm_model_on_disk() -> str:
+    """A catalog key whose GGUF really is in the models dir — or "".
+
+    Hints and defaults must name a file that EXISTS. "download
+    gemma-4:e2b" on a box that already has qwen3:0.6b is advice about the
+    wrong machine, and `hivv start llm` used to adopt ONLY gemma-4:e2b —
+    so a box that downloaded anything else looked unconfigured forever.
+    """
+    try:
+        have = set(os.listdir(_LLAMA_CPP_MODELS))
+    except OSError:
+        return ""
+    if not have:
+        return ""
+    # config first (operator intent), then state — and NO hardware probe:
+    # the ladder scan below already covers every key, so asking the tier
+    # engine here would shell out to find out what a directory listing
+    # already knows.
+    order = [str(_llm_config().get("model") or "")]
+    try:
+        order.append(str((read_state() or {}).get("llm") or {}).get("model") or "")
+    except Exception:
+        pass
+    for cand in order:
+        k = _gguf_for_tag(cand)
+        f = (_GGUF_MODELS.get(k) or {}).get("file") or ""
+        if k and f in have:
+            return k
+    for k in _llm_ladder():                 # anything else that is here
+        f = (_GGUF_MODELS.get(k) or {}).get("file") or ""
+        if f in have:
+            return k
+    return ""
 
 
 # ── hivv llm doctor — figure out what's wrong with the local LLM ─────────────
@@ -28525,6 +29613,32 @@ def _llm_diagnose(log_text: str) -> list:
     return [{"id": fid, "title": title, "fix": fix}
             for needle, fid, title, fix in _LLAMA_LOG_PATTERNS
             if needle in low]
+
+
+def _llama_fail_msg(log_path, rc: int, lines: int = 15) -> str:
+    """The full message for a llama-server that died before serving.
+
+    A bare "see <path>" made EVERY early exit a scavenger hunt: the rc is
+    always 1, the cause only lives in the log, and the path itself then got
+    sliced mid-word by the die() footer (ezra, 2026-12-05). So bring the
+    log's last words AND the known-signature diagnosis to the screen.
+    Pure of side effects — tests feed it a temp file."""
+    tail = ""
+    try:
+        from pathlib import Path as _P
+        tail = "\n".join(_P(str(log_path)).read_text(errors="replace").splitlines()[-lines:])
+    except OSError:
+        tail = ""
+    msg = f"llama-server exited before serving (rc={rc})"
+    if tail:
+        msg += "\n  last lines of the log:" + "\n" + "\n".join(
+            "    " + l for l in tail.splitlines())
+    else:
+        msg += f"\n  (no log at {log_path} — llama-server never wrote one)"
+    for f in _llm_diagnose(tail):
+        msg += f"\n  → {f['title']}\n    fix: {f['fix'].format(APP=APP)}"
+    msg += f"\n  full log: {log_path}"
+    return msg
 
 
 
@@ -28616,7 +29730,10 @@ def cmd_llm_doctor(args) -> None:
     st = read_state() or {}
     llm = dict(st.get("llm") or {})
     if not llm.get("model"):
-        dflt = "gemma-4:e2b"
+        # Adopt whatever GGUF is actually HERE — never one hardcoded model.
+        # A box that downloaded qwen3:0.6b looked unconfigured forever,
+        # because only gemma-4:e2b was ever checked.
+        dflt = _llm_model_on_disk()      # "" when nothing is here — see below
         info = _GGUF_MODELS.get(dflt)
         if info and os.path.exists(os.path.join(_LLAMA_CPP_MODELS, info["file"])):
             llm = {"model": dflt, "port": 8080}
@@ -28864,7 +29981,8 @@ def cmd_llm_config(args) -> None:
                           "ctx": st_llm.get("ctx") or cfg.get("ctx") or 4096,
                           "port": st_llm.get("port") or cfg.get("port") or 8080,
                           "host": st_llm.get("host") or cfg.get("host") or "127.0.0.1",
-                          "model": st_llm.get("model") or cfg.get("model") or "gemma-4:e2b"},
+                          "model": st_llm.get("model") or cfg.get("model")
+                                   or _llm_default_pick()},
             "api_key_set": bool(cfg.get("api_key")),
         }, indent=2, default=str))
         return
@@ -28939,12 +30057,12 @@ your box. works with ollama or hand-built llama.cpp.
   llm revert [--yes]             back to the previous model
                              (default SUGGESTS and changes nothing; --yes switches)
 
-\033[1mllama.cpp quickstart (gemma-4:e2b example):\033[0m
-  {APP} llm setup                       # all three steps in one command
+\033[1mllama.cpp quickstart (llm setup picks a model for YOUR hardware):\033[0m
+  {APP} llm setup                       # all three steps — and it ASKS which model
   {APP} llm install-llama --auto        # ─ or step by step ─
-  {APP} llm pull-gguf gemma-4:e2b
+  {APP} llm pull-gguf <key>             # any key — setup offers the ones THIS box can run
   small (<3B) choices: {APP} llm setup --model qwen3:1.7b  (or llama-3.2:3b · llama-3.2:1b · qwen3:0.6b · gemma-1b)
-  {APP} llm serve-llama gemma-4:e2b
+  {APP} llm serve-llama <key>
   (each step prints the NEXT command when it finishes)
 
 \033[1mollama examples:\033[0m
@@ -29194,8 +30312,9 @@ def cmd_llm_detect(args):
         print()
         print(f"  \033[1mllama.cpp (native GGUF, no container):\033[0m")
         print(f"    {APP} llm install-llama --auto    # build from source")
-        print(f"    {APP} llm pull-gguf gemma-4:e2b     # download GGUF model")
-        print(f"    {APP} llm serve-llama gemma-4:e2b  # launch server")
+        _hm = _llm_default_pick()
+        print(f"    {APP} llm pull-gguf {_hm}     # download a GGUF model (this box's pick)")
+        print(f"    {APP} llm serve-llama {_hm}  # launch server")
         print()
         print(f"  \033[1mthen:\033[0m")
         print(f"    {APP} llm suggest            # see recommended models")
@@ -29206,6 +30325,106 @@ def cmd_llm_detect(args):
         print(f"  \033[32m●\033[0m {r['name']:<14} {r['path']}{v}")
         print(f"      service: {r['service']}")
         print(f"      endpoint: {r['url']}")
+
+
+def _ollama_has(tag: str) -> bool:
+    """True when `tag` is an ollama tag THIS CLI knows how to pull.
+
+    The tier lists are GGUF registry keys; most are not ollama models —
+    `ollama pull gemma-4:e2b-q3` fails on the ollama registry (reported
+    2026-12-05), so every printed command must match the runtime that can
+    actually serve it."""
+    return any(tag == t for entries in _OLLAMA_FAMILIES.values()
+               for t, _ in entries)
+
+
+def _llm_install_lines(models, has_llama: bool, has_ollama: bool, app: str = APP) -> list:
+    """Exact, runnable install commands for the top picks on THIS box.
+    Pure — tests pin it. The old block only ever printed ollama commands:
+    a box that already had llama.cpp (the hive's default path) was told to
+    "get ollama first", and GGUF registry keys were handed to `ollama pull`,
+    which cannot serve them."""
+    lines = []
+    picks = list(models[:2]) if models else []
+    if has_llama:
+        lines.append("  llama.cpp is on this box — add a model (the hive's default path):")
+        for name, _ in picks:
+            if name in _GGUF_MODELS:
+                lines.append(f"    {app} llm pull-gguf {name}"
+                             f"      # then: {app} llm serve-llama {name}")
+            else:
+                lines.append(f"    ollama pull {name}"
+                             f"           # (not a GGUF key — needs ollama: {app} llm install)")
+        if picks:
+            lines.append(f"  one-shot (download + serve + boot): {app} llm setup --model {picks[0][0]}")
+    elif has_ollama:
+        lines.append("  ollama is on this box:")
+        for name, _ in picks:
+            if _ollama_has(name):
+                lines.append(f"    ollama pull {name}")
+            else:
+                lines.append(f"    # {name} is a GGUF key, not an ollama model — llama.cpp path:")
+                lines.append(f"    {app} llm install-llama --auto && {app} llm pull-gguf {name}")
+    else:
+        lines.append("  neither runtime is installed yet — llama.cpp first (no docker, what the hive runs):")
+        if picks and picks[0][0] in _GGUF_MODELS:
+            lines.append(f"    {app} llm setup --model {picks[0][0]}"
+                         f"     # one-shot: build + download + serve")
+        lines.append("  or with ollama:")
+        lines.append(f"    {app} llm install --docker    # or: {app} llm install")
+        for name, _ in picks:
+            if _ollama_has(name):
+                lines.append(f"    ollama pull {name}")
+                break
+    return lines
+
+
+def _llm_fit_lines(specs: dict, picks) -> list:
+    """Honest fit verdicts for the top pick: RAM (total AND available),
+    download disk headroom, CPU threads. The user's ask — "sometimes it
+    might not make sense to install an llm … low RAM or low VRAM … not
+    enough CPU's/threads or free memory" (2026-12-05) — so the numbers are
+    printed whether they pass or fail. Unknown measurements print `?`,
+    never a fake ✓ (local-first: no data is not 0)."""
+    if not picks:
+        return []
+    name = picks[0][0]
+    key = name if name in _GGUF_MODELS else _gguf_for_tag(name)
+    size = float((_GGUF_MODELS.get(key) or {}).get("size_gb") or 0)
+    if not size:
+        return []                      # unsized → no verdict, no guessing
+    need = round(size + 0.75, 1)       # weights + the KV/compute floor
+    ram = float(specs.get("ram_gb") or 0)
+    avail = specs.get("mem_available_gb")   # None = unmeasurable here
+    cpu = int(specs.get("cpu_count") or 1)
+    out = [f"  fit of {name} (~{size} GB download, ~{need} GB RAM to run):"]
+    if ram and ram < need:
+        smallest = min(_GGUF_MODELS.items(),
+                       key=lambda kv: float((kv[1] or {}).get("size_gb") or 99))
+        out.append(f"    ✗ RAM needs ~{need} GB — this box has {ram} GB TOTAL. It will not load."
+                   f" Smallest option: {smallest[0]} ({smallest[1].get('size_gb')} GB)")
+    elif avail is not None and avail < need:
+        out.append(f"    ✗ FREE RAM needs ~{need} GB — only {avail} GB available right now."
+                   f" Free up memory, or pick a smaller model")
+    elif avail is not None:
+        out.append(f"    ✓ RAM {ram} GB total · {avail} GB available — fits (~{need} GB needed)")
+    else:
+        out.append(f"    ? RAM {ram} GB total · free unknown on this OS — needs ~{need} GB")
+    try:
+        base = _LLAMA_CPP_MODELS
+        while not os.path.exists(base) and os.path.dirname(base) != base:
+            base = os.path.dirname(base)
+        free_gb = shutil.disk_usage(base).free / 1024**3
+        if free_gb < size + 0.3:
+            out.append(f"    ✗ DISK needs {size} GB for the download — only {free_gb:.1f} GB free."
+                       f" Free space first (df -h)")
+        else:
+            out.append(f"    ✓ disk {free_gb:.0f} GB free — download needs {size} GB")
+    except OSError:
+        out.append("    ? disk free unknown on this OS")
+    if cpu <= 2:
+        out.append(f"    ⚠ CPU {cpu} thread(s) — small models only, and expect single-digit tok/s")
+    return out
 
 
 def cmd_llm_suggest(args):
@@ -29233,6 +30452,7 @@ def cmd_llm_suggest(args):
                 "machine": specs["machine"],
                 "cpu":     specs["cpu_count"],
                 "ram_gb":  specs.get("ram_gb"),
+                "mem_available_gb": specs.get("mem_available_gb"),
                 "gpu":     specs.get("gpu"),
                 "gpus":    specs.get("gpus") or [],
                 "gpu_backend": specs.get("gpu_backend", ""),
@@ -29262,21 +30482,36 @@ def cmd_llm_suggest(args):
         print(f"  gpu=Apple Silicon  (Metal)")
     else:
         print(f"  gpu=(none detected)")
+    # WHAT FITS ON THE CARD — the question a 512 MB box actually has.
+    # `_llm_pick_model` already refuses to recommend a model the card
+    # cannot hold; this says the RESULT out loud, including the honest
+    # "nothing fits, so these run on the CPU" answer.
+    _vram = _llm_specs_vram_mib(specs)
+    if _vram:
+        _fits = [n for n, _d in models
+                 if _llm_model_fits(_gguf_for_tag(n) or n, _vram)]
+        if _fits:
+            print(f"  fits on the GPU ({_vram} MiB): {' · '.join(_fits)}")
+        else:
+            print(f"  fits on the GPU ({_vram} MiB): \033[33mNOTHING\033[0m — "
+                  f"every model above runs on the CPU here")
     print()
     print(f"  \033[1mrecommendation (tier: {tier}):\033[0m")
     for name, desc in models:
         print(f"    • {name:<20} {desc}")
     print()
-    has_ollama = any(r["name"] == "ollama" for r in _llm_detect())
-    if has_ollama:
-        print(f"  to install (ollama is already on this box):")
-        for name, _ in models[:2]:
-            print(f"    ollama pull {name}")
-    else:
-        print(f"  to get ollama first:")
-        print(f"    {APP} llm install --docker    # or: {APP} llm install")
-        print(f"  then:")
-        print(f"    ollama pull {models[0][0]}")
+    # FIT FIRST — installing a model this box cannot hold is the most
+    # expensive wrong answer (a 3 GB download + an OOM at load). Numbers,
+    # pass or fail, before any command (2026-12-05).
+    for line in _llm_fit_lines(specs, models):
+        print(line)
+    print()
+    detected = _llm_detect()
+    has_ollama = any(r["name"] == "ollama" for r in detected)
+    has_llama = (_llama_server_ready()
+                 or any(r["name"] == "llama.cpp" for r in detected))
+    for line in _llm_install_lines(models, has_llama, has_ollama):
+        print(line)
 
 
 def _llm_gen_probe(timeout: float = 60.0) -> dict | None:
@@ -29768,7 +31003,11 @@ def _llm_switch_model(key: str, *, yes: bool = False) -> tuple[bool, str]:
             if okb and bstate == "disabled":
                 # We only REWROTE the file: boot was off before this switch
                 # and must stay off (`_llm_boot_enable` always enables).
-                _systemctl("--user", "disable", bunit)
+                # The disable must target the SAME scope we just wrote —
+                # `--user` against a SYSTEM unit is a silent no-op and would
+                # leave boot on when it was off before.
+                _sys = _llm_unit_is_ours(_llm_system_unit_file(bunit))
+                _systemctl("" if _sys else "--user", "disable", bunit)
             if not okb:
                 warn(f"boot unit not rewritten: {msg}")
     _did, msg = _llm_component("llm", "start")
@@ -29981,7 +31220,26 @@ def cmd_llm_install(args):
     import subprocess as _sp
     sysname = _sysname()
     do_auto  = bool(getattr(args, "auto", False))
-    pull_arg = getattr(args, "model", None)
+    raw_arg  = getattr(args, "model", None) or getattr(args, "model_pos", None)
+    pull_arg = raw_arg
+    # A box that ALREADY runs llama.cpp does not need ollama to get a
+    # model — and `install <model>` is what people type after `llm
+    # suggest` prints one (2026-12-05: `hivv llm install qwen3:0.6b`
+    # either died in argparse or printed ollama instructions for a box
+    # whose llama.cpp was already built). Point at the path that works.
+    # EXACT GGUF key only — _gguf_for_tag's "nearest smaller in family"
+    # fallback turned `install qwen3:235b` into `pull-gguf qwen3:0.6b`
+    # (silently a DIFFERENT model). A name we do not hold exactly takes the
+    # normal path: family resolution + the oversized-tag budget warning.
+    if (raw_arg and not do_auto and not getattr(args, "docker", False)
+            and _llama_server_ready() and raw_arg in _GGUF_MODELS):
+        _key = raw_arg
+        print(f"\033[1m{APP} llm install {raw_arg}\033[0m — llama.cpp is already on this box, ollama not needed")
+        print(f"    {APP} llm pull-gguf {_key}"
+              f"{' ' * max(1, 30 - len(_key))}# download ~{_GGUF_MODELS[_key]['size_gb']} GB")
+        print(f"    {APP} llm serve-llama {_key}"
+              f"{' ' * max(1, 28 - len(_key))}# serve it (one-shot: {APP} llm setup --model {_key})")
+        return
     # family name → best small/fast tag for this hardware; an oversized
     # EXPLICIT tag gets a warning + the switch offered as a CHOICE
     # (interactive) — non-interactive honors the explicit ask, loudly.
@@ -30061,7 +31319,7 @@ def cmd_llm_install(args):
         print()
         print(f"  \033[1mRecommended — llama.cpp (what the whole hive runs, no brew/docker):")
         print(f"    {APP} llm install-llama --auto     # build from source")
-        print(f"    {APP} llm pull-gguf gemma-4:e2b     # download a model")
+        print(f"    {APP} llm pull-gguf {_llm_default_pick()}     # download a model (this box's pick)")
         print(f"    {APP} llm setup                   # serve + verify in one shot\033[0m")
         print(_gguf_menu())
         print()
@@ -30069,6 +31327,17 @@ def cmd_llm_install(args):
         print(f"    {APP} llm install --docker       # ollama in a container")
         print(f"    curl -fsSL https://ollama.com/install.sh | sh   # native (Linux)")
         print(f"    brew install ollama                            # native (macOS)")
+        if pull_arg:
+            # Name the NEXT command for the model they asked for — a bare
+            # "install" printout that never mentions the model is why
+            # `hivv llm install qwen3:0.6b` looked like it did nothing.
+            _k = pull_arg if pull_arg in _GGUF_MODELS else _gguf_for_tag(pull_arg)
+            if _k and _k in _GGUF_MODELS and not _ollama_has(pull_arg):
+                print(f"\n  once a runtime is installed, get {pull_arg}:")
+                print(f"    {APP} llm install-llama --auto && {APP} llm pull-gguf {_k}")
+            else:
+                print(f"\n  after installing, get your model:")
+                print(f"    ollama pull {pull_arg}")
         return
 
     # --auto path: actually run the install.
@@ -31366,8 +32635,11 @@ def cmd_llm_install_llama(args):
         print(f"    llama-cli --help   # verify it works")
         print()
         print("  \033[1mstep 6 — model + server (the hivv part):\033[0m")
-        print(f"    {APP} llm pull-gguf gemma-4:e2b      # ~3.1 GB (gemma-4 — latest, proven in-hive)")
-        print(f"    {APP} llm serve-llama gemma-4:e2b   # launch the API on :8080")
+        _hm = _llm_default_pick()
+        _hs = (_GGUF_MODELS.get(_hm) or {}).get("size_gb", "?")
+        print(f"    {APP} llm pull-gguf {_hm}      # ~{_hs} GB — what THIS box should run")
+        print(f"    {APP} llm serve-llama {_hm}   # launch the API on :8080")
+        print(f"    (want other sizes? {APP} llm setup asks you — or {APP} llm suggest)")
         print()
         print("  Run \033[1m--auto\033[0m to execute steps automatically:")
         print(f"    {APP} llm install-llama --auto")
@@ -31384,9 +32656,11 @@ def cmd_llm_install_llama(args):
     if not getattr(args, "no_prebuilt", False):
         if _llama_prebuilt_install():
             print()
-            print(f"  \033[1mnext:\033[0m {APP} llm pull-gguf gemma-4:e2b   "
-                  f"\033[2m(~3.1 GB)\033[0m")
-            print(f"        {APP} llm serve-llama gemma-4:e2b")
+            _hm = _llm_default_pick()
+            _hs = (_GGUF_MODELS.get(_hm) or {}).get("size_gb", "?")
+            print(f"  \033[1mnext:\033[0m {APP} llm pull-gguf {_hm}   "
+                  f"\033[2m(~{_hs} GB — this box's pick; {APP} llm setup offers choices)\033[0m")
+            print(f"        {APP} llm serve-llama {_hm}")
             return
         if _llama_prebuilt_arch():
             # Say WHY we are about to compile — silence here reads as a hang.
@@ -31498,9 +32772,11 @@ def cmd_llm_install_llama(args):
             print(advice)
         print()
         print(f"  \033[1m→ next: grab a model, then serve it:\033[0m")
-        print(f"    {APP} llm pull-gguf gemma-4:e2b      # ~3.1 GB (gemma-4 — latest)")
-        print(f"    {APP} llm serve-llama gemma-4:e2b   # launch the API on :8080")
-        print(f"  (or skip the ceremony — do all steps in one command: {APP} llm setup)")
+        _hm = _llm_default_pick()
+        _hs = (_GGUF_MODELS.get(_hm) or {}).get("size_gb", "?")
+        print(f"    {APP} llm pull-gguf {_hm}      # ~{_hs} GB — what THIS box should run")
+        print(f"    {APP} llm serve-llama {_hm}   # launch the API on :8080")
+        print(f"  (or skip the ceremony — it asks you which model: {APP} llm setup)")
     else:
         die(f"build succeeded but llama-server not found at {bin_path}")
 
@@ -31509,7 +32785,7 @@ def cmd_llm_install_llama(args):
 # One JSON file tunes every launcher: GPU layers (Metal on your odd Radeon!),
 # slots, ctx, threads, port/host, api key, raw escape-hatch args + ollama env.
 # Nothing applies until `hivv restart llm` — show always states that.
-_LLM_CONFIG_FILE = os.path.join(STATE_DIR, "llm-config.json")
+_LLM_CONFIG_FILE = _llm_config_path_for(_LLM_SCOPE)   # scope-aware: a system install has ONE shared config
 _LLM_CFG_SPEC = {   # key: (type, min_for_ints)
     "ngl": (int, 0), "np": (int, 1), "ctx": (int, 1), "threads": (int, 1),
     "port": (int, 1), "model": (str, None), "host": (str, None),
@@ -31529,22 +32805,82 @@ def _llm_config() -> dict:
     try:
         with open(_LLM_CONFIG_FILE) as f:
             d = json.load(f)
-        return d if isinstance(d, dict) else {}
+        d = d if isinstance(d, dict) else {}
     except (OSError, ValueError):
-        return {}
+        d = {}
+    # The secret lives in its own 0600 file for a SHARED config (see
+    # _llm_secret_file). Merge it back so `--api-key` still reaches the
+    # unit — a peeled-and-forgotten key would silently drop authentication.
+    # Unreadable by a non-root user: they get config without the secret,
+    # which is exactly right — they were never meant to hold it.
+    if _LLM_SCOPE == "system":
+        try:
+            with open(_llm_secret_file()) as f:
+                s = json.load(f)
+            if isinstance(s, dict):
+                d.update(s)
+        except (OSError, ValueError):
+            pass
+    return d
+
+
+def _llm_secret_file() -> str:
+    """Where a SHARED config keeps its secret (system scope only).
+
+    Split out because the two requirements are opposite: every user must be
+    able to READ the shared config (or `hivv llm status` as a second user
+    reports a model that is not there), and nobody but root may read an
+    api_key. One file cannot be both 0644 and 0600."""
+    return (os.path.join(_LLM_SYSTEM_ROOT, "llm-secrets.json")
+            if _LLM_SCOPE == "system"
+            else os.path.join(STATE_DIR, "llm-secrets.json"))
 
 
 def _llm_config_save(cfg: dict) -> None:
+    cfg = dict(cfg)
+    secret = {}
+    if _LLM_SCOPE == "system":
+        # peel the secret OUT before the world-readable write
+        for k in ("api_key",):
+            if k in cfg:
+                secret[k] = cfg.pop(k)
     try:
-        os.makedirs(os.path.dirname(_LLM_CONFIG_FILE), exist_ok=True)
+        _dir = os.path.dirname(_LLM_CONFIG_FILE)
+        os.makedirs(_dir, exist_ok=True)
+        if _LLM_SCOPE == "system":
+            # The FILE being 0644 is not enough if root's umask made the
+            # DIRECTORY 0700 — every other account would still get EACCES
+            # and report "no model configured" over a serving model.
+            try:
+                os.chmod(_dir, 0o755)
+            except OSError:
+                pass
         with open(_LLM_CONFIG_FILE, "w") as f:
             json.dump(cfg, f, indent=2)
         try:
-            os.chmod(_LLM_CONFIG_FILE, 0o600)   # api_key may live here
+            # SHARED config must be readable by the users it is shared with;
+            # per-user keeps 0600 because api_key used to live inline.
+            os.chmod(_LLM_CONFIG_FILE,
+                     0o644 if _LLM_SCOPE == "system" else 0o600)
         except OSError:
             pass
+        if secret:
+            with open(_llm_secret_file(), "w") as f:
+                json.dump(secret, f, indent=2)
+            try:
+                os.chmod(_llm_secret_file(), 0o600)
+            except OSError:
+                pass
     except OSError as e:
-        print(f"  \033[33mcould not save config: {e}\033[0m")
+        # A SHARED config lives outside $HOME, so a non-root user on a
+        # system-wide box hits this. Name the fix instead of just EACCES.
+        if _LLM_SCOPE == "system" and not _llm_is_root():
+            _cmd = "sudo " if sys.platform != "win32" else ""
+            print(f"  \033[33mcould not save config: {e}\033[0m")
+            print(f"  \033[33mthe shared config is root-owned — re-run: "
+                  f"{_cmd}{APP} llm config --set ...\033[0m")
+        else:
+            print(f"  \033[33mcould not save config: {e}\033[0m")
 
 
 def _llm_config_set(pairs: list) -> list:
@@ -31903,6 +33239,18 @@ def cmd_llm_pull_gguf(args):
 
     os.makedirs(out_dir, exist_ok=True)
 
+    # DISK PREFLIGHT — a 3 GB download onto a full disk dies mid-wget with
+    # an opaque rc; say it in GB first, before a minute of scrolling
+    # progress bar (2026-12-05).
+    try:
+        _free = shutil.disk_usage(out_dir).free / 1024**3
+    except OSError:
+        _free = None
+    if _free is not None and _free < float(info["size_gb"]) + 0.3:
+        die(f"not enough disk space to download {model_key}: needs ~{info['size_gb']} GB, "
+            f"only {_free:.1f} GB free on {out_dir}\n"
+            f"    free space first (df -h), or pick a smaller model: {APP} llm suggest")
+
     hf_cli = shutil.which("huggingface-cli") or shutil.which("hf-cli") or shutil.which("hf")
     if hf_cli:
         print(f"  trying huggingface-cli…")
@@ -32134,13 +33482,28 @@ def _llm_unit_enabled(unit: str) -> bool:
     llama-gpu1.service ENABLED and llama.service DISABLED — but after a
     restart the CPU one was RUNNING, so an is-active sort put it first
     and `hivv restart llm` restarted the CPU server on a GPU box.
+
+    BOTH scopes are probed: a system-wide install has no user unit, so a
+    `--user`-only answer returns False for it and `hivv start llm` would
+    skip the box's actual install as "the OTHER mode".
+
+    The system probe runs ONLY when our own system unit file exists — a
+    file read, not a subprocess. Probing unconditionally would double the
+    calls in a loop, and a FOREIGN system unit is deliberately not counted:
+    we do not manage units we did not write.
     """
-    try:
-        r = subprocess.run(["systemctl", "--user", "is-enabled", unit],
-                           capture_output=True, text=True, timeout=8)
+    def _enabled(argv: list) -> bool:
+        try:
+            r = subprocess.run(argv, capture_output=True, text=True, timeout=8)
+        except Exception:
+            return False
         return r.returncode == 0 and (r.stdout or "").strip() == "enabled"
-    except Exception:
-        return False
+
+    if _enabled(["systemctl", "--user", "is-enabled", unit]):
+        return True
+    if _llm_unit_is_ours(_llm_system_unit_file(unit)):
+        return _enabled(["systemctl", "is-enabled", unit])
+    return False
 
 
 def _llm_active_units() -> list:
@@ -32298,8 +33661,13 @@ def _llm_launchd_enable(parts: list, port: int) -> tuple[bool, str]:
 def _llm_boot_probe() -> tuple[str, str]:
     """(state, unit) of this box's llama boot unit:
 
-    enabled · disabled · foreign (a SYSTEM-scope unit we don't own) ·
-    none · unsupported (no systemd / not Linux)."""
+    enabled · disabled · foreign (a SYSTEM-scope unit we DON'T own) ·
+    none · unsupported (no systemd / not Linux).
+
+    A system-scope unit carrying _LLM_UNIT_MARKER is OURS and reports
+    enabled/disabled like any other — the old code called every system unit
+    `foreign`, which was right when hivv only ever wrote user units and
+    would have made a system-wide install unmanageable from its own CLI."""
     if sys.platform == "darwin":
         # The LaunchAgent IS the boot unit on macOS — same words as the
         # agent's own `hivv boot` probe. RunAtLoad in the plist is the
@@ -32316,9 +33684,14 @@ def _llm_boot_probe() -> tuple[str, str]:
         return ("enabled" if auto else "disabled", "LaunchAgent org.hivv.llm")
     if sys.platform != "linux" or not shutil.which("systemctl"):
         return "unsupported", ""
+    # On a system-wide box the SYSTEM unit is the install; a leftover user
+    # unit from before must not shadow it, or `boot off` would disable the
+    # wrong file and leave the shared copy still starting at boot.
+    _first = ("system", "--user") if _llm_detect_scope() == "system" \
+        else ("--user", "system")
     for unit in ("llama.service", "llama-server.service") + tuple(
             u for u in _llm_unit_names() if u.startswith("llama-gpu")):
-        for scope in ("--user", "system"):
+        for scope in _first:
             cmd = ["systemctl"] + (["--user"] if scope == "--user" else []) + \
                   ["show", unit, "-p", "LoadState,UnitFileState", "--no-pager"]
             try:
@@ -32329,7 +33702,10 @@ def _llm_boot_probe() -> tuple[str, str]:
             if "LoadState=" not in out or "LoadState=not-found" in out:
                 continue                     # this scope has no such unit
             if scope == "system":
-                return "foreign", unit       # someone else's — never touch
+                # Ours (marker) is a real install; anything else belongs to
+                # somebody else and is never touched.
+                if not _llm_unit_is_ours(_llm_system_unit_file(unit)):
+                    return "foreign", unit
             if "UnitFileState=enabled" in out:
                 return "enabled", unit
             return "disabled", unit
@@ -32363,13 +33739,26 @@ def _llm_boot_probe() -> tuple[str, str]:
 def _llm_boot_enable(model: str, port: int, host: str, ctx: int,
                      gpu: int | None = None,
                      unit: str = "",
-                     np: int | None = None) -> tuple[bool, str]:
-    """Install + ENABLE a systemd USER unit for llama-server (start at login).
+                     np: int | None = None,
+                     scope: str = "") -> tuple[bool, str]:
+    """Install + ENABLE the boot unit for llama-server.
 
-    Deliberately `enable` WITHOUT `--now`: `llm setup` already has a server on
-    the port, and a second spawn would fight it for the bind. The unit name is
+    scope "" (default) = whatever this box already is — _llm_detect_scope(),
+    so re-running `boot on` on a system-wide box keeps it system-wide instead
+    of quietly adding a second, per-user unit beside it. "user" and "system"
+    force the choice.
+
+    USER scope: a systemd USER unit (start at login), deliberately `enable`
+    WITHOUT `--now` — `llm setup` already has a server on the port, and a
+    second spawn would fight it for the bind. The unit name is
     `llama.service` on purpose — start/stop/restart already know these names
-    (one owner, both directions). Refuses to touch a system-scope unit."""
+    (one owner, both directions).
+
+    SYSTEM scope hands off to _llm_boot_enable_system (shared tree, machine
+    boot). Refuses to touch a system-scope unit we did NOT write."""
+    scope = (scope or _llm_detect_scope()).strip().lower()
+    if scope == "system":
+        return _llm_boot_enable_system(model, port, host, ctx, unit=unit, np=np)
     if _LLM_HOME_OWNER:
         # A "sudo hivv llm setup" run reaches here at the boot question: a
         # root shell has no --user session for the logged-in user, so
@@ -32443,10 +33832,171 @@ WantedBy=default.target
     return True, f"{unit} enabled — the LLM now starts automatically on boot (unit: {svc_path})"
 
 
-def _llm_boot_disable() -> tuple[bool, str]:
+def _llm_boot_enable_system(model: str, port: int, host: str, ctx: int,
+                             unit: str = "",
+                             np: int | None = None) -> tuple[bool, str]:
+    """Install + ENABLE the SYSTEM-scope unit — the shared, machine-wide LLM.
+
+    One copy of llama.cpp and one GGUF under _LLM_SYSTEM_ROOT, served by a
+    unit in /etc/systemd/system that runs as the unprivileged `hivv` user
+    and comes up at boot with nobody logged in. Every account on the box then
+    reaches the same server on 127.0.0.1:PORT.
+
+    Needs root — it writes outside $HOME — so a non-root run refuses with
+    the exact command rather than half-installing.
+
+    Linux only, deliberately: a SYSTEM LaunchDaemon on macOS and a Windows
+    service are different pieces of work with different privilege models,
+    and untested boot code that silently fails to boot is exactly the lie
+    this repo refuses to tell. Elsewhere the FILES are still shared
+    (_LLM_SYSTEM_ROOT); only the auto-start half is missing, and saying so
+    beats inventing a service manager."""
+    if sys.platform != "linux":
+        return False, (f"system-wide boot is wired for systemd (linux) — this "
+                       f"is {sys.platform}. The model IS shared in "
+                       f"{_LLM_SYSTEM_ROOT}; start it with: {APP} start llm")
+    if not _llm_is_root():
+        return False, (f"system-wide needs root — run: sudo {APP} llm "
+                       f"boot on --scope system")
+    import shlex
+    if not unit:
+        unit = "llama.service"
+    # TWO UNITS, ONE PORT. A box going from per-user to system-wide would
+    # end up with both enabled, and at the next reboot they race for the
+    # bind — one loses every time, systemd restart-storms it, and the
+    # operator sees a model that is sometimes there. Refuse rather than
+    # install a race ("one owner, both directions" — same rule the
+    # start/stop paths keep).
+    try:
+        r = subprocess.run(["systemctl", "--user", "is-enabled", unit],
+                           capture_output=True, text=True, timeout=8)
+        if r.returncode == 0 and (r.stdout or "").strip() == "enabled":
+            return False, (
+                f"a per-user {unit} is already enabled — it and a system "
+                f"unit would fight for :{port} at boot. Turn the per-user "
+                f"one off first: {APP} llm boot off")
+    except Exception:
+        pass
+    info = _GGUF_MODELS.get(model)
+    model_path = os.path.join(_LLAMA_CPP_MODELS, info["file"]) if info else ""
+    srv_bin = _llama_server_bin()
+    if not info or not os.path.exists(model_path):
+        return False, f"model file for {model} is missing — {APP} llm pull-gguf {model}"
+    if not os.access(srv_bin, os.X_OK):
+        return False, f"llama-server missing — {APP} llm install-llama --auto"
+
+    # The service user: unprivileged on purpose. A model server that parses
+    # downloaded files must not run as root; `hivv` owns its own tree so the
+    # unit can read it and nothing else on the box can be written by it.
+    svc_user = _LLM_SYSTEM_USER
+    if not _llm_user_exists(svc_user):
+        # FileNotFoundError here would be a traceback mid-install — the exact
+        # failure this repo bans (Alpine ships adduser, not useradd). Every
+        # branch ends in a verdict, never an exception.
+        made = False
+        for argv in (
+                ["useradd", "--system", "--home-dir", _LLM_SYSTEM_ROOT,
+                 "--no-create-home", "--shell", "/usr/sbin/nologin", svc_user],
+                ["adduser", "-S", "-H", "-D", "-h", _LLM_SYSTEM_ROOT,
+                 "-s", "/sbin/nologin", svc_user]):
+            try:
+                r = subprocess.run(argv, capture_output=True, text=True,
+                                   timeout=30)
+            except (OSError, subprocess.SubprocessError):
+                continue                      # this tool is not on this box
+            if r.returncode == 0 or _llm_user_exists(svc_user):
+                made = True
+                break
+        if not made:
+            return False, (
+                f"could not create the {svc_user} service user "
+                f"(need useradd or adduser) — create it, then re-run: "
+                f"sudo {APP} llm boot on --scope system")
+    # root built the tree; the service user must be able to READ it.
+    for p in (_LLM_SYSTEM_ROOT, _LLAMA_CPP_DIR, _LLAMA_CPP_BIN, _LLAMA_CPP_MODELS):
+        if os.path.isdir(p):
+            try:
+                subprocess.run(["chown", "-R", f"{svc_user}:{svc_user}", p],
+                               capture_output=True, timeout=60)
+            except (OSError, subprocess.SubprocessError):
+                # chown is best-effort: world-readable perms still let the
+                # unit serve. Never abort an install over it.
+                pass
+
+    _cfg = _llm_config()
+    if np is not None:
+        _cfg = dict(_cfg)
+        _cfg["np"] = int(np)
+    parts = [srv_bin, "-m", model_path, "-c", str(ctx),
+             "--host", host, "--port", str(port)] + _llm_extra_args(_cfg)
+    cmdline = " ".join(shlex.quote(p.replace("%", "%%")) for p in parts)
+    gpu_env = _llm_gpu_env({})
+    env_lines = "".join(f"Environment={k}={v}\n" for k, v in gpu_env.items())
+    svc_path = Path(_llm_system_unit_file(unit))
+    content = f"""[Unit]
+Description=hivv local LLM — llama-server ({model}) — shared by every user
+After=network.target
+# crash-loop bound: 3 starts / 5 min then failed, not an endless restart storm
+StartLimitIntervalSec=300
+StartLimitBurst=3
+{_LLM_UNIT_MARKER}
+
+[Service]
+Type=simple
+User={svc_user}
+Group={svc_user}
+{env_lines}ExecStart={cmdline}
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
+"""
+    try:
+        svc_path.parent.mkdir(parents=True, exist_ok=True)
+        svc_path.write_text(content)
+    except OSError as e:
+        return False, f"could not write {svc_path}: {e}"
+    if _systemctl("", "daemon-reload") != 0:
+        return False, "systemctl daemon-reload failed"
+    if _systemctl("", "enable", unit) != 0:
+        return False, f"systemctl enable {unit} failed — see: systemctl status {unit}"
+    if not _llm_alive_port(port):
+        _systemctl("", "start", unit)
+        for _ in range(60):          # 30s — a big GGUF cold-loads slowly
+            if _llm_alive_port(port):
+                break
+            time.sleep(0.5)
+    if not _llm_alive_port(port):
+        return False, (f"{unit} enabled but not answering on :{port} "
+                       f"— see: journalctl -u {unit} -n 50")
+    _llm_set_scope("system")   # paths now point at the shared tree
+    return True, (f"{unit} enabled (system-wide) — the LLM starts at boot for "
+                  f"EVERY user, served as {svc_user} (unit: {svc_path})")
+
+
+def _llm_user_exists(name: str) -> bool:
+    try:
+        import pwd
+        pwd.getpwnam(name)
+        return True
+    except Exception:
+        return False
+
+
+def _llm_boot_disable(scope: str = "") -> tuple[bool, str]:
     """Turn boot auto-start OFF. The RUNNING server is left alone (it stops at
-    reboot); `boot on` re-enables the same unit file."""
+    reboot); `boot on` re-enables the same unit file.
+
+    scope "" (default) = whatever this box's unit actually is, so one plain
+    `hivv llm boot off` works on both a per-user and a system-wide install."""
     state, unit = _llm_boot_probe()
+    # Scope follows THE UNIT the probe found, not a separate detection: one
+    # source of truth, and `boot off` can never disable one file while the
+    # other one is what actually starts. An explicit --scope still wins.
+    _is_system = bool(unit) and _llm_unit_is_ours(_llm_system_unit_file(unit))
+    if (scope or ("system" if _is_system else "")) == "system":
+        return _llm_boot_disable_system(unit)
     if sys.platform == "darwin":
         plist = _llm_launchd_plist()
         if not plist.exists():
@@ -32475,6 +34025,41 @@ def _llm_boot_disable() -> tuple[bool, str]:
         return False, f"systemctl --user disable {unit} failed"
     return True, (f"{unit} disabled — boot start OFF; the RUNNING server keeps "
                   f"serving until reboot (stop it: {APP} stop llm)")
+
+
+def _llm_boot_disable_system(unit: str = "") -> tuple[bool, str]:
+    """Remove the SYSTEM-scope boot unit — the shared, machine-wide install.
+
+    The unit FILE is the authority here, not `_llm_boot_probe()`: the probe
+    may have found the per-user unit sitting on the same box, and acting on
+    that would disable the wrong file while the shared copy kept starting at
+    boot. Disables it and DELETES it (a disabled-but-present unit is still a
+    unit, and `boot status` would keep reporting it). The running server is
+    left alone, same promise as user scope: it stops at reboot."""
+    if sys.platform != "linux" or not shutil.which("systemctl"):
+        return False, "no systemd here — nothing to disable"
+    if not unit:
+        unit = "llama.service"
+    path = _llm_system_unit_file(unit)
+    if not os.path.exists(path):
+        return False, "no system-wide LLM boot unit installed"
+    if not _llm_unit_is_ours(path):
+        return False, (f"{unit} is system-scope but was not written by hivv — "
+                       f"disable it where it was made (sudo systemctl disable {unit})")
+    if not _llm_is_root():
+        _cmd = "sudo " if sys.platform != "win32" else ""
+        return False, (f"system-wide needs root — run: "
+                       f"{_cmd}{APP} llm boot off --scope system")
+    if _systemctl("", "disable", unit) != 0:
+        return False, f"systemctl disable {unit} failed"
+    try:
+        os.remove(path)
+        _systemctl("", "daemon-reload")
+    except OSError as e:
+        return False, f"could not remove {path}: {e}"
+    _llm_set_scope("user")   # this box is per-user again
+    return True, (f"{unit} removed (system-wide) — boot start OFF; the RUNNING "
+                  f"server keeps serving until reboot (stop it: {APP} stop llm)")
 
 
 def cmd_llm_serve_llama(args):
@@ -32545,7 +34130,8 @@ def cmd_llm_serve_llama(args):
 
     cmd = [srv_bin, "-m", model_path, "-c", str(ctx_size), "--host", host,
            "--port", str(port)] + _llm_extra_args(_cfg)
-    g_ok, g_msg = _llm_vram_gate(model_path, port)
+    g_ok, g_msg = _llm_vram_gate(model_path, port,
+                                 offload=_llm_effective_offload(_cfg))
     if not g_ok:
         die(g_msg)
     if g_msg:
@@ -32600,26 +34186,38 @@ def cmd_llm_boot(args) -> None:
     """Boot persistence for the LOCAL LLM — the third leg of the flow
     (install → run → boot), kept as its own tool so each step works alone:
 
-      hivv llm boot          report   (default)
-      hivv llm boot on       install + enable the systemd user unit
-      hivv llm boot off      disable it (the RUNNING server keeps serving)
+      hivv llm boot                 report   (default)
+      hivv llm boot on              install + enable the boot unit
+      hivv llm boot off             disable it (the RUNNING server keeps serving)
+      hivv llm boot on --scope system   the SHARED install: one copy for every
+                                        user, starts at boot (needs sudo)
 
     Mirrors `hivv boot` (the agent's) on purpose: same words, same meaning."""
     action = str(getattr(args, "action", None) or "status").lower()
+    scope = str(getattr(args, "scope", None) or "").strip().lower()
+    if scope and scope not in ("user", "system"):
+        die(f"unknown --scope {scope!r} — use --scope user or --scope system")
+    # Refuse an impossible scope BEFORE the model check, or a box without a
+    # configured model gets "no LLM configured" and never learns that the
+    # real blocker is root. boot=True: this IS the boot command, so a box
+    # with no service manager must say that rather than ask for elevation
+    # it cannot use.
+    if action in ("on", "yes", "enable", "enabled") and scope:
+        _llm_scope_supported(scope, boot=True, cmd="llm boot on")
     model, port, host, ctx = _llm_effective()
     state, unit = _llm_boot_probe()
 
     if action in ("on", "yes", "enable", "enabled"):
         if not model:
             die(f"no LLM configured — set one up first: {APP} llm setup")
-        okb, msg = _llm_boot_enable(model, port, host, ctx)
+        okb, msg = _llm_boot_enable(model, port, host, ctx, scope=scope)
         print(("  \033[32m✓\033[0m " if okb else "  \033[31m✗\033[0m ") + msg)
-        if okb and sys.platform.startswith("linux"):
+        if okb and scope != "system" and sys.platform.startswith("linux"):
             print(f"  hint: headless box? start without any login: sudo loginctl enable-linger $USER")
         sys.exit(0 if okb else 1)
 
     if action in ("off", "no", "disable", "disabled"):
-        okb, msg = _llm_boot_disable()
+        okb, msg = _llm_boot_disable(scope=scope)
         print(("  \033[32m✓\033[0m " if okb else "  \033[31m✗\033[0m ") + msg)
         sys.exit(0 if okb else 1)
 
@@ -32628,8 +34226,11 @@ def cmd_llm_boot(args) -> None:
 
     # status (default)
     print(f"\033[1m{APP} llm boot\033[0m — start the local LLM automatically at boot")
+    _is_system = (state in ("enabled", "disabled")
+                  and _llm_unit_is_ours(_llm_system_unit_file(unit)))
+    _when = "at boot, for EVERY user" if _is_system else "at login, for you"
     if state == "enabled":
-        print(f"  boot:  \033[32m✓ {unit} enabled\033[0m — starts automatically at login")
+        print(f"  boot:  \033[32m✓ {unit} enabled\033[0m — starts {_when}")
     elif state == "disabled":
         print(f"  boot:  \033[33m! {unit} installed but NOT enabled\033[0m   turn on: {APP} llm boot on")
     elif state == "foreign":
@@ -32638,6 +34239,7 @@ def cmd_llm_boot(args) -> None:
         print(f"  boot:  \033[33mno boot unit\033[0m — the LLM dies on reboot   fix: {APP} llm boot on")
     else:
         print(f"  boot:  (no systemd on this OS — start it by hand: {APP} llm serve-llama)")
+    print(f"  copy:  {'SHARED in ' + _LLM_SYSTEM_ROOT if _is_system else 'yours in ' + _LLM_HOME}")
     now = f"serving on :{port}" if _llm_alive_port(port) else "not running"
     print(f"  now:   {now}   model: {model or '(none configured)'}")
     if not model:
@@ -32811,7 +34413,8 @@ def cmd_llm_setup_multi(args, report: bool = True) -> None:
             except Exception:
                 pass
         # NOW the gate — the card is free, or the model is already on it.
-        g_ok, g_msg = _llm_vram_gate(mp, p["port"], gpu=p["gpu"])
+        g_ok, g_msg = _llm_vram_gate(mp, p["port"], gpu=p["gpu"],
+                                     offload=_llm_effective_offload())
         if not g_ok:
             warn(g_msg)
             continue
@@ -32835,9 +34438,16 @@ def cmd_llm_setup_multi(args, report: bool = True) -> None:
     # ── boot: one systemd user unit per card ───────────────────────────
     if yes and sys.platform == "linux" and shutil.which("systemctl"):
         print("  \033[1mboot\033[0m")
+        # Pass the RESOLVED scope, not the raw flag: `args.scope` is None when
+        # the choice came from the interactive menu, and _llm_boot_enable()
+        # would then re-detect from a unit file that does not exist yet —
+        # writing per-user units for a system-wide `--multi`. Files shared,
+        # boot not: half of what was asked for. _LLM_SCOPE is what
+        # _llm_ask_scope() already settled on for this run.
+        _scope = _LLM_SCOPE
         for p, _pid, _log in started:
             okb, bmsg = _llm_boot_enable(p["model"], p["port"], host, _ctx,
-                                         gpu=p["gpu"], np=1,
+                                         gpu=p["gpu"], np=1, scope=_scope,
                                          unit=f"llama-gpu{p['gpu']}.service")
             # Hoisted OUT of the f-string: a backslash inside an f-string
             # EXPRESSION is a SyntaxError before Python 3.12, and this line
@@ -32878,14 +34488,30 @@ def cmd_llm_setup(args) -> None:
     build llama.cpp (if missing) → download the GGUF (if missing) → serve it
     in the background → ASK about boot auto-start → print exactly what to run
     next. Each step is skipped when it's already done, so re-running is cheap
-    and safe."""
+    and safe.
+
+    SCOPE comes first, because it decides WHERE every later step lands:
+    --scope system builds once under _LLM_SYSTEM_ROOT and serves from a
+    SYSTEM boot unit, so the whole box shares one copy and it comes back at
+    reboot with nobody logged in."""
+    yes = bool(getattr(args, "yes", False))
+    fg = bool(getattr(args, "fg", False))
+    scope = _llm_ask_scope(getattr(args, "scope", None), yes=yes)
+
     _cfg = _llm_config()
-    model = str(getattr(args, "model", None) or _cfg.get("model") or "gemma-4:e2b")
+    # WHO DECIDES. An explicit --model, or a model already saved in the
+    # config, is a choice already made — honor it. Otherwise the HARDWARE
+    # picks the default (the tier engine, never a hardcoded 3.1 GB) and the
+    # person makes the real choice at the download step below.
+    _explicit = bool(getattr(args, "model", None)) or bool(_cfg.get("model"))
+    _specs = None
+    model = str(getattr(args, "model", None) or _cfg.get("model") or "")
+    if not model:
+        _specs = _llm_sys_specs()
+        model = _llm_default_pick(_specs)
     port = int(getattr(args, "port", None) or _cfg.get("port") or 8080)
     ctx = int(getattr(args, "ctx", None) or _cfg.get("ctx") or 4096)
     host = str(getattr(args, "host", None) or _cfg.get("host") or "127.0.0.1")
-    yes = bool(getattr(args, "yes", False))
-    fg = bool(getattr(args, "fg", False))
 
     if getattr(args, "multi", False):
         cmd_llm_setup_multi(args)
@@ -32921,7 +34547,9 @@ def cmd_llm_setup(args) -> None:
             return False
 
     print(f"\033[1m{APP} llm setup\033[0m — one-shot local LLM ({model} via llama.cpp)")
-    if _LLM_HOME_OWNER:
+    if scope == "system":
+        print(f"  \033[33msystem-wide — ONE shared copy in {_LLM_SYSTEM_ROOT}, served as {_LLM_SYSTEM_USER}\033[0m")
+    elif _LLM_HOME_OWNER:
         print(f"  \033[33mvia sudo — everything installs for {_LLM_HOME_OWNER} ({_LLM_HOME}), not root\033[0m")
     print(f"  \033[2mchoices (<3B): {_gguf_menu(compact=True)}\033[0m")
     if (sys.platform == "darwin" and _llm_gpu_offload_default()
@@ -32947,8 +34575,35 @@ def cmd_llm_setup(args) -> None:
         if not os.access(srv_bin, os.X_OK):
             die("build finished but llama-server is missing — see output above")
 
+    # NOTHING ON DISK YET, and nobody named a model → this is the moment
+    # to choose. The hardware picked the default; now several options go in
+    # front of the person (smallest first, with what fits the card printed
+    # beside each), so a slow box is never handed a 3.1 GB download it
+    # never asked for. `--yes`, an explicit choice and a non-TTY all skip
+    # the menu and take the hardware's pick.
+    if not _explicit and not yes and sys.stdin.isatty():
+        if _specs is None:
+            _specs = _llm_sys_specs()
+        if not os.path.exists(os.path.join(_LLAMA_CPP_MODELS,
+                                           _GGUF_MODELS[model]["file"])):
+            model = _llm_choose_download(model, _specs)
     info = _GGUF_MODELS[model]
     model_path = os.path.join(_LLAMA_CPP_MODELS, info["file"])
+
+    # RAM PREFLIGHT — before the download, before the spawn. A doomed spawn
+    # is worse than a refusal: llama-server bad_allocs at load and the user
+    # only ever sees rc=1 (2026-12-05). Free RAM, not MemTotal — a 16 GB
+    # box with 800 MB available cannot hold a 3 GB model either.
+    _avail = _mem_available_gb()
+    _need = float(info.get("size_gb") or 0) + 0.75   # weights + KV/compute floor
+    if _avail is not None and _avail < _need:
+        if os.environ.get("HIVV_LLM_FORCE_START"):
+            warn(f"forcing start with only {_avail} GB free RAM (needs ~{_need} GB)")
+        else:
+            die(f"{model} needs ~{_need} GB FREE RAM to load, only {_avail} GB are available.\n"
+                f"    free up memory first ({APP} free), or pick a smaller model: {APP} llm suggest\n"
+                f"    (override: HIVV_LLM_FORCE_START=1)")
+
     if os.path.exists(model_path):
         reason = _gguf_sanity(model_path, float(info.get("size_gb") or 0))
         if reason:
@@ -32965,6 +34620,41 @@ def cmd_llm_setup(args) -> None:
         if not os.path.exists(model_path):
             die("download failed — see output above")
 
+    if scope == "system" and sys.platform.startswith("linux"):
+        # SYSTEM scope on systemd: the unit owns the server, so there is no
+        # background process for us to spawn — a root-owned llama-server
+        # would be one the logged-in user could not stop. Write the unit,
+        # enable it, let IT start the model. Boot persistence is not a
+        # question here: a system unit IS the boot persistence.
+        print(f"  \033[1m[3/3]\033[0m handing the server to systemd (system-wide, as {_LLM_SYSTEM_USER})")
+        okb, bmsg = _llm_boot_enable_system(model, port, host, ctx)
+        mark = "\033[32m✓\033[0m " if okb else "\033[31m✗\033[0m "
+        print(f"  boot:    {mark}{bmsg}")
+        if not okb:
+            die(bmsg)
+        # Record it in the SHARED config, not just per-user state: state.json
+        # lives in each user's STATE_DIR, so a second account would read its
+        # OWN empty state and report "no model configured" while the shared
+        # copy serves. Config beats state in _llm_effective(), so this is
+        # the record every user is meant to see.
+        _shared = dict(_llm_config())
+        _shared.update({"model": model, "port": port,
+                        "host": host, "ctx": ctx})
+        _llm_config_save(_shared)
+        _llm_state_set(model=model, port=port, host=host, ctx=ctx, pid=0)
+        print()
+        print(f"  \033[32m✓ {model} is live on http://{host}:{port}\033[0m")
+        print(f"  \033[2msystem-wide: every user on this box shares it; it starts at boot.\033[0m")
+        print(f"  \033[2mcopy: {_LLM_SYSTEM_ROOT}   ·   config: {_LLM_CONFIG_FILE}\033[0m")
+        print()
+        print(f"  \033[1m→ next commands:\033[0m")
+        print(f"    {APP} chat \"hi\"          # ask it — receipt shows answered-by")
+        print(f"    {APP} llm status         # detect + bench + suggest")
+        print(f"    {APP} llm boot off --scope system   # back to per-user")
+        print()
+        print(f"  manage:  {APP} stop llm · {APP} restart llm · {APP} llm boot status")
+        return
+
     if _llama_alive(port):
         print(f"  \033[32m[3/3]\033[0m ✓ already serving on :{port} — reusing it")
         # ADOPT the running server WITH its pid: a previous setup run that
@@ -32977,9 +34667,26 @@ def cmd_llm_setup(args) -> None:
         cmd_llm_serve_llama(_ArgNamespace(model=model, port=port, ctx=ctx, host=host))
         return
     else:
+        # PORT PREFLIGHT — spawn only into a FREE port. `_llama_alive` said
+        # False (nothing answers the llama API here), so any listener we
+        # find is a squatter or a half-dead llama; spawning anyway dies rc=1
+        # with 'address already in use', and the user never sees why
+        # (ezra, 2026-12-05: [3/3] starting… exited early (rc=1)).
+        _holders = _port_listeners(port)
+        if _holders:
+            _pid, _comm = _holders[0]
+            if "llama" in _comm and "ollama" not in _comm:
+                # Could be wedged — or still cold-loading (a listener that
+                # answers nothing YET). Say both; killing a loader is safe.
+                die(f"port {port} is held by a llama-server (pid {_pid}) that isn't answering yet —\n"
+                    f"    either it is still loading the model (wait ~60s and re-run this), or it is wedged:\n"
+                    f"    {APP} stop llm && {APP} start llm")
+            die(f"port {port} is in use by another program ({_comm}, pid {_pid}) — llama-server cannot bind it.\n"
+                f"    stop that program, or serve elsewhere: {APP} llm setup --port {port + 1} --yes")
         cmd = [srv_bin, "-m", model_path, "-c", str(ctx), "--host", host,
                "--port", str(port)] + _llm_extra_args()
-        g_ok, g_msg = _llm_vram_gate(model_path, port)
+        g_ok, g_msg = _llm_vram_gate(model_path, port,
+                                     offload=_llm_effective_offload())
         if not g_ok:
             die(g_msg)
         if g_msg:
@@ -33007,7 +34714,7 @@ def cmd_llm_setup(args) -> None:
         for _ in range(120):   # up to 60s — a 2.5 GB GGUF cold-loads slowly
             time.sleep(0.5)
             if proc.poll() is not None:
-                die(f"llama-server exited early (rc={proc.returncode}) — see {log_path}")
+                die(_llama_fail_msg(log_path, proc.returncode))
             if _llama_alive(port):
                 up = True
                 break
@@ -33028,6 +34735,19 @@ def cmd_llm_setup(args) -> None:
     # --- boot: an installed LLM should survive a reboot. ASK (AGENTS rule),
     # default yes — but never hang: --yes answers it, no TTY skips with the
     # exact command (yalla 2026-11-18).
+    if scope == "system" and not sys.platform.startswith("linux"):
+        # Do not ask a question this box cannot say yes to: there is no
+        # systemd here, so the answer would be a refusal we already know.
+        print(f"  boot:    (system-wide auto-start is linux/systemd only — "
+              f"the shared copy in {_LLM_SYSTEM_ROOT} starts with: {APP} start llm)")
+        print()
+        print(f"  \033[1m→ next commands:\033[0m")
+        print(f"    {APP} chat \"hi\"          # ask it — receipt shows answered-by")
+        print(f"    {APP} llm status         # detect + bench + suggest")
+        print(f"    {APP} start llm          # start the shared copy")
+        print()
+        print(f"  manage:  {APP} stop llm · {APP} restart llm")
+        return
     bstate, bunit = _llm_boot_probe()
     if bstate == "enabled":
         print(f"  boot:    \033[32m✓ {bunit} enabled — auto-starts at boot\033[0m")
@@ -33048,7 +34768,10 @@ def cmd_llm_setup(args) -> None:
         else:
             print(f"  boot:    skipped (not a TTY) — enable later: {APP} llm boot on")
         if want:
-            okb, bmsg = _llm_boot_enable(model, port, host, ctx)
+            # Pass the scope we resolved: leaving it to _llm_detect_scope()
+            # would re-derive it, and on a box that used to be system-wide
+            # `--scope user` would silently write the SYSTEM unit back.
+            okb, bmsg = _llm_boot_enable(model, port, host, ctx, scope=scope)
             mark = "\033[32m✓\033[0m " if okb else "\033[31m✗\033[0m "
             print(f"  boot:    {mark}{bmsg}")
             if okb and sys.platform.startswith("linux"):
@@ -34082,6 +35805,85 @@ def _dial_port() -> int:
 
 def _dial_url(port: int | None = None) -> str:
     return f"http://127.0.0.1:{port or _dial_port()}/v1"
+
+
+# The shim's last-good route list, PERSISTED (HIVV_FAILOVER_PLAN Phase 1B).
+# It used to live only in memory, so a shim restart during a hub outage
+# forgot every route it knew and answered 502 on cold start. Saved on every
+# successful dial, loaded at startup: stale stick-tickets and dead bee
+# addresses are SAFE to load — the per-candidate rotation (5s connect,
+# rotate on ≥500) sheds whatever no longer answers. 0600: routes carry HMAC
+# tickets. A corrupt file is a clean cold start (L4), never a crash.
+DIAL_ROUTES_FILE = STATE_DIR / "dial-routes.json"
+
+
+def _dial_routes_save(routes: dict) -> None:
+    """Persist last_good atomically. No candidates → nothing to remember."""
+    try:
+        cands = routes.get("candidates") or []
+        if not cands:
+            return
+        payload = {"saved_at": int(time.time()),
+                   "dial_id": str(routes.get("dial_id") or ""),
+                   "candidates": list(cands)}
+        tmp = DIAL_ROUTES_FILE.with_name(DIAL_ROUTES_FILE.name + ".tmp")
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            json.dump(payload, f)
+        os.replace(tmp, DIAL_ROUTES_FILE)
+    except OSError:
+        pass   # remembering a route must never break the dial
+
+
+def _dial_routes_load() -> dict:
+    """{'dial_id', 'candidates'} from disk, or {} (absent/corrupt/empty —
+    L4: a broken file is a clean cold start, not a dead shim)."""
+    try:
+        st = json.loads(DIAL_ROUTES_FILE.read_text())
+        if not isinstance(st, dict):
+            return {}
+        cands = st.get("candidates")
+        if not isinstance(cands, list) or not cands:
+            return {}
+        good = [c for c in cands if isinstance(c, dict)]
+        if not good:
+            return {}
+        return {"dial_id": str(st.get("dial_id") or ""), "candidates": good}
+    except (OSError, json.JSONDecodeError, ValueError):
+        return {}
+
+
+def _local_key_candidates() -> list:
+    """The stored-keys tier of the shim's ladder (Phase 3, HIVV_FAILOVER_PLAN).
+
+    Built fresh from $STATE_DIR/keys/*.json on every request, so a deleted
+    key disappears at once. The candidates carry NAMES, endpoints and
+    dialects — NEVER key material (L2): the Authorization header is built
+    from the file itself at request time, not from any route cache. This is
+    what makes OpenCode survive a total outage with ONE baseURL: the shim
+    still answers when the hub and every bee are gone, from the keys the
+    user already has."""
+    out = []
+    for rec in _key_list():
+        base = str(rec.get("api_endpoint") or "")
+        api_key = str(rec.get("api_key") or "")
+        if not base or not api_key:
+            continue
+        dialect = str(rec.get("format") or "openai")
+        model = (str(rec.get("model") or "")
+                 or (_key_default_model(rec.get("provider")) or ""))
+        out.append({
+            "transport": "local-key",
+            "endpoint": _key_chat_url(base, dialect),
+            "node_id": f"key:{rec.get('name') or 'key'}",
+            "label": str(rec.get("name") or "key"),
+            "provider": str(rec.get("provider") or rec.get("name") or "key"),
+            "dialect": dialect,
+            "model": model,
+            "stick_key": None,
+            "ticket": "",
+        })
+    return out
 
 
 def _dial_off_marker() -> Path:
@@ -35743,6 +37545,12 @@ def cmd_dial(args) -> None:
     cache_lock = threading.Lock()
     cache = {"dial_id": "", "candidates": [], "ts": 0.0}
     last_good = {"dial_id": "", "candidates": []}
+    # Phase 1B: a restart DURING an outage must not forget the routes the
+    # previous shim knew — load them (corrupt file = clean cold start).
+    _lg = _dial_routes_load()
+    if _lg:
+        last_good["dial_id"] = _lg["dial_id"]
+        last_good["candidates"] = _lg["candidates"]
     _refresh = {"on": False}
     created = int(time.time())
     models = [
@@ -35753,9 +37561,24 @@ def cmd_dial(args) -> None:
         ("private", "hivv private — local/hive only"),
     ]
 
-    def _dial_blocking(auth, prompt_est, tools, mode, model):
+    def _dial_blocking(auth, prompt_est, tools, mode, model, probe=False):
         """Synchronous dial: hub → else last_good → else (None, None).
-        Only the FIRST dial (or a heal after total failure) ever blocks."""
+        Only the FIRST dial (or a heal after total failure) ever blocks.
+
+        Hub circuit breaker (HIVV_FAILOVER_PLAN Phase 1A): a FOREGROUND
+        dial skips a hub the breaker already knows is dead and serves
+        last_good instantly — a hub outage must not kill the shim.
+        Background refreshes pass probe=True and ride THROUGH the window
+        so the shim detects recovery itself; after the window the state
+        is 'probe' and the first dial attempts again either way. Only the
+        PUBLIC hub is consulted — a --hub pin is someone else's health."""
+        _is_public_hub = hub.rstrip("/") == HUB.rstrip("/")
+        if _is_public_hub and not probe:
+            if _hub_health_state()[0] == "down":
+                with cache_lock:
+                    if last_good["candidates"]:
+                        return list(last_good["candidates"]), last_good["dial_id"]
+                return None, None
         payload = json.dumps({
             "prompt_est": int(prompt_est), "tools": bool(tools),
             "mode": mode or "balanced", "model": model,
@@ -35770,6 +37593,8 @@ def cmd_dial(args) -> None:
         try:
             with urllib.request.urlopen(req, timeout=6) as r:
                 data = json.loads(r.read().decode("utf-8", "replace"))
+            if _is_public_hub:
+                _hub_health_note_ok()
             cands = data.get("candidates") if isinstance(data, dict) else None
             if isinstance(cands, list) and cands:
                 with cache_lock:
@@ -35778,9 +37603,16 @@ def cmd_dial(args) -> None:
                     cache["ts"] = time.time()
                     last_good["dial_id"] = cache["dial_id"]
                     last_good["candidates"] = list(cands)
+                    _dial_routes_save(last_good)   # Phase 1B: survive a restart
                 return list(cands), cache["dial_id"]
+        except urllib.error.HTTPError:
+            # The hub ANSWERED (429 / 503 / 5xx / 404) — unhappy ≠ down (L5).
+            if _is_public_hub:
+                _hub_health_note_ok()
         except Exception:
-            pass   # 429 / 503 / 5xx / 404 / network → "hub unavailable"
+            # Socket-level only — this is what feeds the breaker (L5).
+            if _is_public_hub:
+                _hub_health_note_netfail("dial")
         with cache_lock:
             if last_good["candidates"]:
                 return list(last_good["candidates"]), last_good["dial_id"]
@@ -35802,7 +37634,10 @@ def cmd_dial(args) -> None:
         if have:
             def _bg():
                 try:
-                    _dial_blocking(auth, prompt_est, tools, mode, model)
+                    # probe=True: background refreshes ride THROUGH an open
+                    # breaker window so the shim detects recovery on its own.
+                    _dial_blocking(auth, prompt_est, tools, mode, model,
+                                   probe=True)
                 finally:
                     _refresh["on"] = False
             if kick:
@@ -35831,6 +37666,8 @@ def cmd_dial(args) -> None:
     def _report(cand, ok, latency_ms):
         """Fire-and-forget: tell the hub how the forwarded request went."""
         transport = cand.get("transport")
+        if transport == "local-key":
+            return   # the hub did NOT route this — never claim it did (L3)
         if transport not in ("direct", "hub", "relay"):
             transport = "direct"
 
@@ -35889,7 +37726,8 @@ def cmd_dial(args) -> None:
                         age = int(time.time() - cache["ts"]) if cache["ts"] else 0
                     self._send_json(200, {"ok": True, "shim": "hivv-dial",
                                           "pid": os.getpid(),
-                                          "candidates": n, "cache_age_s": age})
+                                          "candidates": n, "cache_age_s": age,
+                                          "provider_keys": len(_key_list())})
                     return
                 if path == "/v1/models":
                     data = [{"id": mid, "object": "model", "created": created,
@@ -35940,6 +37778,12 @@ def cmd_dial(args) -> None:
                 # ── 2. dial the hub (cached 60s; last_good forever) ─
                 cands, _dial_id = _dial(auth, len(raw) // 4,
                                          bool(body.get("tools")), mode, model)
+                # Phase 3: the stored-keys tier — AFTER the bees/hub, so a key
+                # only speaks when the hive cannot, and present even when the
+                # dial came back empty (cold start + hub down). Never under
+                # --pin: a pin is an explicit choice of ONE target.
+                if not pin:
+                    cands = list(cands or []) + _local_key_candidates()
                 if not cands:
                     self._send_json(502, {"error": {
                         "message": "hivv dial: hub unreachable and no cached route",
@@ -35972,6 +37816,15 @@ def cmd_dial(args) -> None:
                 # NB: Content-Length is per-candidate — a direct bee may get
                 # the model field rewritten (_fwd_payload), which changes size.
 
+                # The stored-key records, read ONCE per request and only when
+                # a key candidate is actually in the list (L2: memory only —
+                # nothing here is written to disk or logs).
+                key_recs = None
+                if any(isinstance(c, dict) and c.get("transport") == "local-key"
+                       for c in cands):
+                    key_recs = {str(r.get("name") or ""): r
+                                for r in _key_list()}
+
                 chosen = None
                 status = 0
                 stream_err = None    # upstream transport error (no rotation once committed)
@@ -35986,6 +37839,20 @@ def cmd_dial(args) -> None:
                     fwd.pop("X-Hivv-Ticket", None)   # ticket is per-candidate
                     if cand.get("ticket"):
                         fwd["X-Hivv-Ticket"] = str(cand["ticket"])
+                    if cand.get("transport") == "local-key":
+                        # The client's HIVV credential means nothing to a
+                        # provider: the STORED key speaks for this box, in the
+                        # dialect the provider needs, read from the file at
+                        # request time. Key deleted since the dial → this
+                        # candidate is skipped (the ladder keeps rotating).
+                        krec = (key_recs or {}).get(str(cand.get("label") or ""))
+                        if not krec or not krec.get("api_key"):
+                            continue
+                        fwd.pop("Authorization", None)
+                        fwd.pop("x-api-key", None)
+                        fwd.update(_key_auth_headers(
+                            str(krec["api_key"]),
+                            str(cand.get("dialect") or "openai")))
                     payload = _fwd_payload(raw, body, cand)
                     fwd["Content-Length"] = str(len(payload))
                     conn = None
@@ -36012,6 +37879,14 @@ def cmd_dial(args) -> None:
                                     self.send_header(hk, hv.replace("\r", " ").replace("\n", " "))
                                 except Exception:
                                     pass   # skip an unencodable header, keep the stream
+                            if chosen.get("transport") == "local-key":
+                                # L3: say WHO answered — the provider never
+                                # sends this itself, and the hub was not in
+                                # the path at all.
+                                self.send_header(
+                                    "X-Hivv-Answered-By",
+                                    f"{chosen.get('provider')}/{chosen.get('model')}"
+                                    f" (direct, local-key)")
                             self.send_header("Cache-Control", "no-cache")
                             self.send_header("Connection", "close")
                             self.end_headers()
@@ -36065,7 +37940,7 @@ def cmd_dial(args) -> None:
                     return
                 ok = status < 500 and stream_err is None
                 transport = chosen.get("transport")
-                if transport not in ("direct", "hub", "relay"):
+                if transport not in ("direct", "hub", "relay", "local-key"):
                     transport = "direct"
                 print(f"[DIAL] {time.strftime('%H:%M:%S')} "
                       f"{chosen.get('node_id') or '?'} {chosen.get('model') or '?'} "
@@ -36935,6 +38810,10 @@ def build_parser() -> argparse.ArgumentParser:
                     help="routing strategy: smart=best model · cheap=free compute · fast=lowest latency · private=no cloud")
     sp.add_argument("--local", action="store_true",
                     help="ONLY this machine's LLM — no peers, no hub (works offline); alias: hivv chat local MSG")
+    sp.add_argument("--no-degrade", action="store_true",
+                    help="when the hub is unreachable, FAIL instead of falling back to this machine's LLM / stored keys")
+    sp.add_argument("--key", default=None, metavar="NAME",
+                    help="degraded path: answer from THIS stored key only (hivv keys list)")
     sp.add_argument("message", nargs=argparse.REMAINDER)
     sp = sub.add_parser("completions", help="POST /v1/chat/completions (OpenAI-compatible)")
     sp.add_argument("message", nargs=argparse.REMAINDER)
@@ -37109,6 +38988,11 @@ def build_parser() -> argparse.ArgumentParser:
     sp_i.add_argument("--auto",  action="store_true", help="actually run the install (instead of just printing)")
     sp_i.add_argument("--model", default=None, metavar="NAME",
                       help="after install, run `ollama pull <NAME>`")
+    # `hivv llm install qwen3:0.6b` is what people TYPE after `llm suggest`
+    # prints a model name — without this positional it died in argparse with
+    # "unrecognized arguments: qwen3:0.6b" (reported 2026-12-05).
+    sp_i.add_argument("model_pos", nargs="?", metavar="MODEL",
+                      help="model to get — same as --model NAME")
     sp_p = sp_llm.add_parser("pull", help="ollama pull <model>")
     sp_p.add_argument("model", help="model name, e.g. qwen3:1.7b")
     sp_sv = sp_llm.add_parser("serve", help="ollama serve [model]")
@@ -37143,7 +39027,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp_su = sp_llm.add_parser("setup",
                               help="ONE-SHOT: build llama.cpp + download GGUF + serve + ask about boot (hivv install llm)")
     sp_su.add_argument("--model", default=None, metavar="KEY",
-                       help="GGUF model key (default: gemma-4:e2b — latest, proven in-hive)")
+                       help="GGUF model key (default: picked for THIS hardware — "
+                            "hivv llm suggest; setup ASKS you when you do not pass one)")
     sp_su.add_argument("--port", type=int, default=None,
                        help="serve port (default: llm config, else 8080)")
     sp_su.add_argument("--host", default=None,
@@ -37157,12 +39042,20 @@ def build_parser() -> argparse.ArgumentParser:
                             "per card (pinned). See `hivv llm gpu`")
     sp_su.add_argument("--fg", action="store_true",
                        help="serve in the foreground (default: background + print log path)")
+    sp_su.add_argument("--scope", choices=["user", "system"], default=None,
+                       help="user = files in your home, starts at YOUR login (default). "
+                            "system = ONE shared copy for every user on this box, "
+                            "starts at boot (asks for sudo) — prompt when on a TTY")
 
     sp_bt = sp_llm.add_parser("boot",
-                              help="auto-start the local LLM on boot (systemd user unit)")
+                              help="auto-start the local LLM on boot (user or system scope)")
     sp_bt.add_argument("action", nargs="?", default="status",
                        choices=["on", "off", "yes", "no", "status"],
                        help="on/yes=install+enable · off/no=disable · status=show (default)")
+    sp_bt.add_argument("--scope", choices=["user", "system"], default=None,
+                       help="which install to act on: user (per-login) or "
+                            "system (shared, machine-wide, needs sudo); "
+                            "default = whichever this box already has")
 
     sp_ld = sp_llm.add_parser("doctor",
                               help="diagnose the local LLM — what's wrong, and --fix what's safe to fix")
@@ -41265,8 +43158,13 @@ def main(argv: list[str]) -> None:
     # `hivv llm restart` (natural inversion of `hivv restart llm`) — without
     # this it fell into the smart-default CHAT trap and just TALKED to the
     # dying server instead of restarting it (Stuarts-iMac, 2026-11-18).
+    # UNPACK ORDER MATTERS: cmd_name is "llm start" (group first), so the
+    # scope comes FIRST — unpacking it as (_verb, _scope) made the rewrite a
+    # no-op (argv stayed ["llm","start"] and cmd_name became "llm"), which
+    # died in argparse with `invalid choice: 'start'` instead of restarting
+    # anything (ezra, 2026-12-05).
     if cmd_name in ("llm start", "llm stop", "llm restart"):
-        _verb, _scope = cmd_name.split()
+        _scope, _verb = cmd_name.split()
         argv = [_verb, _scope] + list(argv[2:])
         cmd_name = _verb
 
@@ -41469,6 +43367,8 @@ def main(argv: list[str]) -> None:
     global PLAIN_OUTPUT, NO_THINK
     PLAIN_OUTPUT = bool(getattr(args, "plain", False))
     NO_THINK = bool(getattr(args, "no_think", False))
+    NO_DEGRADE = bool(getattr(args, "no_degrade", False))
+    DEGRADE_KEY = str(getattr(args, "key", None) or "")
     # apply --hub override
     if getattr(args, "hub", None):
         HUB = args.hub
@@ -41724,7 +43624,8 @@ hub = {HUB}   version = {VERSION}
   llm upgrade        a MORE capable model than the one running (--yes switches)
   llm downgrade      a FASTER model than the one running (--yes switches)
   llm revert         back to the previous model (--yes switches)
-  llm install [--docker]   print install commands for the detected OS
+  llm install [--docker] [MODEL]   print install commands for the detected OS
+                             (MODEL: the model to get after installing, same as --model)
   llm pull <model>         ollama pull <model>
   llm serve [model] [--port]   ollama serve in the foreground
 
@@ -41947,7 +43848,8 @@ def _print_sub_help(cmd: str) -> None:
         "report":    "alias: send a problem report to the hub → hivv_feedback (humans read these)\n  usage: hivv report \"<what's wrong>\" [--subject S] [--json]",
         "suggest":   "alias: send a suggestion/idea to the hub (same queue as hivv request)\n  usage: hivv suggest \"<idea>\" [--subject S] [--json]   ·  model picks: hivv llm suggest",
         "selftest":  "full node health battery — local or REMOTELY on a bee\n  usage: hivv selftest [bee] [--wait N] [--json]\n  remote = signed allowlisted op; result rides the heartbeat back",
-        "llm setup": "ONE-SHOT local LLM: build llama.cpp → download GGUF → serve in background\n  usage: hivv llm setup [--model KEY] [--port N] [--ctx N] [--yes] [--fg]\n  alias: hivv install llm   · default model: gemma4:e2b",
+        "llm setup": "ONE-SHOT local LLM: build llama.cpp → download GGUF → serve in background\n  usage: hivv llm setup [--model KEY] [--port N] [--ctx N] [--yes] [--fg] [--scope user|system]\n  alias: hivv install llm   · default model: gemma4:e2b\n  --scope system = ONE shared copy for every user, starts at boot (sudo; asks on a TTY)",
+        "llm boot":  "auto-start the local LLM at boot — per-user login, or machine-wide\n  usage: hivv llm boot [on|off|status] [--scope user|system]\n  default scope = whichever this box already has; system needs sudo",
         "llm upgrade": "a MORE capable model than the one running — suggest, or --yes switch\n  usage: hivv llm upgrade [--to KEY] [--yes] [--json]\n  the ladder is size-ranked: bigger file = smarter AND slower",
         "llm downgrade": "a FASTER model than the one running — suggest, or --yes switch\n  usage: hivv llm downgrade [--to KEY] [--yes] [--json]\n  skips near-ties (within 10% of the current size) — those are not a step",
         "llm revert": "back to the model this box ran before the last switch\n  usage: hivv llm revert [--yes] [--json]\n  reads the prev_model every switch records",
@@ -42008,7 +43910,7 @@ def _print_sub_help(cmd: str) -> None:
         "llm suggest": "recommend a model for this hardware (CPU/RAM/GPU)\n  flag: --json   emit machine-readable JSON",
         "llm bench":   "quick CPU sha256 + memory + disk benchmark",
         "llm status":  "detect + bench + suggest in one shot",
-        "llm install": "print install commands for the detected OS\n  flag: --docker   print the `docker run` for ollama\n  flag: --auto     actually run the install (instead of just printing)\n  flag: --model=X  after install, run `ollama pull X`",
+        "llm install": "print install commands for the detected OS\n  usage: hivv llm install [--docker] [--auto] [MODEL]\n  MODEL            the model to get (same as --model X): hivv llm install qwen3:0.6b\n  flag: --docker   print the `docker run` for ollama\n  flag: --auto     actually run the install (instead of just printing)\n  flag: --model=X  after install, run `ollama pull X`",
         "llm install-llama": "install llama.cpp — PREBUILT on macOS (no cmake, no compiler, no Homebrew)\n"
                              "  usage: hivv llm install-llama [--auto] [--no-prebuilt]\n"
                              "  flag: --no-prebuilt   skip the download and compile from source instead\n"

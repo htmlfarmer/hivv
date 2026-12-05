@@ -163,7 +163,110 @@ for port in 8080 8081 8082 8090 11434 1234 5000 8000; do
         FOUND_MODELS=1
     fi
 done
-[[ "$FOUND_MODELS" -eq 1 ]] || warn "no local model server found — install llama.cpp or ollama (see README)"
+if [[ "$FOUND_MODELS" -eq 1 ]]; then
+    ok "local model server found"
+else
+    warn "no local model server found"
+    echo ""
+    echo "  ${BLD}A local model is what makes this machine useful to the hive.${RST}"
+    echo "  It stays on your computer — open weights, no big-tech, no API bill."
+    echo ""
+    # Offer the install. Skipped in --check (nothing may change); a piped
+    # run takes the default ("no") from d_ask_choice itself. Same shape as
+    # setup.sh, so the two installers cannot drift apart — note the gate is
+    # CHECK_ONLY, NOT --no-auto: that flag means "do not install my
+    # dependencies", and a QUESTION is not an install.
+    if [[ "$CHECK_ONLY" -eq 0 ]]; then
+        LLM_CHOICE="$(d_ask_choice \
+            "Install a local AI model?" \
+            "Yes — install llama.cpp + a recommended open model (best fit for this CPU, ~1-2GB)|Yes — install Ollama instead (simpler, one session at a time)|No — I'll add a cloud API key later (no local model)" \
+            3)"
+        case "$LLM_CHOICE" in
+            1|2)
+                # WHERE should it live? ASK — a shared model is often the
+                # right call on a box that serves the hive, and `--yes`
+                # below would otherwise pin a per-user install with no say.
+                # Only offer it where systemd can deliver the WHOLE promise
+                # (shared files AND machine boot) — see setup.sh's twin block.
+                LLM_SCOPE="1"
+                if [[ "$(uname -s 2>/dev/null)" == "Linux" ]]; then
+                    LLM_SCOPE="$(d_ask_choice \
+                        "Where should the model live?" \
+                        "Just for me — files in your home, starts when you log in (no password)|System-wide — ONE shared copy, starts at boot for everyone (asks for sudo)" \
+                        1)"
+                fi
+                LLM_SCOPE_FLAG="--scope user"
+                LLM_SUDO=""
+                if [[ "$LLM_SCOPE" == "2" ]]; then
+                    LLM_SCOPE_FLAG="--scope system"
+                    if [[ "$(id -u 2>/dev/null || echo 0)" -eq 0 ]]; then
+                        :
+                    elif d_can_prompt_sudo; then
+                        step "System-wide needs administrator access…"
+                        if sudo -v 2>/dev/null; then
+                            LLM_SUDO="sudo"
+                            ok "Administrator access granted"
+                        else
+                            warn "Administrator access was declined — installing for you only"
+                            LLM_SCOPE_FLAG="--scope user"
+                        fi
+                    else
+                        warn "System-wide needs administrator access — installing for you only"
+                        LLM_SCOPE_FLAG="--scope user"
+                    fi
+                fi
+                echo ""
+                _HIVV_CLI=""
+                if command -v hivv >/dev/null 2>&1; then
+                    _HIVV_CLI="hivv"
+                elif command -v python3 >/dev/null 2>&1; then
+                    # ABSOLUTE path: this runs under sudo, whose secure_path
+                    # does not include pyenv/conda dirs — a bare `python3`
+                    # would vanish the moment we escalate.
+                    _HIVV_CLI="$(command -v python3) $REPO_ROOT/public_html/hivv-cli.py"
+                fi
+                if [[ "$LLM_CHOICE" == "1" ]]; then
+                    step "Installing llama.cpp + a recommended model…"
+                    if [[ -n "$_HIVV_CLI" ]]; then
+                        # shellcheck disable=SC2086
+                        if $LLM_SUDO $_HIVV_CLI llm setup --yes $LLM_SCOPE_FLAG; then
+                            ok "Local model installed ($LLM_SCOPE_FLAG)"
+                        else
+                            warn "llama.cpp setup did not finish — retry with: $_HIVV_CLI llm setup $LLM_SCOPE_FLAG"
+                        fi
+                    else
+                        warn "python3 not found — install a model manually:"
+                        info "curl -fsSL https://ollama.com/install.sh | sh"
+                    fi
+                else
+                    step "Installing Ollama…"
+                    case "$D_PKG" in
+                        apt)    d_run_privileged apt-get update >/dev/null 2>&1 || true
+                                d_run_privileged apt-get install -y ollama >/dev/null 2>&1 ;;
+                        dnf)    d_run_privileged dnf install -y ollama >/dev/null 2>&1 ;;
+                        yum)    d_run_privileged yum install -y ollama >/dev/null 2>&1 ;;
+                        pacman) d_run_privileged pacman -S --noconfirm ollama >/dev/null 2>&1 ;;
+                        apk)    d_run_privileged apk add --no-cache ollama >/dev/null 2>&1 ;;
+                        brew)   brew install ollama >/dev/null 2>&1 ;;
+                        *)      curl -fsSL https://ollama.com/install.sh | sh >/dev/null 2>&1 || true ;;
+                    esac
+                    if command -v ollama >/dev/null 2>&1; then
+                        ok "Ollama installed"
+                        info "ollama serve    # start it, then: ollama pull gemma3:4b"
+                    else
+                        warn "Ollama install did not finish — retry with: curl -fsSL https://ollama.com/install.sh | sh"
+                    fi
+                fi
+                ;;
+            *)
+                info "Skipped — you can add one any time:"
+                info "  hivv llm setup                 # local model"
+                info "  hivv add openai <your-key>     # or a cloud provider"
+                ;;
+        esac
+        echo ""
+    fi
+fi
 
 # ── 5. data directory ────────────────────────────────────────────────────
 if [[ -z "$DATA_DIR" ]]; then
@@ -263,20 +366,73 @@ if http_ok "http://127.0.0.1:$PORT/api/health" 5; then
     # In that layout `hivv update` updates the INSTALLED copy instead of
     # overwriting the source tree it was run from.
     step "Installing the hivv command"
+    # ── install SCOPE — ASK, don't decide (the same law as setup.sh) ──────
+    # Just-for-me needs no password and touches nothing outside $HOME;
+    # system-wide gives every account on the box the `hivv` command. Both
+    # are legitimate, so the person picks — and a piped/CI run takes the
+    # default silently instead of hanging.
     CLI_PREFIX="$HOME/.local"
-    if CLI_BIN_PATH="$(d_install_cli "$CLI_PREFIX" 0 "$REPO_ROOT/public_html")"; then
+    CLI_USE_SUDO=0
+    if [[ "$CHECK_ONLY" -eq 0 ]] && [[ "$(id -u 2>/dev/null || echo 0)" -ne 0 ]]; then
+        echo ""
+        echo "  ${BLD}Where should HIVV be installed?${RST}"
+        echo ""
+        echo "    ${BLD}1) Just for me${RST} (recommended to start)"
+        echo "       · lives in ~/.local — nothing else on this computer changes"
+        echo "       · no password needed, nothing to undo"
+        echo ""
+        echo "    ${BLD}2) System-wide${RST} (for everyone on this machine)"
+        echo "       · lives in /usr/local — every user gets the 'hivv' command"
+        echo "       · asks for your sudo password"
+        echo ""
+        SCOPE_CHOICE="$(d_ask_choice "Choose an install scope" "Just for me (no password)|System-wide (asks for your password)" 1)"
+        if [[ "$SCOPE_CHOICE" == "2" ]]; then
+            CLI_PREFIX="/usr/local"
+            CLI_USE_SUDO=1
+            if ! d_can_escalate && ! d_can_prompt_sudo; then
+                warn "System-wide needs administrator access — installing for you only"
+                CLI_PREFIX="$HOME/.local"
+                CLI_USE_SUDO=0
+            fi
+        fi
+        echo ""
+    fi
+    if [[ "$CLI_USE_SUDO" -eq 1 ]] && [[ -z "$D_SUDO" ]] && d_can_prompt_sudo; then
+        step "Requesting administrator access…"
+        if sudo -v 2>/dev/null; then
+            D_SUDO="sudo"
+            ok "Administrator access granted"
+        else
+            warn "Administrator access was declined — installing for you only"
+            CLI_PREFIX="$HOME/.local"
+            CLI_USE_SUDO=0
+        fi
+    fi
+    if [[ "$CLI_PREFIX" == "/usr/local" ]]; then
+        ok "Install scope: system-wide (all users on this machine)"
+    else
+        ok "Install scope: just for you ($HOME)"
+    fi
+    if CLI_BIN_PATH="$(d_install_cli "$CLI_PREFIX" "$CLI_USE_SUDO" "$REPO_ROOT/public_html")"; then
         ok "hivv installed → $CLI_BIN_PATH"
         case ":$PATH:" in
             *":$CLI_PREFIX/bin:"*) ;;
             *)
-                export PATH="$CLI_PREFIX/bin:$PATH"
-                # capture WHICH rc got the line — this script is a CHILD of
-                # your terminal, so its export dies with it; only the rc
-                # file reaches future shells. Say the source line out loud
-                # (same fix as setup.sh, 2026-12-03).
-                HIVV_RC="$(d_ensure_path "$CLI_PREFIX/bin")"
-                ok "Added $CLI_PREFIX/bin to PATH — saved to ${HIVV_RC:-your rc file}"
-                info "for THIS terminal: source ${HIVV_RC:-~/.bashrc}   (new terminals get it automatically)"
+                # A system prefix (/usr/local/bin) is on every PATH already —
+                # writing it into an rc file is noise. Only a per-user prefix
+                # needs the line, and only THEN is an rc file touched.
+                if [[ "$CLI_USE_SUDO" -eq 0 ]]; then
+                    export PATH="$CLI_PREFIX/bin:$PATH"
+                    # capture WHICH rc got the line — this script is a CHILD of
+                    # your terminal, so its export dies with it; only the rc
+                    # file reaches future shells. Say the source line out loud
+                    # (same fix as setup.sh, 2026-12-03).
+                    HIVV_RC="$(d_ensure_path "$CLI_PREFIX/bin")"
+                    ok "Added $CLI_PREFIX/bin to PATH — saved to ${HIVV_RC:-your rc file}"
+                    info "for THIS terminal: source ${HIVV_RC:-~/.bashrc}   (new terminals get it automatically)"
+                else
+                    info "/usr/local/bin is already on PATH — open a new terminal if 'hivv' is not found"
+                fi
                 ;;
         esac
         if command -v hivv >/dev/null 2>&1; then

@@ -1,0 +1,109 @@
+name: company-bundle
+
+# I3 / A1.14 — the air-gap bundle the guide promises.
+#
+# Builds hivv-company-<tag>.tar.gz with VENDORED node_modules (npm ci
+# --omit=dev on this connected runner), writes the .sha256 the installer's
+# mirror path verifies against, signs it (GitHub artifact attestation —
+# verifiable with `gh attestation verify`), and — with publish=true —
+# attaches both files to the release.
+#
+# The air-gapped box never sees GitHub: download on a connected machine,
+# carry the two files across, then
+#     bash install-hivv.sh --bundle hivv-company-<tag>.tar.gz
+# The installer skips npm when it sees the vendored marker, so the
+# install makes ZERO network calls (proven by tests/test_airgap_bundle.py
+# under unshare -n).
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "release tag to attach to (e.g. v0.3.0)"
+        required: true
+        default: "v0.3.0"
+      publish:
+        description: "attach the bundle to that release (true/false)"
+        required: false
+        default: "false"
+
+permissions:
+  contents: write       # create/upload release assets
+  id-token: write       # attestation signing
+  attestations: write
+
+jobs:
+  bundle:
+    name: build + sign the air-gap bundle
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+          cache-dependency-path: api/package-lock.json
+
+      - name: Vendor the dependencies (this is what makes it offline)
+        working-directory: api
+        run: npm ci --omit=dev --no-audit --no-fund
+
+      - name: Build the bundle
+        run: |
+          set -euo pipefail
+          VER="${{ inputs.version }}"
+          STAGE="$(mktemp -d)"
+          DEST="$STAGE/hivv-company-$VER"
+          mkdir -p "$DEST"
+          cp -a api public_html scripts docs setup.sh README.md AGENTS.md LICENSE "$DEST/"
+          # junk that must never ship
+          find "$DEST" \( -name '__pycache__' -o -name '.pytest_cache' \) -prune -exec rm -rf {} + 2>/dev/null || true
+          find "$DEST" \( -name '*.pyc' -o -name '*.log' \) -delete 2>/dev/null || true
+          tar -czf "hivv-company-$VER.tar.gz" -C "$STAGE" "hivv-company-$VER"
+          sha256sum "hivv-company-$VER.tar.gz" | tee "hivv-company-$VER.sha256"
+          # sanity: the layout --bundle expects (strip-components=1) and the
+          # vendored marker the installer's npm-skip keys on.
+          # Listing to a FILE, never "tar | grep -q": grep -q exits at the
+          # first match, tar then dies on EPIPE, and pipefail turns a
+          # PASSING check into exit 2 (found live on the first dispatch).
+          tar -tzf "hivv-company-$VER.tar.gz" > .bundle-listing
+          grep -q "^hivv-company-$VER/api/package.json$" .bundle-listing
+          grep -q "^hivv-company-$VER/api/node_modules/.package-lock.json$" .bundle-listing
+          rm -f .bundle-listing
+          echo "bundle OK ($(du -h "hivv-company-$VER.tar.gz" | cut -f1))"
+
+      - name: Sign (GitHub artifact attestation)
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            hivv-company-${{ inputs.version }}.tar.gz
+            hivv-company-${{ inputs.version }}.sha256
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hivv-company-${{ inputs.version }}
+          path: |
+            hivv-company-${{ inputs.version }}.tar.gz
+            hivv-company-${{ inputs.version }}.sha256
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Attach to the release
+        if: inputs.publish == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.version }}
+          files: |
+            hivv-company-${{ inputs.version }}.tar.gz
+            hivv-company-${{ inputs.version }}.sha256
+          body: |
+            ## HIVV Company Private — air-gap bundle
+            Vendored dependencies included: the install makes **zero network calls**.
+
+            ```bash
+            # connected machine
+            sha256sum -c hivv-company-${{ inputs.version }}.sha256
+            # carry both files to the air-gapped box, then
+            bash install-hivv.sh --bundle hivv-company-${{ inputs.version }}.tar.gz
+            ```

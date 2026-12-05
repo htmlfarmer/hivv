@@ -37,6 +37,7 @@
 #   --port N             gateway port            (default 3011)
 #   --data-dir PATH      company data directory  (default /var/lib/hivv)
 #   --prefix PATH        app install directory   (default /opt/hivv)
+#   --etc-dir PATH       privacy contract dir    (default /etc/hivv)
 #   --bind HOST          listen address (default 127.0.0.1 — loopback ONLY)
 #   --company NAME       company name recorded in the local manifest
 #   --with-llm           also detect/install a local model backend
@@ -94,6 +95,7 @@ while [ $# -gt 0 ]; do
     --port)          PORT="${2:?--port needs a value}"; shift ;;
     --data-dir)      DATA_DIR="${2:?--data-dir needs a value}"; shift ;;
     --prefix)        PREFIX="${2:?--prefix needs a value}"; shift ;;
+    --etc-dir)       ETC_DIR="${2:?--etc-dir needs a value}"; shift ;;
     --bind)          BIND="${2:?--bind needs a value}"; shift ;;
     --company)       COMPANY_NAME="${2:?--company needs a value}"; shift ;;
     --bundle)        BUNDLE="${2:?--bundle needs a value}"; shift ;;
@@ -256,7 +258,8 @@ mkdir_or_die() {
   Pick one, then re-run:
     system-wide:  sudo bash $0 [your flags]
     no sudo:      $0 --data-dir \"\$HOME/.local/share/hivv-company\" \\
-                       --prefix \"\$HOME/.local/share/hivv-company/app\" [your flags]"
+                       --prefix \"\$HOME/.local/share/hivv-company/app\" \\
+                       --etc-dir \"\$HOME/.local/share/hivv-company/etc\" [your flags]"
   fi
 }
 mkdir_or_die "$APP_DIR" "$DATA_DIR" "$ETC_DIR"
@@ -294,10 +297,19 @@ fetch_app() {
       ok "bundle $BUNDLE  (dry-run: not unpacked)"
       return
     fi
-    tar -xzf "$BUNDLE" -C "$APP_DIR" --strip-components=1
+    # --no-same-owner: files belong to the EXTRACTING user, never to the
+    # archive's builder. Preserving the builder's uid breaks under a user
+    # namespace (fake root cannot chown to an unmapped uid — EINVAL, and
+    # set -e killed the install; found by the air-gap proof), and on a
+    # real root install it would leave the CI runner's random uid owning
+    # /opt/hivv instead of root.
+    tar -xzf "$BUNDLE" -C "$APP_DIR" --strip-components=1 --no-same-owner
     return
   fi
-  local tarball="$APP_DIR/.src.tgz"
+  # The file keeps its PUBLISHED name so a published ".sha256" (which names
+  # hivv-company-<ver>.tar.gz) verifies — downloading to a different local
+  # name made sha256sum -c fail on every checksum that was ever published.
+  local tarball="$APP_DIR/hivv-company-$VERSION.tar.gz"
   if curl -fsSL "$MIRROR/companies/hivv-company-$VERSION.tar.gz" -o "$tarball" 2>/dev/null; then
     if curl -fsSL "$MIRROR/companies/hivv-company-$VERSION.sha256" -o "$APP_DIR/.sha256" 2>/dev/null; then
       if (cd "$APP_DIR" && sha256sum -c .sha256 >/dev/null 2>&1); then
@@ -330,7 +342,12 @@ if [ -n "${BASH_SOURCE[0]:-}" ] && [ -f "${BASH_SOURCE[0]}" ]; then
     _checkout="$(CDPATH= cd -- "$_dir/../.." 2>/dev/null && pwd)"
   fi
 fi
-if [ -n "$_checkout" ] && [ ! -f "$APP_DIR/api/package.json" ]; then
+# An EXPLICIT --bundle always wins over the development-layout fallback:
+# running this script from inside a repo clone (every local test, CI, a
+# contributor) used to take the checkout and SILENTLY IGNORE the bundle
+# the caller passed — found live: the air-gap proof "succeeded" while
+# unpacking nothing, because the repo's own api/ satisfied every check.
+if [ -n "$_checkout" ] && [ -z "$BUNDLE" ] && [ ! -f "$APP_DIR/api/package.json" ]; then
   warn "no tarball fetched — using the checkout at $_checkout (development layout)"
   APP_DIR="$_checkout"
 else
@@ -343,6 +360,12 @@ step "Installing Node dependencies"
 # --dry-run must not install 180 packages into the checkout.
 if [ "$DRY_RUN" -eq 1 ]; then
   ok "node_modules  (dry-run: not installed)"
+elif [ -f "$APP_DIR/api/node_modules/.package-lock.json" ]; then
+  # I3 (air-gap): the published bundle VENDORS node_modules. Running npm ci
+  # over it would DELETE the vendored tree first (npm ci's first act) and
+  # then fail to re-fetch with no network — destroying the offline install
+  # it exists for. Vendored = npm's own marker present = skip, offline-safe.
+  ok "node_modules  (vendored in the bundle — skipping npm, offline-safe)"
 elif [ -f "$APP_DIR/api/package-lock.json" ]; then
   (cd "$APP_DIR/api" && npm ci --omit=dev --no-audit --no-fund) || warn "npm ci failed — continuing"
   ok "dependencies"

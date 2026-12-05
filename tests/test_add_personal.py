@@ -16,7 +16,9 @@ Pinned here (in-process against the real CLI module, no network):
 """
 import io
 import json
+import shutil
 import sys
+import tempfile
 from contextlib import redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
@@ -47,8 +49,14 @@ def _args(**over):
     return SimpleNamespace(**base)
 
 
-def _run(args, response):
-    """Run cmd_add with http() faked; return (stdout, captured_request_body)."""
+def _run(args, response, keys_dir=None):
+    """Run cmd_add with http() AND the provider proof faked; return
+    (stdout, captured_request_body).
+
+    Phase 4A: cmd_add now PROVES the key directly and writes a local copy
+    BEFORE the donate — so the proof is faked (no network) and the key
+    store is redirected to keys_dir (a temp dir the caller may assert on);
+    a test never writes the real ~/.local/share/hivv."""
     captured = {}
 
     def fake_http(method, path, *, body=None, **kw):
@@ -58,14 +66,32 @@ def _run(args, response):
         code, payload = response
         return code, json.loads(json.dumps(payload))
 
-    orig = hivv.http
+    def fake_models(base, key, dialect):
+        captured["proved"] = {"base": base, "dialect": dialect}
+        return (["fake-model"], 200, "{}")
+
+    def fake_request(*a, **kw):
+        return (200, "{}", 1)
+
+    orig = (hivv.http, hivv._key_models, hivv._key_request,
+            hivv._key_store_dir)
+    tmp = None
+    if keys_dir is None:
+        tmp = tempfile.mkdtemp(prefix="hivv-add-keys-")
+        keys_dir = Path(tmp)
     hivv.http = fake_http
+    hivv._key_models = fake_models
+    hivv._key_request = fake_request
+    hivv._key_store_dir = lambda: keys_dir
     buf = io.StringIO()
     try:
         with redirect_stdout(buf):
             hivv.cmd_add(args)
     finally:
-        hivv.http = orig
+        (hivv.http, hivv._key_models, hivv._key_request,
+         hivv._key_store_dir) = orig
+        if tmp:
+            shutil.rmtree(tmp, ignore_errors=True)
     return buf.getvalue(), captured
 
 
@@ -138,3 +164,46 @@ def test_interactive_menu_mentions_both_paths():
     out = buf.getvalue()
     assert "--personal" in out
     assert "DONATED" in out, "the default is spelled out, not assumed"
+
+
+# ── Phase 4A (HIVV_FAILOVER_PLAN): the LOCAL copy ─────────────────────────
+#
+# 'hivv add' used to POST the key to the hub and keep NOTHING — so a hub
+# outage lost the key entirely (the exact hole the failover project exists
+# to close). Now: prove it directly (K3), write the 0600 local copy, THEN
+# donate (K4: a hub that refuses — or is unreachable — never loses it).
+
+def test_add_writes_a_local_copy_and_survives_a_dead_hub(tmp_path):
+    out, req = _run(_args(), (0, "network error: refused"), keys_dir=tmp_path)
+    assert req["path"] == "/api/keys/donate"
+    assert "saved locally" in out
+    assert "the key IS saved on this box" in out, (
+        "K4: an unreachable hub must not read as a lost key")
+    files = list(tmp_path.glob("*.json"))
+    assert len(files) == 1, "exactly one record"
+    rec = json.loads(files[0].read_text())
+    assert rec["provider"] == "groq"
+    assert rec["format"] == "openai"
+    assert rec["api_endpoint"] == "https://api.groq.com/openai/v1"
+    assert rec["model"], "the model default travels for the offline path"
+    assert (tmp_path / (files[0].stem + ".key")).exists(), (
+        "the raw key file OpenCode points at")
+    assert oct(files[0].stat().st_mode & 0o777) == "0o600", "K2"
+
+
+def test_add_proves_before_storing(tmp_path):
+    out, req = _run(_args(), DONATED_OK, keys_dir=tmp_path)
+    assert req.get("proved", {}).get("base") == "https://api.groq.com/openai/v1", (
+        "the proof must go to the PROVIDER endpoint, never the hub")
+    assert "the key works" in out
+    assert "saved locally" in out
+
+
+def test_a_refused_binding_keeps_the_proven_local_copy(tmp_path):
+    # K4: the BINDING failed (identity), the key did not — local stays.
+    out, _ = _run(_args(personal=True), IDENTITY_401, keys_dir=tmp_path)
+    assert "failed to add groq" in out
+    assert "log in on hivv.org first" in out, "the hint still reaches the human"
+    assert list(tmp_path.glob("*.json")), "a proven key survives a refused binding"
+    assert "the key IS saved on this box" not in out, (
+        "that line belongs to the UNREACHABLE hub (code 0), not a 401")

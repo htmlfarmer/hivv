@@ -104,7 +104,10 @@ function ensureDir(dir) {
 
 // ── local provider keys (no database required) ────────────────────────────
 // File-backed keys live in $HIVV_DATA_DIR/keys/<provider>.json:
-//   { "api_key": "...", "api_endpoint": "https://api.openai.com/v1", "model": "gpt-4o-mini" }
+//   { "api_key": "...", "api_endpoint": "https://api.openai.com/v1",
+//     "format": "openai|anthropic|google", "model": "gpt-4o-mini" }
+// `format` is the DIALECT — `hivv keys add` writes it, and dropping it
+// here is what made every local Anthropic key speak OpenAI (4B).
 // The file is the source of truth for a local install; the database (when
 // present) still works exactly as before.
 function localKeysDir() {
@@ -125,6 +128,7 @@ function readLocalKeys() {
         name: raw.name || path.basename(f, '.json'),
         api_key: String(raw.api_key),
         api_endpoint: raw.api_endpoint || raw.endpoint || null,
+        format: raw.format || raw.api_format || null,
         model: raw.model || null,
         source: 'local-file',
       });

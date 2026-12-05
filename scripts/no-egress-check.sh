@@ -73,7 +73,14 @@ say "  idle:     ${IDLE}s"
 # ── start the private gateway (no DB, no hive, forced join flag set to prove
 #    even a FORCED join does not dial) ──────────────────────────────────────
 cd "$REPO/api"
-env HIVV_PRIVATE=1 HIVV_MODE=local HIVV_DB_REQUIRED=0 HIVV_DATA_DIR="$TMP" \
+# A7.3: STRICT, not merely private. The network namespace already removes
+# the internet; this removes the permissive posture too, so the run proves
+# a strict gateway starts and serves with no network at all (the air-gapped
+# shape). HIVV_HIVE_JOIN=1 stays ON PURPOSE — privacy-mode reports that as a
+# contradiction in the posture while the box still serves, which is exactly
+# the accidental-override case L3 exists to catch.
+env HIVV_PRIVATE=1 HIVV_EDITION=company HIVV_PRIVACY_MODE=strict \
+    HIVV_MODE=local HIVV_DB_REQUIRED=0 HIVV_DATA_DIR="$TMP" \
     HIVV_HIVE_JOIN=1 HIVV_HIVE_URL="http://127.0.0.1:9" \
     HIVV_ADMIN_TOKEN="$TOKEN" HIVV_NODES_FILE="$TMP/nodes.json" \
     HIVV_PORT="$PORT" PORT="$PORT" NODE_ENV=production \
@@ -146,7 +153,7 @@ CODE=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 5 "http://127.0.0.1:$P
 
 kill $GW 2>/dev/null || true
 if [ "$FAIL" = "0" ]; then
-    say "== RESULT: PASS — private gateway needs no network and seeks none =="
+    say "== RESULT: PASS — STRICT gateway needs no network and seeks none (A7.3) =="
     rm -rf "$TMP"
     exit 0
 fi

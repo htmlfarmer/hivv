@@ -630,6 +630,82 @@ test('a NON-STREAMING reply still records TTFT and a speed signal', async () => 
   }
 });
 
+
+test('a bee that sends headers then STALLS is cut off at its budget and failed over', async () => {
+  // Reported live 2026-12-05: `hivv support` hung with no reply while hub
+  // provenance showed the answer landing at 15975ms — yalla accepted the
+  // request, sent its response HEADERS, then sat on a full slot. The router
+  // cleared its timer at the headers, so `reader.read()` had no deadline and
+  // the client's socket stayed open forever (nothing had been written to the
+  // client, so failover had not been given the chance to happen).
+  // Two stall shapes, both must burn ONE candidate's budget, then answer
+  // from the next bee: (A) headers and then nothing — the reported bug;
+  // (B) one frame and then silence mid-answer — the idle deadline.
+  const mkStall = (firstBytes) => http.createServer((req, res) => {
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    res.flushHeaders();          // headers reach the client...
+    if (firstBytes) res.write(firstBytes);  // ...maybe one byte...
+    // ...and then nothing, ever: no end(), no more writes (the silence).
+  });
+  const healthy = http.createServer((_req, res) => {
+    res.setHeader('Content-Type', 'application/json');
+    res.end(JSON.stringify({
+      model: 'gemma-4-E2B',
+      choices: [{ index: 0, message: { role: 'assistant', content: 'second bee answered' },
+                  finish_reason: 'stop' }],
+      usage: { completion_tokens: 4, prompt_tokens: 8 },
+    }));
+  });
+  // Track sockets so a silence-held connection can never hang close().
+  const sockets = [];
+  const track = (srv) => srv.on('connection', (s) => { sockets.push(s); s.on('error', () => {}); });
+  const stallA = mkStall(null);
+  const stallB = mkStall('data: {"choices":[{"delta":{"content":"partial"}}]}\n\n');
+  track(stallA); track(stallB); track(healthy);
+  await new Promise(r => stallA.listen(0, '127.0.0.1', r));
+  await new Promise(r => stallB.listen(0, '127.0.0.1', r));
+  await new Promise(r => healthy.listen(0, '127.0.0.1', r));
+  const hPort = healthy.address().port;
+  const run = async (stallSrv, phase) => {
+    const recorded = [];
+    const router = makeRouter();
+    router.perf = { ranking: () => [], record: o => recorded.push(o) };
+    router.localEndpoints = [
+      { url: `http://127.0.0.1:${stallSrv.address().port}/v1/chat/completions`,
+        name: 'stalled-bee', provider: 'local', model: 'gemma-4-E2B' },
+      { url: `http://127.0.0.1:${hPort}/v1/chat/completions`,
+        name: 'healthy-bee', provider: 'local', model: 'gemma-4-E2B' },
+    ];
+    const chunks = [];
+    const res = { setHeader() {}, write(s) { chunks.push(String(s)); }, end() {}, statusCode: 200 };
+    const started = Date.now();
+    // Race the call against a hard deadline: the OLD code hung forever inside
+    // reader.read() — a hanging test would stall the suite instead of going
+    // red, so the race turns that regression into a clean failure.
+    const out = await Promise.race([
+      router.tryLocalAI([{ role: 'user', content: 'hi' }], res, { stream: false, timeout: 500 }),
+      new Promise((_, rej) => setTimeout(() => rej(new Error('tryLocalAI HUNG — no deadline on reader.read()')), 8000)),
+    ]);
+    const took = Date.now() - started;
+    assert.ok(took >= 450, `phase ${phase}: the stalled candidate's 500ms budget must be burned, returned in ${took}ms`);
+    assert.ok(took < 5000, `phase ${phase}: a stalled candidate must be cut off, not hang — ${took}ms`);
+    assert.ok(out.ok, `phase ${phase}: the healthy second candidate must answer after the stall: ${JSON.stringify(out)}`);
+    assert.ok(chunks.join('').includes('second bee answered'),
+              `phase ${phase}: the failover answer never reached the client`);
+    const stallRec = recorded.find(r => r.ok === false && r.timeout);
+    assert.ok(stallRec, `phase ${phase}: the stalled bee was not recorded as a timeout: ${JSON.stringify(recorded)}`);
+  };
+  try {
+    await run(stallA, 'A: headers then silence');
+    await run(stallB, 'B: one frame then silence');
+  } finally {
+    sockets.forEach(s => s.destroy());
+    await new Promise(r => stallA.close(r));
+    await new Promise(r => stallB.close(r));
+    await new Promise(r => healthy.close(r));
+  }
+});
+
 test('CANARY: the ad-hoc switch(mode) formulas are gone from the scorer', () => {
   const src = require('fs').readFileSync(require('path').join(__dirname, '..', 'lib', 'router.js'), 'utf8');
   assert.ok(!src.includes('20000 / Math.max(lat'), 'fast mode regressed to the ad-hoc latency formula');
