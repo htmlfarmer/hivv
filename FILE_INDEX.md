@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**849 files** · **810 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**851 files** · **812 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -117,6 +117,7 @@ _issue templates_
 ## `.github/workflows/`
 
 - `.github/workflows/build-cli-binaries.yml` — HIVV_PLAN #3 — one-command installs on every OS, no Python required.
+- `.github/workflows/build-company-bundle.yml` — I3 / A1.14 — the air-gap bundle the guide promises.
 - `.github/workflows/installers.yml` — Runs the ONE-LINE installers for real, on every OS we ship them for.
 - `.github/workflows/local-install.yml` — Proves the "git clone https://github.com/htmlfarmer/hivv && run" path works on
 - `.github/workflows/migrations.yml` — migrations.yml — K4.2: every migration, applied to a FRESH database, in CI.
@@ -776,7 +777,7 @@ _the advanced chat UI — shell, theme, app logic (3 files on purpose)_
 - `public_html/companies/PRIVACY.md` — HIVV Company Private — the privacy architecture
 - `public_html/companies/README.md` — HIVV Company Private — directory index
 - `public_html/companies/SECURITY.md` — Security architecture — HIVV Company Private
-- `public_html/companies/checksums.txt` — af2c5b2bb0216556af7af5b47971c0c19d98bdd059e35ac667045adedadf466e AGENTS.md
+- `public_html/companies/checksums.txt` — 35a4b83e0849bccd25f37d6ccce7d938cd1e0488491b9daedc7c4461650fc877 AGENTS.md
 - `public_html/companies/index.html` — Private Company HIVV — 100% Local, 100% Private
 - `public_html/companies/install-hivv.ps1` — install-hivv.ps1 — install a PRIVATE, COMPANY-OWNED HIVV on Windows.
 - `public_html/companies/install-hivv.sh` — companies/install-hivv.sh — install a PRIVATE, COMPANY-OWNED HIVV.
@@ -1060,6 +1061,7 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/policy_scan.js` — tests/policy_scan.js — K3's no-bypass invariant, mechanically.
 - `tests/pty_drive.py` — Drive an interactive script through a pty and answer its prompts.
 - `tests/test_add_personal.py` — Tests for `hivv add --personal` + the honest donation messaging (K2).
+- `tests/test_airgap_bundle.py` — tests/test_airgap_bundle.py — I3/A1.14: the air-gap bundle installs
 - `tests/test_api_contract.py` — openapi.yaml PROMISES these endpoints — this proves they exist.
 - `tests/test_api_url_guard.py` — api_url is an SSRF door — close it without breaking the documented local use.
 - `tests/test_ask_flags.py` — Tests for the `hivv ask` output modes: --json · --quiet · --details.
