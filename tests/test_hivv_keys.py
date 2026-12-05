@@ -949,3 +949,72 @@ def test_a_url_is_never_mistaken_for_a_key(cli):
 def test_a_key_is_never_printed_in_full(cli):
     text = _cli_text(cli)
     assert "_key_fingerprint(api_key)" in text
+
+
+class TestOpenAIAndAnthropic:
+    """Two more providers, two more DIALECTS - and the wiring must follow
+    the dialect, not the name.
+
+    The gap this pins: the openai-compatible package posts to
+    /chat/completions with a Bearer header. Anthropic speaks
+    /v1/messages with x-api-key. Pointed at Anthropic with the
+    openai-compatible package, a PERFECT key gets a 404 - the path does
+    not exist - which looks exactly like a bad key and is not one.
+    """
+
+    def test_anthropic_speaks_its_own_dialect(self, cli):
+        # The base carries /v1 because the OpenCode anthropic package
+        # posts to <base>/messages - proven against a local server: with
+        # a bare host it sent POST /messages, with /v1 it sent
+        # POST /v1/messages.
+        base, dialect, _model = cli._KEY_PROVIDER_DEFAULTS["anthropic"]
+        assert dialect == "anthropic"
+        assert base.endswith("/v1"), "the anthropic base must carry /v1"
+        assert cli._key_chat_url(base, dialect) == "https://api.anthropic.com/v1/messages"
+
+    def test_a_base_that_already_names_a_version_keeps_it(self, cli):
+        # No /v1/v1: a base that already names a version keeps it.
+        assert cli._key_chat_url("https://x/v1", "anthropic").endswith("/v1/messages")
+        assert not cli._key_chat_url("https://x/v1", "anthropic").endswith("/v1/v1/messages")
+        assert cli._key_models_url("https://x/v1", "anthropic").endswith("/v1/models")
+        assert not cli._key_models_url("https://x/v1", "anthropic").endswith("/v1/v1/models")
+        # and a base WITHOUT one gets it
+        assert cli._key_chat_url("https://x", "anthropic").endswith("/v1/messages")
+
+    def test_openai_keeps_the_openai_dialect(self, cli):
+        base, dialect, model = cli._KEY_PROVIDER_DEFAULTS["openai"]
+        assert dialect == "openai"
+        assert cli._key_chat_url(base, dialect) == "https://api.openai.com/v1/chat/completions"
+        assert model
+
+    def test_the_opencode_package_follows_the_dialect(self, cli):
+        assert cli._KEY_OPENCODE_PACKAGES["anthropic"] == "@opencode/ai/providers/anthropic"
+        assert cli._KEY_OPENCODE_PACKAGES["openai"] == "@opencode/ai/providers/openai-compatible"
+
+    def test_a_key_never_shadows_a_builtin_opencode_provider(self, cli):
+        # OpenCode has its own openai/anthropic/google providers. Writing
+        # one of those names would replace the built-in (and its own
+        # credential handling), so a key for one is written as
+        # "<name>-yours".
+        for reserved in ("openai", "anthropic", "google"):
+            assert reserved in cli._KEY_OPENCODE_RESERVED
+
+    def test_the_detector_knows_both_prefixes(self, cli):
+        assert cli._key_shape_hint("sk-proj-" + "x" * 20) == "openai"
+        assert cli._key_shape_hint("sk-ant-" + "x" * 20) == "anthropic"
+
+    def test_both_providers_are_probeable(self, cli):
+        # A provider that cannot be probed cannot be detected.
+        for p in ("openai", "anthropic"):
+            assert p in cli._KEY_PROVIDER_DEFAULTS
+            assert p in cli._KEY_GENERIC_TAIL or cli._key_shape_hint(
+                "sk-ant-" if p == "anthropic" else "sk-proj-") == p
+
+    def test_the_hub_knows_both_dialects(self):
+        src = (REPO / "api" / "lib" / "providers.js").read_text()
+        assert "'anthropic': {" in src
+        assert "format: 'anthropic'" in src
+        assert "x-api-key" in src, "the anthropic dialect must send x-api-key"
+        assert "anthropic-version" in src
+        # and the DB row carries it
+        assert "api_format" in src
