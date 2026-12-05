@@ -88,6 +88,9 @@
   "api/lib/code-store.js": [
    "api/tests/code-store.test.js"
   ],
+  "api/lib/compute.js": [
+   "api/tests/compute.test.js"
+  ],
   "api/lib/contributors.js": [
    "tests/test_contributors.py"
   ],
@@ -100,6 +103,9 @@
   "api/lib/crypto/job-envelope.js": [
    "api/tests/job-envelope.test.js",
    "api/tests/work-dispatch.test.js"
+  ],
+  "api/lib/crypto/key-exchange.js": [
+   "api/tests/key-exchange.test.js"
   ],
   "api/lib/db-analysis.js": [
    "tests/test_database_analysis.py"
@@ -297,6 +303,9 @@
   "api/lib/place-tz.js": [
    "api/tests/place-tz.test.js"
   ],
+  "api/lib/plane.js": [
+   "api/tests/plane.test.js"
+  ],
   "api/lib/policy.js": [
    "api/tests/github-relay.test.js",
    "api/tests/proposal-funnel.test.js",
@@ -306,6 +315,7 @@
    "api/tests/polite.test.js"
   ],
   "api/lib/privacy-mode.js": [
+   "api/tests/compute.test.js",
    "api/tests/local-mode.test.js",
    "api/tests/peer-auth.test.js",
    "api/tests/privacy-mode.test.js",
@@ -1018,6 +1028,10 @@
   ],
   "api/tests/command-theme.test.js": [],
   "api/tests/company-privacy.test.js": [],
+  "api/tests/compute.test.js": [
+   "api/lib/compute.js",
+   "api/lib/privacy-mode.js"
+  ],
   "api/tests/context-budget.test.js": [],
   "api/tests/control-metrics.test.js": [
    "api/lib/orchestrator.js",
@@ -1117,6 +1131,9 @@
    "api/lib/key-donation.js",
    "api/lib/ssrf.js"
   ],
+  "api/tests/key-exchange.test.js": [
+   "api/lib/crypto/key-exchange.js"
+  ],
   "api/tests/key-isolation.test.js": [
    "api/lib/key-donation.js",
    "api/lib/router.js"
@@ -1210,6 +1227,9 @@
   "api/tests/place-tz.test.js": [
    "api/lib/place-tz.js",
    "api/lib/toolkit.js"
+  ],
+  "api/tests/plane.test.js": [
+   "api/lib/plane.js"
   ],
   "api/tests/polite.test.js": [
    "api/lib/polite.js",

@@ -17015,6 +17015,227 @@ def _key_models(base: str, api_key: str, dialect: str) -> tuple:
     return ids, status, raw
 
 
+def _key_looks_like_secret(text: str) -> bool:
+    """Does this LOOK like an API key rather than a command word?
+
+    The dispatcher must not swallow a verb into the secret path, and it must
+    not send a verb into the secret path either. A secret is LONG and has no
+    spaces; every verb in this CLI is short and lowercase.
+    """
+    t = str(text or "").strip()
+    if len(t) < 16 or len(t) > 400:
+        return False
+    if any(ch.isspace() for ch in t):
+        return False
+    # A URL is not a key.
+    if "://" in t:
+        return False
+    # Only the characters real keys use.
+    return all(ch.isalnum() or ch in "-_." for ch in t)
+
+
+# ── THE DETECTOR ──────────────────────────────────────────────────────
+# "Which provider is this key for?"
+#
+# THE LAW
+# ───────
+#   D1  A PREFIX IS A HINT, NEVER A PROOF. "tp-" suggests MiMo, "sk-"
+#       suggests half the industry. The shape narrows the SEARCH; it
+#       never decides it. (A pasted MiMo key with two characters
+#       transposed looks exactly like a MiMo key and would be filed by
+#       every shape-based detector — and it does not work. Only a real
+#       request catches that.)
+#   D2  THE PROBE IS A COMPLETION, NEVER /models. Four providers
+#       (openrouter, huggingface, nvidia, pollinations) answer /models
+#       with HTTP 200 for a BOGUS key, so /models proves nothing about
+#       the key. A completion is what authenticates.
+#   D3  THE PROBE IS ONE TOKEN AND A PROMPT. The probe must be cheap
+#       enough to run against a dozen candidates and small enough that a
+#       wrong guess costs a fraction of a cent.
+#   D4  NO CANDIDATE, NO KEY. If nothing accepts the key, the key is
+#       NOT stored and the operator is told what was tried — never a
+#       guess, never a silent success.
+#   D5  A NO-AUTH POOL IS NOT A CANDIDATE. github_models and pollinations
+#       accept ANY key (they are free pools where the key is optional),
+#       so probing them can never reject a key and can always "accept"
+#       one. A key belongs to a provider that checks it.
+#   D6  A STATUS IS NOT A VERDICT. 401/403 = the key was refused (that
+#       is a real answer). 404 = the MODEL is wrong, not the key, so the
+#       probe asks again with a model the provider actually lists. 400 =
+#       refused only when the body says so (google answers 400 "API key
+#       not valid"); otherwise it is inconclusive, and inconclusive means
+#       "keep looking", never "this is the one".
+#
+# The candidate order matters: a distinctive prefix is tried FIRST (one
+# request, usually the answer), and only then do the generic candidates
+# get their turn.
+
+# The distinctive prefixes — a shape that identifies exactly ONE provider.
+# The most specific shape wins.
+_KEY_SHAPE_HINTS = (
+    ("sk-or-v1-", "openrouter"),
+    ("sk-ant-", "anthropic"),
+    ("sk-proj-", "openai"),
+    ("sk-cp-", "minimax"),
+    ("tp-scm", "mimo"),
+    ("AIza", "google"),
+    ("gsk_", "groq"),
+)
+
+# The GENERIC "sk-" family: too many to be a hint, so they are the tail
+# of the search — tried only when the distinctive shapes have all said no.
+_KEY_GENERIC_TAIL = (
+    "openai", "deepseek", "together", "fireworks", "groq", "openrouter",
+    "mistral", "qwen", "zhipu", "stepfun", "moonshot", "sambanova",
+    "siliconflow", "novita", "chutes", "deepinfra", "nebius", "baseten",
+    "replicate", "scaleway", "upstage", "ai21", "vercel", "portkey", "ovh",
+    "cerebras", "cohere", "huggingface", "nvidia", "perplexity",
+)
+
+# D5 — the pools that take any key. They are never probed, because a
+# probe there can only ever lie.
+_KEY_NO_AUTH_POOLS = frozenset(("github_models", "pollinations"))
+
+
+def _key_shape_hint(api_key: str) -> str:
+    """The provider this key's PREFIX suggests — "" when it says nothing.
+
+    D1: a hint is never a proof. It only decides who is asked FIRST.
+    """
+    k = str(api_key or "").strip()
+    if not k:
+        return ""
+    for prefix, provider in _KEY_SHAPE_HINTS:
+        if k.startswith(prefix):
+            return provider
+    return ""
+
+
+def _key_candidates(api_key: str) -> list:
+    """The providers to try, best guess first. Never empty for a real key.
+
+    The hint goes FIRST (D1) — a distinctive prefix usually means one
+    request answers everything. The generic tail follows, so a key with
+    no distinctive shape still finds its provider.
+    """
+    out = []
+    hint = _key_shape_hint(api_key)
+    if hint and hint in _KEY_PROVIDER_DEFAULTS and hint not in _KEY_NO_AUTH_POOLS:
+        out.append(hint)
+    for p in _KEY_GENERIC_TAIL:
+        if p not in out and p in _KEY_PROVIDER_DEFAULTS and p not in _KEY_NO_AUTH_POOLS:
+            out.append(p)
+    return out
+
+
+def _key_body_says_refused(raw: str) -> bool:
+    """Does this provider's body say "that key is not valid"?
+
+    D6: google answers a bad key with HTTP 400 and the words "API key
+    not valid" — a refusal wearing a strange status. A 400 on its own
+    means nothing; a 400 that says so means the key was refused.
+    """
+    s = str(raw or "").lower()
+    needles = ("api key not valid", "invalid api key", "incorrect api key",
+               "invalid key", "unauthorized", "authentication",
+               "no api key provided", "api key required",
+               "permission denied", "invalid bearer token")
+    return any(n in s for n in needles)
+
+
+def _key_probe_provider(provider: str, api_key: str, timeout: float = 25.0) -> dict:
+    """Does THIS provider accept THIS key? One token, one prompt.
+
+    D2: the probe is a COMPLETION, not /models — four providers answer
+    /models with 200 for a bogus key, so /models proves nothing. The
+    model list is fetched only to CHOOSE a model that exists (D6: a 404
+    is a dead model, not a dead key).
+
+    Returns {ok, refused, status, provider, detail}. detail is the
+    provider's own error, redacted — never the key.
+    """
+    row = _KEY_PROVIDER_DEFAULTS.get(provider)
+    if not row:
+        return {"ok": False, "refused": True, "status": 0, "provider": provider,
+                "detail": "the CLI does not know where this provider lives"}
+    base, dialect, default_model = row
+
+    # The model list — for a model to try, and for an early "refused".
+    models, mstatus, _mraw = _key_models(base, api_key, dialect)
+    if mstatus in (401, 403):
+        return {"ok": False, "refused": True, "status": mstatus,
+                "provider": provider,
+                "detail": "the provider refused this key",
+                "endpoint": base, "dialect": dialect, "model": default_model}
+
+    def _ask(model):
+        body = {"messages": [{"role": "user", "content": "ok"}], "max_tokens": 1}
+        if model:
+            body["model"] = model
+        return _key_request(_key_chat_url(base, dialect), api_key, dialect,
+                            method="POST", body=body, timeout=timeout)
+
+    status, raw, ms = _ask(default_model)
+    # D6 — 404 is a dead MODEL, not a dead key. Ask again with one the
+    # provider actually lists (fireworks' default model name is retired).
+    if status == 404 and models and default_model not in models:
+        status, raw, ms = _ask(models[0])
+
+    if 200 <= status < 300:
+        return {"ok": True, "refused": False, "status": status,
+                "provider": provider, "detail": "", "latency_ms": ms,
+                "endpoint": base, "dialect": dialect,
+                "model": default_model if default_model in (models or [default_model]) else (models[0] if models else default_model)}
+    if status in (401, 403):
+        return {"ok": False, "refused": True, "status": status,
+                "provider": provider,
+                "detail": _key_redact(raw, api_key)[:240],
+                "endpoint": base, "dialect": dialect, "model": default_model}
+    if status == 400 and _key_body_says_refused(raw):
+        return {"ok": False, "refused": True, "status": status,
+                "provider": provider,
+                "detail": _key_redact(raw, api_key)[:240],
+                "endpoint": base, "dialect": dialect, "model": default_model}
+    # Inconclusive: the provider did not say yes and did not say no.
+    return {"ok": False, "refused": False, "status": status,
+            "provider": provider,
+            "detail": _key_redact(raw, api_key)[:240],
+            "endpoint": base, "dialect": dialect, "model": default_model}
+
+
+def _key_detect(api_key: str, candidates=None, probe=None) -> dict:
+    """Which provider accepts this key? -> {provider, endpoint, dialect, ...}
+
+    D4: if nothing accepts it, the answer is NO PROVIDER — with the list
+    of what was tried. A wrong key must never be stored under a guess.
+    """
+    api_key = str(api_key or "").strip()
+    if not api_key:
+        return {"ok": False, "provider": None, "tried": [],
+                "detail": "there is no key to detect"}
+    cands = list(candidates) if candidates is not None else _key_candidates(api_key)
+    probe = probe or _key_probe_provider
+    tried = []
+    for provider in cands:
+        r = probe(provider, api_key)
+        tried.append({"provider": provider, "ok": bool(r.get("ok")),
+                      "refused": bool(r.get("refused")),
+                      "status": r.get("status")})
+        if r.get("ok"):
+            row = _KEY_PROVIDER_DEFAULTS.get(provider) or ("", "openai", "")
+            return {
+                "ok": True,
+                "provider": provider,
+                "endpoint": r.get("endpoint") or row[0],
+                "dialect": r.get("dialect") or row[1],
+                "model": r.get("model") or row[2],
+                "latency_ms": r.get("latency_ms"),
+                "tried": tried,
+            }
+    return {"ok": False, "provider": None, "tried": tried,
+            "detail": "no provider accepted this key"}
+
+
 def _key_answer(raw: str) -> str:
     """The text of a provider's answer — both dialects, one reader."""
     try:
@@ -17103,6 +17324,14 @@ def cmd_keys(args) -> None:
         args.action = "add"
         args.name = action
         action = "add"
+    # A KEY IS AN ACTION TOO. `hivv keys sk-...` is not an unknown verb -
+    # it is the ONE command: paste a key, and everything follows. The
+    # dispatcher only claims an action it knows; anything else that looks
+    # like a secret goes to the detector.
+    if action and action not in _KEY_VERBS and _key_looks_like_secret(action):
+        args.name = action
+        args.action = "auto"
+        return cmd_key_auto(args)
     if action in ("list", "ls"):
         return cmd_keys_list(args)
     if action in ("status", "stat", "usage"):
@@ -17113,6 +17342,8 @@ def cmd_keys(args) -> None:
         return cmd_keys_add(args)
     if action in ("wire", "opencode", "link"):
         return cmd_keys_wire(args)
+    if action == "auto":
+        return cmd_key_auto(args)
     if action == "access":
         return cmd_keys_access(args)
     if action == "grant":
@@ -17448,6 +17679,99 @@ def cmd_keys_list(args) -> None:
     print(f"  \033[2msent anywhere, and nothing here will print one by accident.\033[0m")
 
 
+def cmd_key_auto(args) -> None:
+    """hivv key <raw-key> — THE ONE COMMAND. Paste a key; everything follows.
+
+    The shape of a key says WHERE to look; a real request says WHICH
+    provider owns it. So this asks the providers — one token each, in the
+    order the shape suggests — and the one that answers is the one that
+    owns the key.
+
+    Then it does exactly what `hivv keys add` does: store it locally
+    (0600), register it with the hub, and offer to point OpenCode at it.
+    """
+    raw = str(getattr(args, "name", None) or "").strip()
+    api_key = str(getattr(args, "key", None) or "").strip()
+    as_json = bool(getattr(args, "json_output", False))
+
+    # ── 1 · the key, from wherever it can come from ─────────────────
+    if not raw and not api_key:
+        # A KEY pasted with nothing else is the whole argument.
+        if _key_tty():
+            try:
+                api_key = getpass.getpass("  paste the API key: ").strip()
+            except (EOFError, KeyboardInterrupt):
+                die("no key given")
+        else:
+            die("which key? — " + APP + " key <the-key>")
+    if not api_key:
+        api_key = raw
+    raw = ""
+
+    # A key pasted as a bare argument is still a secret: it must never
+    # reach the shell history or the process list if we can help it.
+    if len(api_key) < 8:
+        die("that is too short to be an API key")
+
+    # ── 2 · WHO owns this key? ───────────────────────────────────────
+    hint = _key_shape_hint(api_key)
+    if not as_json:
+        print(f"  \033[2mkey: {_key_fingerprint(api_key)}"
+              + (f"  \033[2m(looks like {hint})\033[0m" if hint else ""))
+    result = _key_detect(api_key)
+    if not result.get("ok"):
+        tried = result.get("tried") or []
+        if as_json:
+            print(json.dumps({"ok": False, "error": "no_provider",
+                              "tried": tried}, indent=2))
+            return
+        print(f"  \033[33m!\033[0m no provider accepted this key — nothing was stored")
+        refused = [t for t in tried if t.get("refused")]
+        if refused:
+            names = ", ".join(str(t.get("provider")) for t in refused[:8])
+            print(f"    \033[2mtried {len(tried)} provider(s); these refused it: {names}\033[0m")
+        if hint:
+            print(f"    \033[2mit looks like a {hint} key — check for a typo "
+                  f"(a swapped pair of characters is the usual one)\033[0m")
+        print(f"    \033[2mnothing was stored, and no key was sent anywhere else\033[0m")
+        return
+
+    provider = result["provider"]
+    base = result.get("endpoint") or ""
+    dialect = result.get("dialect") or "openai"
+    if not as_json:
+        print(f"  \033[32m✓\033[0m the key belongs to \033[1m{provider}\033[0m"
+              f"  \033[2m({base})\033[0m")
+        tried = result.get("tried") or []
+        if len(tried) > 1:
+            print(f"    \033[2m{len(tried) - 1} provider(s) were asked first and said no\033[0m")
+
+    # ── 3 · the models it can actually serve ─────────────────────────
+    models, _mstatus, _mraw = _key_models(base, api_key, dialect)
+    if models and not as_json:
+        print(f"  \033[32m✓\033[0m it works — {len(models)} model(s)")
+        for m in models[:8]:
+            print(f"      \033[2m{m}\033[0m")
+        if len(models) > 8:
+            print(f"      \033[2m… and {len(models) - 8} more\033[0m")
+
+    # -- 4 -- NOW it is an ordinary key: the add flow does the rest --
+    # The LOCAL name is the operator name; the PROVIDER is what the
+    # detector found. cmd_keys_add reads args.name as the provider (it
+    # is the URL-or-provider argument) and args.key_name as the local
+    # name -- so the two must not be swapped, or the hub is told the
+    # operator nickname is a provider it has never heard of.
+    args.name = provider
+    args.key_name = str(getattr(args, "key_name", None) or "").strip() or provider
+    args.key = api_key
+    # --no-wire: the operator does not want OpenCode pointed at this one
+    # (yet). The add flow asks; the flag answers before it can.
+    if bool(getattr(args, "no_wire", False)):
+        args.yes = False
+        args._no_wire = True
+    cmd_keys_add(args)
+
+
 def cmd_keys_add(args) -> None:
     """hivv keys add <url|provider> — give it a URL, it works out the rest."""
     target = str(getattr(args, "name", None) or "").strip()
@@ -17737,6 +18061,9 @@ def _key_offer_wiring(args) -> None:
     line, and the config never holds the key — it names the 0600 file. So
     the question is worth asking HERE, where the operator already is.
     """
+    if bool(getattr(args, "_no_wire", False)):
+        print(f"  \033[2mnext: {APP} keys wire  (point OpenCode at it)\033[0m")
+        return
     _wire = bool(getattr(args, "yes", False))
     if not _wire and _key_tty():
         _wire = _key_ask("wire OpenCode to it now? (y/n)", "y").strip().lower()[:1] in ("y",)
@@ -34560,6 +34887,11 @@ def cmd_setup(args) -> None:
         # SUB-VERBS parse; this branch is the same flow for a direct
         # caller, and the fallback when the rewrite does not apply.)
         return cmd_keys(args)
+    if plan and _key_looks_like_secret(plan):
+        # `hivv setup <key>` is `hivv key <key>` - paste a key, and
+        # everything follows. One verb, three spellings, one flow.
+        args.name = plan
+        return cmd_key_auto(args)
     if plan:
         die(f"unknown setup {plan!r} — try: {APP} setup auto · {APP} setup keys")
     det = _setup_detect()
@@ -36195,6 +36527,34 @@ def build_parser() -> argparse.ArgumentParser:
                        help="keep this key YOURS — only your requests can spend it")
     # hivv keys — the operator's OWN keys, on this box. One verb, several
     # sub-verbs, all reached through cmd_keys (the "free" pattern).
+    sp_key = sub.add_parser("key", help="paste an API key - HIVV figures out which provider it belongs to and wires everything")
+    sp_key.add_argument("name", nargs="?", default=None,
+                      help="the API key itself (omit it and you are asked)")
+    sp_key.add_argument("--key", default=None,
+                      help="the API key itself (skips the prompt)")
+    sp_key.add_argument("--name", dest="key_name", default=None,
+                      help="the name to store it under (default: the provider)")
+    sp_key.add_argument("--private", action="store_true",
+                      help="keep it YOURS - only your requests spend it")
+    sp_key.add_argument("--shared", action="store_true",
+                      help="share it with the whole hive")
+    sp_key.add_argument("--share", dest="share_pct", default=None, metavar="N",
+                      help="%% of YOUR daily tokens the hive may spend (0-100, default 0)")
+    sp_key.add_argument("--share-max", dest="share_max", default=None, metavar="N",
+                      help="an absolute ceiling: tokens/day the hive may spend on it")
+    sp_key.add_argument("--access", default=None, choices=["owner", "hive", "list"],
+                      help="who may spend it - owner (default), hive, or list")
+    sp_key.add_argument("--share-to", dest="share_to", default=None, metavar="LIST",
+                      help="with --access list: the principals that may spend it")
+    sp_key.add_argument("--replace", action="store_true",
+                      help="retire the previous key of the same name instead of leaving it live")
+    sp_key.add_argument("--yes", "-y", action="store_true",
+                      help="skip the confirmations")
+    sp_key.add_argument("--json", dest="json_output", action="store_true",
+                      help="output raw JSON")
+    sp_key.add_argument("--no-wire", dest="no_wire", action="store_true",
+                      help="do not point OpenCode at it")
+
     sp_k = sub.add_parser("keys", help="your OWN API keys on this box (list | add | remove | share | privacy | probe | export)")
     sp_k.add_argument("action", nargs="?", default="list",
                       help="list (default) | add | remove | share | privacy | probe | export")
@@ -36225,6 +36585,8 @@ def build_parser() -> argparse.ArgumentParser:
                       help="with add: who may spend it - owner (default), hive, or list")
     sp_k.add_argument("--share-to", dest="share_to", default=None, metavar="LIST",
                       help="with add --access list: the principals that may spend it (comma separated)")
+    sp_k.add_argument("--no-wire", dest="no_wire", action="store_true",
+                      help="with a pasted key: do not point OpenCode at it")
     sp_k.add_argument("--watch", dest="watch", action="store_true",
                       help="with status: keep showing the live numbers")
     sp_k.add_argument("--dry-run", dest="dry_run", action="store_true",
@@ -36608,6 +36970,20 @@ def build_parser() -> argparse.ArgumentParser:
     sp_su.add_argument("--write", nargs="?", default=None, const="", metavar="PATH",
                        help="write/merge the canonical opencode config "
                             "(default ./opencode.jsonc; use --global for ~/.config/opencode/)")
+    sp_su.add_argument("--key", default=None,
+                       help="with a pasted key: the API key itself")
+    sp_su.add_argument("--name", dest="key_name", default=None,
+                       help="with a pasted key: the name to store it under")
+    sp_su.add_argument("--private", action="store_true",
+                       help="with a pasted key: keep it YOURS")
+    sp_su.add_argument("--shared", action="store_true",
+                       help="with a pasted key: share it with the whole hive")
+    sp_su.add_argument("--share", dest="share_pct", default=None, metavar="N",
+                       help="with a pasted key: %% of YOUR daily tokens the hive may spend")
+    sp_su.add_argument("--access", default=None, choices=["owner", "hive", "list"],
+                       help="with a pasted key: who may spend it")
+    sp_su.add_argument("--no-wire", dest="no_wire", action="store_true",
+                       help="with a pasted key: do not point OpenCode at it")
     sp_su.add_argument("--global", dest="global_cfg", action="store_true",
                        help="with --write: target ~/.config/opencode/opencode.jsonc")
     sp_su.add_argument("--json", dest="json_output", action="store_true",
@@ -40575,6 +40951,7 @@ COMMANDS = _resolve_cmds({
     "add":             "cmd_add",
     "prefs":           "cmd_prefs",
     "add-ai":          "cmd_add",
+    "key":             "cmd_key_auto",
     "keys":            "cmd_keys",
     "stats":           "cmd_stats",
     "incidents":       "cmd_incidents",

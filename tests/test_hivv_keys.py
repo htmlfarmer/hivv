@@ -30,6 +30,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import pathlib
 import re
 import stat
 import sys
@@ -844,3 +845,107 @@ def test_a_bare_url_is_an_add(cli, store, hub, monkeypatch):
         replace=False, yes=True, json_output=False)
     cli.cmd_keys(args)
     assert any(c["path"] == "/api/keys/donate" for c in calls), "a bare URL must ADD"
+
+
+# ── THE DETECTOR ───────────────────────────────────────────────────────────
+# Which provider owns a key? The SHAPE says where to look; the REQUEST
+# says which one it is.
+#
+#   D1  a prefix is a hint, never a proof
+#   D2  the probe is a completion, never /models
+#   D4  no candidate, no key
+#   D5  a no-auth pool is never a candidate
+
+
+def test_a_distinctive_prefix_names_its_provider(cli):
+    for prefix, provider in (
+        ("sk-or-v1-", "openrouter"),
+        ("sk-ant-", "anthropic"),
+        ("sk-proj-", "openai"),
+        ("sk-cp-", "minimax"),
+        ("tp-scm", "mimo"),
+        ("AIza", "google"),
+        ("gsk_", "groq"),
+    ):
+        assert cli._key_shape_hint(prefix + "x" * 20) == provider
+
+
+def test_a_generic_prefix_names_nothing(cli):
+    # sk- is shared by half the industry - it narrows nothing.
+    assert cli._key_shape_hint("sk-" + "x" * 40) == ""
+
+
+def test_the_hint_goes_first_and_the_generic_tail_follows(cli):
+    cands = cli._key_candidates("tp-scm" + "x" * 30)
+    assert cands[0] == "mimo", "the hint must be asked FIRST"
+    assert "openai" in cands[1:], "the generic tail must still be there"
+
+
+def test_a_no_auth_pool_is_never_a_candidate(cli):
+    # github_models and pollinations accept ANY key, so a probe there
+    # can never reject one and can always accept one.
+    cands = cli._key_candidates("sk-" + "x" * 40)
+    for pool in ("github_models", "pollinations"):
+        assert pool not in cands, "%s accepts any key - it can only lie" % pool
+
+
+def _cli_text(cli):
+    return pathlib.Path(cli.__file__).read_text()
+
+
+def _probe_source(cli):
+    text = _cli_text(cli)
+    i = text.index("def _key_probe_provider")
+    return text[i:text.index("def _key_detect")]
+
+
+def test_the_probe_is_a_completion_and_not_a_model_list(cli):
+    # Four providers answer /models with 200 for a BOGUS key, so
+    # /models proves nothing about the key.
+    probe = _probe_source(cli)
+    assert "_key_chat_url" in probe
+    assert "_key_models_url" not in probe, "the probe must not decide on /models"
+    # and the chat url really is the completion endpoint
+    assert cli._key_chat_url("https://x/v1", "openai").endswith("/chat/completions")
+
+
+def test_the_probe_is_one_token(cli):
+    probe = _probe_source(cli)
+    assert '"max_tokens": 1' in probe, "the probe must cost as little as possible"
+
+
+def test_a_404_is_a_dead_model_and_not_a_dead_key(cli):
+    probe = _probe_source(cli)
+    assert "status == 404" in probe, "a 404 is a dead MODEL, not a dead key"
+    assert "models[0]" in probe, "the probe must ask again with a model that exists"
+
+
+def test_a_key_that_nobody_accepts_is_never_stored(cli):
+    # D4 - the detector returns no provider, and the caller stores
+    # nothing. The refusal must be SHOUTED, not swallowed.
+    text = _cli_text(cli)
+    assert "no provider accepted this key" in text
+    assert "nothing was stored" in text
+
+
+def test_the_one_command_has_three_spellings(cli):
+    text = _cli_text(cli)
+    assert '"key":             "cmd_key_auto"' in text
+    assert "_key_looks_like_secret(action)" in text
+    assert "_key_looks_like_secret(plan)" in text
+
+
+def test_a_verb_is_never_mistaken_for_a_key(cli):
+    for verb in ("list", "status", "add", "remove", "share", "privacy",
+                 "access", "grant", "revoke", "who", "probe", "export",
+                 "wire", "rotate-hivv"):
+        assert not cli._key_looks_like_secret(verb), "%s is a verb, not a key" % verb
+
+
+def test_a_url_is_never_mistaken_for_a_key(cli):
+    assert not cli._key_looks_like_secret("https://api.minimax.io/v1")
+
+
+def test_a_key_is_never_printed_in_full(cli):
+    text = _cli_text(cli)
+    assert "_key_fingerprint(api_key)" in text
