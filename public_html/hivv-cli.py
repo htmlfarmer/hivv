@@ -17064,6 +17064,12 @@ def _key_default_model(provider: str) -> str:
 _KEYS_HELP = f"""\033[1m{APP} keys\033[0m — YOUR own API keys, on this box
 
   {APP} keys list                      every key here (never the key itself)
+  {APP} keys status [name]             THE LIVE NUMBERS — yours, the hive's, the ceiling
+  {APP} keys status --watch            the same, re-read every 5s
+  {APP} keys who <name>                WHO may spend it: owner, hive, or a named list
+  {APP} keys access <name> <owner|hive|list>
+  {APP} keys grant <name> <principal>  let ONE named principal spend it
+  {APP} keys revoke <name> <principal> take it back
   {APP} keys add <url|provider>        the magic: give it a URL, it works it out
   {APP} keys remove <name>             forget one (and deactivate it on the hub)
   {APP} keys share <name> [pct]        how much of YOUR tokens the hive may spend (0-100)
@@ -17072,7 +17078,7 @@ _KEYS_HELP = f"""\033[1m{APP} keys\033[0m — YOUR own API keys, on this box
   {APP} keys export <name>             the env vars to paste (prints the key — it asks first)
 
   flags: --key KEY  --name NAME  --private  --shared  --share N  --share-max N
-         --model M  --yes  --json
+         --access owner|hive|list  --share-to LIST  --watch  --model M  --yes  --json
 
   a key file lives in $STATE_DIR/keys, mode 0600, in a 0700 directory.
   it never goes into a git checkout, and it never reaches this terminal
@@ -17082,9 +17088,10 @@ _KEYS_HELP = f"""\033[1m{APP} keys\033[0m — YOUR own API keys, on this box
 def cmd_keys(args) -> None:
     """hivv keys <verb> — the operator's OWN API keys, on THIS box.
 
-    list | status <name> | add <url|provider> | remove <name> | share <name> [pct]
+    list | status [name] | add <url|provider> | remove <name> | share <name> [pct]
     | privacy <name> <private|shared> | probe <name> | export <name>
-    | rotate-hivv
+    | access <name> owner|hive|list | grant <name> <principal> | revoke <name> <principal>
+    | who <name> | rotate-hivv
 
     Every verb prints a FINGERPRINT, never the key. `export` is the one
     exception, and it asks first.
@@ -17255,6 +17262,19 @@ def _key_status_json(name: str, rec: dict) -> dict:
     }
 
 
+def _key_status_all(watch: bool = False) -> str:
+    """The live numbers for EVERY key on this box - one screen."""
+    recs = _key_list()
+    if not recs:
+        return ("  no keys on this box - " + APP + " setup keys add <url>")
+    out = []
+    for rec in recs:
+        name = str(rec.get("name") or "?")
+        out.append(_key_status_once(name, rec))
+        out.append("")
+    return chr(10).join(out).rstrip()
+
+
 def cmd_keys_status(args) -> None:
     """hivv keys status <name> -- THE LIVE NUMBERS for one key.
 
@@ -17267,11 +17287,33 @@ def cmd_keys_status(args) -> None:
     while you work.
     """
     name = str(getattr(args, "name", None) or "").strip()
-    if not name:
-        die(f"which key? -- {APP} keys list to see them")
-    rec = _key_load(name)
     as_json = bool(getattr(args, "json_output", False))
     watch = bool(getattr(args, "watch", False))
+
+    # NO NAME MEANS EVERY KEY. The question behind "status" is usually
+    # "is my share being spent" - and that is a question about ALL of them.
+    if not name:
+        if as_json:
+            print(json.dumps([_key_status_json(str(r.get("name") or ""), r)
+                              for r in _key_list()], indent=2))
+            return
+        if not watch:
+            print(_key_status_all())
+            return
+        try:
+            while True:
+                sys.stdout.write(chr(27) + "[2J" + chr(27) + "[H")
+                print(_key_status_all())
+                print("  " + chr(27) + "[2mwatching -- ctrl-c to stop" + chr(27) + "[0m")
+                sys.stdout.flush()
+                time.sleep(5)
+        except KeyboardInterrupt:
+            print()
+        except Exception as e:
+            print(f"  {chr(27)}[33m!{chr(27)}[0m the watch stopped: {e}")
+        return
+
+    rec = _key_load(name)
 
     if not watch:
         if as_json:
@@ -40949,8 +40991,9 @@ hub = {HUB}   version = {VERSION}
   logs [N] [-f]      tail ~/.local/share/hivv/agent.log (last N lines; -f to follow)
   free               host memory + swap + disk + per-process RSS
                     (or: hivv free list - the free AI pools)
-  keys               YOUR OWN API keys on this box (list | add | remove | share |
-                    privacy | probe | export) — or: hivv setup keys, the same flow
+  keys               YOUR OWN API keys on this box (list | status | add | remove |
+                    share | privacy | access | grant | revoke | who | probe |
+                    export) — or: hivv setup keys, the same flow
   pct [--watch=N]    live CPU%/MEM% line (refreshes every N seconds)
   info               hub URL, version, install paths, hub_health
   update             pull the latest hivv-cli.py + run health checks
@@ -41276,7 +41319,7 @@ def _print_sub_help(cmd: str) -> None:
         "tools":     "the toolkit: local tool server + the whole hive catalog\n  usage: hivv tools [list|status|on|off|share|test]\n  test = the diagnostic: checks the catalog, the local server, real tool\n         calls both ways, policy posture, SSRF — then asks a MODEL",
         "watch":     "the watchdog — restart a stuck local service, never in a loop\n  usage: hivv watch [status|on|off|run|reset]\n  watches: tools · llama · agent(report-only) · restarts only what you turned ON\n  loop-breaker: 2 failed probes → restart, growing backoff, then a hard\n         restart budget → QUARANTINE (a human must look, not a loop)",
         "add":      "add any AI key/endpoint to the network — DONATED (hive-shared) or PERSONAL (only you)\n  usage: hivv add <provider> <key> [--endpoint URL] [--name N] [--personal]\n  WITHOUT --personal the key is a donation: every bee on hivv.org can spend\n  it (capped: req/hour + tokens/day, shown on success). WITH --personal only\n  YOUR requests can spend it — needs a login on hivv.org or a registered bee.\n  providers: openai anthropic google groq mistral ollama llamacpp custom",
-        "keys":     "YOUR own API keys, on THIS box (never printed by accident)\n  usage: hivv keys list | status <name> | add <url|provider> | remove <name> |\n                share <name> [pct] | privacy <name> <private|shared> |\n                probe <name> | export <name> | wire | rotate-hivv\n  alias: hivv setup keys — the same flow, one word shorter\n  status shows the LIVE numbers: yours, the hives, the ceiling, what is left.\n  wire points OpenCode at the keys on this box — the config names the key FILE.\n  rotate-hivv mints a NEW hivv api key and rewrites the file OpenCode reads.",
+        "keys":     "YOUR own API keys, on THIS box (never printed by accident)\n  usage: hivv keys list | status [name] | add <url|provider> | remove <name> |\n                share <name> [pct] | privacy <name> <private|shared> |\n                probe <name> | export <name> | wire | rotate-hivv\n                access <name> owner|hive|list | grant <name> <principal> |\n                revoke <name> <principal> | who <name>\n  alias: hivv setup keys — the same flow, one word shorter\n  status shows the LIVE numbers: yours, the hives, the ceiling, what is left.\n  status --watch re-reads them every 5s; with no name it shows EVERY key.\n  access says WHO may spend it: owner (only you), hive (bounded by\n  your share), or list (exactly the principals you named).\n  wire points OpenCode at the keys on this box — the config names the key FILE.\n  rotate-hivv mints a NEW hivv api key and rewrites the file OpenCode reads.",
         "add-ai":   "alias for add — same flags, same honesty\n  usage: hivv add-ai <provider> <key> [--endpoint URL] [--personal]",
         "prefs":    "YOUR routing defaults — filled in only when a request doesn't say (K3/K4)\n  usage: hivv prefs [show|set MODE|privacy P|self BEE...|clear]\n  set fast        default route mode for YOUR chats\n  privacy self    ONLY your own bees (+ hub local) may answer you\n  self <bee>      claim a bee for self-routing (replaces your list) · self off releases\n  clear           wipe everything you've set\n  an explicit --mode on a chat always wins over a pref",
         "volunteer": "relay jobs (cross-NAT compute) — ON by default since 2026-11-18\n  usage: hivv volunteer [on|off|status]   ·  opt out: hivv volunteer off",
