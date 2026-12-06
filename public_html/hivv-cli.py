@@ -16517,6 +16517,10 @@ _KEY_PROVIDERS = {
     "custom",
     # MINIMAX + XIAOMI MIMO — routable AND donatable.
     "minimax", "mimo", "xiaomi",
+    # XAI (Grok), Z.AI (GLM), ALIBABA (Qwen) - routable AND donatable.
+    # (The drift guard in tests/test_hivv_keys.py pins this list against
+    # the hub, so a provider the hub accepts can never be refused here.)
+    "xai", "z_ai", "alibaba", "qwen", "groq", "zhipu",
     # the free/trial pools
     "nvidia", "huggingface", "github_models", "cerebras", "cloudflare",
     "cohere", "pollinations", "siliconflow", "runcrate", "sambanova",
@@ -16551,6 +16555,14 @@ _KEY_PROVIDER_HOSTS = {
     "stepfun.com":                   "stepfun",
     "api.moonshot.cn":               "moonshot",
     "moonshot.cn":                   "moonshot",
+    # XAI (Grok). The api.x.ai host names xai.
+    "api.x.ai":                     "xai",
+    "x.ai":                        "xai",
+    # Z.AI (Zhipu, international). The .ai host is the global one; the
+    # .cn host is the Chinese product and stays zhipu.
+    "api.z.ai":                     "z_ai",
+    # ALIBABA (Qwen / DashScope). The international host.
+    "intl.dashscope.aliyuncs.com":    "alibaba",
 }
 
 # The default endpoint + dialect + model of a provider, for `keys add
@@ -16565,6 +16577,16 @@ _KEY_PROVIDER_DEFAULTS = {
     "google":     ("https://generativelanguage.googleapis.com/v1beta", "openai", "gemini-flash-lite-latest"),
     "minimax":    ("https://api.minimax.io/v1", "openai", "MiniMax-M3.1-Flash"),
     "mimo":       ("https://token-plan-sgp.xiaomimimo.com/v1", "openai", "mimo-v2.6-pro"),
+    # XAI (Grok). The key prefix is "xai-" - DISTINCTIVE, so the
+    # detector asks xAI first and is done in one request.
+    "xai":       ("https://api.x.ai/v1", "openai", "grok-4"),
+    # Z.AI (Zhipu, international). The key is <id>.<secret> - a shape
+    # nothing else has, so the DOT is the signal.
+    "z_ai":      ("https://api.z.ai/api/paas/v4", "openai", "glm-4.5"),
+    # ALIBABA (Qwen / DashScope, international). The key is sk- like
+    # OpenAI's, so its hint is WEAKER - but it still has a signature:
+    # DashScope keys are 32 hex characters after the prefix.
+    "alibaba":   ("https://dashscope.aliyuncs.com/compatible-mode/v1", "openai", "qwen-max"),
     "mistral":    ("https://api.mistral.ai/v1", "openai", "mistral-medium-latest"),
     "groq":       ("https://api.groq.com/openai/v1", "openai", "llama-3.3-70b-versatile"),
     "deepseek":   ("https://api.deepseek.com/v1", "openai", "deepseek-chat"),
@@ -16810,13 +16832,20 @@ _KEY_OPENCODE_PACKAGES = {
     "openai": "@opencode/ai/providers/openai-compatible",
     "anthropic": "@opencode/ai/providers/anthropic",
     "google": "@opencode/ai/providers/google",
+    # The three that ship their OWN package: each speaks a wire shape the
+    # openai-compatible one does not (xAI auth, Z.AI id.secret, and the
+    # DashScope compatible-mode quirks).
+    "xai": "@opencode/ai/providers/xai",
+    "z_ai": "@opencode/ai/providers/zai",
+    "alibaba": "@opencode/ai/providers/alibaba",
 }
 
 # The provider names OpenCode already has BUILT IN. Writing one of these
 # into the config would SHADOW the built-in provider (and its own
 # credential handling) — so a key for one of them is written under a
 # distinct name. "openai" becomes "openai-yours".
-_KEY_OPENCODE_RESERVED = frozenset(("openai", "anthropic", "google", "github-copilot"))
+_KEY_OPENCODE_RESERVED = frozenset(("openai", "anthropic", "google", "github-copilot",
+                             "xai", "z_ai", "alibaba", "groq"))
 
 
 def _key_opencode_providers() -> dict:
@@ -16847,19 +16876,38 @@ def _key_opencode_providers() -> dict:
         kf = _key_raw_path(name)
         if not kf.exists():
             continue   # the raw file is written with the record
-        dialect = str(rec.get("format") or "").strip().lower()
-        if not dialect:
-            row = _KEY_PROVIDER_DEFAULTS.get(provider)
-            dialect = (row[1] if row else "") or "openai"
-        package = _KEY_OPENCODE_PACKAGES.get(dialect,
-                                             "@opencode/ai/providers/openai-compatible")
+        # The PACKAGE is chosen by the PROVIDER first (xai, z_ai and
+        # alibaba each ship their own, and all three are openai-shaped on
+        # the wire - so the dialect alone cannot tell them apart), and by
+        # the DIALECT second (anthropic is the only dialect that is not
+        # openai-shaped).
+        package = _KEY_OPENCODE_PACKAGES.get(provider)
+        if not package:
+            dialect = str(rec.get("format") or "").strip().lower()
+            if not dialect:
+                row = _KEY_PROVIDER_DEFAULTS.get(provider)
+                dialect = (row[1] if row else "") or "openai"
+            package = _KEY_OPENCODE_PACKAGES.get(dialect,
+                                                 "@opencode/ai/providers/openai-compatible")
         # The config key: the provider, unless that would shadow a
         # built-in OpenCode provider.
         cfg_name = provider
         if provider in _KEY_OPENCODE_RESERVED:
             cfg_name = provider + "-yours"
+        # The DISPLAY name: a provider id is not a product name. "z_ai"
+        # reads as "Z_ai" and "alibaba" as "Alibaba" - but the product is
+        # Z.AI (GLM) and Alibaba (Qwen), and a human reads the product.
+        _DISPLAY = {
+            "z_ai": "Z.AI (GLM)",
+            "alibaba": "Alibaba (Qwen)",
+            "xai": "xAI (Grok)",
+            "mimo": "Xiaomi MiMo",
+            "minimax": "MiniMax",
+            "openai": "OpenAI",
+            "anthropic": "Anthropic",
+        }
         entry = {
-            "name": provider.capitalize() + " (yours)",
+            "name": _DISPLAY.get(provider, provider.capitalize()) + " (yours)",
             "package": package,
             "settings": {
                 "baseURL": endpoint,
@@ -17124,6 +17172,10 @@ def _key_looks_like_secret(text: str) -> bool:
 
 # The distinctive prefixes — a shape that identifies exactly ONE provider.
 # The most specific shape wins.
+# A key with a DOT in the middle: <id>.<secret>. Only Z.AI (Zhipu)
+# has that shape.
+_KEY_DOTTED_KEY_RE = re.compile(r"^[A-Za-z0-9_-]{8,64}\.[A-Za-z0-9_-]{16,128}$")
+
 _KEY_SHAPE_HINTS = (
     ("sk-or-v1-", "openrouter"),
     ("sk-ant-", "anthropic"),
@@ -17132,6 +17184,8 @@ _KEY_SHAPE_HINTS = (
     ("tp-scm", "mimo"),
     ("AIza", "google"),
     ("gsk_", "groq"),
+    # XAI (Grok) - "xai-" is distinctive, so Grok is asked FIRST.
+    ("xai-", "xai"),
 )
 
 # The GENERIC "sk-" family: too many to be a hint, so they are the tail
@@ -17142,6 +17196,10 @@ _KEY_GENERIC_TAIL = (
     "siliconflow", "novita", "chutes", "deepinfra", "nebius", "baseten",
     "replicate", "scaleway", "upstage", "ai21", "vercel", "portkey", "ovh",
     "cerebras", "cohere", "huggingface", "nvidia", "perplexity",
+    # XAI (Grok), Z.AI (Zhipu) and ALIBABA (Qwen). The first two have
+    # distinctive shapes and are asked FIRST by the hint; they are here
+    # too, so a key whose shape lies still finds them.
+    "xai", "z_ai", "alibaba",
 )
 
 # D5 — the pools that take any key. They are never probed, because a
@@ -17150,7 +17208,7 @@ _KEY_NO_AUTH_POOLS = frozenset(("github_models", "pollinations"))
 
 
 def _key_shape_hint(api_key: str) -> str:
-    """The provider this key's PREFIX suggests — "" when it says nothing.
+    """The provider this key's SHAPE suggests - "" when it says nothing.
 
     D1: a hint is never a proof. It only decides who is asked FIRST.
     """
@@ -17160,6 +17218,11 @@ def _key_shape_hint(api_key: str) -> str:
     for prefix, provider in _KEY_SHAPE_HINTS:
         if k.startswith(prefix):
             return provider
+    # Z.AI (Zhipu) - the key is <id>.<secret>: a DOT in the middle, which
+    # no other provider has. The shape IS the signal - and there is
+    # exactly one such provider, so a dot in the middle is a safe hint.
+    if _KEY_DOTTED_KEY_RE.match(k):
+        return "z_ai"
     return ""
 
 
