@@ -449,6 +449,71 @@ test('A4.8: the agent card answers — discovery for the door we keep', async ()
   }
 });
 
+
+// ── A7.6: MCP protocol compatibility, end to end ────────────────────────────
+//
+// mcp-tool-registration.test.js proves the SERVER registers tools without
+// throwing, and interop.test.js proves our client parses a body. Neither
+// speaks the PROTOCOL against a live endpoint — the shape an actual MCP
+// client sends, and the shape it gets back. That is what "compatibility"
+// means, and it is what OpenCode hits first.
+const MCP_HEADERS = {
+  'Content-Type': 'application/json',
+  'Accept': 'application/json, text/event-stream',
+};
+
+test('A7.6: MCP initialize -> tools/list round-trip against a live gateway', async () => {
+  const init = await probe(priv.base, '/mcp', {
+    method: 'POST',
+    body: JSON.stringify({
+      jsonrpc: '2.0', id: 1, method: 'initialize',
+      params: {
+        protocolVersion: '2024-11-05',
+        capabilities: {},
+        clientInfo: { name: 'a76-compat', version: '1.0.0' },
+      },
+    }),
+    headers: MCP_HEADERS,
+  });
+  assert.equal(init.status, 200, 'initialize must answer: ' + init.text.slice(0, 200));
+  const ib = JSON.parse(init.text);
+  assert.ok(ib.result && ib.result.serverInfo, 'initialize must return serverInfo');
+  assert.equal(ib.result.serverInfo.name, 'hivv');
+  assert.ok(ib.result.protocolVersion, 'a negotiated protocol version must come back');
+
+  const list = await probe(priv.base, '/mcp', {
+    method: 'POST',
+    body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} }),
+    headers: MCP_HEADERS,
+  });
+  assert.equal(list.status, 200, 'tools/list must answer: ' + list.text.slice(0, 200));
+  const lb = JSON.parse(list.text);
+  const tools = (lb.result && lb.result.tools) || [];
+  assert.ok(tools.length > 0, 'a gateway with zero tools is not a usable MCP server');
+  // every tool must be describable — a client renders from these
+  for (const t of tools) {
+    assert.ok(t.name, 'every tool names itself');
+    assert.ok(t.inputSchema, t.name + ' must carry an inputSchema');
+  }
+});
+
+test('A7.6: a client that forgets the Accept header gets a SPEC refusal, not a 500', async () => {
+  // Streamable HTTP requires the client to accept both json and
+  // event-stream. Refusing is correct; the form of the refusal is what
+  // matters — a JSON-RPC error a client can surface, never an HTML 500.
+  const r = await probe(priv.base, '/mcp', {
+    method: 'POST',
+    body: JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/list', params: {} }),
+    headers: { 'Content-Type': 'application/json' },
+  });
+  assert.ok(r.status >= 400 || r.text.includes('error'),
+    'a non-conforming request must be refused: ' + r.status);
+  assert.ok(r.text.includes('Not Acceptable') || r.text.includes('accept'),
+    'the refusal must SAY what the client got wrong: ' + r.text.slice(0, 200));
+  assert.ok(!r.text.includes('<html') && r.status !== 500,
+    'never an HTML error page or a 500 — a client cannot parse either');
+});
+
 // ── A2.5: no secret material in ANY response we collected ──────────────────
 
 test('A2.5: no credential shapes in any response', () => {

@@ -512,8 +512,27 @@ Wave 1 starts immediately after this commit.
       the log line carries host+reason only — never the payload it blocked.
       Uses its **own spawn** so A6.4's "empty egress log" law keeps holding
       for the main box. 10/10 suite green.
-- [ ] **A7.5** Migration tests · upgrade tests · backup/recovery tests
-- [ ] **A7.6** API + MCP compatibility tests
+- [x] **A7.5** ✅ Migration tests · upgrade tests · backup/recovery tests —
+      VERIFIED 2026-12-06 rather than assumed: **migrations** →
+      `.github/workflows/migrations.yml` applies every migration to a fresh
+      database and verifies (`scripts/check-migrations.sh`); **upgrades** →
+      `tests/test_upgrade_review.py` (the upgrade-gate FP/FN canaries) +
+      `tests/test_upgrade_privacy.py` (A7.9, below); **backup/recovery** →
+      `tests/test_backup.py` round-trips a real archive and
+      `tests/test_db_isolation.py` dumps a real 161 MB database and checks
+      the dump has a schema (a dump with no schema restores to nothing).
+- [x] **A7.6** ✅ API + MCP compatibility tests — SHIPPED 2026-12-06.
+      **API** → `tests/test_api_contract.py` (5: no phantom doors, no
+      undocumented drift). **MCP, end to end** → two new LIVE tests in
+      `api/tests/company-privacy.test.js`: a real `initialize` →
+      `tools/list` round-trip against a running gateway (every tool carries
+      a name and an `inputSchema`, because that is what a client renders
+      from), and the **spec refusal** — a client that forgets
+      `Accept: application/json, text/event-stream` gets a JSON-RPC
+      `-32000 Not Acceptable`, never an HTML 500. Plus the pieces that
+      already existed: `mcp-tool-registration.test.js` (the server
+      registers without throwing) and `interop.test.js` (our client parses,
+      and A2A/bridge/blnq states map onto ours). 16/16.
 - [ ] **A7.7** OpenAPI + company manifest **generated**, not hand-written
 - [ ] **A7.8** Published docs verified against the release
 - [x] **A7.9** ✅ **No upgrade silently changes privacy settings** —
