@@ -492,6 +492,9 @@
   "api/migrations/054_hivv_feedback_ledger.sql": [
    "tests/test_feedback_triage.py"
   ],
+  "api/migrations/058_user_recovery_codes.sql": [
+   "tests/test_password_reset.py"
+  ],
   "api/routes/a2a-routes.js": [
    "api/tests/interop.test.js",
    "tests/test_policy_bypass.py",
@@ -1863,7 +1866,7 @@
    "public_html/panel.html"
   ],
   "tests/test_password_reset.py": [
-   "api/migrations/057_user_recovery_codes.sql",
+   "api/migrations/058_user_recovery_codes.sql",
    "api/server.js"
   ],
   "tests/test_personas.py": [

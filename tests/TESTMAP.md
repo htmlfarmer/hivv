@@ -129,6 +129,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/migrations/050_hivv_graph_edges.sql` | `tests/test_graph.py` |
 | `api/migrations/053_ai_key_spend_controls.sql` | `tests/test_key_spend_controls.py` |
 | `api/migrations/054_hivv_feedback_ledger.sql` | `tests/test_feedback_triage.py` |
+| `api/migrations/058_user_recovery_codes.sql` | `tests/test_password_reset.py` |
 | `api/routes/a2a-routes.js` | `api/tests/interop.test.js`, `tests/test_policy_bypass.py`, `tests/test_private_docs.py` |
 | `api/routes/bridge-routes.js` | `tests/test_policy_bypass.py` |
 | `api/routes/code-routes.js` | `api/tests/code-store.test.js`, `tests/test_codemem.py`, `tests/test_policy_bypass.py` |
@@ -453,7 +454,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `tests/test_os_egress_profile.py` | `public_html/hivv-cli.py` |
 | `tests/test_packaging_manifests.py` | `github/workflows/build-cli-binaries.yml`, `packaging`, `packaging/homebrew/hivv.rb`, `packaging/winget` |
 | `tests/test_panel_update.py` | `public_html/panel.html` |
-| `tests/test_password_reset.py` | `api/migrations/057_user_recovery_codes.sql`, `api/server.js` |
+| `tests/test_password_reset.py` | `api/migrations/058_user_recovery_codes.sql`, `api/server.js` |
 | `tests/test_personas.py` | `public_html/chat/app.js`, `public_html/chat/index.html` |
 | `tests/test_policy_bypass.py` | `AGENTS.md`, `api/routes/a2a-routes.js`, `api/routes/bridge-routes.js`, `api/routes/code-routes.js`, `api/routes/coding-routes.js`, `api/routes/dial-routes.js`, `api/routes/dog-routes.js`, `api/routes/files-routes.js`, `api/routes/honey-routes.js`, `api/routes/identity-routes.js`, `api/routes/lyrz-routes.js`, `api/routes/match-routes.js`, `api/routes/mcp-routes.js`, `api/routes/music-routes.js`, `api/routes/partner-routes.js`, `api/routes/party-routes.js`, `api/routes/policy-routes.js`, `api/routes/purpose-routes.js`, `api/routes/relay-routes.js`, `api/routes/scan-routes.js`, `api/routes/stt-routes.js`, `api/routes/telemetry-routes.js`, `api/routes/tips-routes.js`, `api/routes/tool-routes.js`, `api/routes/transcriptions-routes.js`, `api/routes/tts-routes.js`, `api/server.js` |
 | `tests/test_portability.py` | `scripts/portability/centre-parity.sh`, `scripts/portability/node-state.sh` |
