@@ -86,6 +86,7 @@
         { href: '/logs/',       icon: '📜',      label: 'Logs',       desc: 'the traffic, in the open' },
         { href: '/bugs/',       icon: '🐛',      label: 'Bugs',       desc: 'the open issues, and the bridge failures' },
         { href: '/leaderboard/', icon: '🏆',     label: 'Leaderboard', desc: 'the hive\'s best AIs, ranked nine ways — with the evidence' },
+        { href: '/wall.html',    icon: '🖼️',     label: 'Wall',        desc: 'every bee\'s share card, one grid — consent, not scraping' },
         { href: '/chat/',       icon: '🗣️', label: 'Chat',        desc: 'talk to the hive' },
         { href: '/music.html',  icon: '🎵',      label: 'Music',      desc: 'the music tests' },
       ],

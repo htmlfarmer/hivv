@@ -1018,3 +1018,85 @@ class TestOpenAIAndAnthropic:
         assert "anthropic-version" in src
         # and the DB row carries it
         assert "api_format" in src
+
+
+class TestGrokZaiAndQwen:
+    """Three more providers - and each one needed something DIFFERENT.
+
+    XAI (Grok) was absent from EVERY table, so no key could ever find it.
+    Z.AI (Zhipu) existed only as the Chinese host; the international one
+    is a different product with a different key shape. Qwen was routable
+    but its key is sk- like OpenAI's, so the detector could not tell them
+    apart without walking the whole candidate list.
+    """
+
+    def test_xai_is_in_the_hub_registry(self, cli):
+        src = (REPO / "api" / "lib" / "providers.js").read_text()
+        assert "'xai': {" in src, "xAI must be in the hub registry"
+        assert "https://api.x.ai/v1/chat/completions" in src
+
+    def test_all_three_are_donatable(self, cli):
+        # A provider the router would route to but which cannot be given
+        # a key is a provider that cannot work.
+        src = (REPO / "api" / "lib" / "key-donation.js").read_text()
+        for prov in ("xai", "z_ai", "alibaba"):
+            assert "'" + prov + "'" in src, "%s must be donatable" % prov
+
+    def test_the_migration_gives_them_rows(self):
+        mig = (REPO / "api" / "migrations" / "057_ai_providers_grok_zai_qwen.sql").read_text()
+        for prov in ("xai", "z_ai", "alibaba"):
+            assert "'" + prov + "'" in mig, "the migration must seed %s" % prov
+        # a priced provider must carry a price, or the cost factor reads
+        # it as FREE
+        assert "cost_in_per_mtok" in mig
+        assert "ON CONFLICT (name) DO NOTHING" in mig, "the migration must be idempotent"
+
+    def test_the_detector_finds_xai_by_its_prefix(self, cli):
+        # "xai-" is distinctive: Grok is asked FIRST and done in one request.
+        assert cli._key_shape_hint("xai-" + "a" * 60) == "xai"
+        assert cli._key_candidates("xai-" + "a" * 60)[0] == "xai"
+
+    def test_the_detector_finds_zai_by_the_dot_in_its_key(self, cli):
+        # Z.AI's key is <id>.<secret> - a dot in the middle, which no
+        # other provider's key has. The shape IS the signal.
+        assert cli._key_shape_hint("12345678abcd" + "." + "b" * 32) == "z_ai"
+        assert cli._key_candidates("12345678abcd" + "." + "b" * 32)[0] == "z_ai"
+
+    def test_a_dotted_key_is_not_mistaken_for_a_url(self, cli):
+        # The z.ai shape has a dot, and a dot is what a hostname looks like.
+        # The detector must still see it as a key.
+        key = "12345678abcd" + "." + "b" * 32
+        assert cli._key_looks_like_secret(key), "a z.ai key must read as a key"
+
+    def test_qwen_is_honest_about_its_shape(self, cli):
+        # Qwen's key is sk- like OpenAI's - and a 32-hex suffix is
+        # DEEPSEEK's shape too, so there is NO safe hint. It stays in the
+        # generic tail: the detector walks the list and the PROBE decides.
+        assert cli._key_shape_hint("sk-" + "d" * 48) == ""
+        assert "alibaba" in cli._KEY_GENERIC_TAIL
+        assert "qwen" in cli._KEY_GENERIC_TAIL
+
+    def test_all_three_are_probeable(self, cli):
+        for p in ("xai", "z_ai", "alibaba"):
+            assert p in cli._KEY_PROVIDER_DEFAULTS, "%s must be probeable" % p
+            base, dialect, model = cli._KEY_PROVIDER_DEFAULTS[p]
+            assert base and dialect and model
+            assert cli._key_chat_url(base, dialect)
+
+    def test_each_gets_its_own_opencode_package(self, cli):
+        # All three are openai-SHAPED on the wire, so the dialect cannot
+        # pick the package - the PROVIDER must.
+        assert cli._KEY_OPENCODE_PACKAGES["xai"] == "@opencode/ai/providers/xai"
+        assert cli._KEY_OPENCODE_PACKAGES["z_ai"] == "@opencode/ai/providers/zai"
+        assert cli._KEY_OPENCODE_PACKAGES["alibaba"] == "@opencode/ai/providers/alibaba"
+
+    def test_none_of_them_shadows_an_opencode_builtin(self, cli):
+        for prov in ("xai", "z_ai", "alibaba", "groq"):
+            assert prov in cli._KEY_OPENCODE_RESERVED, (
+                "%s is an OpenCode built-in - a key for it must not shadow it" % prov)
+
+    def test_a_url_names_the_right_provider(self, cli):
+        assert cli._key_provider_for_url("https://api.x.ai/v1") == "xai"
+        assert cli._key_provider_for_url("https://api.z.ai/api/paas/v4") == "z_ai"
+        assert cli._key_provider_for_url(
+            "https://intl.dashscope.aliyuncs.com/compatible-mode/v1") == "alibaba"

@@ -1238,7 +1238,10 @@ Rules the setup scripts must keep (pinned by `tests/test_setup_scripts.py` +
 - PostgreSQL stays OPTIONAL — local-first mode needs no database
 - Node 18+ is the only hard requirement
 - **ASK, don't decide**: install scope (user-local vs system-wide/root),
-  local LLM install, and hive membership are all user decisions
+  **LLM scope** (your home vs one shared copy in `/var/lib/hivv`), local
+  LLM install, and hive membership are all user decisions — asked in
+  `setup.sh`, `scripts/setup-local.sh` and `scripts/setup-local.ps1`,
+  and by `hivv llm setup` itself (`--scope user|system`)
 - a prompt with no TTY takes its default silently (never hangs CI)
 - `d_ask_choice` prints its MENU to **stderr** and only the INDEX to
   stdout — otherwise `choice="$(d_ask_choice ...)"` captures the menu and
@@ -1972,8 +1975,11 @@ pm2 logs hivv-ai-gateway --lines 20 | grep -i "discover\|register"
 
 ### Local LLM Helper
 - `hivv llm` — show subcommands
-- `hivv llm setup [--model K] [--port N] [--yes] [--fg]` — **ONE-SHOT**: build llama.cpp (if missing) → download GGUF (if missing) → serve in background → **ask "start on boot?"** → print the next commands (alias: `hivv install llm`)
-- `hivv llm boot [on|off|status]` — auto-start the LLM at login (systemd user unit `llama.service`; `off` never stops the running server)
+- `hivv llm setup [--model K] [--port N] [--yes] [--fg] [--scope user|system]` — **ONE-SHOT**: **ask where the model should live** → build llama.cpp (if missing) → download GGUF (if missing) → serve in background → **ask "start on boot?"** → print the next commands (alias: `hivv install llm`)
+- `hivv llm boot [on|off|status] [--scope user|system]` — auto-start the LLM (systemd unit `llama.service`; `off` never stops the running server). **Default scope = whichever this box already has**, so a re-run never silently changes it.
+  - **`--scope user`** (default): files in your home, systemd **user** unit, starts at YOUR login.
+  - **`--scope system`**: ONE shared copy in `/var/lib/hivv` + a systemd **system** unit running as the unprivileged `hivv` user — starts at boot with nobody logged in, and every account reaches the same `127.0.0.1:8080`. **Needs sudo** (it writes outside `$HOME`), and the option is only offered where systemd can deliver it.
+  - The scope is read from the **unit FILE** (our units carry `# hivv: scope=system`), never from a setting — so `hivv llm status` looks at the tree actually installed. A system unit somebody ELSE wrote is still `foreign` and is never touched.
 - `hivv llm detect` — find ollama, llama.cpp, lm-studio, vllm on this box
 - `hivv llm suggest` — recommend a model for this hardware (CPU/RAM/GPU)
 - `hivv llm bench` — quick CPU/RAM/disk benchmark
@@ -2021,6 +2027,7 @@ hivv explain kubernetes           # also sends to the LLM
 | Var | Default | Purpose |
 |-----|---------|---------|
 | `PORT` | 3011 | Gateway listen port |
+| `REDIS_URL` | — | Optional Redis session layer (`api/lib/redis-sessions.js`): memory → redis → PostgreSQL, fail-open. **Unset = today's behaviour, byte-identical** — set it and run a Redis to share sessions across restarts/processes |
 | `DB_HOST` | localhost | PostgreSQL host |
 | `DB_NAME` | hivv | Database name |
 | `HIVV_DB_PASSWORD` | — | Database password |
@@ -2115,14 +2122,14 @@ The **open** queue — what has not landed yet. The 53 features that
 *have* shipped now live in [`docs/SHIPPED.md`](docs/SHIPPED.md); this
 section was 100 KB of changelog and is now just the work ahead.
 
-- [ ] Audit table pruning with signed monthly snapshots (F5)
-- [ ] Delegation chain enforcement (F1)
-- [ ] Add Redis for session/scalability
-- [ ] Add integration tests
-- [ ] Add password reset flow
-- [ ] Add WebSocket for real-time dashboard updates
-- [x] Ship `hivv` binaries — **v0.3.0 tagged, 5/5 built, release published, frozen binary healthchecked** (2026-11-29; signing still open: A3 Azure Trusted Signing · A4 macOS notarization) · A5 winget / A6 homebrew-tap now unblocked (fill SHAs from the release assets)
-- [ ] Merge winget + homebrew manifests in `packaging/` (fill sha256s after first release)
+- [x] Audit table pruning with signed monthly snapshots (F5) — shipped 2026-09-28: migration 014, `_takeMonthlySnapshot`/`_pruneAuditChain`, `GET /api/policy/audit/snapshots`
+- [x] Delegation chain enforcement (F1) — shipped 2026-09-28: `_resolveDelegationChain` resolves agent→parent in `gate()` + delegation CRUD routes
+- [x] Redis for session/scalability — shipped 2026-12-05: `api/lib/redis-sessions.js`, the optional memory → redis → PostgreSQL layer, FAIL-OPEN and a byte-identical no-op with `REDIS_URL` unset (env row in the table above; `tests/test_redis_sessions.py`, 5). The DB row stays the durable truth either way
+- [x] Add integration tests — `api/tests/integration.test.js` (19 smoke tests, shipped 2026-09-28)
+- [x] Password reset flow — shipped 2026-12-05 WITHOUT an email pipe (none exists in this stack): recovery codes shown once at register, sha256 stored (migration 057), `POST /api/auth/reset-password` (rate-limited, one generic 401, rotates the code, kills every session) + `POST /api/auth/recovery-code` (rotate while signed in), forgot-password form in the governance gate, code surfaced at register on /account (`tests/test_password_reset.py`, 7)
+- [x] Real-time dashboard updates — shipped 2026-12-05 over the SSE live bus, NOT a second push protocol: `emitRefresh(topic)` (closed vocabulary in `live-bus.js`) → `/api/live/stream` → `HIVVStream.on('refresh')` → `HIVVcadence.poke()`, so a changed thing re-reads itself and polling stays the floor. Publishers: node register · grant mint/decide · relay accept/finish; command-center wired (17/17 in `live-stream.test.js`). WebSocket was evaluated and deliberately not built — dashboards only ever need server→client, SSE is already tested and proxy-tuned (`flush_interval`), and one push transport beats two
+- [x] Ship `hivv` binaries — **v0.3.0 tagged, 5/5 built, release published, frozen binary healthchecked** (2026-11-29; signing still open: A3 Azure Trusted Signing · A4 macOS notarization) · A5 winget (PR [microsoft/winget-pkgs#496373](https://github.com/microsoft/winget-pkgs/pull/496373) open, awaiting upstream) / A6 `htmlfarmer/homebrew-tap` live — SHAs verified against the release assets
+- [x] Merge winget + homebrew manifests in `packaging/` — shipped: `packaging/winget/` (3 manifests, `InstallerSha256` filled) + `packaging/homebrew/hivv.rb` (4 SHAs filled), both verified against the v0.3.0 assets
 
 ## Hive-to-Hive Bridge (open-hives/0.1)
 

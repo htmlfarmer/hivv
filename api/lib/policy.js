@@ -154,6 +154,8 @@ async function requestGrant({ principal, capability, argsSummary = {}, reason = 
   // requesting node (action.node) and falls back to a broadcast. Best-effort:
   // a push failure NEVER blocks grant creation or the gate.
   _notify(r.rows[0], { args_summary: argsSummary, node: node || null, via: via || null });
+  // REAL-TIME: a MAYBE just landed on the operator's board — poke it now.
+  require('./live-bus').emitRefresh({ topic: 'policy' });
   return r.rows[0];
 }
 
@@ -169,6 +171,8 @@ async function decideGrant(id, verdict, decidedBy, { scope = 'once', ttlS = 60 *
   if (r.rows[0]) {
     await audit({ actor: decidedBy || 'admin', action: { capability: r.rows[0].capability, grant: id, kind: 'decide', verdict },
       verdict: verdict === 'approved' ? 'allow' : 'deny', rule: 'human-decision', risk: 0, grantId: id });
+    // REAL-TIME: the verdict changed the board — poke it now.
+    require('./live-bus').emitRefresh({ topic: 'policy' });
   }
   return r.rows[0] || null;
 }

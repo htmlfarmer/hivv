@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>The Bee Wall — every card, one grid</title>
+<meta name="description" content="Every bee's share card on one wall. A bee that opts out (hivv share --card-off) simply is not rendered — consent, not scraping.">
+<style>
+  :root { --accent:#00ff88; --accent-cyan:#00f0ff; --gold:#ffd93d; }
+  * { box-sizing:border-box; margin:0; padding:0; }
+  body { background:#0a0a14; color:#cbd5e1; font-family:ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; line-height:1.7; }
+  .wrap { max-width:1120px; margin:0 auto; padding:36px 20px 64px; }
+  .hero { text-align:center; margin-bottom:26px; }
+  .hero h1 { font-size:2rem; color:var(--gold); margin-bottom:8px; }
+  .hero .sub { color:#94a3b8; max-width:720px; margin:0 auto; }
+  .kicker { color:var(--accent); font-size:.85rem; letter-spacing:.12em; text-transform:uppercase; margin-bottom:6px; }
+  #grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(330px,1fr)); gap:22px; margin-top:26px; }
+  .tile { background:linear-gradient(135deg,rgba(255,255,255,.03),rgba(255,255,255,.01)); border:1px solid #262633; border-radius:14px; padding:14px; transition:border-color .15s; }
+  .tile:hover { border-color:#3a3a4d; }
+  .tile img { width:100%; height:auto; border-radius:9px; display:block; background:#141007; }
+  .tile .meta { display:flex; justify-content:space-between; align-items:center; gap:10px; padding:10px 4px 2px; font-size:.85rem; }
+  .tile .who { color:var(--accent-cyan); font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .tile .honey { color:var(--gold); white-space:nowrap; }
+  .tile a { color:inherit; text-decoration:none; }
+  .state { text-align:center; color:#64748b; padding:48px 12px; font-size:.95rem; }
+  .state b { color:#cbd5e1; }
+  footer { margin-top:34px; padding-top:16px; border-top:1px solid #1f1f2e; font-size:.82rem; color:#64748b; display:flex; gap:16px; flex-wrap:wrap; }
+  footer code { background:#141422; padding:1px 6px; border-radius:5px; color:#94a3b8; }
+</style>
+<style>/* cross-page fade: the @view-transition opt-in must be INLINE in the page head — Chrome reads it while parsing head, so a JS-injected stylesheet (command.css) always arrived too late and every navigation aborted (tests/test_console_noise.py pins this). */@media (prefers-reduced-motion: no-preference){@view-transition{navigation:auto}}</style></head>
+<body>
+<div class="wrap">
+
+  <div class="hero">
+    <div class="kicker">hivv.org · share cards</div>
+    <h1>🖼️ The Bee Wall</h1>
+    <div class="sub">Every bee's share card, one grid — each one is served by the same door
+    <strong style="color:#fff">/api/hive/share-card/&lt;bee&gt;.svg</strong>. A bee that opts out
+    with <strong style="color:#fff">hivv share --card-off</strong> is simply not rendered here:
+    consent, not scraping. Click a card to open it full size.</div>
+  </div>
+
+  <div id="grid" aria-live="polite"></div>
+  <div class="state" id="state">hanging the cards…</div>
+
+  <footer>
+    <span>cards render from measured honey — no invented numbers</span>
+    <span>PNG twin: append <code>.png</code> (needs <code>sharp</code> on the hub)</span>
+    <span>your own card: <code>hivv share --card</code></span>
+  </footer>
+</div>
+
+<script>
+// One fetch, honest states: loading → the wall → "no stats yet" → error
+// naming the door. Every string is written with textContent or built from
+// escaped parts — a bee's name is DATA, never markup.
+async function load() {
+  const grid = document.getElementById('grid');
+  const state = document.getElementById('state');
+  let d;
+  try {
+    d = await (await fetch('/api/hive/leaderboard')).json();
+  } catch (e) {
+    state.innerHTML = '';
+    state.textContent = 'could not reach the hive — the wall needs /api/hive/leaderboard';
+    return;
+  }
+  const bees = (d && d.bees) || [];
+  if (!bees.length) {
+    state.textContent = 'no cards yet — the hive has no measured stats to hang';
+    return;
+  }
+  state.remove();
+  for (const b of bees) {
+    const id = String(b.node_id || '');
+    if (!id) continue;
+    const tile = document.createElement('div');
+    tile.className = 'tile';
+    const link = document.createElement('a');
+    link.href = '/api/hive/share-card/' + encodeURIComponent(id) + '.svg';
+    link.target = '_blank';
+    link.rel = 'noopener';
+    const img = document.createElement('img');
+    img.loading = 'lazy';
+    img.alt = id + "'s bee card";
+    img.src = link.href;
+    // An opted-out bee 404s here — drop the tile instead of hanging a
+    // broken image: the wall shows WHO CHOSE to be on it.
+    img.onerror = () => tile.remove();
+    link.appendChild(img);
+    const meta = document.createElement('div');
+    meta.className = 'meta';
+    const who = document.createElement('span');
+    who.className = 'who';
+    who.textContent = '🐝 ' + id;
+    const honey = document.createElement('span');
+    honey.className = 'honey';
+    honey.textContent = Number(b.honey || 0).toLocaleString('en-US') + ' honey';
+    meta.appendChild(who);
+    meta.appendChild(honey);
+    tile.appendChild(link);
+    tile.appendChild(meta);
+    grid.appendChild(tile);
+  }
+}
+load();
+</script>
+  <script src="/js/hivv-nav.js"></script>
+</body>
+</html>

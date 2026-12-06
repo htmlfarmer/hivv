@@ -119,6 +119,17 @@
   <!-- Logged In Section -->
   <div id="loggedSection" class="logged-section">
 
+    <!-- Recovery code (password reset without an email pipe) — surfaced the
+         moment it exists, and rotatable from here. Shown once by design. -->
+    <div id="recoveryBox" style="display:none; margin-bottom:18px; padding:14px 16px; border:1px solid #b8860b; border-radius:10px; background:rgba(255,217,61,.08);">
+      <div style="font-weight:700; margin-bottom:6px;">🔑 Save your recovery code — this is the only time it is shown</div>
+      <code id="recoveryCodeText" style="font-size:1.1rem; letter-spacing:.08em; color:#ffd93d; user-select:all;"></code>
+      <div style="font-size:.82rem; color:#9aa; margin-top:6px;">
+        It is how you reset your password if you forget it — there is no email to send it to.
+        <button onclick="rotateRecoveryCode()" style="margin-left:8px; background:none; border:1px solid #b8860b; color:#ffd93d; border-radius:6px; padding:2px 8px; cursor:pointer; font-size:.78rem;">rotate</button>
+      </div>
+    </div>
+
     <!-- Stats Row -->
     <div class="stats-row" style="margin-bottom:20px;">
       <div class="stat-box">
@@ -405,6 +416,9 @@ async function doRegister() {
   try {
     const data = await HIVV.register(username, password, display);
     if (data.success) {
+      // The recovery code exists ONLY in this response — show it before the
+      // view swaps, or it is gone forever (no email pipe exists to resend).
+      if (data.recovery_code) showRecoveryCode(data.recovery_code);
       const me = await HIVV.fetchMe();
       showLoggedIn(me.user);
     } else {
@@ -414,6 +428,24 @@ async function doRegister() {
     err.style.display = 'block'; err.textContent = e.message;
   } finally {
     btn.disabled = false; btn.textContent = 'Create Account';
+  }
+}
+
+function showRecoveryCode(code) {
+  const box = $('#recoveryBox');
+  if (!box) return;
+  $('#recoveryCodeText').textContent = code;
+  box.style.display = 'block';
+}
+
+// Rotate while signed in — a fresh code, shown once (same law as register).
+async function rotateRecoveryCode() {
+  try {
+    const d = await HIVV.post('/api/auth/recovery-code', {});
+    if (d && d.recovery_code) showRecoveryCode(d.recovery_code);
+    else alert((d && d.error) || 'could not rotate the code');
+  } catch (e) {
+    alert('network error');
   }
 }
 

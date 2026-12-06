@@ -766,6 +766,52 @@ class TestTheSetupKnowsYourKeys(unittest.TestCase):
 
 
 
+
+class TestTheResponsesSurface(unittest.TestCase):
+    """Codex speaks /v1/responses; HIVV spoke only /v1/chat/completions.
+
+    A Codex pointed at hivv.org answered 404 "no such endpoint". The door
+    is a TRANSLATOR: the same auth, the same quota, the same policy gate,
+    the same router - wearing a different wire shape.
+    """
+
+    def test_the_door_exists(self):
+        self.assertTrue((API / "lib" / "responses-door.js").exists())
+        self.assertTrue((API / "lib" / "responses-adapter.js").exists())
+
+    def test_the_chat_handler_is_named_so_the_two_doors_share_it(self):
+        src = (API / "server.js").read_text()
+        self.assertIn("async function chatCompletionsHandler(req, res) {", src)
+        self.assertIn("app.post('/v1/chat/completions', chatCompletionsHandler);", src)
+        self.assertIn("responses-door').register(app, chatCompletionsHandler);", src)
+
+    def test_the_door_translates_and_delegates(self):
+        src = (API / "lib" / "responses-door.js").read_text()
+        # it delegates...
+        self.assertIn("await chatHandler(req, res)", src)
+        # ...and it does NOT route by itself
+        self.assertNotIn("require('./router')", src)
+        self.assertNotIn("pool.query", src)
+
+    def test_the_adapter_has_the_laws(self):
+        src = (API / "lib" / "responses-adapter.js").read_text()
+        # R1 routing is not reimplemented
+        self.assertIn("R1", src)
+        # R2 the tool calls cross in the Responses shape
+        self.assertIn("function_call", src)
+        self.assertIn("toChatTool", src)
+        # R3 the sequence is a contract
+        self.assertIn("response.output_text.delta", src)
+        self.assertIn("response.completed", src)
+        # and the data type must equal the event name
+        self.assertIn('type: data.type === "response" ? event : data.type', src)
+
+    def test_the_openai_surface_advertises_the_responses_door(self):
+        # a client that reads the manifest must find it
+        src = (REPO / "public_html" / "openapi.yaml").read_text()
+        self.assertIn("/v1/responses", src)
+
+
 class TestTheDonationInsert(unittest.TestCase):
     """The donation INSERT must be SHAPE-CORRECT — it is the door every
     key goes through, and a mismatch is a 500 for everybody.

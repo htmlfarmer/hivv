@@ -322,8 +322,14 @@ def scan_history():
             text = cat.stdout.decode("utf-8")
         except UnicodeDecodeError:
             continue
-        for sev, kind, lineno, _ in scan_text(text, name):
-            findings.append((sev, kind, name or sha[:8], lineno))
+        # The SAME source for the ignore check and the display: commit
+        # and tree objects have no path, so _ignored() used to receive ""
+        # while the report showed sha[:8] — an entry like "52f756f4:8"
+        # could never match (found 2026-12-05: the #147 commit MESSAGE
+        # quotes the canary and had no working suppression path).
+        src = name or sha[:8]
+        for sev, kind, lineno, _ in scan_text(text, src):
+            findings.append((sev, kind, src, lineno))
     return findings
 
 

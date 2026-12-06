@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**863 files** · **824 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**879 files** · **840 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -251,9 +251,12 @@ _the engines — router, policy gate, toolkit, honey, telemetry, task queue, cli
 - `api/lib/providers.js` — cloud provider clients (OpenAI, Anthropic, …) — request build, streaming, tool-call merge
 - `api/lib/pulse-store.js` — api/lib/pulse-store.js — HIVV-PULSE sampler: the durable capacity history.
 - `api/lib/rate-limiter.js` — per-IP request windows (60/min default), in-memory with a DB-backed shared layer
+- `api/lib/redis-sessions.js` — api/lib/redis-sessions.js — the REDIS SESSION LAYER (D2 follow-through).
 - `api/lib/redis-test.js` — api/lib/redis-test.js — D2: Redis connectivity test (sessions not migrated yet).
 - `api/lib/relay.js` — api/lib/relay.js — hub-mediated inference jobs for NAT'd volunteer nodes.
 - `api/lib/request-provenance.js` — api/lib/request-provenance.js — record EVERY HIVV request with rich,
+- `api/lib/responses-adapter.js` — api/lib/responses-adapter.js - the OpenAI RESPONSES API, spoken by HIVV.
+- `api/lib/responses-door.js` — api/lib/responses-door.js - the /v1/responses surface.
 - `api/lib/review-provenance.js` — api/lib/review-provenance.js — rich, privacy-aware review provenance.
 - `api/lib/review-registry.js` — api/lib/review-registry.js — private, operator-side record of who reviewed
 - `api/lib/route-bucket.js` — api/lib/route-bucket.js — WHAT KIND of request is this, for zero AI calls.
@@ -363,6 +366,8 @@ _SQL schema — numbered and idempotent; 007 honey/perf/relay, 008 capabilities/
 - `api/migrations/054_hivv_feedback_ledger.sql` — THE FEEDBACK LEDGER'S TRAIL.
 - `api/migrations/055_ai_key_share.sql` — 055_ai_key_share.sql — THE SHARE: how much of the owner's key the hive may spend.
 - `api/migrations/056_ai_key_access.sql` — 056_ai_key_access.sql — WHO may spend a key.
+- `api/migrations/057_ai_providers_grok_zai_qwen.sql` — 057 - XAI (Grok), Z.AI (Zhipu) and ALIBABA (Qwen): three providers the
+- `api/migrations/058_user_recovery_codes.sql` — 058_user_recovery_codes.sql — password reset WITHOUT an email pipe.
 
 ## `api/routes/`
 
@@ -503,7 +508,9 @@ _live-gateway test suite (node:test — needs a running gateway)_
 - `api/tests/provider-mgmt.test.js` — api/tests/provider-mgmt.test.js — Epic 4: the provider & bee management
 - `api/tests/pulse.test.js` — api/tests/pulse.test.js — HIVV-PULSE loader + routes (plan §6, §11).
 - `api/tests/quarantine-recovery.test.js` — THE FAILURE THIS GUARDS AGAINST
+- `api/tests/relay-persist.test.js` — api/tests/relay-persist.test.js — B5/D6: in-flight relay jobs survive a
 - `api/tests/request-provenance.test.js` — api/tests/request-provenance.test.js — privacy + SQL-shape contract tests.
+- `api/tests/responses-adapter.test.js` — api/tests/responses-adapter.test.js - the OpenAI RESPONSES surface.
 - `api/tests/ritual.test.js` — api/tests/ritual.test.js — pins the ritual layer's foundations:
 - `api/tests/route-bucket.test.js` — api/tests/route-bucket.test.js — the zero-call classifier.
 - `api/tests/route-factors.test.js` — api/tests/route-factors.test.js — the routing factor vector.
@@ -512,6 +519,7 @@ _live-gateway test suite (node:test — needs a running gateway)_
 - `api/tests/route-wisdom.test.js` — api/tests/route-wisdom.test.js — p_wise's evidence store.
 - `api/tests/salah.test.js` — api/tests/salah.test.js — the salah SURFACE: attendance math + the route.
 - `api/tests/secret-store.test.js` — api/tests/secret-store.test.js — C2 secure secret storage.
+- `api/tests/share-card.test.js` — api/tests/share-card.test.js — C5: consent + markup, offline.
 - `api/tests/stream-usage.test.js` — api/tests/stream-usage.test.js — a STREAM that reports its usage.
 - `api/tests/suggestions.test.js` — api/tests/suggestions.test.js — pins the ONE suggestions engine.
 - `api/tests/system-metrics.test.js` — api/tests/system-metrics.test.js — the hub box's own metric history.
@@ -550,6 +558,7 @@ _documentation — partner API, shipped log, audits, integration contracts_
 - `docs/RELOCATING.md` — Relocating a bee to another machine
 - `docs/SHIPPED.md` — Shipped — the log of what landed
 - `docs/USABILITY-AUDIT.md` — Human Usability Audit — HIVV.org & BLNQ.org
+- `docs/WINDOWS-TEST.md` — A7 — the Windows VM test (never executed on real Windows)
 
 ## `docs/usability-evidence/`
 
@@ -736,6 +745,7 @@ _the website + every browser-facing artefact — served by Caddy as static files
 - `public_html/styles.css` — CACHE NOTE: Cloudflare caches this file for up to 4h (max-age=14400),
 - `public_html/system.html` — System Status — HIVV.org
 - `public_html/terms.html` — Terms of Service — HIVV.org
+- `public_html/wall.html` — The Bee Wall — every card, one grid
 - `public_html/watch.html` — Watch — moved to /live/
 
 ## `public_html/.bridge/`
@@ -777,13 +787,13 @@ _the advanced chat UI — shell, theme, app logic (3 files on purpose)_
 - `public_html/companies/AGENTS.md` — HIVV Company Private — setup guide for AI agents
 - `public_html/companies/API.md` — HIVV Company Private — API reference
 - `public_html/companies/ARCHITECTURE.md` — HIVV Company Private — architecture
-- `public_html/companies/BACKUPS.md` — Backups — making a copy, and getting it back
 - `public_html/companies/DEPLOYMENT.md` — Deployment matrix — where this runs, and what is actually tested
 - `public_html/companies/INSTALL.md` — Installing HIVV Company Private
 - `public_html/companies/MCP.md` — MCP against a company-private HIVV
 - `public_html/companies/PRIVACY.md` — HIVV Company Private — the privacy architecture
 - `public_html/companies/README.md` — HIVV Company Private — directory index
 - `public_html/companies/SECURITY.md` — Security architecture — HIVV Company Private
+- `public_html/companies/backup-hivv.sh` — backup-hivv.sh — automatic, configurable backups for a company install (A2.7)
 - `public_html/companies/checksums.txt` — 35a4b83e0849bccd25f37d6ccce7d938cd1e0488491b9daedc7c4461650fc877 AGENTS.md
 - `public_html/companies/index.html` — Private Company HIVV — 100% Local, 100% Private
 - `public_html/companies/install-hivv.ps1` — install-hivv.ps1 — install a PRIVATE, COMPANY-OWNED HIVV on Windows.
@@ -1072,13 +1082,13 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_api_contract.py` — openapi.yaml PROMISES these endpoints — this proves they exist.
 - `tests/test_api_url_guard.py` — api_url is an SSRF door — close it without breaking the documented local use.
 - `tests/test_ask_flags.py` — Tests for the `hivv ask` output modes: --json · --quiet · --details.
-- `tests/test_backup.py` — A2.7 + A1.16 - backup/restore, and the encryption that makes it safe.
 - `tests/test_bee_chat.py` — `hivv ask` / `hivv talk` — chat with ONE bee (2026-11-19).
 - `tests/test_binary_contract.py` — tests/test_binary_contract.py — packaging/check_deps.py is the gate that
 - `tests/test_board.py` — hivv board + claims (MERGEWISE v0) + OWNERS — the swarm's visibility layer.
 - `tests/test_boot_command.py` — Tests for `hivv boot` — the auto-start-at-login toggle — and for the
 - `tests/test_bridge.py` — Bridge tests — the kwaai <-> hivv.org hive-to-hive link (open-hives/0.1).
 - `tests/test_chat_attachments.py` — Chat attachments — the laws, pinned.
+- `tests/test_chat_degrade.py` — The degraded chat ladder — HIVV_FAILOVER_PLAN Phase 2.
 - `tests/test_cli_chat_diagnostics.py` — Regression tests for the CLI's chat-silence diagnostic + volunteer copy.
 - `tests/test_cli_discovery.py` — Discovery + surgery: `hivv help <anything>` (fuzzy search) and `hivv remove`.
 - `tests/test_cli_install.py` — Regression tests: the `hivv` COMMAND must exist, and `hivv update` must
@@ -1087,12 +1097,14 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_cli_private_refusal.py` — tests/test_cli_private_refusal.py — C2: the CLI on a private install.
 - `tests/test_cli_spinner.py` — The CLI's waiting screen — an animated line on STDERR, never on stdout.
 - `tests/test_codemem.py` — hivv learn / hivv recall — CODEMEM v0, the shared engineering memory.
+- `tests/test_company_backups.py` — A2.7 — automatic, configurable backups: the backup script, round-tripped.
 - `tests/test_company_privacy.py` — tests/test_company_privacy.py — the network-isolation suite.
 - `tests/test_company_provider_cli.py` — tests/test_company_provider_cli.py — P6: the company provider commands.
 - `tests/test_console_noise.py` — tests/test_console_noise.py — three browser-reported console errors on
 - `tests/test_contribution.py` — HIVV AI CONTRIBUTION SCORE — honey read by KIND, not as one number.
 - `tests/test_contributors.py` — Tests for the contributor stats — the hub module and the CLI command.
 - `tests/test_cross_network.py` — Cross-network integration test: HIVV ↔ BLNQ.
+- `tests/test_curl_free_install.py` — The install must not require curl.
 - `tests/test_data_catalog.py` — Tests for scripts/gen_data_catalog.py + HIVV_DATA_CATALOG.md.
 - `tests/test_database_analysis.py` — Database analysis — the laws, pinned where the deploy gate can see them.
 - `tests/test_database_page.py` — Database page — the click law, and the zero law, pinned.
@@ -1132,9 +1144,11 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_identity_cli.py` — Regression tests: the bee's Ed25519 identity (Phase 1) in hivv-cli.py.
 - `tests/test_inline_handlers.py` — Inline handlers — the repo-wide guard, after database.html broke twice.
 - `tests/test_install_handoff.py` — The install must leave you ABLE to run `hivv` — and SAY SO (2026-12-03).
+- `tests/test_install_scope.py` — Regression tests: install SCOPE — user-only vs system-wide, asked not assumed.
 - `tests/test_installer_ci.py` — CI must run the ONE-LINE installers on every OS we ship them for.
 - `tests/test_installer_path.py` — The installer must leave `hivv` working in the NEXT terminal, not this one.
 - `tests/test_isolation_fixes.py` — The cross-user isolation fixes — pinned where the deploy gate can see them.
+- `tests/test_key_encryption.py` — P7 — keys AT REST: sealed records, one envelope, two languages.
 - `tests/test_key_spend_controls.py` — S7 — donor spend controls (HIVV_BACKLOG §S7): pins for what the node
 - `tests/test_knowledge_observatory.py` — tests/test_knowledge_observatory.py — the CROSS-CUTTING laws of
 - `tests/test_leaderboard.py` — tests/test_leaderboard.py — THE AI LEADERBOARD (hivv.org/leaderboard/).
@@ -1149,7 +1163,6 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_models_page.py` — tests/test_models_page.py — the MODELS hub (/models/).
 - `tests/test_muhasabah.py` — MUHASABAH — our guards, accounting for themselves.
 - `tests/test_nn_bench.py` — Regression tests for the NN benchmark harness (scripts/nn-bench/bench.py).
-- `tests/test_no_auto_download.py` — A3.6 - no automatic model downloads without administrator approval.
 - `tests/test_nodes_offline.py` — `hivv nodes` must survive a DEAD HUB, and the gateway must fail FAST.
 - `tests/test_nodes_table.py` — Tests for the `hivv nodes` table: it must FIT the terminal, and the
 - `tests/test_obs_advice.py` — tests/test_obs_advice.py — CENTER-8: the recommendation engine.
@@ -1160,6 +1173,7 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_os_egress_profile.py` — A0.10 + A0.12 + P8 — the OS-level egress profile, tested honestly.
 - `tests/test_packaging_manifests.py` — tests/test_packaging_manifests.py — the winget + homebrew manifests are
 - `tests/test_panel_update.py` — Tests for the POCKET PANEL (public_html/panel.html) + POST
+- `tests/test_password_reset.py` — Password reset — recovery codes, because this stack has no email pipe.
 - `tests/test_personas.py` — Tests for PERSONAS — named personalities that stay private.
 - `tests/test_policy_bypass.py` — K3 — the no-bypass invariant, in code instead of prose (HIVV_BACKLOG §K3).
 - `tests/test_portability.py` — Portability scripts: node-state.sh · centre-parity.sh.
@@ -1171,6 +1185,7 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_pulse.py` — Regression tests for HIVV-PULSE (scripts/pulse/pulse.py).
 - `tests/test_pulse_duration.py` — S8 — PULSE v1 duration prediction (HIVV_BACKLOG §S8).
 - `tests/test_pushlog.py` — tests/test_pushlog.py — the cross-session push channel.
+- `tests/test_redis_sessions.py` — Redis sessions — the REDIS_URL path, with local-first as the law.
 - `tests/test_relay_liveness.py` — Regression tests: a relay job must never stall the agent's loop.
 - `tests/test_release_version.py` — tests/test_release_version.py — a tagged release must report its tag.
 - `tests/test_repo_scripts.py` — Repo workflow scripts: deploy.sh · sync-mirrors.sh · MOVES.md.
@@ -1183,6 +1198,7 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_setup_auto.py` — hivv setup auto — one command that tries to set everything up.
 - `tests/test_setup_prompts.py` — Interactive-prompt regression tests for the HIVV setup scripts.
 - `tests/test_setup_scripts.py` — Regression tests for the setup/install scripts.
+- `tests/test_share_card.py` — C5 — share-card consent: the bee gets to say no to a rendered card.
 - `tests/test_ship_event.py` — hivv ship + hivv event — the fast lane, and the dataset it feeds.
 - `tests/test_speeds_view.py` — Tests for `hivv speeds` VIEW FALLBACK — the ledger from any machine.
 - `tests/test_stats_windows.py` — hivv stats <window> — the time windows, and where the numbers come from.

@@ -32,6 +32,8 @@ must never do that.
 | `ARCHITECTURE.md` | How the private instance is put together |
 | `PRIVACY.md` | The privacy contract, stated precisely |
 | `manifest.json` | Machine manifest of this edition |
+| `DEPLOYMENT.md` | Deployment matrix — what is tested on which platform (A6.6) |
+| `backup-hivv.sh` | Automatic, configurable backups — files + database, retention, restore round-trip tested (A2.7) |
 | `install-hivv.sh` | Linux/macOS installer (curl \| bash) |
 | `install-hivv.ps1` | Windows installer (iwr \| iex) |
 | `index.html` | Human-facing page |

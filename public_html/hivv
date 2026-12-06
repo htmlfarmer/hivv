@@ -96,9 +96,18 @@ need_python() {
 
 need_curl_or_wget() {
     if ! command -v curl >/dev/null 2>&1 && ! command -v wget >/dev/null 2>&1; then
-        echo "[hivv] need curl or wget to download the client" >&2
+        echo "[hivv] neither curl nor wget is installed — one is needed to download the client." >&2
+        echo "[hivv] install one, e.g.: sudo apt-get update && sudo apt-get install -y curl" >&2
         exit 1
     fi
+}
+
+# which fetcher does THIS box have? printed advice must be runnable HERE —
+# telling a wget-only box to `curl …` hands it the error it just hit.
+entry_fetch() {
+    if command -v curl >/dev/null 2>&1; then printf "curl -sSL"
+    elif command -v wget >/dev/null 2>&1; then printf "wget -qO-"
+    else printf "curl -sSL"; fi
 }
 
 
@@ -116,7 +125,7 @@ download_client() {
     need_curl_or_wget
     mkdir -p "$(dirname "$CLIENT_FILE")" 2>/dev/null || {
         echo "[hivv] cannot write to $(dirname "$CLIENT_FILE")" >&2
-        echo "[hivv] try: curl -sSL https://hivv.org/install-hivv.sh | bash" >&2
+        echo "[hivv] try: $(entry_fetch) https://hivv.org/install-hivv.sh | bash" >&2
         exit 1
     }
     echo "[hivv] fetching fresh client from $CLIENT_URL" >&2
