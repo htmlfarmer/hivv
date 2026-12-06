@@ -257,3 +257,89 @@ test('the ticker stays on the rich feed — the live bus cannot feed it', () => 
   assert.ok(/\/api\/public\/activity/.test(cc),
     'the ticker keeps polling the feed that carries the fields it renders');
 });
+
+// ── the refresh channel: realtime dashboards (What's-Next) ─────────────────
+// The WebSocket item, shipped over the SSE bus that already exists: an event
+// carrying ONLY an allowlisted topic, pokes the cadence bucket, and the
+// panel re-fetches its own rich data. No second push protocol, no new dep.
+
+test('emitRefresh: a closed vocabulary that reaches subscribers', () => {
+  const bus = require('../lib/live-bus');
+  const seen = [];
+  const off = bus.subscribe((ev) => seen.push(ev));
+  bus.emitRefresh({ topic: 'nodes' });
+  bus.emitRefresh({ topic: 'DROP-ME' });                // not in the vocabulary
+  bus.emitRefresh({ topic: 123 });                      // primitives only
+  bus.emitRefresh({ topic: 'nodes', prompt: 'secret' }); // valid topic, extra key dropped
+  off();
+  const refreshes = seen.filter((e) => e.kind === 'refresh');
+  assert.equal(refreshes.length, 2, JSON.stringify(refreshes));
+  assert.deepEqual(Object.keys(refreshes[0]).sort(), ['at', 'kind', 'topic']);
+  assert.equal(refreshes[0].topic, 'nodes');
+  assert.ok(!('prompt' in refreshes[1]), 'extra keys never ride the channel');
+  assert.deepEqual([...bus.REFRESH_TOPICS].sort(),
+    ['goals', 'honey', 'incidents', 'metrics', 'nodes', 'policy', 'relay'],
+    'the vocabulary is closed — pin it so it cannot silently grow');
+});
+
+test('the refresh channel has publishers where state actually changes', () => {
+  const orch = read(path.join('api', 'lib', 'orchestrator.js'));
+  assert.ok(orch.includes("emitRefresh({ topic: 'nodes' })"), 'a register must poke the roster');
+  const policy = read(path.join('api', 'lib', 'policy.js'));
+  assert.equal((policy.match(/emitRefresh\(\{ topic: 'policy' \}\)/g) || []).length, 2,
+    'BOTH grant moments: minted (a MAYBE on the board) and decided (a verdict)');
+  const relay = read(path.join('api', 'lib', 'relay.js'));
+  assert.equal((relay.match(/emitRefresh\(\{ topic: 'relay' \}\)/g) || []).length, 2,
+    'BOTH job moments: accepted and finished');
+});
+
+test('the stream client listens for refresh and delivers it to listeners', () => {
+  global.window = global;
+  class FakeES {
+    constructor(url) { FakeES.last = this; this.url = url; this.listeners = {}; }
+    addEventListener(kind, fn) { (this.listeners[kind] = this.listeners[kind] || []).push(fn); }
+    close() {}
+  }
+  FakeES.last = null;
+  global.EventSource = FakeES;
+  delete require.cache[require.resolve('../../public_html/js/hivv-live-stream.js')];
+  require('../../public_html/js/hivv-live-stream.js');
+  const S = global.HIVVStream;
+  try {
+    assert.ok(S.KINDS.includes('refresh'), 'the client must SUBSCRIBE to the kind');
+    let got = null;
+    S.on('refresh', (ev) => { got = ev; });
+    assert.ok(FakeES.last, 'the first listener opens the feed');
+    assert.equal(FakeES.last.url, '/api/live/stream', 'one local EventSource');
+    // deliver the frame exactly the way the SSE door writes it
+    FakeES.last.listeners.refresh.forEach((fn) =>
+      fn({ data: JSON.stringify({ at: 1, kind: 'refresh', topic: 'policy' }) }));
+    assert.ok(got, 'the listener must fire');
+    assert.equal(got.topic, 'policy');
+  } finally {
+    S.stop();
+    delete global.EventSource;
+    delete global.HIVVStream;
+    delete global.window;
+    delete require.cache[require.resolve('../../public_html/js/hivv-live-stream.js')];
+  }
+});
+
+test('command-center subscribes to refresh and pokes its cadence buckets', () => {
+  const cc = read(path.join('public_html', 'command-center.html'));
+  assert.ok(cc.includes('/js/hivv-live-stream.js'), 'the page must load the stream client');
+  assert.ok(cc.includes("HIVVStream.on('refresh'"), 'and subscribe to the channel');
+  assert.ok(cc.includes('HIVVcadence.poke('), 'and poke buckets early');
+  // every topic it maps must exist in the bus vocabulary (a typo in the
+  // map would silently never fire)
+  const bus = require('../lib/live-bus');
+  const mapBlock = cc.split("HIVVStream.on('refresh'")[1].split('HIVVcadence.poke')[0];
+  const mapped = [...mapBlock.matchAll(/(?:^|[,{])\s*(nodes|metrics|relay|policy|incidents|honey|goals):/g)]
+    .map((m) => m[1]);
+  assert.ok(mapped.length >= 3, 'the map must actually map topics: ' + mapped.join(','));
+  for (const t of mapped) {
+    assert.ok(bus.REFRESH_TOPICS.has(t), 'command-center maps unknown topic: ' + t);
+  }
+  // polling stays the floor: the cadence registrations are untouched
+  assert.ok(cc.includes("HIVVcadence.register({ name: 'cc-nodes'"), 'the timer still exists');
+});

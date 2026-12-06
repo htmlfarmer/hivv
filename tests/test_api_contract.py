@@ -111,12 +111,36 @@ def _registered_endpoints() -> set:
         out |= _routes_of_file(mount, rel)
 
     # (b) inline handlers — the ones that never touch a router file.
-    # app.post(['/api/chat', '/v1/chat/stream'], ...) takes an ARRAY, and a
-    # regex that wants a quote right after the paren silently misses every
-    # multi-path registration — which is how /api/chat looked like a phantom.
+    out |= _inline_handlers(srv)
+
+    # (c) DELEGATED registrations: require('./lib/x').register(app, ...) —
+    # the module receives `app` and registers on it (api/lib/responses-door.js
+    # for /v1/responses). A scanner that only reads server.js calls every
+    # such path a phantom — found live when the responses surface shipped
+    # (56e4135): openapi.yaml documented it, the door was registered, and
+    # this test still said 404.
+    for rel in re.findall(r"require\('([^']+)'\)\.register\(\s*app", srv):
+        mod = SERVER.parent / rel
+        if mod.suffix == "":
+            mod = mod.with_suffix(".js")   # require() omits the extension
+        if mod.exists():
+            out |= _inline_handlers(
+                mod.read_text(encoding="utf-8", errors="replace"))
+
+    return out
+
+
+def _inline_handlers(src: str) -> set:
+    """(METHOD, path) for every app.<verb>(...) handler in SRC.
+
+    app.post(['/api/chat', '/v1/chat/stream'], ...) takes an ARRAY, and a
+    regex that wants a quote right after the paren silently misses every
+    multi-path registration — which is how /api/chat looked like a phantom.
+    """
+    out = set()
     for m in re.finditer(
             r"app\.(get|post|put|delete|patch)\(\s*(\[[^\]]*\]|'[^']+')",
-            srv):
+            src):
         method = m.group(1).upper()
         raw = m.group(2)
         if raw.startswith("["):
@@ -124,7 +148,6 @@ def _registered_endpoints() -> set:
                 out.add((method, p))
         else:
             out.add((method, raw.strip("'")))
-
     return out
 
 

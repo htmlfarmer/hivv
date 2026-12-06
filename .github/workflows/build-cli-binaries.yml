@@ -18,6 +18,15 @@ permissions:
 
 jobs:
   build:
+    # Signing activation flags (A3 Windows / A4 macOS). Booleans ONLY at job
+    # level: secrets cannot be referenced in an if, and a step's own env is
+    # invisible to its if (evaluated before it), so the job env carries
+    # "is it provisioned?" — the secrets themselves are passed again ONLY on
+    # the signing steps, never into job env where pip/install steps could
+    # read them. Empty secret -> empty string -> flag "false" -> skip.
+    env:
+      HIVV_SIGN_WINDOWS: ${{ secrets.AZURE_CLIENT_SECRET != '' && secrets.AZURE_TENANT_ID != '' && secrets.AZURE_TRUSTED_SIGNING_ENDPOINT != '' }}
+      HIVV_SIGN_MACOS: ${{ secrets.MACOS_CERTIFICATE != '' && secrets.APPLE_ID != '' && secrets.APPLE_TEAM_ID != '' }}
     strategy:
       matrix:
         include:
@@ -56,8 +65,76 @@ jobs:
             public_html/hivv-cli.py
           # sanity: binary runs headless
           "dist/hivv-${{ matrix.target }}${EXT}" --healthcheck || true
-      # Windows Authenticode signing (free for OSS): add azure-trusted-signing
-      # action here once the cert is provisioned. macOS notarization same.
+      # ── A3: Windows Authenticode (Azure Trusted Signing, free for OSS) ────
+      # Provisioned = 6 repo secrets, then this step signs the .exe on the
+      # next tag: AZURE_TENANT_ID · AZURE_CLIENT_ID · AZURE_CLIENT_SECRET ·
+      # AZURE_TRUSTED_SIGNING_ENDPOINT (region URI, e.g.
+      # https://eus.codesigning.azure.net/) · AZURE_CODE_SIGNING_NAME ·
+      # AZURE_CERT_PROFILE_NAME. Until then it skips LOUDLY (notice below).
+      - name: Sign (Azure Trusted Signing)
+        if: runner.os == 'Windows' && env.HIVV_SIGN_WINDOWS == 'true'
+        uses: azure/trusted-signing-action@v0
+        with:
+          azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          azure-client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
+          endpoint: ${{ secrets.AZURE_TRUSTED_SIGNING_ENDPOINT }}
+          trusted-signing-account-name: ${{ secrets.AZURE_CODE_SIGNING_NAME }}
+          certificate-profile-name: ${{ secrets.AZURE_CERT_PROFILE_NAME }}
+          files-folder: dist
+          files-folder-filter: exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+      - name: Signing skipped (A3 not provisioned)
+        if: runner.os == 'Windows' && env.HIVV_SIGN_WINDOWS != 'true'
+        run: echo "::notice::A3 Authenticode signing skipped — set AZURE_TENANT_ID / AZURE_CLIENT_ID / AZURE_CLIENT_SECRET / AZURE_TRUSTED_SIGNING_ENDPOINT / AZURE_CODE_SIGNING_NAME / AZURE_CERT_PROFILE_NAME to enable."
+
+      # ── A4: macOS notarization (kills the Gatekeeper warning) ─────────────
+      # Provisioned = MACOS_CERTIFICATE (base64 .p12 of a Developer ID
+      # Application identity) + MACOS_CERTIFICATE_PASSWORD +
+      # MACOS_SIGNING_IDENTITY + APPLE_ID + APPLE_APP_SPECIFIC_PASSWORD +
+      # APPLE_TEAM_ID. Hardened runtime is mandatory for notarization; the
+      # submission is a ZIP because notarytool takes archives, not bare
+      # executables — and a bare executable cannot be STAPLED (stapler needs
+      # a .app/.pkg/.dmg), so Gatekeeper's online notarization lookup is what
+      # clears a quarantined download of a CLI binary.
+      - name: Import Developer ID certificate
+        if: runner.os == 'macOS' && env.HIVV_SIGN_MACOS == 'true'
+        env:
+          MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+        run: |
+          echo "$MACOS_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p actions keychain-build.keychain
+          security set-keychain-settings -lut 21600 keychain-build.keychain
+          security unlock-keychain -p actions keychain-build.keychain
+          security import "$RUNNER_TEMP/cert.p12" -k keychain-build.keychain \
+            -P "$MACOS_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: \
+            -s -k actions keychain-build.keychain
+          security list-keychains -d user -s keychain-build.keychain
+          rm -f "$RUNNER_TEMP/cert.p12"
+      - name: codesign + notarize
+        if: runner.os == 'macOS' && env.HIVV_SIGN_MACOS == 'true'
+        env:
+          MACOS_SIGNING_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          BIN="dist/hivv-${{ matrix.target }}"
+          codesign --force --options runtime --timestamp \
+            --sign "$MACOS_SIGNING_IDENTITY" "$BIN"
+          codesign --verify --verbose=2 "$BIN"
+          ditto -c -k --keepParent "$BIN" "$RUNNER_TEMP/notarize.zip"
+          xcrun notarytool submit "$RUNNER_TEMP/notarize.zip" \
+            --apple-id "$APPLE_ID" --password "$APPLE_APP_SPECIFIC_PASSWORD" \
+            --team-id "$APPLE_TEAM_ID" --wait
+      - name: Notarization skipped (A4 not provisioned)
+        if: runner.os == 'macOS' && env.HIVV_SIGN_MACOS != 'true'
+        run: echo "::notice::A4 notarization skipped — set MACOS_CERTIFICATE / MACOS_CERTIFICATE_PASSWORD / MACOS_SIGNING_IDENTITY / APPLE_ID / APPLE_APP_SPECIFIC_PASSWORD / APPLE_TEAM_ID to enable."
+
       - uses: actions/upload-artifact@v4
         with:
           name: hivv-${{ matrix.target }}

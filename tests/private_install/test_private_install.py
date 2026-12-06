@@ -347,6 +347,11 @@ fetch('http://203.0.113.7/')
                 check("hivv company verify-privacy PASSes against a clean company gateway",
                       v.returncode == 0,
                       f"rc={v.returncode}\n" + (v.stdout + v.stderr)[-1500:])
+                # P8/A0.10: the Layer-2 OS line must be REPORTED (advisory —
+                # present or absent, it never changes the verdict above).
+                check("verify-privacy reports the Layer 2 OS egress line",
+                      "Layer 2 (OS egress profile)" in (v.stdout + v.stderr),
+                      (v.stdout + v.stderr)[-800:])
         finally:
             proc2.terminate()
             try:

@@ -20,7 +20,7 @@
 (function (global) {
   'use strict';
 
-  var KINDS = ['request', 'routing', 'result'];
+  var KINDS = ['request', 'routing', 'result', 'refresh'];
   var listeners = {};        // kind -> [fn]   ('*' listens to everything)
   var es = null;
   var reconnectTimer = null;

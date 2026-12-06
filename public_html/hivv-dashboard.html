@@ -401,7 +401,21 @@
       <button class="btn-primary" style="width:100%;margin-top:6px;" onclick="doLogin()">Sign In to Control Plane</button>
       <p style="margin-top:16px;font-size:0.82rem;color:#666;">
         Need access? <a href="/account" style="color:var(--accent-2);text-decoration:none;">Create account</a>
+        · <a href="#" onclick="showResetForm();return false;" style="color:var(--accent-2);text-decoration:none;">Forgot password?</a>
       </p>
+      <!-- Password reset: username + RECOVERY CODE (no email pipe exists in
+           this stack — the code was shown once at registration). -->
+      <div id="reset-form" style="display:none; margin-top:14px; border-top:1px solid #222; padding-top:12px;">
+        <div class="error" id="reset-error"></div>
+        <div id="reset-ok" style="display:none; font-size:0.85rem; color:#7dffb2; margin-bottom:8px; white-space:pre-wrap;"></div>
+        <input type="text" id="reset-username" placeholder="Username" autocomplete="username"
+               onkeydown="if(event.key==='Enter')document.getElementById('reset-code').focus()">
+        <input type="text" id="reset-code" placeholder="Recovery code (hivv-…)" autocomplete="one-time-code" style="font-family:monospace; letter-spacing:0.06em;"
+               onkeydown="if(event.key==='Enter')document.getElementById('reset-password').focus()">
+        <input type="password" id="reset-password" placeholder="New password" autocomplete="new-password"
+               onkeydown="if(event.key==='Enter')doResetPassword()">
+        <button class="btn-primary" style="width:100%;margin-top:6px;" onclick="doResetPassword()">Reset Password</button>
+      </div>
     </div>
   </div>
 
@@ -1384,6 +1398,57 @@
         checkAuth();
       } else {
         errorEl.textContent = d.error || 'Login failed';
+        errorEl.style.display = 'block';
+      }
+    } catch (e) {
+      errorEl.textContent = 'Network error';
+      errorEl.style.display = 'block';
+    }
+  };
+
+  // Forgot password — username + recovery code (see /api/auth/reset-password)
+  window.showResetForm = function() {
+    document.getElementById('reset-form').style.display = 'block';
+    document.getElementById('login-error').style.display = 'none';
+    document.getElementById('reset-username').focus();
+  };
+
+  window.doResetPassword = async function() {
+    const username = document.getElementById('reset-username').value.trim();
+    const code = document.getElementById('reset-code').value.trim();
+    const password = document.getElementById('reset-password').value;
+    const errorEl = document.getElementById('reset-error');
+    const okEl = document.getElementById('reset-ok');
+    errorEl.style.display = 'none';
+    okEl.style.display = 'none';
+
+    if (!username || !code || !password) {
+      errorEl.textContent = 'Username, recovery code and new password all required';
+      errorEl.style.display = 'block';
+      return;
+    }
+    if (password.length < 6) {
+      errorEl.textContent = 'Password must be at least 6 characters';
+      errorEl.style.display = 'block';
+      return;
+    }
+
+    try {
+      const r = await fetch('/api/auth/reset-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username, recovery_code: code, new_password: password })
+      });
+      const d = await r.json();
+      if (r.ok && d.success) {
+        // The reset ROTATED the code — show the new one (textContent: it is
+        // data, never markup) and tell them their old sessions are gone.
+        okEl.textContent = (d.message || 'password set') + '\n\nnew recovery code: ' + (d.recovery_code || '');
+        okEl.style.display = 'block';
+        document.getElementById('reset-code').value = '';
+        document.getElementById('reset-password').value = '';
+      } else {
+        errorEl.textContent = d.error || 'Reset failed';
         errorEl.style.display = 'block';
       }
     } catch (e) {

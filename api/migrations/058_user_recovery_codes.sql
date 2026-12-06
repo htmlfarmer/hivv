@@ -1,0 +1,12 @@
+-- 058_user_recovery_codes.sql — password reset WITHOUT an email pipe.
+--
+-- The stack ships no mailer, and a local-first install may have no outbound
+-- network at all, so "we emailed you a link" cannot be the recovery flow.
+-- Registration shows a recovery CODE once; only its sha256 lives here.
+-- Forgot password -> username + code + new password (server.js). A reset
+-- rotates the code and deletes the user's sessions.
+--
+-- Nullable on purpose: every account that existed before this migration has
+-- no code until its owner rotates one (POST /api/auth/recovery-code, while
+-- signed in) — a NULL here means "not set yet", never "wrong".
+ALTER TABLE users ADD COLUMN IF NOT EXISTS recovery_code_hash VARCHAR(255);

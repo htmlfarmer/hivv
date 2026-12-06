@@ -43,6 +43,24 @@ function pub(kind, fields) {
   }
 }
 
+// Refresh triggers — "re-read this NOW". This is what lets a dashboard stop
+// polling on a timer and react to the CHANGE instead (What's-Next:
+// realtime dashboard updates). SSE carries it for free: the stream writes
+// every event as "event: <kind>", so a refresh needs no route change.
+// CLOSED VOCABULARY (the error_class law): a topic outside the set is
+// dropped — the channel can never become a free-form data pipe, and a
+// caller can never smuggle a string through it.
+const REFRESH_TOPICS = new Set([
+  'nodes', 'metrics', 'honey', 'policy', 'incidents', 'relay', 'goals',
+]);
+
+/** Something a dashboard panel should re-read NOW, not on its next poll. */
+function emitRefresh(f = {}) {
+  const topic = str(f.topic, 32);
+  if (!topic || !REFRESH_TOPICS.has(topic)) return;
+  pub('refresh', { topic });
+}
+
 /** A request ENTERED the router (before any decision was made). */
 function emitRequest(f = {}) {
   pub('request', {
@@ -82,6 +100,8 @@ module.exports = {
   emitRequest,
   emitRouting,
   emitResult,
+  emitRefresh,
+  REFRESH_TOPICS,   // the closed vocabulary, exported so tests pin it
   /** The last n events, oldest first — what a new stream replays. */
   recent(n = 50) {
     const take = Math.max(0, Math.min(200, Number(n) || 50));

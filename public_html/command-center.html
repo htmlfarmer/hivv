@@ -778,6 +778,7 @@
      init() registers its panels at parse time — see the interval block at the
      bottom. Same file live/, map/ and system.html already use. -->
 <script src="/js/hivv-cadence.js"></script>
+<script src="/js/hivv-live-stream.js"></script>
 
 <script>
 // ── GLOBALS ──
@@ -1844,6 +1845,26 @@ async function init() {
     const v = document.getElementById('view-nodes');
     if (v && v.style.display !== 'none') refreshGpuGauges();
   }});
+
+  // REAL-TIME — the refresh channel: an SSE event carrying only a TOPIC
+  // pokes the cadence bucket, which re-fetches its OWN rich data. That is
+  // how this clears the privacy law noted above: no display field ever
+  // rides the wire, the panel's door is still the source of the numbers,
+  // and polling stays as the floor (a missed event costs exactly one tick).
+  if (window.HIVVStream) {
+    HIVVStream.on('refresh', function (ev) {
+      var poke = {
+        nodes:     ['cc-nodes', 'cc-map', 'cc-gpu'],
+        metrics:   ['cc-metrics', 'cc-charts'],
+        relay:     ['cc-metrics'],
+        policy:    ['cc-feed'],
+        incidents: ['cc-feed'],
+        honey:     ['cc-ticker'],
+        goals:     ['cc-ticker'],
+      }[(ev && ev.topic) || ''] || [];
+      for (var i = 0; i < poke.length; i++) HIVVcadence.poke(poke[i]);
+    });
+  }
 }
 
 init();

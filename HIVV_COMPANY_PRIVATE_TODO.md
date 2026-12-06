@@ -49,16 +49,14 @@ this conversation onward. Nothing here is lost; nothing is tracked twice.
 
 ## Wave 2 — finish NEXT (medium, each its own PR) · owner A
 
-> **Status (verified 2026-12-05 against the tree, not against memory):**
-> **6 shipped** — P6 (`hivv company provider add` exists, hivv-cli.py:22889) ·
-> A5.20 (all three docs: INSTALL 119 · MCP 74 · SECURITY 186 lines) ·
-> A5.21 (drift PIN shipped — `tests/openapi_pin.py` + `test_openapi_drift.py`,
-> deliberately a pin not a generator) · A6.7 (privacy acceptance wired into
-> `local-install.yml:189`) · A9.5 (Privacy Observatory, live) · A1.15
-> (`--with-llm` wired, setup.sh:175). **Open:** A1.14 air-gap bundle ·
-> A0.10+A0.12 OS egress profile · A6.6 deployment matrix · A4.7/A4.8
-> MCP+A2A local-only (blocked on the Q4 gate) · A7.1–A7.4 CI · A2.7/A2.8
-> backups + encryption-at-rest · A1.13 signed artifacts.
+> **✅ Wave 2 COMPLETE (2026-12-05, two sessions).** P6 → #143 · A1.15 →
+> #143 · A6.7 → #143 · I3/A1.14 → #144+#145 (bundle published) · A5.20 ·
+> A5.21 · A9.5 · A0.10+A0.12+P8 (recipes in `PRIVACY.md` §7 + detection
+> `_detect_os_egress_profile`, 13 tests) · A6.6 (`DEPLOYMENT.md`, Docker
+> built AND tested) · A7.1–A7.4 (company CI jobs · strict-no-egress ·
+> malicious-outbound tests) · A1.13 (attestation + in-CI verify) · A2.8
+> (SECURITY.md) · A2.7 (`backup-hivv.sh` + restore round-trip test).
+> **Open: A4.7/A4.8 (blocked on Q4).**
 
 | Item | What |
 |---|---|
@@ -165,7 +163,11 @@ Wave 1 starts immediately after this commit.
       asserting every installer the docs advertise actually ships.
 - [x] **A1.12** ✅ `companies/README.md` · `checksums.txt` — SHIPPED (#126): the
       index lists every file, checksums verified both ways by test
-- [ ] **A1.13** ⬜ **Signed release artifacts** + pinned versions + signature verification
+- [x] **A1.13** ✅ **Signed release artifacts** + pinned versions + signature
+      verification — SHIPPED 2026-12-05 WITHOUT a signing account (the table's
+      ⚠): GitHub artifact attestation signs the bundle, `gh attestation verify`
+      runs IN CI as a workflow step (a broken key fails there, not on the
+      air-gapped box), sha256 file pins content; published on release v0.3.0
       (currently: sha256 when published, warn when not)
 - [x] **A1.14** ✅ Downloadable **air-gap bundle** actually produced and published —
       SHIPPED 2026-12-05: `build-company-bundle.yml` (npm ci --omit=dev →
@@ -215,8 +217,19 @@ Wave 1 starts immediately after this commit.
       (#121): A6.4's battery sweeps every kept door's response for credential
       shapes (placeholder law inherited from scan_secrets)
 - [ ] **A2.6** ⬜ Separate application DB credentials from administrator credentials
-- [ ] **A2.7** ⬜ Automatic, configurable backups
-- [ ] **A2.8** ⬜ Encryption at rest (documented OS/storage encryption)
+- [x] **A2.7** ✅ Automatic, configurable backups — SHIPPED 2026-12-05:
+      `companies/backup-hivv.sh`: files (keys/memory/uploads/logs/redis) +
+      `pg_dump` when reachable + a sha256 manifest, all LOCAL-ONLY (no
+      outbound call — a backup that needs the internet is not one);
+      `--dest`/`--keep` retention, `--no-db` for local-mode; tested
+      round-trip by `tests/test_company_backups.py` (backup → extract →
+      restore → manifest sha256 matches, backups dir excluded, retention
+      prunes) — scheduling: cron line in the script header
+- [x] **A2.8** ✅ Encryption at rest (documented OS/storage encryption) —
+      SHIPPED 2026-12-05: companies/SECURITY.md "Encryption at rest" table
+      (AES-256-GCM key material · LUKS · fscrypt · FileVault · BitLocker ·
+      cloud volumes · backup targets) + the honest boundary (what disk
+      encryption does NOT protect)
 - [ ] **A2.9** ⬜ **User management**: local admin · employee accounts · RBAC · teams
 - [ ] **A2.10** ⬜ Modern password hashing · session expiry/revocation · scoped API tokens
 - [ ] **A2.11** ⬜ Audit trail for admin changes
