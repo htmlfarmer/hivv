@@ -832,6 +832,17 @@ class TestStartEnsuresBoot:
         assert "not started" in msg
         assert "enable" in msg
 
+    def test_a_person_always_sees_the_auto_start_answer(self, monkeypatch):
+        """"Will it still be here tomorrow?" is the question this whole
+        block exists to answer — a silent no-op on an already-enabled box
+        leaves it unasked. An internal bounce stays quiet instead: it is
+        not the moment to lecture about boot persistence."""
+        src = CLI.read_text(encoding="utf-8", errors="replace")
+        for name in ("cmd_start", "cmd_restart"):
+            body = src.split(f"def {name}(", 1)[1].split("\ndef ", 1)[0]
+            assert 'if changed or _top_level(args, ("start", "on", "restart")):' \
+                in body, f"{name} must print the answer when a person typed it"
+
     def test_restart_ensures_boot_too(self):
         """`hivv restart` is stop+start, so it must make the same promise
         `hivv start` makes — otherwise the two verbs disagree about whether

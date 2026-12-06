@@ -8574,7 +8574,12 @@ def cmd_start(args) -> None:
     if not scope and _boot_state()[0] == "not-installed":
         scope = _ask_boot_scope()
     changed, boot_msg = _ensure_agent_boot(start=False, scope=scope or "user")
-    if changed:
+    # Always print it when a PERSON typed the command. "Will it still be
+    # here tomorrow?" is the question this whole block exists to answer, and
+    # a silent no-op on an already-enabled box leaves it unasked. An
+    # internal bounce stays quiet unless something actually changed — it is
+    # not the moment to lecture about boot persistence.
+    if changed or _top_level(args, ("start", "on", "restart")):
         print(f"  {boot_msg}")
 
     # THE TOOL SERVER IS PART OF "STARTED". `hivv on` is an alias for this
@@ -8870,7 +8875,12 @@ def cmd_restart(args) -> None:
     if not scope and _boot_state()[0] == "not-installed":
         scope = _ask_boot_scope()
     changed, boot_msg = _ensure_agent_boot(start=False, scope=scope or "user")
-    if changed:
+    # Always print it when a PERSON typed the command. "Will it still be
+    # here tomorrow?" is the question this whole block exists to answer, and
+    # a silent no-op on an already-enabled box leaves it unasked. An
+    # internal bounce stays quiet unless something actually changed — it is
+    # not the moment to lecture about boot persistence.
+    if changed or _top_level(args, ("start", "on", "restart")):
         print(f"  {boot_msg}")
     # RESTART MEANS BOTH — the tool server bounces with the agent, or
     # `hivv restart` would be the one verb that quietly leaves half the
