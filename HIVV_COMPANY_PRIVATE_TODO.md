@@ -182,7 +182,15 @@ Wave 1 starts immediately after this commit.
       default flips 3 (No) → 1 (llama.cpp) when the flag is set, so a
       scripted `curl … | bash -s -- --with-llm` actually installs (the
       offer still appears interactively — the help line says so).
-- [ ] **A1.16** ⬜ Encrypted backups + documented restoration
+- [x] **A1.16** ✅ **Encrypted backups + documented restoration** — SHIPPED
+      2026-12-06: `hivv backup --passphrase-file` wraps the archive in
+      **AES-256-CBC + PBKDF2 via openssl** (established, never hand-rolled),
+      passphrase on **stdin** never argv (argv is world-readable in /proc).
+      Restoration documented in `companies/BACKUPS.md` end-to-end. 7 tests,
+      and the encryption ones are the point: the `.enc` contains **no
+      plaintext** (grep-proven), a wrong passphrase **refuses and writes
+      nothing**, and no passphrase refuses rather than guessing — encryption
+      theatre would pass a weaker test than this.
 - [x] **A1.17** ✅ **`HIVV_BIND_HOST` reaches the socket** — SHIPPED by the
       `ai-private-plan` session (`2c677de fix(private): bind truth`), and it is
       IN PRODUCTION: `server.js` now reads `HIVV_BIND_HOST` and the posture
@@ -215,8 +223,27 @@ Wave 1 starts immediately after this commit.
       (#121): A6.4's battery sweeps every kept door's response for credential
       shapes (placeholder law inherited from scan_secrets)
 - [ ] **A2.6** ⬜ Separate application DB credentials from administrator credentials
-- [ ] **A2.7** ⬜ Automatic, configurable backups
-- [ ] **A2.8** ⬜ Encryption at rest (documented OS/storage encryption)
+- [x] **A2.7** ✅ **Automatic, configurable backups** — `hivv backup`
+      (create · restore · list) SHIPPED 2026-12-06. Backs up the **posture
+      file first** (restoring data without `hivv.env` gives a differently-
+      configured box, not this one), then `data/`, then `db.sql` when a
+      database is configured — with `pg_dump` missing it reports *skipped*,
+      never silently. Excludes `logs/` and `backups/` (recursion guard).
+      Restore **refuses a non-empty destination without `--force`** — a
+      restore that silently overwrites live data is a second disaster.
+      Configurable: `--out` · `--no-db` · `--to` · `--force`.
+      *Automatic* = the systemd timer in `BACKUPS.md` (daily 03:15,
+      `Persistent=true`), because a backup that only exists when someone
+      remembers does not exist. Round-trip verified against a real archive:
+      data back, `hivv.env` back at **0600**.
+- [x] **A2.8** ✅ **Encryption at rest (documented OS/storage encryption)**
+      — `companies/BACKUPS.md` §*Encryption at rest*: LUKS whole-disk and
+      directory-level, FileVault, BitLocker, and the cloud cases named
+      precisely (EBS `Encrypted=true`, Azure `EncryptionAtHost`, GCP
+      CMEK) — with the honest note that a provider-readable VM disk is not
+      encryption you own. Each with a **verify command** (`lsblk` ·
+      `fdesetup status` · `manage-bde -status`) because a control nobody
+      checks is a wish.
 - [ ] **A2.9** ⬜ **User management**: local admin · employee accounts · RBAC · teams
 - [ ] **A2.10** ⬜ Modern password hashing · session expiry/revocation · scoped API tokens
 - [ ] **A2.11** ⬜ Audit trail for admin changes
@@ -231,7 +258,20 @@ Wave 1 starts immediately after this commit.
 - [x] **A3.4** **Remote model discovery off** under strict
 - [ ] **A3.5** 🚧 Local model discovery — existing probe covers localhost ports;
       **approved company LAN addresses** not yet an explicit allowlist
-- [ ] **A3.6** ⬜ **No automatic model downloads** without administrator approval
+- [x] **A3.6** ✅ **No automatic model downloads** without administrator
+      approval — VERIFIED + PINNED 2026-12-06, `tests/test_no_auto_download.py`
+      (4 tests). Every path was traced, not assumed: `setup.sh` defaults
+      `WITH_LLM=0` and only ever **hints** (`print_hint`) at an `ollama pull`;
+      `--with-llm` flips the *prompt default*, it does not bypass the prompt;
+      and `hivv llm setup` gates the fetch behind `_confirm("download … now?")`
+      which **refuses a non-TTY without `--yes`** (the code's own law,
+      L13614: every expensive step asks a human or demands --yes). The
+      behavioural test runs the real command with stdin closed **and
+      `https_proxy` pointed at a dead port**, so even a broken guard cannot
+      pull 3 GB — a refusal means it held, anything else fails with no
+      download having happened. One correction en route: the `[2/3]` step
+      header prints *before* the ask, so its presence proves nothing — only
+      "model not downloaded" + "download failed" absent do.
 - [ ] **A3.7** ⬜ Show model name · quantization · context window · RAM/VRAM · throughput
 - [ ] **A3.8** ⬜ Local model **failover without external fallback** (multi-model, intelligent routing)
 - [ ] **A3.9** ⬜ **Company AI memory separation**:

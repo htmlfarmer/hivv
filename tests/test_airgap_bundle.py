@@ -109,9 +109,21 @@ def test_bundle_installs_with_zero_network(tmp_path: Path):
         # lived on, and Python waited for a pipe EOF that never came
         # (found live: install green, test timed out). cwd == prefix/api
         # is precise: other gateways on this box run from other cwds.
+        # REPEAT: one pass races the START line's backgrounded chain — the
+        # installer returns, we kill what exists, and node execs a moment
+        # later and lives on (found live: 38 orphaned gateways holding 2.2 GB
+        # after ~2h of suite runs, PPID=1, each one a full gateway). Loop
+        # until two clean passes, so a late starter still dies.
+        # WAIT FIRST: without this the first pass finds nothing (node has
+        # not exec'd yet), n=0 breaks, and the leak survives — the exact bug.
+        'sleep 1; '
+        'for i in 1 2 3 4 5 6; do '
+        'n=0; '
         'for p in /proc/[0-9]*; do '
         '[ "$(readlink "$p/cwd" 2>/dev/null)" = "$2/api" ] '
-        '&& kill "${p##*/}" 2>/dev/null; done; '
+        '&& { kill "${p##*/}" 2>/dev/null; n=1; }; done; '
+        '[ "$n" = 0 ] && break; '
+        'sleep 0.5; done; '
         "exit $rc"
     )
     # stdout/stderr -> FILES, never pipes: the installer's START line

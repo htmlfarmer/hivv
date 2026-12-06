@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**860 files** · **821 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**863 files** · **824 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -777,6 +777,7 @@ _the advanced chat UI — shell, theme, app logic (3 files on purpose)_
 - `public_html/companies/AGENTS.md` — HIVV Company Private — setup guide for AI agents
 - `public_html/companies/API.md` — HIVV Company Private — API reference
 - `public_html/companies/ARCHITECTURE.md` — HIVV Company Private — architecture
+- `public_html/companies/BACKUPS.md` — Backups — making a copy, and getting it back
 - `public_html/companies/DEPLOYMENT.md` — Deployment matrix — where this runs, and what is actually tested
 - `public_html/companies/INSTALL.md` — Installing HIVV Company Private
 - `public_html/companies/MCP.md` — MCP against a company-private HIVV
@@ -1071,6 +1072,7 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_api_contract.py` — openapi.yaml PROMISES these endpoints — this proves they exist.
 - `tests/test_api_url_guard.py` — api_url is an SSRF door — close it without breaking the documented local use.
 - `tests/test_ask_flags.py` — Tests for the `hivv ask` output modes: --json · --quiet · --details.
+- `tests/test_backup.py` — A2.7 + A1.16 - backup/restore, and the encryption that makes it safe.
 - `tests/test_bee_chat.py` — `hivv ask` / `hivv talk` — chat with ONE bee (2026-11-19).
 - `tests/test_binary_contract.py` — tests/test_binary_contract.py — packaging/check_deps.py is the gate that
 - `tests/test_board.py` — hivv board + claims (MERGEWISE v0) + OWNERS — the swarm's visibility layer.
@@ -1147,6 +1149,7 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_models_page.py` — tests/test_models_page.py — the MODELS hub (/models/).
 - `tests/test_muhasabah.py` — MUHASABAH — our guards, accounting for themselves.
 - `tests/test_nn_bench.py` — Regression tests for the NN benchmark harness (scripts/nn-bench/bench.py).
+- `tests/test_no_auto_download.py` — A3.6 - no automatic model downloads without administrator approval.
 - `tests/test_nodes_offline.py` — `hivv nodes` must survive a DEAD HUB, and the gateway must fail FAST.
 - `tests/test_nodes_table.py` — Tests for the `hivv nodes` table: it must FIT the terminal, and the
 - `tests/test_obs_advice.py` — tests/test_obs_advice.py — CENTER-8: the recommendation engine.
