@@ -330,6 +330,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/tests/pulse.test.js` | `api/lib/hivv-pulse.js`, `api/routes/pulse-routes.js` |
 | `api/tests/quarantine-recovery.test.js` | `api/lib/orchestrator.js` |
 | `api/tests/request-provenance.test.js` | `api/lib/request-provenance.js` |
+| `api/tests/responses-adapter.test.js` | *(no static source reference — part of the full suite)* |
 | `api/tests/ritual.test.js` | `api/lib/bee-identity.js`, `api/lib/moon.js`, `api/lib/salah.js` |
 | `api/tests/route-bucket.test.js` | `api/lib/route-bucket.js` |
 | `api/tests/route-factors.test.js` | `api/lib/route-factors.js`, `api/lib/router.js` |
@@ -523,6 +524,8 @@ Editing one of these has no dedicated test — the full suite is your gate.
 - `api/lib/proposal-study.js`
 - `api/lib/pulse-store.js`
 - `api/lib/redis-test.js`
+- `api/lib/responses-adapter.js`
+- `api/lib/responses-door.js`
 - `api/lib/review-provenance.js`
 - `api/lib/review-registry.js`
 - `api/lib/routes/agent-routes.js`

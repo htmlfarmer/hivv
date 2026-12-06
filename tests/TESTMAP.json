@@ -1312,6 +1312,7 @@
   "api/tests/request-provenance.test.js": [
    "api/lib/request-provenance.js"
   ],
+  "api/tests/responses-adapter.test.js": [],
   "api/tests/ritual.test.js": [
    "api/lib/bee-identity.js",
    "api/lib/moon.js",

@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**865 files** · **826 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**868 files** · **829 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -254,6 +254,8 @@ _the engines — router, policy gate, toolkit, honey, telemetry, task queue, cli
 - `api/lib/redis-test.js` — api/lib/redis-test.js — D2: Redis connectivity test (sessions not migrated yet).
 - `api/lib/relay.js` — api/lib/relay.js — hub-mediated inference jobs for NAT'd volunteer nodes.
 - `api/lib/request-provenance.js` — api/lib/request-provenance.js — record EVERY HIVV request with rich,
+- `api/lib/responses-adapter.js` — api/lib/responses-adapter.js - the OpenAI RESPONSES API, spoken by HIVV.
+- `api/lib/responses-door.js` — api/lib/responses-door.js - the /v1/responses surface.
 - `api/lib/review-provenance.js` — api/lib/review-provenance.js — rich, privacy-aware review provenance.
 - `api/lib/review-registry.js` — api/lib/review-registry.js — private, operator-side record of who reviewed
 - `api/lib/route-bucket.js` — api/lib/route-bucket.js — WHAT KIND of request is this, for zero AI calls.
@@ -505,6 +507,7 @@ _live-gateway test suite (node:test — needs a running gateway)_
 - `api/tests/pulse.test.js` — api/tests/pulse.test.js — HIVV-PULSE loader + routes (plan §6, §11).
 - `api/tests/quarantine-recovery.test.js` — THE FAILURE THIS GUARDS AGAINST
 - `api/tests/request-provenance.test.js` — api/tests/request-provenance.test.js — privacy + SQL-shape contract tests.
+- `api/tests/responses-adapter.test.js` — api/tests/responses-adapter.test.js - the OpenAI RESPONSES surface.
 - `api/tests/ritual.test.js` — api/tests/ritual.test.js — pins the ritual layer's foundations:
 - `api/tests/route-bucket.test.js` — api/tests/route-bucket.test.js — the zero-call classifier.
 - `api/tests/route-factors.test.js` — api/tests/route-factors.test.js — the routing factor vector.
