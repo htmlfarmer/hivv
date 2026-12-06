@@ -466,3 +466,36 @@ CI/release · A9 dashboard · C0–C11 mesh). Priority rule of thumb: 🔴 items
 what stops the brother from doing his **second** command (add his model) and
 his **worst-case** day (agent heartbeats · air-gap install); everything 🟠 is
 depth behind enforcement that already ships and is CI-proven.
+
+---
+
+## L. LLM model-choice — what's LEFT after PR #151 (2026-12-05)
+
+> Shipped in **PR #151** (merged `e1d81ac`): `hivv llm setup` /
+> `install-llama` now pick from the tier engine instead of hardcoding
+> gemma-4:e2b (3.1 GB) on every box, and the download step **offers** a
+> numbered menu — tier picks + the 0.5B/1B class + the biggest this box can
+> run, smallest first, each annotated `fits the GPU` / `runs on the CPU`.
+> A 512 MB card falls to CPU tiers with an honest reason, `-ngl 99` is no
+> longer requested of a card that holds nothing, and the VRAM gate says
+> `GPU too small` instead of the false `GPU is full`. **Reconciled with
+> ai-llm-ux**, not raced: their `has_gpu = vram_mib >= 768` covers cards
+> BELOW the KV floor (measured 0.0 GB iGPU); `gpu_too_small` covers AT/ABOVE
+> it where the tier matches but nothing fits — drop either and one row of
+> `test_the_reason_admits_the_card_cannot_hold_anything` lies again.
+> Evidence: 3377 py green · 111 node green · CI `unit tests (ubuntu)` green.
+
+| # | Task | Where | Pri | Why it matters | Est |
+|---|------|-------|-----|----------------|-----|
+| **L1** | **DEPLOY.** PR #151 is merged but the bees still run the OLD CLI — `public_html/hivv-cli.py` is served from the production tree. Run `scripts/deploy.sh` when that tree is free. | `/var/www/vhosts/hivv.org` | 🔴 | Nothing in this section reaches a user until it lands. ai-llm-suggest deliberately did NOT touch the production tree — another session owns it (it was on `ai-hub-failover` with uncommitted work). | 10m |
+| **L2** | Fill the two `_llm_pick_model` classification gaps: **`ram > 96 GB`** (any core count) and **`ram < 8 GB` with `>= 4` cores** both miss every tier and fall to `fallback`. `_llm_default_pick` already rescues the *default* via the RAM budget, but `llm suggest` still prints `could not classify hardware — defaulting to smallest tier` for perfectly classifiable hardware. Add tier entries covering both bands. | `hivv-cli.py` `_LLM_TIERS` | 🟡 | A 128 GB / 16-core box reads as unclassifiable; a 4 GB / 8-core laptop too. Both are real machines. | 30m |
+| **L3** | Fix the pre-existing CI reds that make **every** PR read `BLOCKED`: (a) `unit tests (macos-latest)` fails 5 keyring tests — IDs **1258 / 1261 / 1262 / 1266 / 1268**, byte-identical on `main`; (b) `installers / windows-latest - companies/install-hivv.ps1 (private posture)` dies in 11s, red on `main`'s own commits. | `.github/workflows/` + the keyring tests | 🔴 | Proven NOT mine (I diffed main's failing job log against PR #151's — same 5 IDs). But a permanently red gate trains everyone to ignore red, which is how a real regression ships. | 1–2h |
+| **L4** | `tests/test_dial_setup.py::TestEnsureStop::test_a_requested_pin_is_applied_not_dropped` flakes under full-suite load: `_fast_wait` caps the shim health budget at **4s**, while a cold `hivv-cli.py dial` measures **0.4s** idle but exceeds 4s on a loaded 30-minute run. Raise the budget or make it scale with load. | `tests/test_dial_setup.py` | 🟡 | Flaked 1 of 3 full runs; passes 63/63 in isolation. The fixture's own comment says the 8s budget exists for exactly this reason — the monkeypatched `_fast_wait` then threw it away. | 20m |
+| **L5** | `tests/test_setup_prompts.py::TestSetupPrompts::test_full_interactive_flow` collides on its port with stray `node server.js` gateways left on the box (ai-hub-failover's PUSHLOG counts **5+**, one holding 3099). Reap the strays, or make the test bind a dynamic free port end-to-end. | box + `tests/test_setup_prompts.py` | 🟡 | Failed once, passed on re-run. The port is already dynamic; the leftover gateways are the remaining hazard — and nobody can tell a live test's from a corpse. | 30m |
+| **L6** | `scan_history()` walks `git rev-list --objects --all`. In THIS clone `.git` is **shared with production**, so ~300 refs from every session feed the gate and a scanner result depends on **WHEN** you run it, not what you changed — proven: run 1 green, run 2 red, identical tree, upstream pushed `6c1cb9c` mid-run. Either scope the history walk to the refs actually being pushed, or state the trap in the scanner's own header. | `scripts/scan_secrets.py` | 🟡 | Cost two full-suite runs here; it will cost the next session the same. Do NOT "fix" it by weakening the scan — scope it, or document it. | 45m |
+
+**Also left behind:** the worktree `/tmp/opencode/hivv-llm-suggest` (branch
+`ai-llm-suggest`, merged) — safe to `git worktree remove`. And a general
+rule this session proved twice: **`git log HEAD..origin/main` before blaming
+your diff** — `origin/main` moved four times mid-session and both of my red
+gates turned out to be someone else's push landing inside my run.
