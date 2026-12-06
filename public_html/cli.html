@@ -120,7 +120,7 @@ wget -qO- https://hivv.org/install-hivv.sh | bash</pre>
 
   <div class="grid">
     <div class="card">
-      <h3>🐝 Chat across <span data-hivv-stat="models.providers_active" data-hivv-default="—">—</span> providers</h3>
+      <h3>🐝 Chat across <span data-hivv-stat="models.providers_active" data-hivv-default="—">—</span> providers<button type="button" class="hivv-cmd-chip" data-hivv-cmd="hivv models" data-hivv-cmd-why="the same catalog, provider by provider"></button></h3>
       <p>Anthropic, OpenAI, Google, Mistral, Groq, DeepSeek, OpenRouter, Qwen, Together, plus <span data-hivv-stat="models.distinct" data-hivv-default="—">—</span> self-hosted models (Ollama, llama.cpp, vLLM, LM Studio, KoboldCPP, LocalAI, …).</p>
     </div>
     <div class="card">
@@ -277,6 +277,7 @@ rm -rf ~/.config/hivv ~/.local/share/hivv
   <p>🐝 hivv.org · <a href="/">home</a> · <a href="/cli.html">CLI</a> · <a href="/docs">docs</a></p>
 </footer>
 
+<script src="/js/hivv-cmd.js"></script>
 <script>
 document.querySelectorAll('.platform-tabs button').forEach(b=>{
   b.onclick=()=>{

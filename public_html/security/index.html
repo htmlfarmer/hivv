@@ -47,7 +47,7 @@
   </div>
 
   <section class="card">
-    <h2>🐝 Cryptographic identities for every bee</h2>
+    <h2>🐝 Cryptographic identities for every bee<button type="button" class="hivv-cmd-chip" data-hivv-cmd="hivv identity" data-hivv-cmd-why="your identity and hub binding, in your terminal"></button></h2>
     <p>Every bee holds an <strong>Ed25519 keypair</strong> that never leaves its own machine
     (private key in <code>~/.local/share/hivv/identity/</code>, mode 0600). The public identity is
     <strong>self-certifying</strong>: the principal <code>hivv_&lt;sha256(pubkey)[:32]&gt;</code> <em>is</em> a function of
@@ -229,5 +229,6 @@
 
 </div>
   <script src="/js/hivv-nav.js"></script>
+  <script src="/js/hivv-cmd.js"></script>
 </body>
 </html>

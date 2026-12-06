@@ -1592,7 +1592,7 @@
       <div class="map-panel">
         <div id="world-map"></div>
           <div class="map-overlay">
-            <div class="map-title">🌍 THE GLOBAL HIVV NETWORK</div>
+            <div class="map-title">🌍 THE GLOBAL HIVV NETWORK <button type="button" class="hivv-cmd-chip" data-hivv-cmd="hivv nodes" data-hivv-cmd-why="the same roster with locations, in your terminal"></button></div>
             <div class="map-subtitle">🐝 <span id="hivv-bee-count-hero" data-hivv-stat="bees.online" data-hivv-default="…">…</span> of <span data-hivv-stat="bees.registered" data-hivv-default="…">…</span> bees pooled together</div>
           </div>
           </div>
@@ -2131,6 +2131,7 @@
     </section>
 
     <!-- METRICS DASHBOARD -->
+    <div style="font-size:.72rem;letter-spacing:.14em;text-transform:uppercase;color:#00f0ff;font-weight:700;margin:0 0 10px;">📊 · Measured right now <button type="button" class="hivv-cmd-chip" data-hivv-cmd="hivv now" data-hivv-cmd-why="every one of these numbers, in your terminal"></button></div>
     <section class="metrics-grid">
       <div class="metric-card highlight">
         <div class="metric-value" id="metric-throughput" data-hivv-stat="performance.top_tps" data-hivv-format="dec1" data-hivv-default="—">—</div>
@@ -2162,7 +2163,7 @@
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
           </svg>
-          TRI-STATE AGENT GOVERNANCE
+          TRI-STATE AGENT GOVERNANCE <button type="button" class="hivv-cmd-chip" data-hivv-cmd="hivv policy" data-hivv-cmd-why="the same YES / MAYBE / NO defaults, in your terminal"></button>
         </div>
         <div class="tri-state-badges">
           <div class="tri-badge yes">
@@ -2185,7 +2186,7 @@
         <!-- Agent Fleet Activity -->
         <div class="panel">
           <div class="panel-header">
-            <span class="panel-title">🤖 LIVE AGENT ACTIVITY</span>
+            <span class="panel-title">🤖 LIVE AGENT ACTIVITY <button type="button" class="hivv-cmd-chip" data-hivv-cmd="hivv feed" data-hivv-cmd-why="the same feed, in your terminal"></button></span>
             <span class="panel-count" id="activity-count">0 events</span>
           </div>
           <div class="activity-feed" id="live-activity-feed">
@@ -2196,7 +2197,7 @@
         <!-- Routing Priority -->
         <div class="panel">
           <div class="panel-header">
-            <span class="panel-title">⚡ SELF-HEALING ROUTING</span>
+            <span class="panel-title">⚡ SELF-HEALING ROUTING <button type="button" class="hivv-cmd-chip" data-hivv-cmd="hivv route" data-hivv-cmd-why="the same routing dry-run, in your terminal"></button></span>
           </div>
           <div class="routing-steps">
             <div class="routing-step">
@@ -2238,13 +2239,13 @@
     <section class="charts-grid">
       <div class="panel">
         <div class="panel-header">
-          <span class="panel-title">📊 THROUGHPUT OVER TIME</span>
+          <span class="panel-title">📊 THROUGHPUT OVER TIME <button type="button" class="hivv-cmd-chip" data-hivv-cmd="hivv story" data-hivv-cmd-why="the same timeline as narrative, in your terminal"></button></span>
         </div>
         <div class="chart-container" id="throughput-chart"></div>
       </div>
       <div class="panel">
         <div class="panel-header">
-          <span class="panel-title">🔀 MODEL DISTRIBUTION (requests served, 72h)</span>
+          <span class="panel-title">🔀 MODEL DISTRIBUTION (requests served, 72h) <button type="button" class="hivv-cmd-chip" data-hivv-cmd="hivv models" data-hivv-cmd-why="the same catalog, in your terminal"></button></span>
         </div>
         <div class="chart-container" id="provider-chart"></div>
       </div>
@@ -4331,6 +4332,7 @@ curl https://hivv.org/v1/chat/completions \
        /api/hivv/stats and refreshes itself. No number on this site is
        typed into the HTML any more. -->
   <script src="/js/hivv-particles.js"></script>
+<script src="/js/hivv-cmd.js"></script>
 <script src="/js/hivv-live.js"></script>
   <script>
     HIVVLive.start({ intervalMs: 30000 });

@@ -40,7 +40,7 @@ h1{font-size:23px;margin:0 0 2px}.sub{color:var(--dim);font-size:13.5px;margin:0
 .leaflet-tile-pane.hivv-dark-tiles{filter:invert(1) hue-rotate(180deg) brightness(1.06) contrast(.88) saturate(.55)}
 </style><style>/* cross-page fade: the @view-transition opt-in must be INLINE in the page head — Chrome reads it while parsing head, so a JS-injected stylesheet (command.css) always arrived too late and every navigation aborted (tests/test_console_noise.py pins this). */@media (prefers-reduced-motion: no-preference){@view-transition{navigation:auto}}</style></head><body>
 <div class="head">
-<h1>🗺 The whole hive, on one map</h1>
+<h1>🗺 The whole hive, on one map <button type="button" class="hivv-cmd-chip" data-hivv-cmd="hivv nodes" data-hivv-cmd-why="the same roster with locations, in your terminal"></button></h1>
 <p class="sub">every bee, every connection, everything going on — refreshing itself <span class="pulse"></span></p>
 </div>
 
@@ -63,13 +63,14 @@ h1{font-size:23px;margin:0 0 2px}.sub{color:var(--dim);font-size:13.5px;margin:0
   <div class="card"><div class="k">Bees online</div><div class="v" id="bees" data-hivv-stat="bees.online" data-hivv-default="…">…</div><div class="n" id="beesn">of <span data-hivv-stat="bees.registered" data-hivv-default="…">…</span> registered</div></div>
 <div class="card"><div class="k">🔗 Bridges</div><div id="bridges" class="n">checking…</div></div>
 <div class="card"><div class="k">🐾 Yalla sightings</div><div id="paws" class="n">checking…</div></div>
-<div class="card"><div class="k">⚡ Activity</div><div id="ticker">loading…</div></div>
+<div class="card"><div class="k">⚡ Activity <button type="button" class="hivv-cmd-chip" data-hivv-cmd="hivv feed" data-hivv-cmd-why="the same feed, in your terminal"></button></div><div id="ticker">loading…</div></div>
 </div>
 </div>
 
 <script src="/lib/leaflet/leaflet.js"></script>
 <script src="/js/hivv-cadence.js"></script>
 <script src="/js/hivv-live-stream.js"></script>
+<script src="/js/hivv-cmd.js"></script>
 <script>
 // Where THIS hive actually is. It used to be a coordinate pair typed
 // into the page ([46.7331, -116.9899] - Moscow, Idaho), which is a lie the

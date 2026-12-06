@@ -90,13 +90,13 @@
 
   <!-- BEES -->
   <div class="card" id="beesCard" style="display:none">
-    <h2>🐝 Bees</h2>
+    <h2>🐝 Bees <button type="button" class="hivv-cmd-chip" data-hivv-cmd-for="/api/control/nodes"></button></h2>
     <div id="bees"><div class="empty">loading…</div></div>
   </div>
 
   <!-- APPROVALS -->
   <div class="card" id="grantsCard" style="display:none">
-    <h2>⚖️ Pending approvals</h2>
+    <h2>⚖️ Pending approvals <button type="button" class="hivv-cmd-chip" data-hivv-cmd-for="/api/policy/grants"></button></h2>
     <div id="grants"><div class="empty">loading…</div></div>
   </div>
 
@@ -106,6 +106,7 @@
 
 <div id="toast"></div>
 
+<script src="/js/hivv-cmd.js"></script>
 <script>
 (function () {
   const $ = (id) => document.getElementById(id);

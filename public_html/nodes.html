@@ -152,6 +152,32 @@
       transform: translateY(-2px);
       border-color: var(--past);
     }
+
+    /* the whole card opens the drawer — the list stays put behind it */
+    .node-card[data-node-id] { cursor: pointer; }
+    .node-when {
+      font-family: ui-monospace, Menlo, monospace;
+      font-size: 11.5px;
+      color: var(--text-muted);
+      margin: 0 0 12px;
+    }
+    .node-when.stale { color: var(--maybe); }
+    .asof {
+      display: inline-block;
+      font-family: ui-monospace, Menlo, monospace;
+      font-size: .58em;
+      font-weight: 400;
+      letter-spacing: .04em;
+      color: var(--text-muted);
+      margin-left: 10px;
+      vertical-align: middle;
+    }
+    .asof.stale { color: var(--maybe); }
+    .section-hint {
+      color: var(--text-secondary);
+      font-size: .85em;
+      margin: -12px 0 16px;
+    }
     
     .node-header {
       display: flex;
@@ -413,7 +439,8 @@
       </div>
     </div>
     
-    <h2 class="section-title">Your Nodes</h2>
+    <h2 class="section-title">Your Nodes <span class="asof" id="asof-nodes">…</span><button type="button" class="hivv-cmd-chip" data-hivv-cmd="hivv nodes" data-hivv-cmd-why="the same roster, in your terminal"></button></h2>
+    <p class="section-hint">click any card for everything the hub knows about that bee · <span id="clock-now">…</span></p>
     
 <!-- 🌍 Connected hives — the hive-to-hive bridge, watched live -->
     <div id="hives-section" style="display:none;margin:20px 0;border:1px solid var(--border);border-radius:12px;padding:16px 18px;background:rgba(34,197,94,.04)">
@@ -476,6 +503,11 @@
     </div>
   </div>
   
+  <script src="/js/hivv-cadence.js"></script>
+  <script src="/js/hivv-time.js"></script>
+  <script src="/js/hivv-cmd.js"></script>
+  <script src="/js/hivv-drawer.js"></script>
+  <script src="/js/hivv-node-detail.js"></script>
   <script>
     async function loadNodes() {
       try {
@@ -515,7 +547,7 @@
               <div style="text-align: center; padding: 40px;">
                 <div style="font-size: 3em; margin-bottom: 15px;">🖥️</div>
                 <div style="color: var(--text-muted); margin-bottom: 15px;">No nodes registered yet</div>
-                <button class="btn btn-primary" onclick="registerNode()">+ Register First Node</button>
+                <button class="btn btn-primary" id="register-first">+ Register First Node</button>
               </div>
             </div>
           `;
@@ -523,7 +555,7 @@
         }
 
         grid.innerHTML = data.nodes.map(node => `
-          <div class="node-card">
+          <div class="node-card" data-node-id="${attr(node.id)}">
             <div class="node-header">
               <div>
                 <div class="node-name">${escapeHtml(node.name)}</div>
@@ -561,13 +593,21 @@
               ${node.capabilities?.length ? `<span class="hardware-tag">${node.capabilities.slice(0,3).join(', ')}</span>` : ''}
             </div>
 
+            <div class="node-when" data-hb="${node.last_heartbeat || ''}">…</div>
+
             <div class="node-actions">
-              <button class="btn btn-primary" onclick="controlNode('${node.id}', 'start')">Start</button>
-              <button class="btn btn-secondary" onclick="controlNode('${node.id}', 'config')">Config</button>
+              <button class="btn btn-secondary" data-action="details" data-node="${attr(node.id)}">Details</button>
+              <button class="btn btn-primary" data-action="start" data-node="${attr(node.id)}">Start</button>
+              <button class="btn btn-secondary" data-action="config" data-node="${attr(node.id)}">Config</button>
             </div>
           </div>
         `).join('');
-        
+
+        // stamp the rows the moment they land — and stamp them again every
+        // second after, so a card cannot quietly age while nobody is looking
+        stampRows();
+        setAsof('asof-nodes', Date.now());
+
       } catch (err) {
         console.error('Failed to load nodes:', err);
       }
@@ -605,6 +645,15 @@
       return d.innerHTML;
     }
 
+    // escapeHtml escapes TEXT, and a double quote survives it — which is
+    // exactly what ends an attribute early (the database.html lesson). Any
+    // value that lands inside "…" goes through this instead.
+    function attr(v) {
+      return String(v == null ? '' : v)
+        .replace(/&/g, '&amp;').replace(/"/g, '&quot;')
+        .replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    }
+
     function formatUptime(seconds) {
       if (!seconds || seconds < 1) return '—';
       const d = Math.floor(seconds / 86400);
@@ -615,8 +664,73 @@
       return m + 'm';
     }
 
-    loadNodes();
-    setInterval(loadNodes, 10000);
+    // ── WHEN ───────────────────────────────────────────────────────────────
+    // Every card carries the moment it was measured, and the age keeps being
+    // rewritten once a second — a "seen 63s ago" that never moves is a lie.
+    const T = window.HIVVtime;
+
+    function setAsof(id, ts) {
+      const n = document.getElementById(id);
+      if (!n) return;
+      if (!ts) { n.textContent = 'no data yet'; n.classList.remove('stale'); return; }
+      n._ts = ts;
+      const age = Math.max(0, Math.round((Date.now() - ts) / 1000));
+      n.textContent = 'measured ' + T.stamp(ts) + ' · ' + T.ago(ts);
+      n.classList.toggle('stale', age > 120);
+      n.title = T.full(ts) + '  ·  ' + T.utc(ts);
+    }
+
+    function stampRows() {
+      document.querySelectorAll('#nodes-grid .node-when[data-hb]').forEach(function (n) {
+        const hb = Number(n.getAttribute('data-hb'));
+        if (!hb) {
+          n.textContent = 'never heartbeated';
+          n.classList.add('stale');
+          return;
+        }
+        n.textContent = 'seen ' + T.ago(hb) + '  ·  heartbeat ' + T.full(hb);
+        n.classList.toggle('stale', (Date.now() - hb) / 1000 > 180);
+        n.title = T.utc(hb);
+      });
+    }
+
+    function tickClock() {
+      const now = Date.now();
+      const c = document.getElementById('clock-now');
+      if (c) c.textContent = T.full(now) + '  ·  ' + T.utc(now);
+      stampRows();
+      const a = document.getElementById('asof-nodes');
+      if (a && a._ts) setAsof('asof-nodes', a._ts);
+    }
+
+    // ONE delegated listener on the grid. innerHTML is rebuilt every 10s, so a
+    // per-card listener (or an inline onclick — which is also the signature of
+    // the database.html bug) would either vanish or break: this survives.
+    document.getElementById('nodes-grid').addEventListener('click', function (e) {
+      const t = e.target;
+      if (!t || !t.closest) return;
+      const btn = t.closest('button');
+      if (btn) {
+        if (btn.id === 'register-first') { registerNode(); return; }
+        const action = btn.getAttribute('data-action');
+        const id = btn.getAttribute('data-node');
+        if (!action || !id) return;
+        if (action === 'details') {
+          if (window.HIVVnodeDetail) HIVVnodeDetail.open(id);
+          return;
+        }
+        controlNode(id, action);
+        return;
+      }
+      const card = t.closest('.node-card[data-node-id]');
+      if (card && window.HIVVnodeDetail) HIVVnodeDetail.open(card.getAttribute('data-node-id'));
+    });
+
+    // ── the tiered refresh contract of THIS page ──────────────────────────
+    // Pollers own no timers: one shared bucket per cadence, paused while the
+    // tab is hidden, and everything runs once immediately on return.
+    HIVVcadence.register({ name: 'nodes-roster', mechanism: 'poll', intervalMs: 10000, run: loadNodes });
+    HIVVcadence.register({ name: 'nodes-clock', mechanism: 'poll', intervalMs: 1000, run: tickClock });
   </script>
 <script>
 // bridge peers with their sampled pulse — one GET, cached15s by the API

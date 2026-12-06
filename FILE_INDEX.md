@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**885 files** · **846 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**892 files** · **853 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -434,6 +434,7 @@ _live-gateway test suite (node:test — needs a running gateway)_
 - `api/tests/cache.test.js` — node:test suite for the cache layer
 - `api/tests/circuit-breaker.test.js` — node:test suite for the circuit breaker
 - `api/tests/cloud-tier.test.js` — api/tests/cloud-tier.test.js — the cloud tier's two newest laws:
+- `api/tests/cmd-chip.test.js` — api/tests/cmd-chip.test.js — the "same data, in your terminal" chip.
 - `api/tests/code-store.test.js` — api/tests/code-store.test.js — the shared-memory door (CODEMEM Stage 1).
 - `api/tests/command-theme.test.js` — api/tests/command-theme.test.js — the shared design system, and the
 - `api/tests/company-instance.test.js` — api/tests/company-instance.test.js — A2.3: who owns this box, said once.
@@ -444,6 +445,7 @@ _live-gateway test suite (node:test — needs a running gateway)_
 - `api/tests/crypto-utils.test.js` — node:test suite for key encryption
 - `api/tests/dashboard.test.js` — node:test suite for the dashboard API
 - `api/tests/degenerate.test.js` — Degenerate-output guard — the HUB twin of the CLI's `_looks_degenerate`.
+- `api/tests/drawer.test.js` — api/tests/drawer.test.js — the slide-in detail panel.
 - `api/tests/dream-routes.test.js` — The dream wall routes — big wild ideas, honestly stored.
 - `api/tests/edge.test.js` — api/tests/edge.test.js — THE EDGE (K1.1/K1.2/K1.3 of
 - `api/tests/egress-guard.test.js` — api/tests/egress-guard.test.js — the privacy boundary (HIVV_PRIVATE_PLAN R1/P2).
@@ -832,14 +834,18 @@ _shared page components — the ONE nav, the ONE live-stats binding, suggestion 
 - `public_html/js/feedback-queue.js` — public_html/js/feedback-queue.js — THE QUEUE, for the operator.
 - `public_html/js/hivv-bench-panel.js` — js/hivv-bench-panel.js — the Command Center's 🧪 BENCHMARKS view.
 - `public_html/js/hivv-cadence.js` — HIVV Cadence — the tiered refresh framework.
+- `public_html/js/hivv-cmd.js` — HIVVcmd — "the same data, in your terminal" — ONE component, every page.
 - `public_html/js/hivv-dashboard.js` — HIVV Dashboard - Core JavaScript Library
+- `public_html/js/hivv-drawer.js` — HIVVdrawer — the slide-in detail panel — ONE component, every page.
 - `public_html/js/hivv-guard-panel.js` — js/hivv-guard-panel.js — the Command Center's 🛡️ HIVV-GUARD view.
 - `public_html/js/hivv-live-stream.js` — HIVV Stream — the ONE client for GET /api/live/stream (SSE).
 - `public_html/js/hivv-live.js` — THE one live-stats binding — fills every [data-hivv-stat] element from /api/hivv/stats, never a typed number
 - `public_html/js/hivv-nav.js` — THE one navigation — lists every page the site serves, marks the current one, live bee pill
+- `public_html/js/hivv-node-detail.js` — HIVVnodeDetail — "tell me about THAT bee" — one drawer, every page.
 - `public_html/js/hivv-particles.js` — HIVV Particles — live network connections with moving particles.
 - `public_html/js/hivv-sign.js` — public_html/js/hivv-sign.js — browser-side Ed25519 for the proposal funnel.
 - `public_html/js/hivv-suggest.js` — suggestion-chip component shared by every chat surface
+- `public_html/js/hivv-time.js` — HIVVtime — WHEN did this happen? One place, every page.
 - `public_html/js/hivv-tools-panel.js` — js/hivv-tools-panel.js — the Command Center's 🧰 TOOLKIT view.
 - `public_html/js/models.js` — HIVV MODELS — the model discovery hub (/models/).
 - `public_html/js/observatory.js` — HIVV Observatory — the five capability doors (HIVV_OBSERVATORY_PLAN.md).
@@ -1100,6 +1106,7 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_cli_parser.py` — Regression tests for the CLI argument parser.
 - `tests/test_cli_private_refusal.py` — tests/test_cli_private_refusal.py — C2: the CLI on a private install.
 - `tests/test_cli_spinner.py` — The CLI's waiting screen — an animated line on STDERR, never on stdout.
+- `tests/test_cmd_chips.py` — The site-wide "suggest command" chips, and the WHEN law on /live/ and /nodes.
 - `tests/test_codemem.py` — hivv learn / hivv recall — CODEMEM v0, the shared engineering memory.
 - `tests/test_company_backups.py` — A2.7 — automatic, configurable backups: the backup script, round-tripped.
 - `tests/test_company_privacy.py` — tests/test_company_privacy.py — the network-isolation suite.

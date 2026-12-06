@@ -635,6 +635,7 @@ while (true) {
       <span class="method-badge get">GET</span>
       <span class="endpoint-path">/api/hivv/stats</span>
       <span class="endpoint-desc">THE canonical live numbers — what the website itself shows</span>
+      <button type="button" class="hivv-cmd-chip" data-hivv-cmd="hivv now" data-hivv-cmd-why="the same live numbers, in your terminal"></button>
     </div>
     <p style="font-size:0.85rem;color:#94a3b8;">
       One endpoint, every number. <code>null</code> means <i>no data</i> — never <code>0</code> — and
@@ -711,6 +712,7 @@ while (true) {
       <span class="method-badge get">GET</span>
       <span class="endpoint-path">/api/control/nodes</span>
       <span class="endpoint-desc">List all registered nodes with metrics</span>
+      <button type="button" class="hivv-cmd-chip" data-hivv-cmd="hivv nodes" data-hivv-cmd-why="the same roster, in your terminal"></button>
     </div>
     <p style="font-size:0.85rem;color:#94a3b8;">
       Public endpoint — no auth required. Returns node details including status, capabilities, local models, system info, and live metrics.
@@ -896,6 +898,7 @@ HIVV_TELEMETRY=disabled     HIVV_EXTERNAL_TOOLS=disabled
 <!-- U0001F41D THE live numbers — one endpoint (/api/hivv/stats), one binding,
      every page. No number on this site is typed into the HTML any more. -->
 <script src="/js/hivv-live.js"></script>
+<script src="/js/hivv-cmd.js"></script>
 <script>HIVVLive.start({ intervalMs: 30000 });</script>
   <script src="/js/hivv-nav.js"></script>
 </body>

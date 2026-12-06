@@ -197,7 +197,7 @@
     <!-- ═══ the cards ═══ -->
     <section class="md-panel" id="md-catalog"
              title="source: /api/models · /api/free/models · /api/partner/models · /api/control/nodes · /api/hive/perf · /api/provenance/by-model · /v1/free/observatory/models · /api/capabilities/route/dry-run">
-      <h2>📚 EVERY MODEL THE HIVE KNOWS <span class="md-badge">click a card to inspect it · add up to 10 to the comparison</span></h2>
+      <h2>📚 EVERY MODEL THE HIVE KNOWS <span class="md-badge">click a card to inspect it · add up to 10 to the comparison</span><button type="button" class="hivv-cmd-chip" data-hivv-cmd="hivv models" data-hivv-cmd-why="the same model catalog, in your terminal"></button></h2>
       <div class="md-grid" id="md-grid" data-md-grid><div class="md-empty">loading the model doors…</div></div>
     </section>
 
@@ -228,6 +228,7 @@
 
   <script src="/js/hivv-live.js"></script>
   <script src="/js/models.js"></script>
+  <script src="/js/hivv-cmd.js"></script>
   <script>ModelsHub.start();</script>
   <script src="/js/hivv-nav.js"></script>
 </body>

@@ -12,6 +12,7 @@
        every CDN, so these charts never ran. The CDN stays as a fallback. -->
   <script src="/lib/chartjs/chart.umd.min.js"></script>
   <script src="/js/hivv-cadence.js"></script>
+  <script src="/js/hivv-cmd.js"></script>
   <style>
     :root {
       --past: #a855f7;
@@ -160,7 +161,7 @@
 <body>
 <div class="container">
 
-<h1>System Status</h1>
+<h1>System Status <button type="button" class="hivv-cmd-chip" data-hivv-cmd="hivv doctor" data-hivv-cmd-why="the same health report, in your terminal"></button></h1>
 <p class="subtitle">Live infrastructure metrics and HIVV Protocol network status.</p>
 
 <div class="hivv-section">
@@ -231,25 +232,25 @@
 
 <div class="grid grid-2" style="margin-top: 20px;">
   <div class="card">
-    <h3 style="color: #74b9ff; margin-top: 0;">CPU Load (last 60 samples)</h3>
+    <h3 style="color: #74b9ff; margin-top: 0;">CPU Load (last 60 samples)<button type="button" class="hivv-cmd-chip" data-hivv-cmd="hivv pct --watch=5" data-hivv-cmd-why="the same load, live, in your terminal"></button></h3>
     <div class="chart-wrap"><canvas id="cpu-chart"></canvas></div>
     <noscript><p style="color:#888;">[CPU chart - enable JavaScript]</p></noscript>
   </div>
   <div class="card">
-    <h3 style="color: #ffd93d; margin-top: 0;">GPU Utilization</h3>
+    <h3 style="color: #ffd93d; margin-top: 0;">GPU Utilization<button type="button" class="hivv-cmd-chip" data-hivv-cmd="hivv gpu" data-hivv-cmd-why="the same GPUs, in your terminal"></button></h3>
     <div class="chart-wrap"><canvas id="gpu-chart"></canvas></div>
     <noscript><p style="color:#888;">[GPU chart - enable JavaScript]</p></noscript>
   </div>
 </div>
 
 <div class="card">
-  <h2 style="color: #ff6b6b; margin-top: 0;">Recent Activity</h2>
+  <h2 style="color: #ff6b6b; margin-top: 0;">Recent Activity <button type="button" class="hivv-cmd-chip" data-hivv-cmd="hivv feed" data-hivv-cmd-why="the same feed, in your terminal"></button></h2>
   <p style="color: #888; font-size: 0.9em;">The last things the hive did — policy decisions, incidents, proposals and honey. <a href="/api/activity/recent" style="color: #74b9ff;">View raw JSON →</a></p>
   <div id="recent-activity" style="color: #888;">Loading...</div>
 </div>
 
 <div class="card">
-  <h2 style="color: #ff9f43; margin-top: 0;">Key Pool</h2>
+  <h2 style="color: #ff9f43; margin-top: 0;">Key Pool <button type="button" class="hivv-cmd-chip" data-hivv-cmd="hivv keys" data-hivv-cmd-why="the same key inventory, in your terminal"></button></h2>
   <p style="color: #888; font-size: 0.9em;">Donated API keys currently powering AI inference. <a href="/donate.html" style="color: #ff9f43;">Donate yours →</a></p>
   <div id="pool-stats" style="color: #888;">Loading...</div>
 </div>

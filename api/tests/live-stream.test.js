@@ -135,6 +135,16 @@ test('LIVE: the door answers (skips until deployed)', async (t) => {
   assert.ok(Array.isArray(recent.events));
   assert.equal(typeof recent.ring_max, 'number');
   for (const ev of recent.events) {
+    // `refresh` rides the SAME ring: it is the realtime-dashboard poke and
+    // carries only {at, kind, topic} from a closed vocabulary (pinned below,
+    // in the emitRefresh test). Asserting only the three traffic kinds made
+    // this door fail whenever a node registered — which on a live hive is
+    // every few seconds, so the test was red for a reason that was not a bug.
+    if (ev.kind === 'refresh') {
+      assert.deepEqual(Object.keys(ev).sort(), ['at', 'kind', 'topic']);
+      assert.equal(typeof ev.topic, 'string');
+      continue;
+    }
     assert.ok(ev.kind === 'request' || ev.kind === 'routing' || ev.kind === 'result');
     assert.equal(typeof ev.at, 'number');
     for (const leak of ['principal', 'prompt', 'ip_address', 'error_message']) {

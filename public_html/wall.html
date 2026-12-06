@@ -33,7 +33,7 @@
 
   <div class="hero">
     <div class="kicker">hivv.org · share cards</div>
-    <h1>🖼️ The Bee Wall</h1>
+    <h1>🖼️ The Bee Wall <button type="button" class="hivv-cmd-chip" data-hivv-cmd-for="/api/hive/leaderboard" data-hivv-cmd-why="the same leaderboard, in your terminal"></button></h1>
     <div class="sub">Every bee's share card, one grid — each one is served by the same door
     <strong style="color:#fff">/api/hive/share-card/&lt;bee&gt;.svg</strong>. A bee that opts out
     with <strong style="color:#fff">hivv share --card-off</strong> is simply not rendered here:
@@ -50,6 +50,7 @@
   </footer>
 </div>
 
+<script src="/js/hivv-cmd.js"></script>
 <script>
 // One fetch, honest states: loading → the wall → "no stats yet" → error
 // naming the door. Every string is written with textContent or built from

@@ -70,7 +70,7 @@ a{color:var(--gold)}
 </style><style>/* cross-page fade: the @view-transition opt-in must be INLINE in the page head — Chrome reads it while parsing head, so a JS-injected stylesheet (command.css) always arrived too late and every navigation aborted (tests/test_console_noise.py pins this). */@media (prefers-reduced-motion: no-preference){@view-transition{navigation:auto}}</style></head><body>
 <div class="wrap">
 
-<h1>📜 Proposals</h1>
+<h1>📜 Proposals <button type="button" class="hivv-cmd-chip" data-hivv-cmd="hivv proposals --all" data-hivv-cmd-why="the same proposals, in your terminal"></button></h1>
 <p class="sub">everything the hive has been asked to change — and what each brain thought of it</p>
 <p class="lede">Any bee can file a proposal from its own terminal with
 <code>hivv propose "…" --evidence "…"</code> or <code>hivv propose mypro.md</code>.
@@ -116,6 +116,7 @@ five votes — one issue beats five.</p>
 </div>
 
 <script src="/js/hivv-sign.js"></script>
+<script src="/js/hivv-cmd.js"></script>
 <script>
 (function () {
   var ALL = [];
