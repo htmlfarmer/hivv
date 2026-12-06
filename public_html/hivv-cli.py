@@ -4,12 +4,12 @@
 Pure stdlib (no pip install). Connects to hivv.org as a CLIENT.
 
 Subcommands (operator / local):
-  on                 turn HIVV ON: agent + tool server + auto-start on boot
-  off                turn HIVV OFF: stop both, stay off after a reboot
-  start              start the local hivv agent (background)
-  stop               stop the local hivv agent (for now — returns at reboot;
-                    `hivv off` is the one that stays off)
-  restart            stop + start
+  start              start agent + tool server + set auto-start (stays on)
+  stop               stop agent + tool server + turn auto-start off
+  restart            restart agent + tool server (keeps auto-start)
+  on / off           aliases for start / stop
+                    [--scope user|system] asks once, when this box has
+                    never decided: this account, or every account
   status             pid, uptime, last heartbeat, last error
   logs [N] [-f]      tail ~/.local/share/hivv/agent.log
   free               host mem + swap + disk + per-process RSS
@@ -2534,7 +2534,58 @@ def _plist_set(path: Path, key: str, value: bool) -> tuple[bool, str]:
     return (False, f"{key} not present in {path}")
 
 
-def _install_agent_boot(start: bool = True) -> tuple[bool, str]:
+# ── WHOSE boot persistence? user vs system scope ──────────────────────────
+#
+# Everything below used to be `systemctl --user` only, which quietly means
+# "this one account". On a shared box that is the wrong default for some
+# people and the right one for others — so when a box has NEVER decided, we
+# ASK. Once a unit exists its scope already IS the decision, and re-asking
+# would let somebody move a service they did not know was scoped.
+_BOOT_UNIT = "hivv-agent.service"
+_BOOT_UNIT_SYS_DIR = "/etc/systemd/system"
+
+
+def _boot_unit_path(scope: str = "user") -> Path:
+    """Where the agent unit lives for this scope.
+
+    system scope is /etc (root, every account); user scope is ~/.config
+    (this account only). Both are the SAME unit text — only the directory
+    and the systemctl flag differ."""
+    if scope == "system":
+        return Path(_BOOT_UNIT_SYS_DIR) / _BOOT_UNIT
+    return Path.home() / ".config" / "systemd" / "user" / _BOOT_UNIT
+
+
+def _systemctl_scope(scope: str) -> str:
+    """The systemctl scope flag: "--user" or "" (system, sudo -n inside)
+    _systemctl). Kept in one place so no call site has to remember that
+    system scope is the EMPTY string rather than "system"."""
+    return "--user" if scope != "system" else ""
+
+
+def _ask_boot_scope() -> str:
+    """Ask WHO auto-start applies to: every user on this box, or just you.
+
+    Only called when the box has never decided (no unit anywhere). Once a
+    unit exists its scope IS the decision — asking again would invite
+    somebody to move a service they did not know was scoped.
+
+    A piped or scripted run takes "user" without a word: a script must
+    never grow a prompt, and "user" is the only choice that needs no sudo
+    (the same law _llm_ask_scope states). --scope skips the question too."""
+    if not sys.stdin.isatty():
+        return "user"
+    print(f"  Who should {APP} start automatically?")
+    print("    [1] just me    — this account only (no sudo)   default")
+    print("    [2] all users  — every account on this box (needs sudo)")
+    try:
+        raw = input("  choice [1]: ").strip().lower()
+    except EOFError:
+        return "user"
+    return "system" if raw in ("2", "all", "system", "everyone", "users") else "user"
+
+
+def _install_agent_boot(start: bool = True, scope: str = "user") -> tuple[bool, str]:
     """Create the agent's boot unit if this box has none. (ok, message)
 
     `hivv boot yes` used to die with "no systemd unit yet — run `hivv start`
@@ -2594,41 +2645,63 @@ def _install_agent_boot(start: bool = True) -> tuple[bool, str]:
         return (True, "installed LaunchAgent org.hivv.agent")
     if plat == "Windows":
         return (False, "Windows auto-start is not wired up yet")
-    if not _systemd_user_available():
+    if scope != "system" and not _systemd_user_available():
         return (False, "no systemd user session on this box")
-    unit_path = Path.home() / ".config" / "systemd" / "user" / "hivv-agent.service"
+    unit_path = _boot_unit_path(scope)
     if unit_path.exists():
-        return (True, "systemd unit already installed")
-    try:
-        ensure_dirs()
-        unit_path.parent.mkdir(parents=True, exist_ok=True)
-        unit_path.write_text(_agent_unit_text())
-    except OSError as e:
-        return (False, f"could not write {unit_path}: {e}")
-    if _systemctl("--user", "daemon-reload") != 0:
-        return (False, "systemctl --user daemon-reload failed")
-    return (True, "installed systemd unit hivv-agent.service")
+        return (True, f"systemd unit already installed ({scope} scope)")
+    text = _agent_unit_text()
+    if scope == "system":
+        # /etc is root. Stage the file in our own state dir first, so a
+        # refusal hands back a command that actually runs — "needs root" on
+        # its own leaves the user with nothing to paste, and sudo -n must
+        # never prompt (a password question hangs a scripted run).
+        stage = STATE_DIR / _BOOT_UNIT
+        try:
+            ensure_dirs()
+            stage.write_text(text)
+        except OSError as e:
+            return (False, f"could not stage the unit: {e}")
+        try:
+            p = subprocess.run(["sudo", "-n", "cp", str(stage), str(unit_path)],
+                               capture_output=True, text=True, timeout=30)
+        except Exception as e:
+            return (False, f"could not run sudo: {e}")
+        if p.returncode != 0:
+            hint = f"sudo cp {stage} {unit_path} && sudo systemctl daemon-reload && sudo systemctl enable --now hivv-agent"
+            return (False, "needs root to write /etc — run:\n    " + hint)
+    else:
+        try:
+            ensure_dirs()
+            unit_path.parent.mkdir(parents=True, exist_ok=True)
+            unit_path.write_text(text)
+        except OSError as e:
+            return (False, f"could not write {unit_path}: {e}")
+    if _systemctl(_systemctl_scope(scope), "daemon-reload") != 0:
+        return (False, f"systemctl {_systemctl_scope(scope)} daemon-reload failed")
+    return (True, f"installed systemd unit {_BOOT_UNIT} ({scope} scope)")
 
 
-def _ensure_agent_boot(start: bool = True) -> tuple[bool, str]:
+def _ensure_agent_boot(start: bool = True, scope: str = "user") -> tuple[bool, str]:
     """Make this box come back after a reboot. (changed, message)
 
     The default is ON — "hivv stays on across reboots unless the user
     specifies otherwise" — so a box that has never been decided gets its
     unit installed and enabled. The ONE thing that stops it is the durable
-    `hivv boot no` marker; `hivv off` deliberately does not write that
-    marker, because the next `hivv on`/`hivv start` is supposed to undo it.
+    `hivv boot no` marker, which `hivv stop` deliberately does not write:
+    the next `hivv start` is supposed to undo a stop, not a preference.
 
-    Asymmetry, on purpose: `hivv start` RESPECTS the marker (it is the weak
-    verb — "run it now" must not silently reverse a preference), while
-    `hivv on` clears it first (it is the strong verb — it promises the box
-    comes back, so it has to be able to make that true)."""
+    `scope` is "user" (this account) or "system" (every account) — the
+    question `_ask_boot_scope()` asks when a box has never decided. Once a
+    unit exists its scope is already chosen and this function returns
+    early, so the question cannot move a service somebody did not know was
+    scoped."""
     if _boot_off_marked():
         state, detail = _boot_state()
         if state == "enabled":
             # The preference says off but something enabled the unit —
             # keep the preference truthful rather than leave two answers.
-            _systemctl("--user", "disable", "hivv-agent.service")
+            _disable_agent_boot()
             return (True, "auto-start: off (your `hivv boot no` setting)")
         return (False, "auto-start: off (you set `hivv boot no` — `hivv boot yes` to change)")
     state, detail = _boot_state()
@@ -2636,7 +2709,7 @@ def _ensure_agent_boot(start: bool = True) -> tuple[bool, str]:
         return (False, "auto-start: on")
     if state == "unsupported":
         return (False, f"auto-start: {detail}")
-    ok_install, msg = _install_agent_boot(start=start)
+    ok_install, msg = _install_agent_boot(start=start, scope=scope)
     if not ok_install:
         return (False, f"auto-start: not set up — {msg}")
     plat = platform.system()
@@ -2645,24 +2718,30 @@ def _ensure_agent_boot(start: bool = True) -> tuple[bool, str]:
     # Linux: enable — that is the reboot half. Starting is separate, so a
     # caller that is ABOUT to start the agent (`hivv start`) can ask for
     # persistence without racing its own launch.
-    rc = _systemctl("--user", "enable", "hivv-agent.service")
+    flag = _systemctl_scope(scope)
+    rc = _systemctl(flag, "enable", _BOOT_UNIT)
     if rc != 0:
-        return (False, "auto-start: systemctl --user enable hivv-agent.service failed")
+        return (False, f"auto-start: systemctl {flag} enable {_BOOT_UNIT} failed")
     if start:
         # enabling must not leave the agent stopped when the caller wants it up
-        _systemctl("--user", "start", "hivv-agent.service")
-        return (True, "auto-start: on (hivv-agent.service enabled)")
-    return (True, "auto-start: on (hivv-agent.service enabled, not started)")
+        _systemctl(flag, "start", _BOOT_UNIT)
+        return (True, f"auto-start: on ({_BOOT_UNIT} enabled, {scope} scope)")
+    return (True, f"auto-start: on ({_BOOT_UNIT} enabled, {scope} scope, not started)")
 
 
-def _disable_agent_boot() -> tuple[bool, str]:
+def _disable_agent_boot(scope: str | None = None) -> tuple[bool, str]:
     """Turn auto-start OFF. (changed, message) — the inverse of
     _ensure_agent_boot, and it must be just as thorough: a half-disabled
     box is the bug this whole section exists to prevent.
 
     Handles all three ways a box can be set up — the systemd USER unit, a
     system-scope unit (some installs write one), and the macOS LaunchAgent
-    — and reports honestly when it could not find any of them."""
+    — and reports honestly when it could not find any of them.
+
+    `scope` pins the answer (`hivv boot no --scope system`); None DETECTS,
+    preferring the user unit and falling back to system — which is what
+    `hivv stop` wants, since it must disable whichever one is actually
+    carrying the box."""
     plat = platform.system()
     if plat == "Darwin":
         plist_path = Path.home() / "Library" / "LaunchAgents" / "org.hivv.agent.plist"
@@ -2685,24 +2764,26 @@ def _disable_agent_boot() -> tuple[bool, str]:
     if not _systemd_user_available():
         return (False, "auto-start: no systemd user session to disable")
     # Prefer the user unit; fall back to system scope, exactly as cmd_boot does.
-    unit = "hivv-agent.service"
-    scope = "--user"
-    if _service_state(unit) is None:
-        sys_state = None
-        try:
-            r = subprocess.run(["systemctl", "show", unit, "-p", "LoadState",
-                                "--no-pager"], capture_output=True, text=True, timeout=8)
-            sys_state = (r.stdout or "").strip()
-        except Exception:
-            pass
-        if sys_state and "not-found" not in sys_state:
-            scope = "system"
-        else:
-            return (False, "auto-start: not installed (no unit to disable)")
-    rc = _systemctl(scope, "disable", unit)
+    unit = _BOOT_UNIT
+    if scope is None:
+        scope = "user"
+        if _service_state(unit) is None:
+            sys_state = None
+            try:
+                r = subprocess.run(["systemctl", "show", unit, "-p", "LoadState",
+                                    "--no-pager"], capture_output=True, text=True, timeout=8)
+                sys_state = (r.stdout or "").strip()
+            except Exception:
+                pass
+            if sys_state and "not-found" not in sys_state:
+                scope = "system"
+            else:
+                return (False, "auto-start: not installed (no unit to disable)")
+    flag = _systemctl_scope(scope)
+    rc = _systemctl(flag, "disable", unit)
     if rc != 0:
-        return (False, f"auto-start: systemctl {scope} disable {unit} failed")
-    return (True, f"auto-start: off ({unit} disabled, {scope})")
+        return (False, f"auto-start: systemctl {flag} disable {unit} failed")
+    return (True, f"auto-start: off ({unit} disabled, {scope} scope)")
 
 
 # ── failure forensics: what the hub needs to know ABOUT a failed update ─────
@@ -8443,6 +8524,20 @@ def _llm_component(what: str, action: str) -> tuple[bool, str]:
     return did1 or did2, " → ".join(parts)
 
 
+def _top_level(args, names) -> bool:
+    """True when the USER typed one of these commands, rather than an
+    internal caller reaching for a process bounce.
+
+    `hivv update` and `hivv restart` both reach cmd_start/cmd_stop through
+    their own namespaces, and those mean "bounce the process" — not
+    "change what this box does after a reboot". Without this, a routine
+    agent restart during an update would print "auto-start: off" and then,
+    two lines later, turn it back on: a message that is false the moment
+    it is read. The dispatched command name is the only thing that can
+    tell the two apart, so main() records it."""
+    return getattr(args, "_dispatched", None) in names
+
+
 def cmd_start(args) -> None:
     what = getattr(args, "what", None) or "all"
     if what in ("llm", "ollama"):
@@ -8462,6 +8557,11 @@ def cmd_start(args) -> None:
     # STAY ON ACROSS REBOOTS — the default the user asked for. `hivv start`
     # is a request for hivv to be running, and "running" includes tomorrow.
     #
+    # WHOSE reboot is asked about only when this box has never decided:
+    # once a unit exists its scope already answers that, and asking again
+    # would let somebody move a service they did not know was scoped.
+    # --scope skips the question for scripts and CI.
+    #
     # start=False: this is the PERSISTENCE half only. Starting the agent is
     # what the rest of this function does, and doing it here would race our
     # own launch. It also runs BEFORE _systemd_agent_state(), so a fresh box
@@ -8470,9 +8570,29 @@ def cmd_start(args) -> None:
     #
     # A durable `hivv boot no` short-circuits inside _ensure_agent_boot, so
     # a user who said no still gets exactly what they asked for.
-    changed, boot_msg = _ensure_agent_boot(start=False)
+    scope = getattr(args, "scope", None)
+    if not scope and _boot_state()[0] == "not-installed":
+        scope = _ask_boot_scope()
+    changed, boot_msg = _ensure_agent_boot(start=False, scope=scope or "user")
     if changed:
         print(f"  {boot_msg}")
+
+    # THE TOOL SERVER IS PART OF "STARTED". `hivv on` is an alias for this
+    # function, so agent + tools can never drift apart — the half-on box
+    # (agent up, tools dead) is exactly the state these commands exist to
+    # make unrepresentable.
+    #
+    # Placed BEFORE the agent launch ON PURPOSE: cmd_start exits from half a
+    # dozen places (already running / started via systemd / direct spawn) and
+    # a block at the bottom would be reached by only one of them. Gated on
+    # the user having typed it, so `hivv update` bouncing the agent does not
+    # print a tool-server report nobody asked for.
+    if what == "all" and _top_level(args, ("start", "on")):
+        try:
+            cmd_tools(_ArgNamespace(action="on"))
+        except SystemExit as e:
+            if e.code:
+                warn(f"the agent will still start - the tool server did not; see {APP} tools status")
     sd = _systemd_agent_state()
     # active/activating → systemd (or an in-flight start job) owns this; trust
     # systemd's MainPID — NOT state.node_id (that's stale after any prior run).
@@ -8594,6 +8714,29 @@ def cmd_stop(args) -> None:
         did2, msg2 = _llm_component("ollama", "stop")
         if did2:
             print(f"  ollama: {msg2}")
+
+    # THE TOOL SERVER and AUTO-START — `hivv stop` / `hivv off` are the
+    # whole box, not just the agent. Order matters: the tool server first
+    # (the agent supervises it, so it has to go while the agent is still
+    # alive to observe), then auto-start (nothing comes back at the next
+    # reboot either), then the agent last.
+    #
+    # Both gated on the user having typed it. An internal bounce —
+    # hivv update restarting a stale agent, cmd_restart falling back to
+    # stop/start — means "restart the process", not "change what this box
+    # does after a reboot". Printing "auto-start: off" two lines before
+    # turning it back on is a message that is false the moment it is read.
+    if _top_level(args, ("stop", "off")):
+        if what == "all":
+            try:
+                cmd_tools(_ArgNamespace(action="off"))
+            except SystemExit as e:
+                if e.code:
+                    warn(f"the tool server did not stop cleanly; see {APP} tools status")
+        if what in ("all", "agent"):
+            _changed, msg = _disable_agent_boot(getattr(args, "scope", None))
+            print(f"  {msg}")
+
     sd = _systemd_agent_state()
     if sd == "active":
         # Stop THROUGH systemd — a bare kill would be resurrected in 10s by
@@ -8614,7 +8757,7 @@ def cmd_stop(args) -> None:
                     except (OSError, ValueError):
                         pass
                 ok("stopped (systemd: hivv-agent.service)")
-                _print_stop_note()
+                _print_stop_note(args)
                 return
             warn(f"systemctl stop failed: {(r.stderr or r.stdout or '').strip()[:200]} — falling back to signal")
         except Exception as e:
@@ -8644,120 +8787,63 @@ def cmd_stop(args) -> None:
     except (OSError, ValueError):
         pass
     ok(f"stopped (was pid={pid})")
-    _print_stop_note()
+    _print_stop_note(args)
 
 
-def _print_stop_note() -> None:
-    """Say what "stopped" means for the NEXT BOOT — because the answer to
-    "I stopped it, why is it back?" is otherwise discovered after a
-    reboot, which is the worst possible time to learn it.
+def _print_stop_note(args) -> None:
+    """After a stop, say what the NEXT BOOT will do — because finding that
+    out after the reboot is the worst possible time to learn it.
 
-    `hivv stop` deliberately does NOT change boot persistence: it is the
-    systemd verb (stop now), and the box still comes back at the next boot.
-    `hivv off` is the one that means off. Two verbs, two meanings, and the
-    difference printed rather than assumed."""
+    `hivv stop` / `hivv off` now turn auto-start OFF along with the stop,
+    so the usual answer is simply "it stays off". The one case worth
+    flagging is the opposite: auto-start still ON, which means the box IS
+    coming back and this stop was only temporary.
+
+    Internal bounces never reach here — see _top_level()."""
+    if not _top_level(args, ("stop", "off")):
+        return
     state, _ = _boot_state()
     if state == "enabled":
-        print(f"  \033[2mnote: it will come back after a reboot — `{APP} off` to "
-              f"stay off, `{APP} stop` was only for now\033[0m")
+        print(f"  \033[33mnote:\033[0m auto-start is still ON — this box WILL "
+              f"come back at the next reboot. To stay off: `{APP} boot no`")
     elif state == "not-installed":
-        print(f"  \033[2mnote: no boot unit, so it stays off after a reboot — "
-              f"`{APP} on` sets that up\033[0m")
+        print(f"  \033[2mnote: no boot unit, so it stays off after a reboot\033[0m")
+    else:
+        print(f"  \033[2mnote: stays off after a reboot — `{APP} start` brings "
+              f"it back\033[0m")
 
 
 def cmd_on(args) -> None:
-    """Turn HIVV ON — agent, tool server, and boot persistence together.
+    """`hivv on` — an ALIAS for `hivv start`.
 
-        hivv on        start the agent + the tool server + survive reboots
-        hivv off       stop both, and do NOT come back after a reboot
+    Kept as its own name so help can say "alias" and so the two can never
+    drift: this does nothing but call the real thing. `start` is the
+    command; `on` is the word people reach for."""
+    cmd_start(args)
 
-    WHY THESE TWO EXIST ALONGSIDE start/stop/restart
-    `start`/`stop`/`restart` act on the AGENT — and only the agent. `hivv stop`
-    is undone by the next reboot (that is what "stop" means to systemd), and
-    neither of them touches the tool server at all.
 
-    `on`/`off` are the INTENT verbs — the answer to "is hivv running on this
-    box, and will it still be running tomorrow?" Both halves of that
-    question get answered, because leaving them to be inferred is how a box
-    ends up half-on: agent up, tool server dead, nothing set to come back.
-    That half-on box is the state these two exist to make unrepresentable.
+def cmd_off(args) -> None:
+    """`hivv off` — an ALIAS for `hivv stop`.
 
-    SCOPE: AGENT + TOOL SERVER ONLY. The managed LLM is not touched — it has
-    its own verb (`hivv llm start|stop`) and turning someone's llama on or
-    off as a side effect of a switch this general would be a surprise, not
-    a convenience.
+    Same reasoning as cmd_on, same one-line delegation. `stop` stops the
+    agent, the tool server and auto-start; `off` is how people spell
+    "make it go away", and both must end at the same place."""
+    cmd_stop(args)
 
-    The DEFAULT IS ON. A user who did nothing gets a box that survives a
-    reboot; opting out is the explicit act (`hivv off`, or `hivv boot no` for
-    "start it now but never at boot")."""
-    print(f"\033[1m{APP} on\033[0m — bringing the box up\n")
 
-    # 1. the agent. `what="agent"` on purpose — see the docstring above.
-    cmd_start(_ArgNamespace(what="agent"))
+def _restart_tools() -> None:
+    """`hivv restart` bounces the tool server too — restart means both.
 
-    # 2. the tool server. Separate owner, separate flag, separate failure —
-    #    and it is the half people forget, so it is not optional here.
+    Respects an explicit `hivv tools off`: that flag is the user last
+    word, and a restart must not resurrect something they turned down."""
+    if not _tools_desired():
+        return
+    _tools_stop()          # the restart ingredient — never disables
     try:
         cmd_tools(_ArgNamespace(action="on"))
     except SystemExit as e:
         if e.code:
-            warn("the agent is up but the tool server did not start — "
-                 f"see: {APP} tools status")
-
-    # 3. boot persistence — the half that makes "on" mean anything tomorrow.
-    #
-    # `hivv on` is the STRONG verb: it promises "and it survives a reboot",
-    # so it clears the durable `hivv boot no` marker first. Without this the
-    # box would come up with auto-start off and `hivv on` would have lied
-    # about the one thing it exists to guarantee. `hivv start` is the weak
-    # verb and still respects the marker — see _ensure_agent_boot().
-    _boot_mark(True)
-    changed, msg = _ensure_agent_boot()
-    print(f"  {msg}")
-    if not _boot_off_marked() and not _linger_enabled():
-        print(f"  \033[33mnote:\033[0m a user unit needs lingering to survive logout/reboot:")
-        print(f"    sudo loginctl enable-linger {os.environ.get('USER', '$USER')}")
-    print(f"\n  {APP} off    → turn all of it off and keep it off")
-    print(f"  {APP} status → what is running right now")
-
-
-def cmd_off(args) -> None:
-    """Turn HIVV OFF — agent, tool server, AND boot persistence.
-
-    The inverse of `hivv on`, and the reason it exists: `hivv stop` only
-    stops the agent for now (the unit stays enabled, so the next reboot
-    brings it straight back), and it never touched the tool server at all.
-    A user who wants the box quiet has to be able to say so in one word.
-
-    Order matters — stop the things that could resurrect each other FIRST,
-    then record the intent. The watchdog runs inside the agent, so killing
-    the agent last would let it restart the tool server between our two
-    commands."""
-    print(f"\033[1m{APP} off\033[0m — turning the box off\n")
-
-    # 1. the tool server FIRST: it is supervised by the agent (and by
-    #    systemd/pm2 on their own), so it must be disabled while the agent
-    #    is still alive to observe the order.
-    try:
-        cmd_tools(_ArgNamespace(action="off"))
-    except SystemExit as e:
-        if e.code:
-            warn("the tool server did not stop cleanly")
-
-    # 2. boot persistence next, so nothing starts at the next boot either.
-    #    `hivv off` is transient — it does NOT write the `hivv boot no`
-    #    marker — so a later `hivv on`/`hivv start` reverses it. Someone who
-    #    wants "never again" says `hivv boot no`, and that one IS durable.
-    changed, msg = _disable_agent_boot()
-    print(f"  {msg}")
-
-    # 3. the agent LAST — everything it supervises is already off. Agent
-    #    only, same scope reason as `hivv on`: the LLM is not ours to stop.
-    cmd_stop(_ArgNamespace(what="agent"))
-
-    print(f"\n  {APP} on     → turn it all back on")
-    print(f"  {APP} boot no → same, but durable: never auto-start this box")
-    print(f"  {APP} status → confirm what is left running")
+            warn(f"the tool server did not come back; see {APP} tools status")
 
 
 def cmd_restart(args) -> None:
@@ -8780,9 +8866,19 @@ def cmd_restart(args) -> None:
     # PERSISTENCE half so it cannot race the restart below. It runs before
     # _systemd_agent_state() so a box with no unit installs one first and
     # then restarts THROUGH systemd rather than falling back to signals.
-    changed, boot_msg = _ensure_agent_boot(start=False)
+    scope = getattr(args, "scope", None)
+    if not scope and _boot_state()[0] == "not-installed":
+        scope = _ask_boot_scope()
+    changed, boot_msg = _ensure_agent_boot(start=False, scope=scope or "user")
     if changed:
         print(f"  {boot_msg}")
+    # RESTART MEANS BOTH — the tool server bounces with the agent, or
+    # `hivv restart` would be the one verb that quietly leaves half the
+    # stack running its old code. Done here, before the agent paths below
+    # diverge, so both the systemd fast path and the stop/start fallback
+    # get it exactly once.
+    if what == "all":
+        _restart_tools()
     sd = _systemd_agent_state()
     if sd is not None:
         # atomic within systemd — no stop/start window for a duplicate to slip in
@@ -8999,10 +9095,21 @@ def cmd_boot(args) -> None:
             "the agent runs as a background process there")
 
     else:
-        # systemd — prefer the USER unit; fall back to the system unit.
-        unit = "hivv-agent.service"
+        # systemd. --scope pins the answer; without it, prefer the USER unit
+        # and fall back to a system one — the same preference
+        # _disable_agent_boot uses, so `hivv boot yes` and `hivv boot no`
+        # can never end up talking about two different units.
+        unit = _BOOT_UNIT
+        want_scope = getattr(args, "scope", None)      # "user" | "system" | None
+        if want_scope is None and want and _boot_state()[0] == "not-installed":
+            # Undecided box, and they are turning it ON: the one moment the
+            # question is worth asking. --scope skips it; a piped run takes
+            # "user" without a word (see _ask_boot_scope).
+            want_scope = _ask_boot_scope()
         scope = "--user"
-        if _service_state(unit) is None:
+        if want_scope == "system":
+            scope = ""
+        elif want_scope is None and _service_state(unit) is None:
             # no user unit — maybe a system-wide one
             sys_state = None
             try:
@@ -9012,20 +9119,22 @@ def cmd_boot(args) -> None:
             except Exception:
                 pass
             if sys_state and "not-found" not in sys_state:
-                scope = "system"
-            else:
-                # No unit anywhere. `hivv start` does NOT install one (it is
-                # _self_repair, ten minutes in, that does) — so this hint
-                # used to send people in a circle. Install it ourselves.
-                done, msg = _install_agent_boot()
-                if not done:
-                    die(f"no systemd unit {unit} yet and it could not be "
-                        f"installed: {msg}")
-                print(f"  \033[32m✓\033[0m {msg}")
+                scope = ""
         if want:
             _boot_mark(True)
         else:
             _boot_mark(False)
+        if want and _service_state(unit) is None:
+            # No unit anywhere. `hivv start` does NOT install one (it is
+            # _self_repair, ten minutes in, that does) — so this hint used
+            # to send people in a circle. Install it ourselves, in the
+            # scope that was just chosen.
+            chosen = "system" if scope == "" else "user"
+            done, msg = _install_agent_boot(scope=chosen)
+            if not done:
+                die(f"no systemd unit {unit} yet and it could not be "
+                    f"installed: {msg}")
+            print(f"  \033[32m✓\033[0m {msg}")
         action = "enable" if want else "disable"
         cmd = ["systemctl"] + (["--user"] if scope == "--user" else []) + [action, unit]
         try:
@@ -39193,27 +39302,41 @@ def build_parser() -> argparse.ArgumentParser:
         sp.add_argument("--hub", default=None, help=f"override hub URL (default {HUB})")
 
     # operator / local
-    sp = sub.add_parser("start",    help="start the local hivv agent (+ managed LLM)")
+    # --scope answers the "all users or just you?" question that `hivv start`
+    # and `hivv boot yes` ask when a box has never decided. Passing it skips
+    # the prompt — which is what a script, a CI run, or somebody who already
+    # knows their answer needs. It maps to systemctl --user vs a system unit.
+    def add_boot_scope(sp):
+        sp.add_argument("--scope", choices=("user", "system"), default=None,
+                        help="whose auto-start: user (this account) · system "
+                             "(every account, needs sudo). Omitted = ask, when undecided")
+
+    sp = sub.add_parser("start",    help="start agent + tool server + set auto-start (alias: on)")
     sp.add_argument("what", nargs="?", choices=("all", "agent", "llm", "ollama"), default="all",
                     help="all (default) = agent + managed LLM · or just one part")
-    sp = sub.add_parser("stop",     help="stop the local hivv agent (+ managed LLM)")
+    add_boot_scope(sp)
+    sp = sub.add_parser("stop",     help="stop agent + tool server + turn auto-start off (alias: off)")
     sp.add_argument("what", nargs="?", choices=("all", "agent", "llm", "ollama"), default="all",
                     help="all (default) = agent + managed LLM · or just one part")
-    sp = sub.add_parser("restart",  help="restart agent + LLM (partial: agent|llm|ollama)")
+    add_boot_scope(sp)
+    sp = sub.add_parser("restart",  help="restart agent + tool server (partial: agent|llm|ollama)")
     sp.add_argument("what", nargs="?", choices=("all", "agent", "llm", "ollama"), default="all",
                     help="all (default) = agent + managed LLM · or just one part")
-    # NOTE: no `what` positional, and deliberately no LLM scope. `on`/`off`
-    # are defined as AGENT + TOOL SERVER — the local model is a separate
-    # decision with its own verb (`hivv llm start|stop`), and silently
-    # starting or killing someone's llama because they typed `hivv on` is
-    # exactly the kind of surprise these two exist to remove.
-    sp = sub.add_parser("on",       help="turn hivv ON: agent + tools + survive reboots")
-    sp = sub.add_parser("off",      help="turn hivv OFF: stop agent + tools, stay off after reboot")
+    add_boot_scope(sp)
+    # `on` / `off` are ALIASES: cmd_on calls cmd_start, cmd_off calls
+    # cmd_stop, one line each, so the pair can never drift from the real
+    # thing. They carry no `what` because there is nothing to choose — the
+    # whole stack is what somebody typing `hivv on` means.
+    sp = sub.add_parser("on",       help="alias for `start` — bring the whole box up")
+    add_boot_scope(sp)
+    sp = sub.add_parser("off",      help="alias for `stop` — take the whole box down")
+    add_boot_scope(sp)
 
     sp = sub.add_parser("status",   help="pid, uptime, last heartbeat, last error")
     sp = sub.add_parser("boot",     help="auto-start the agent at login (yes|no|on|off)")
     sp.add_argument("state", nargs="?", default=None,
                     help="yes|no (on|off work too). Omit to just REPORT the setting.")
+    add_boot_scope(sp)
     sp = sub.add_parser("link",      help="make YOUR CLONE the copy `hivv` runs")
     sp.add_argument("path", nargs="?", default=None,
                     help="path to a hivv-cli.py (default: this clone's public_html/)")
@@ -44566,6 +44689,10 @@ def main(argv: list[str]) -> None:
     if getattr(args, "hub", None):
         HUB = args.hub
     _normalize_bool_args(args)
+    # Record WHAT was typed, so cmd_start/cmd_stop can tell a person asking
+    # to change this box from an internal caller (hivv update, cmd_restart)
+    # merely bouncing the process. See _top_level().
+    args._dispatched = cmd_name
     COMMANDS[cmd_name](args)
 
 
@@ -44709,13 +44836,12 @@ def _print_root_help() -> None:
 hub = {HUB}   version = {VERSION}
 
 \033[1mOperator / local subcommands:\033[0m
-  on                 turn HIVV ON: agent + tool server + auto-start on boot
-                    (the LLM is separate: hivv llm start|stop)
-  off                turn HIVV OFF: stop both, and stay off after a reboot
-  start              start the local hivv agent (background, heartbeats to hub)
-  stop               stop the local hivv agent (comes back at the next reboot;
-                    use `hivv off` to stay off)
-  restart            stop + start
+  start              start agent + tool server + set auto-start (stays on)
+  stop               stop agent + tool server + turn auto-start off
+  restart            restart agent + tool server (keeps auto-start)
+  on                 alias for `start`   ·   off   alias for `stop`
+                    both take [--scope user|system] — asked once when this
+                    box has never decided: just me, or every account
   status             pid, uptime, last heartbeat, last error
   logs [N] [-f]      tail ~/.local/share/hivv/agent.log (last N lines; -f to follow)
   free               host memory + swap + disk + per-process RSS
@@ -44969,11 +45095,11 @@ def _help_search(query: str) -> bool:
 
 def _print_sub_help(cmd: str) -> None:
     table = {
-        "on":        "turn HIVV ON — agent + tool server + survive a reboot\n  usage: hivv on\n  starts both, sets auto-start, and clears a stale `hivv boot no`\n  (the strong verb — `hivv start` still respects that setting)\n  scope: agent + tools. The LLM is separate: hivv llm start|stop\n  inverse: hivv off   (start/stop are the agent-only verbs — see hivv stop)",
-        "off":       "turn HIVV OFF — stop agent + tool server, stay off after a reboot\n  usage: hivv off\n  stops both, disables auto-start, and does NOT come back at the next boot\n  scope: agent + tools. The LLM is separate: hivv llm start|stop\n  durable version: hivv boot no   ·  inverse: hivv on",
-        "start":     "start the local hivv agent (background)\n  usage: hivv start [all|agent|llm|ollama]\n  STAYS ON: start also sets auto-start up, so the box comes back after a\n  reboot — unless you have run `hivv boot no`, which start respects.\n  start does NOT touch the tool server; `hivv on` starts that too.",
-        "stop":      "stop the local hivv agent (for now — it returns at the next reboot)\n  usage: hivv stop [all|agent|llm|ollama]\n  stop does NOT change boot persistence: the unit stays enabled, so a\n  reboot brings the agent back. To stay off, use `hivv off` (or\n  `hivv boot no` for never-auto-start). It also never touched the tool\n  server — `hivv off` stops that too.",
-        "restart":   "stop + start (and keeps auto-start, like start)\n  usage: hivv restart [all|agent|llm|ollama]\n  atomic within systemd — no stop/start window for a duplicate agent.\n  Sets auto-start up the same way `hivv start` does, so a restart never\n  quietly leaves the box with nothing to come back to.",
+        "on":        "alias for `start` — bring the whole box up\n  usage: hivv on [--scope user|system]\n  one line that calls hivv start: agent + tool server + auto-start,\n  so the pair can never drift apart. See hivv start.",
+        "off":       "alias for `stop` — take the whole box down\n  usage: hivv off [--scope user|system]\n  one line that calls hivv stop: agent + tool server + auto-start off,\n  so it stays off after a reboot. See hivv stop.",
+        "start":     "start agent + tool server + set auto-start (alias: on)\n  usage: hivv start [all|agent|llm|ollama] [--scope user|system]\n  STAYS ON: start brings up the tool server too and sets auto-start,\n  so the box comes back after a reboot — unless you ran `hivv boot no`,\n  which start respects.\n  scope: asked once when this box has never decided; --scope skips it.",
+        "stop":      "stop agent + tool server + turn auto-start OFF (alias: off)\n  usage: hivv stop [all|agent|llm|ollama] [--scope user|system]\n  STAYS OFF: stop takes down the tool server as well and disables\n  auto-start, so a reboot does not bring it back. `hivv start` reverses\n  it; `hivv boot no` is the durable version.",
+        "restart":   "restart agent + tool server (partial: agent|llm|ollama)\n  usage: hivv restart [all|agent|llm|ollama] [--scope user|system]\n  atomic within systemd — no stop/start window for a duplicate agent.\n  Bounces the tool server too (restart means both), and keeps auto-start\n  exactly as it was.",
         "status":    "pid, uptime, last heartbeat, last error, hub_health",
         "info":      "hub URL, version, install paths",
         "logs":      "tail ~/.local/share/hivv/agent.log\n  args: [N=50] [-f|--follow]",
@@ -44993,7 +45119,7 @@ def _print_sub_help(cmd: str) -> None:
         "health":    "GET /api/health",
         "metrics":   "GET /api/control/metrics/global\n  flag: --local   print this bee's local CPU/GPU/MEM/DISK snapshot",
         "nodes":     "table view of all registered nodes (fits your terminal) + hive TOTALS\n  flag: --json   output raw JSON",
-        "boot":      "auto-start the agent at login (survive reboot)\n  usage: hivv boot yes | hivv boot no   (on/off work too)\n  bare:   hivv boot          → report the current setting",
+        "boot":      "auto-start the agent at login (survive reboot)\n  usage: hivv boot yes | hivv boot no [--scope user|system]   (on/off work too)\n  bare:   hivv boot          → report the current setting\n  scope:  asked once when this box has never decided — user = this\n          account only (no sudo), system = every account (needs sudo)\n  `hivv boot no` is the ONE setting `hivv start` will not override",
         "link":      "make YOUR CLONE the copy `hivv` runs (git pull = live updates)\n  usage: hivv link [path/to/hivv-cli.py]\n  alias: none — unlink to go back",
         "unlink":    "freeze the link into a standalone copy (snapshot; hivv update then moves it to the hub)",
         "tests-for": "I edited <file> — which tests must I run?\n  usage: hivv tests-for <file>... | --diff [REF] | --refresh\n  reads tests/TESTMAP.json (pinned fresh by the suite itself)",

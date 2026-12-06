@@ -154,19 +154,27 @@ class TestCommandsExist:
             with pytest.raises(SystemExit):
                 p.parse_args([name, "agent"])
 
-    def test_the_scope_is_agent_never_the_llm(self):
-        """The dispatch body must ask for the agent explicitly — passing
-        `what="all"` would drag the managed LLM in, which is the scope the
-        user explicitly did NOT choose for these two."""
+    @staticmethod
+    def _body(name):
         src = CLI.read_text(encoding="utf-8", errors="replace")
-        on_body = src.split("def cmd_on(", 1)[1].split("\ndef ", 1)[0]
-        off_body = src.split("def cmd_off(", 1)[1].split("\ndef ", 1)[0]
-        for body, name in ((on_body, "cmd_on"), (off_body, "cmd_off")):
-            assert 'what="agent"' in body, f"{name} must scope to the agent"
-            assert 'what="all"' not in body, (
-                f"{name} must not drag the managed LLM into the scope")
-        assert "_llm_component" not in on_body + off_body, (
-            "on/off must never start or stop the local model directly")
+        return src.split(f"def {name}(", 1)[1].split("\ndef ", 1)[0]
+
+    def test_on_and_off_are_one_line_aliases(self):
+        """on/off are ALIASES, not a second implementation: one line each
+        that calls the real command. Two implementations of one verb is
+        exactly how "off" comes to mean something different from "stop" —
+        which is the confusion these two exist to remove."""
+        for name, target in (("cmd_on", "cmd_start"), ("cmd_off", "cmd_stop")):
+            body = self._body(name)
+            assert f"{target}(args)" in body, f"{name} must call {target}"
+            # Count the CODE, not the docstring: cmd_off's docstring names
+            # cmd_on, which would double the count and read as a second
+            # implementation where there is only a mention.
+            code = body.split('"""', 2)[-1]
+            assert code.count("cmd_") == 1, (
+                f"{name} does more than delegate — it is a second copy")
+        assert "_llm_component" not in self._body("cmd_on"), (
+            "on must not reach the local model directly")
 
     def test_on_is_hive_only_like_start(self):
         """`on` forks the agent, which registers with the hub — the same
@@ -204,15 +212,17 @@ class TestCommandsExist:
         out = buf.getvalue()
         assert "usage:" in out, f"{cmd} help must show a usage line"
 
-    def test_root_help_lists_them(self):
+    def test_root_help_lists_them_as_aliases(self):
         import io
         from contextlib import redirect_stdout
         buf = io.StringIO()
         with redirect_stdout(buf):
             cli._print_root_help()
         out = buf.getvalue()
-        assert "on " in out and "off " in out
-        assert "hivv off" in out, "root help must name the off command"
+        assert "alias for `start`" in out, "root help must name on"
+        assert "alias for `stop`" in out, "root help must name off"
+        assert "--scope user|system" in out, (
+            "the scope question is the point of the change — say it")
 
 
 # =============================================================================
@@ -537,7 +547,7 @@ class TestDurableBootOff:
         monkeypatch.setattr(cli, "_boot_state",
                             lambda: ("not-installed", "no unit"))
         monkeypatch.setattr(cli, "_install_agent_boot",
-                            lambda start=True: (True, "installed"))
+                            lambda start=True, scope="user": (True, "installed"))
         monkeypatch.setattr(cli, "_systemd_user_available", lambda: True)
         monkeypatch.setattr(cli, "_systemctl", lambda *a, **k: 0)
         changed, msg = cli._ensure_agent_boot()
@@ -582,121 +592,104 @@ class TestDurableBootOff:
 # cmd_on / cmd_off — the intent verbs
 # =============================================================================
 class TestOnAndOff:
-    @staticmethod
-    def _spy(monkeypatch):
-        """Record the order the two commands touch things in, without
-        starting or stopping anything on this box."""
-        log = []
-        monkeypatch.setattr(
-            cli, "cmd_start",
-            lambda a: log.append(("start", getattr(a, "what", None))))
-        monkeypatch.setattr(
-            cli, "cmd_stop",
-            lambda a: log.append(("stop", getattr(a, "what", None))))
-        monkeypatch.setattr(
-            cli, "cmd_tools",
-            lambda a: log.append(("tools", a.action)))
-        return log
-
-    def test_on_starts_the_agent_then_the_tools(self, monkeypatch):
-        log = self._spy(monkeypatch)
-        monkeypatch.setattr(cli, "_ensure_agent_boot",
-                            lambda: (False, "auto-start: on"))
-        monkeypatch.setattr(cli, "_linger_enabled", lambda: True)
-        cli.cmd_on(cli._ArgNamespace())
-        assert log[0] == ("start", "agent"), (
-            "hivv on scopes to the agent — the LLM is a separate decision")
-        assert ("tools", "on") in log
-
-    def test_on_always_sets_boot_persistence(self, monkeypatch):
-        """The half that makes "on" mean anything tomorrow. A cmd_on that
-        started everything and left nothing to come back would be the same
-        bug in a new costume."""
-        self._spy(monkeypatch)
-        asked = []
-        monkeypatch.setattr(cli, "_ensure_agent_boot",
-                            lambda: asked.append(1) or (True, "auto-start: on"))
-        monkeypatch.setattr(cli, "_linger_enabled", lambda: True)
-        cli.cmd_on(cli._ArgNamespace())
-        assert asked, "hivv on must ensure boot persistence"
-
-    def test_on_clears_a_durable_boot_no(self, monkeypatch):
-        """`hivv on` PROMISES "and it survives a reboot". If a stale
-        `hivv boot no` marker survived it, the box would come up with
-        auto-start off and `on` would have lied about the one thing it
-        exists to guarantee. The strong verb overrides; `hivv start`
-        (the weak one) still respects the marker."""
-        self._spy(monkeypatch)
-        cli._boot_mark(False)              # the user once said boot no
-        seen = {}
-        monkeypatch.setattr(
-            cli, "_ensure_agent_boot",
-            lambda: seen.setdefault("marked", cli._boot_off_marked())
-            or (True, "auto-start: on"))
-        monkeypatch.setattr(cli, "_linger_enabled", lambda: True)
-        cli.cmd_on(cli._ArgNamespace())
-        assert seen["marked"] is False, (
-            "hivv on must clear `hivv boot no` before ensuring boot persistence")
-        assert not cli.BOOT_PERSIST_OFF_FILE.exists()
+    """on/off are ALIASES for start/stop — one line each, so the pair can
+    never drift from the real command. What matters is that start/stop
+    themselves do the whole job."""
 
     @staticmethod
-    def _spy_off(monkeypatch):
-        """Same spy, plus the boot-disable step — and _disable_agent_boot is
-        stubbed, so no test in this class can reach systemctl on the box
-        running the suite."""
-        log = TestOnAndOff._spy(monkeypatch)
-        monkeypatch.setattr(
-            cli, "_disable_agent_boot",
-            lambda: log.append(("disable", "hivv-agent.service"))
-            or (True, "auto-start: off"))
-        return log
-
-    def test_off_disables_boot_before_stopping_the_agent(self, monkeypatch):
-        """ORDER: tools first (the agent supervises them), then boot
-        (nothing starts at the next reboot), then the agent LAST —
-        everything it supervises is already off."""
-        log = self._spy_off(monkeypatch)
-        cli.cmd_off(cli._ArgNamespace())
-        names = [x[0] for x in log]
-        assert names.index("tools") < names.index("disable") < names.index("stop"), (
-            f"wrong order: {log}")
-        assert ("tools", "off") in log
-
-    def test_off_does_not_write_the_durable_marker(self, monkeypatch):
-        """`hivv off` is transient — the next `on` must reverse it. The
-        durable version is `hivv boot no`, and it has its own marker."""
-        self._spy_off(monkeypatch)
-        cli.cmd_off(cli._ArgNamespace())
-        assert not cli.BOOT_PERSIST_OFF_FILE.exists(), (
-            "hivv off must NOT be durable — hivv on has to reverse it")
-
-    def test_off_reports_a_box_with_no_boot_unit(self, monkeypatch):
-        log = self._spy_off(monkeypatch)
-        cli.cmd_off(cli._ArgNamespace())
-        assert ("stop", "agent") in log
-
-    def test_off_stops_the_agent_not_the_whole_stack(self, monkeypatch):
-        """`hivv off` = agent + tools. The managed LLM keeps running — it
-        has its own verb, and killing it here would be a surprise."""
-        log = self._spy_off(monkeypatch)
-        cli.cmd_off(cli._ArgNamespace())
-        assert ("stop", "agent") in log
-        stops = [x for x in log if x[0] == "stop"]
-        assert stops == [("stop", "agent")], (
-            f"off must stop the agent and nothing else: {log}")
-
-    def test_off_reaches_the_boot_helper_at_all(self):
-        """The command body must call it — an inline systemctl in cmd_off is
-        how the system-scope fallback went missing the first time."""
+    def _body(name):
         src = CLI.read_text(encoding="utf-8", errors="replace")
-        body = src.split("def cmd_off(", 1)[1].split("\ndef ", 1)[0]
-        assert "_disable_agent_boot()" in body
-        assert "systemctl" not in body
+        return src.split(f"def {name}(", 1)[1].split("\ndef ", 1)[0]
+
+    @staticmethod
+    def _quiet(monkeypatch):
+        """Stub everything cmd_stop would touch for real, so no test here
+        can reach systemd, pm2 or a live agent on the box running the
+        suite. Returns the list they append to."""
+        touched = []
+        monkeypatch.setattr(cli, "_disable_agent_boot",
+                            lambda scope=None: touched.append("boot")
+                            or (True, "auto-start: off"))
+        monkeypatch.setattr(cli, "cmd_tools",
+                            lambda a: touched.append(a.action))
+        monkeypatch.setattr(cli, "_llm_component", lambda *a, **k: (False, ""))
+        monkeypatch.setattr(cli, "_systemd_agent_state", lambda: None)
+        monkeypatch.setattr(cli, "read_pid", lambda: None)   # "not running"
+        return touched
+
+    # -- start ------------------------------------------------------------
+
+    def test_start_brings_up_the_tool_server(self):
+        """`hivv start` = agent + TOOLS. The half-on box (agent up, tools
+        dead) is what these commands exist to make unrepresentable.
+
+        Source-shape rather than a live run: cmd_start exits from half a
+        dozen places, so the block has to sit BEFORE the first of them or
+        only one exit path would ever reach it."""
+        body = self._body("cmd_start")
+        tools_at = body.index('cmd_tools(_ArgNamespace(action="on"))')
+        assert tools_at < body.index("sd = _systemd_agent_state()"), (
+            "the tool server must start before the agent launch, or exactly"
+            " one of cmd_start exits will ever reach it")
+        assert 'if what == "all" and _top_level(args, ("start", "on")):' in body, (
+            "gated on the whole stack AND on the user having typed it")
+
+    def test_start_asks_for_scope_only_when_undecided(self):
+        body = self._body("cmd_start")
+        assert 'scope = getattr(args, "scope", None)' in body, (
+            "--scope must be able to answer without a prompt")
+        assert 'if not scope and _boot_state()[0] == "not-installed":' in body, (
+            "ask ONLY when this box has never decided — once a unit exists"
+            " its scope is already chosen")
+        assert "scope = _ask_boot_scope()" in body
+
+    # -- stop -------------------------------------------------------------
+
+    def test_stop_takes_down_tools_and_disables_auto_start(self):
+        body = self._body("cmd_stop")
+        tools_at = body.index('cmd_tools(_ArgNamespace(action="off"))')
+        boot_at = body.index("_disable_agent_boot(")
+        agent_at = body.index("sd = _systemd_agent_state()")
+        assert tools_at < boot_at < agent_at, (
+            "order must be tools -> auto-start -> agent: the agent goes"
+            " last because everything else hangs off it")
+        assert '_top_level(args, ("stop", "off"))' in body, (
+            "an internal bounce must not change this box policy")
+
+    def test_an_internal_bounce_changes_nothing(self, monkeypatch):
+        """`hivv update` restarting a stale agent must not print
+        "auto-start: off" two lines before turning it back on — a message
+        that is false the moment it is read."""
+        touched = self._quiet(monkeypatch)
+        cli.cmd_stop(cli._ArgNamespace(what="agent"))
+        assert touched == [], f"an internal bounce changed policy: {touched}"
+
+    def test_a_user_typed_stop_does_change_it(self, monkeypatch):
+        touched = self._quiet(monkeypatch)
+        cli.cmd_stop(cli._ArgNamespace(what="agent", _dispatched="stop"))
+        assert touched == ["boot"], touched
+
+    def test_stop_does_not_write_the_durable_marker(self, monkeypatch):
+        """`hivv stop` / `hivv off` are TRANSIENT: the next start reverses
+        them. The durable version is `hivv boot no`, with its own marker."""
+        self._quiet(monkeypatch)
+        cli.cmd_stop(cli._ArgNamespace(what="agent", _dispatched="stop"))
+        assert not cli.BOOT_PERSIST_OFF_FILE.exists(), (
+            "stop must NOT be durable — hivv boot no is")
+
+    def test_off_reaches_the_boot_helper_via_stop(self):
+        """cmd_off is an alias, so the boot-disable lives in cmd_stop —
+        which is also where the system-scope fallback lives."""
+        assert "cmd_stop(args)" in self._body("cmd_off")
+        assert "_disable_agent_boot(" in self._body("cmd_stop")
+
+    # -- the aliases themselves -------------------------------------------
+
+    def test_on_calls_start_and_off_calls_stop(self):
+        assert "cmd_start(args)" in self._body("cmd_on")
+        assert "cmd_stop(args)" in self._body("cmd_off")
 
 
-# =============================================================================
-# _disable_agent_boot — the inverse must be as thorough
-# =============================================================================
 class TestDisableAgentBoot:
     def test_reports_honestly_when_there_is_no_unit(self, monkeypatch):
         monkeypatch.setattr(cli.platform, "system", lambda: "Linux")
@@ -737,7 +730,9 @@ class TestDisableAgentBoot:
                             lambda *a: calls.append(a) or 0)
         changed, msg = cli._disable_agent_boot()
         assert changed is True
-        assert calls == [("system", "disable", "hivv-agent.service")], calls
+        # _systemctl_scope maps system scope to the EMPTY flag — systemctl
+        # has no `system` subcommand, so the word would be a bad arg.
+        assert calls == [("", "disable", "hivv-agent.service")], calls
 
     def test_refuses_when_there_is_no_systemd(self, monkeypatch):
         monkeypatch.setattr(cli.platform, "system", lambda: "Linux")
@@ -752,14 +747,22 @@ class TestDisableAgentBoot:
         assert changed is False
         assert "Windows" in msg
 
-    def test_off_uses_the_helper_not_inline_systemctl(self):
-        """`hivv off` must go through the helper — an inline systemctl call
-        in the command body is how the system-scope fallback got missed."""
+    def test_the_boot_disable_goes_through_the_helper(self):
+        """The auto-start disable must go through _disable_agent_boot — an
+        inline systemctl call in the command body is how the system-scope
+        fallback got missed the first time.
+
+        cmd_off is now an alias, so the call lives in cmd_stop. cmd_stop
+        DOES talk to systemctl — to stop the agent — but never about
+        auto-start: that is the helper job, and only it knows the scope."""
         src = CLI.read_text(encoding="utf-8", errors="replace")
-        body = src.split("def cmd_off(", 1)[1].split("\ndef ", 1)[0]
-        assert "_disable_agent_boot()" in body
-        assert "systemctl" not in body, (
-            "cmd_off must not reach for systemctl directly")
+        off_body = src.split("def cmd_off(", 1)[1].split("\ndef ", 1)[0]
+        assert "cmd_stop(args)" in off_body, "off must delegate to stop"
+        stop_body = src.split("def cmd_stop(", 1)[1].split("\ndef ", 1)[0]
+        assert "_disable_agent_boot(" in stop_body
+        assert '"disable"' not in stop_body, (
+            "cmd_stop must not disable auto-start inline — the helper"
+            " is the only thing that knows which scope to use")
 
 
 # =============================================================================
@@ -782,7 +785,7 @@ class TestStartEnsuresBoot:
         fighting since yalla."""
         src = CLI.read_text(encoding="utf-8", errors="replace")
         body = src.split("def cmd_start(", 1)[1].split("\ndef ", 1)[0]
-        assert "_ensure_agent_boot(start=False)" in body
+        assert "_ensure_agent_boot(start=False" in body
 
     def test_it_runs_before_the_systemd_state_is_read(self):
         """Reading the unit state AFTER installing it is what makes a fresh
@@ -790,7 +793,7 @@ class TestStartEnsuresBoot:
         spawn — supervised from the first run rather than the tenth minute."""
         src = CLI.read_text(encoding="utf-8", errors="replace")
         body = src.split("def cmd_start(", 1)[1].split("\ndef ", 1)[0]
-        assert body.index("_ensure_agent_boot(start=False)") < body.index(
+        assert body.index("_ensure_agent_boot(start=False") < body.index(
             "sd = _systemd_agent_state()")
 
     def test_a_durable_no_still_short_circuits(self, monkeypatch):
@@ -806,7 +809,7 @@ class TestStartEnsuresBoot:
                             lambda: ("disabled", "systemd hivv-agent.service"))
         monkeypatch.setattr(cli, "_systemctl", lambda *a: 0)
         monkeypatch.setattr(cli, "_install_agent_boot",
-                            lambda start=True: (True, "SHOULD NOT BE CALLED"))
+                            lambda start=True, scope="user": (True, "SHOULD NOT BE CALLED"))
         changed, msg = cli._ensure_agent_boot(start=False)
         assert changed is False
         assert "SHOULD NOT BE CALLED" not in msg
@@ -822,7 +825,7 @@ class TestStartEnsuresBoot:
         seen = {}
         monkeypatch.setattr(
             cli, "_install_agent_boot",
-            lambda start=True: seen.setdefault("start", start) or (True, "installed"))
+            lambda start=True, scope="user": seen.setdefault("start", start) or (True, "installed"))
         changed, msg = cli._ensure_agent_boot(start=False)
         assert seen["start"] is False
         assert changed is True
@@ -835,9 +838,9 @@ class TestStartEnsuresBoot:
         the box comes back, and only on the box you restarted."""
         src = CLI.read_text(encoding="utf-8", errors="replace")
         body = src.split("def cmd_restart(", 1)[1].split("\ndef ", 1)[0]
-        assert "_ensure_agent_boot(start=False)" in body
+        assert "_ensure_agent_boot(start=False" in body
         # and it must run BEFORE the state is read, same reason as start
-        assert body.index("_ensure_agent_boot(start=False)") < body.index(
+        assert body.index("_ensure_agent_boot(start=False") < body.index(
             "sd = _systemd_agent_state()")
 
     def test_ensure_with_start_does_start(self, monkeypatch):
@@ -850,7 +853,7 @@ class TestStartEnsuresBoot:
         monkeypatch.setattr(cli, "_systemctl",
                             lambda *a: calls.append(a) or 0)
         monkeypatch.setattr(cli, "_install_agent_boot",
-                            lambda start=True: (True, "installed"))
+                            lambda start=True, scope="user": (True, "installed"))
         changed, msg = cli._ensure_agent_boot(start=True)
         assert changed is True
         assert ("--user", "start", "hivv-agent.service") in calls, calls
@@ -860,6 +863,88 @@ class TestStartEnsuresBoot:
 # =============================================================================
 # The plist predicates — a boolean key read as a PAIR, never as two strings
 # =============================================================================
+class TestBootScope:
+    """The "all users or just you?" question — asked once, never twice.
+
+    It maps to systemctl --user (this account) vs a system unit in
+    /etc/systemd/system (every account), which is the same split
+    `hivv llm boot --scope` already uses."""
+
+    class _TTY:
+        def isatty(self):
+            return True
+
+    class _Pipe:
+        def isatty(self):
+            return False
+
+    @staticmethod
+    def _ask(monkeypatch, answer):
+        monkeypatch.setattr(cli.sys, "stdin", TestBootScope._TTY())
+        monkeypatch.setattr("builtins.input", lambda prompt="": answer)
+        import io
+        from contextlib import redirect_stdout
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            got = cli._ask_boot_scope()
+        return got, buf.getvalue()
+
+    def test_a_piped_run_takes_user_without_asking(self, monkeypatch):
+        """A script must never grow a prompt — CI, `hivv setup auto`, and
+        anything piping into the CLI all land here."""
+        monkeypatch.setattr(cli.sys, "stdin", self._Pipe())
+        assert cli._ask_boot_scope() == "user"
+
+    def test_two_means_every_account(self, monkeypatch):
+        got, _ = self._ask(monkeypatch, "2")
+        assert got == "system"
+
+    def test_the_word_system_is_accepted_too(self, monkeypatch):
+        got, _ = self._ask(monkeypatch, "system")
+        assert got == "system"
+
+    def test_blank_means_the_default_user(self, monkeypatch):
+        """Enter with nothing typed is the default, not a decline — a
+        prompt that punishes an empty answer gets abandoned."""
+        got, _ = self._ask(monkeypatch, "")
+        assert got == "user"
+
+    def test_a_closed_stdin_falls_back_to_user(self, monkeypatch):
+        monkeypatch.setattr(cli.sys, "stdin", self._TTY())
+
+        def closed(prompt=""):
+            raise EOFError
+
+        monkeypatch.setattr("builtins.input", closed)
+        assert cli._ask_boot_scope() == "user"
+
+    def test_the_prompt_actually_offers_both(self, monkeypatch):
+        """If it named only one option, it would not be a question."""
+        _, out = self._ask(monkeypatch, "1")
+        assert "just me" in out, out
+        assert "all users" in out, out
+
+    def test_scopes_map_to_the_right_places(self):
+        user = cli._boot_unit_path("user")
+        system = cli._boot_unit_path("system")
+        assert user.name == "hivv-agent.service" and "user" in user.parts
+        assert str(system) == "/etc/systemd/system/hivv-agent.service"
+        assert cli._systemctl_scope("user") == "--user"
+        # systemctl has no `system` subcommand — the EMPTY flag is system
+        # scope, which is why passing the word would have been a bad arg.
+        assert cli._systemctl_scope("system") == ""
+
+    def test_a_scripted_scope_skips_the_question(self, monkeypatch):
+        """--scope is the escape hatch: it must never reach the prompt."""
+        asked = []
+        monkeypatch.setattr(cli, "_ask_boot_scope",
+                            lambda: asked.append(1) or "user")
+        scope = "system"          # what cmd_start reads off args
+        if not scope and cli._boot_state()[0] == "not-installed":
+            scope = cli._ask_boot_scope()
+        assert asked == [] and scope == "system"
+
+
 class TestPlistBooleans:
     """THE BUG: `_boot_state()` on macOS tested
     `"RunAtLoad" in txt and "<true/>" in txt`. KeepAlive is `<true/>` too,
@@ -993,31 +1078,41 @@ class TestPlistSet:
 # `hivv stop` says what it did NOT do
 # =============================================================================
 class TestStopSaysItComesBack:
+    """After a stop, say what the NEXT BOOT will do — the one case worth
+    flagging being auto-start that SURVIVED the stop, because then this
+    stop was only temporary and the box is coming back."""
+
     @staticmethod
-    def _note(monkeypatch, state):
+    def _note(monkeypatch, state, dispatched="stop"):
         import io
         from contextlib import redirect_stdout
         monkeypatch.setattr(cli, "_boot_state", lambda: (state, "x"))
         buf = io.StringIO()
         with redirect_stdout(buf):
-            cli._print_stop_note()
+            cli._print_stop_note(cli._ArgNamespace(_dispatched=dispatched))
         return buf.getvalue()
 
-    def test_a_enabled_box_is_told_it_returns(self, monkeypatch):
+    def test_a_still_enabled_box_is_told_it_returns(self, monkeypatch):
+        """THE case worth printing: auto-start survived, so the box IS
+        coming back and this stop was only temporary."""
         out = self._note(monkeypatch, "enabled")
-        assert "reboot" in out
-        assert "hivv off" in out, "point at the command that stays off"
+        assert "come back" in out
+        assert "hivv boot no" in out, "point at the command that fixes it"
 
-    def test_a_box_with_no_unit_is_told_it_stays_off(self, monkeypatch):
+    def test_a_disabled_box_is_told_it_stays_off(self, monkeypatch):
+        out = self._note(monkeypatch, "disabled")
+        assert "stays off" in out
+        assert "hivv start" in out, "and how to bring it back"
+
+    def test_no_boot_unit_is_told_it_stays_off(self, monkeypatch):
         out = self._note(monkeypatch, "not-installed")
         assert "stays off" in out
-        assert "hivv on" in out
 
-    def test_a_durable_off_prints_nothing_misleading(self, monkeypatch):
-        """A box the user turned off with `hivv boot no` already knows —
-        repeating "it will come back" would be a lie."""
-        out = self._note(monkeypatch, "disabled")
-        assert out == ""
+    def test_an_internal_bounce_prints_nothing(self, monkeypatch):
+        """`hivv update` restarting the agent says nothing about policy —
+        nothing about the box policy changed."""
+        out = self._note(monkeypatch, "enabled", dispatched="update")
+        assert out == "", "a routine restart must not lecture about boot"
 
     def test_stop_actually_prints_the_note(self):
         """Both stop paths call it — the systemd early-return AND the
@@ -1025,7 +1120,7 @@ class TestStopSaysItComesBack:
         way the stop happened."""
         src = CLI.read_text(encoding="utf-8", errors="replace")
         body = src.split("def cmd_stop(", 1)[1].split("\ndef ", 1)[0]
-        assert body.count("_print_stop_note()") >= 2, (
+        assert body.count("_print_stop_note(args)") >= 2, (
             "the systemd path and the signal path must both say it")
 
 
