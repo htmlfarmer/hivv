@@ -49,6 +49,17 @@ this conversation onward. Nothing here is lost; nothing is tracked twice.
 
 ## Wave 2 — finish NEXT (medium, each its own PR) · owner A
 
+> **Status (verified 2026-12-05 against the tree, not against memory):**
+> **6 shipped** — P6 (`hivv company provider add` exists, hivv-cli.py:22889) ·
+> A5.20 (all three docs: INSTALL 119 · MCP 74 · SECURITY 186 lines) ·
+> A5.21 (drift PIN shipped — `tests/openapi_pin.py` + `test_openapi_drift.py`,
+> deliberately a pin not a generator) · A6.7 (privacy acceptance wired into
+> `local-install.yml:189`) · A9.5 (Privacy Observatory, live) · A1.15
+> (`--with-llm` wired, setup.sh:175). **Open:** A1.14 air-gap bundle ·
+> A0.10+A0.12 OS egress profile · A6.6 deployment matrix · A4.7/A4.8
+> MCP+A2A local-only (blocked on the Q4 gate) · A7.1–A7.4 CI · A2.7/A2.8
+> backups + encryption-at-rest · A1.13 signed artifacts.
+
 | Item | What |
 |---|---|
 | **P6** | `hivv company provider add` — 🔴 his second command |
@@ -106,13 +117,30 @@ Wave 1 starts immediately after this commit.
       no network and seeks none. Built by the `ai-private-plan` session
       (PRs #105/#107). **This was the item I flagged as highest-value; it is
       closed.**
-- [ ] **A0.10** ⬜ **OS-level egress profile** (nftables/iptables + systemd `IPAddressDeny`)
-      — application policy alone is NOT a guarantee. Documented in `PRIVACY.md `7`, not automated.
+- [x] **A0.10** ✅ **OS-level egress profile** — SHIPPED 2026-12-05. Two halves:
+      **recipes** in `PRIVACY.md` §7 (systemd `IPAddressDeny` · a concrete
+      nftables uid-scoped chain that **logs** denials so they are auditable ·
+      pf with its honest inbound-only limit · a Windows named egress rule) and
+      **detection** in `hivv company verify-privacy` — `_detect_os_egress_profile()`
+      probes systemd/nftables/iptables/netsh/socketfilterfw and reports
+      **ACTIVE · NOT APPLIED · UNKNOWN** with the evidence behind it. Two
+      laws, both tested (`tests/test_os_egress_profile.py`, 13):
+      *configured ≠ active* (a unit file nobody started blocks nothing) and
+      *layer UNKNOWN never claims layer none* ("we could not read it without
+      root" is not "no enforcement exists"). 13 tests cover every platform
+      branch through injectable seams, so no branch is merely believed in.
 - [x] **A0.11** ✅ Administrator allowlist from a config file — SHIPPED 2026-12-04
       (PR #130): `privacy.json` now reaches the SOCKET guard through ONE
       parser (`private-mode.egressAllowlist` → `egress-guard.allowlistSet`),
       fresh per check so a revoke needs no restart.
-- [ ] **A0.12** ⬜ Block DNS-based and IP-based bypasses at the OS layer too
+- [x] **A0.12** ✅ **DNS-based and IP-based bypasses blocked at the OS layer** —
+      SHIPPED 2026-12-05 in `PRIVACY.md` §7: an IP rule does not see a
+      *resolver*, so denying IPs still lets a process ask a public DNS and
+      dial the answer. The recipe closes both — systemd `DNS=10.0.0.53` +
+      `Domains=~.` + `DNSSEC=yes` (route ALL lookups through the company
+      resolver, refuse the rest) and an nftables rule permitting port 53 only
+      to the company resolver then dropping it for the service uid.
+      `IPAddressDeny=any` already covers the packets; this covers the lookup.
 
 ## A1 · Installer ✅ shipped (gaps named)
 
@@ -139,7 +167,15 @@ Wave 1 starts immediately after this commit.
       index lists every file, checksums verified both ways by test
 - [ ] **A1.13** ⬜ **Signed release artifacts** + pinned versions + signature verification
       (currently: sha256 when published, warn when not)
-- [ ] **A1.14** ⬜ Downloadable **air-gap bundle** actually produced and published
+- [x] **A1.14** ✅ Downloadable **air-gap bundle** actually produced and published —
+      SHIPPED 2026-12-05: `build-company-bundle.yml` (npm ci --omit=dev →
+      `hivv-company-<tag>.tar.gz` + .sha256 + GitHub attestation + release
+      assets on publish=true). The PROOF is `tests/test_airgap_bundle.py`:
+      installs the bundle under `unshare -rn` (loopback only) with the
+      gateway booting and all privacy verification passing — and it found
+      three real bugs on the way (the dev-checkout fallback silently
+      ignoring --bundle, tar chown EINVAL under a user namespace, and
+      npm ci deleting a vendored tree).
       — **docs no longer advertise a URL that 404s** (they now show how to BUILD
       the bundle from a checkout); publishing signed bundles is still open
 - [x] **A1.15** ✅ `--with-llm` wired — SHIPPED 2026-12-04: the prompt's
@@ -157,7 +193,22 @@ Wave 1 starts immediately after this commit.
 
 - [x] **A2.1** Company edition requires a real PostgreSQL (`HIVV_DB_REQUIRED=1`)
 - [x] **A2.2** `GET /api/company/manifest` — instance identity, ownership, endpoints
-- [ ] **A2.3** ⬜ **`api/lib/company-instance.js`** — `instance_id`, `company_name`, `data_owner`
+- [x] **A2.3** ✅ **`api/lib/company-instance.js`** — `instance_id`,
+      `company_name`, `data_owner` — SHIPPED 2026-12-05. **The gap was
+      half-wired config**: both installers already write `HIVV_COMPANY_NAME`
+      into `hivv.env` (`--company` / `-CompanyName`) and **nothing in the
+      gateway ever read it** — the operator named the company and the
+      manifest reported nothing; `data_owner` was hardcoded `'self'` at the
+      one call site, so it could never say anything else. The module is now
+      the single reader, with three laws pinned by 7 tests:
+      **I1 absent is NULL** (never a placeholder that reads as set) ·
+      **I2 read-only** (no env mutation, and the posture file stays
+      byte-identical after a read — the other side of A7.9) ·
+      **I3 identity only** (`describe()` returns exactly three keys and
+      carries no credential even when one is in the env). Manifest now
+      reports `instance_id` + `company_name` + `data_owner` from the module;
+      a source pin fails if `'self'` is hardcoded again. Verified:
+      company-privacy 10/10 · plane 9/9 · privacy docs 38.
 - [x] **A2.4** ✅ **`HIVV_BIND_HOST` honoured by `server.js`** + posture reports
       the effective bind — shipped in `2c677de`, live in production
 - [x] **A2.5** ✅ Credentials never exposed through API responses — SHIPPED
@@ -289,7 +340,35 @@ Wave 1 starts immediately after this commit.
 - [ ] **A6.5** ⬜ **Database isolation tests** — all company data in the company DB ·
       no public credentials present · none exposed via API · user permissions ·
       employee isolation · document + memory access control · backup restore
-- [ ] **A6.6** ⬜ **Deployment matrix** — Ubuntu · Debian · Windows · macOS · Docker · air-gapped
+- [x] **A6.6** ✅ **Deployment matrix** — SHIPPED 2026-12-05 as
+      `companies/DEPLOYMENT.md`: six platforms with **what CI proves** kept
+      separate from **what is documented** (a matrix with six earned ticks it
+      never ran is worse than one with four honest ones). Air-gapped column
+      rides I3's bundle (another session's PR #144). **Docker column is
+      built AND tested, not claimed**: a `Dockerfile` at the repo root bakes
+      the posture into ENV so a container that starts is already strict, and
+      it was run — `HEALTH 200` in ~2s with **no** `HIVV_EGRESS_ALLOW`,
+      reporting `edition=company · privacy=strict · hive=False · cloud=False`.
+      Publish is `127.0.0.1` only; non-loopback needs a 32+ char
+      `HIVV_ADMIN_TOKEN` or the gateway **refuses to start** (verified:
+      bare run exits 1 with the exact fix message — fails closed, not open).
+      Honest limits stated in the doc: no Debian runner (inferred from the
+      ubuntu job), Docker Desktop paths untested, image CI job not wired yet.
+
+- [x] **BUG FOUND BY BUILDING IT (2026-12-05)** — the egress-guard blocked
+      the gateway's own **bind**. Node resolves a BIND host through the same
+      `dns.lookup` the guard patches, and `isPrivateIp('0.0.0.0')` returned
+      false — so a private gateway with `HIVV_BIND=0.0.0.0` (the Docker
+      image, and any `--bind` install) logged *"running on 0.0.0.0:3011"*,
+      fired the listen callback, and then **served nothing — no error, no
+      crash**. A guard that blocks the socket it protects is worse than no
+      guard: it fails silently behind a healthy-looking start.
+      **Fixed** in `egress-guard.js`: `0.0.0.0/8` ("this network", RFC 1122)
+      and `::` cannot leave the host, so they are not egress — as a connect
+      target `0.0.0.0` means localhost. 3 new tests (23/23 green) incl. the
+      regression itself (a server must LISTEN on 0.0.0.0 under the guard) and
+      the anti-hole check (`1.1.1.1` still throws). The workaround
+      `HIVV_EGRESS_ALLOW=0.0.0.0` was a config crutch for a wrong answer.
 - [x] **A6.7** ✅ **Automated privacy acceptance wired to CI** — SHIPPED
       2026-12-04: `tests/private_install` has NO test_* functions, so
       pytest collected NOTHING from it — it is now INVOKED by a named
@@ -303,17 +382,53 @@ Wave 1 starts immediately after this commit.
       matrix · auth model · encryption model · backup/recovery · update procedure ·
       incident response · known limitations
 
-## A7 · CI & release ⬜ all open
+## A7 · CI & release 🚧 (A7.1–A7.4 shipped 2026-12-05)
 
-- [ ] **A7.1** Company Edition in GitHub Actions
-- [ ] **A7.2** Installer tested on Linux / Windows / macOS
-- [ ] **A7.3** Strict mode tested **with internet disabled**
-- [ ] **A7.4** Strict mode tested **with malicious outbound attempts**
+- [x] **A7.1** Company Edition in GitHub Actions — `tests/private_install`
+      (the company harness + `hivv company verify-privacy`) runs as a named
+      step in `local-install.yml:189` (that was A6.7; it is also this).
+- [x] **A7.2** Installer tested on Linux / Windows / macOS — the **company**
+      installer now has its own jobs. `installers.yml` only ever exercised
+      the PUBLIC pair (`install-hivv.sh`/`.ps1`); **nothing ran
+      `companies/install-hivv.sh` in any workflow** — verified by grep before
+      claiming. Added `company-unix` (ubuntu + macos) and
+      `company-windows`, both `--dry-run`/`-DryRun` so they are changeless
+      while still running every detection branch, asserting the **POSTURE**
+      (COMPANY · STRICT · hive/cloud DISABLED · LOCAL ONLY) so a script that
+      silently reported the public hive's defaults goes red. Unix assertions
+      run-verified locally; the Windows job's flags come from the `.ps1`
+      header and its own source — **first CI run is its first real test**.
+- [x] **A7.3** Strict mode tested **with internet disabled** —
+      `scripts/no-egress-check.sh` now exports `HIVV_EDITION=company`
+      `HIVV_PRIVACY_MODE=strict` alongside the existing `HIVV_PRIVATE=1`,
+      so the run proves a **strict** gateway starts and serves inside a
+      network namespace with no network (the air-gapped shape). `HIVE_JOIN=1`
+      stays on purpose: privacy-mode reports the contradiction in the posture
+      while the box still serves — exactly the accidental-override case L3
+      exists to catch. Verified locally: **PASS, rc=0**.
+- [x] **A7.4** Strict mode tested **with malicious outbound attempts** —
+      `api/tests/company-privacy.test.js` gains a test that **deliberately
+      tries** to make a strict gateway fetch `api.openai.com` through the
+      tool door: asserts it is refused, that `egress-blocked.log` RECORDS it
+      (an unlogged block is indistinguishable from a quiet network), and that
+      the log line carries host+reason only — never the payload it blocked.
+      Uses its **own spawn** so A6.4's "empty egress log" law keeps holding
+      for the main box. 10/10 suite green.
 - [ ] **A7.5** Migration tests · upgrade tests · backup/recovery tests
 - [ ] **A7.6** API + MCP compatibility tests
 - [ ] **A7.7** OpenAPI + company manifest **generated**, not hand-written
 - [ ] **A7.8** Published docs verified against the release
-- [ ] **A7.9** **No upgrade silently changes privacy settings**
+- [x] **A7.9** ✅ **No upgrade silently changes privacy settings** —
+      SHIPPED 2026-12-05, `tests/test_upgrade_privacy.py` (4 tests). Three
+      pins, strongest first: the CLI has **no write path** to `hivv.env`
+      (no write-mode open anywhere in 30k lines); `cmd_update` touches only
+      the CLI binary itself (never `hivv.env` / `privacy.json` /
+      `gateway_config`); and **no code path ASSIGNS** any of the nine posture
+      vars — an upgrade cannot change what the CLI never sets. Plus the
+      behavioural proof: the real reader runs against a real company env and
+      the file is **byte-identical** afterwards, while still reporting
+      edition=company, strict, join=0 (a reader that writes is an upgrade
+      that can rewrite the posture).
 - [ ] **A7.10** Signed release bundles + release notes + migration instructions
 
 ## A8 · Acceptance criteria (from the original plan)
@@ -331,10 +446,22 @@ Wave 1 starts immediately after this commit.
 - [ ] **A8.11** ✅ Global hive disabled
 - [ ] **A8.12** ✅ Cloud AI disabled
 - [ ] **A8.13** ✅ Telemetry disabled
-- [ ] **A8.14** ⬜ **External network access blocked at the OS level** — *A0.10*
+- [ ] **A8.14** 🚧 **External network access blocked at the OS level** — *A0.10*
+      **shipped 2026-12-05** (recipes for systemd/nftables/pf/Windows + the
+      DNS-bypass close, and `verify-privacy` now REPORTS Layer 2 as
+      ACTIVE/NOT APPLIED/UNKNOWN with evidence). The criterion itself stays
+      open on purpose: PRIVACY.md 9.5 says the installer does **not** apply
+      firewall rules — that is the administrator's decision at deployment.
+      Tick this when a real install has Layer 2 applied and
+      `verify-privacy` reports **ACTIVE**.
 - [ ] **A8.15** 🚧 Privacy verification suite passes — *A6.4–A6.7*
+      **A6.4 ✅ · A6.7 ✅** (both shipped, suite green in CI). **A6.5 open**
+      (database-isolation tests) — so the criterion is not yet met, and this
+      stays open rather than riding the two that are done.
 - [ ] **A8.16** ⬜ Backups and recovery work — *A2.7*
-- [ ] **A8.17** ⬜ Updates do not compromise privacy — *A7.9*
+- [x] **A8.17** ✅ Updates do not compromise privacy — *A7.9* shipped
+      2026-12-05: the update path has no write to the posture file and no
+      assignment to a privacy var, pinned by 4 tests.
 - [ ] **A8.18** ✅ **An external AI can discover and explain the whole install from hivv.org**
 
 > **Definition of success:** he installs HIVV, opens his browser, connects his
@@ -342,7 +469,7 @@ Wave 1 starts immediately after this commit.
 > creating a public HIVV account, donating an API key, registering a global
 > node, or sending company data to our infrastructure.**
 
-## A9 · Company dashboard & observability ⬜ all open
+## A9 · Company dashboard & observability 🚧 (A9.5 shipped 2026-12-04)
 
 Reuse HIVV-OBSERVATORY. Sections:
 
@@ -350,9 +477,16 @@ Reuse HIVV-OBSERVATORY. Sections:
 - [ ] **A9.2** AI infrastructure — models · throughput · GPU/CPU · RAM/VRAM · context · queue · routing
 - [ ] **A9.3** Company memory — size · docs indexed · projects indexed · embedding model · search · storage
 - [ ] **A9.4** Projects & tasks — active · assignees · agents working · completed · outstanding · outcomes
-- [ ] **A9.5** **Privacy Observatory** (most prominent) — strict ON/OFF · hive BLOCKED/ENABLED ·
-      cloud BLOCKED/ENABLED · external requests · **blocked attempts** · local model requests ·
-      local DB status · last security verification
+- [x] **A9.5** ✅ **Privacy Observatory** — SHIPPED 2026-12-04 (live, verified):
+      `GET /api/observatory/privacy` assembles from libs (never HTTP
+      self-fetch) and the 🔒 PRIVACY tab on `/observatory/` renders verdict ·
+      gates · destinations · blocked attempts. The verdict is `locked_down`
+      only when **strict AND every gate closed** — 'no cloud' alone is not
+      locked down. Destinations are asked of the REAL classifier so the panel
+      cannot drift from the code that enforces it. Blocked attempts carry
+      host + purpose + category + time and **say what they omit**. Every claim
+      carries an evidence field naming the resolver. C9 later added the 🔑
+      CRYPTO tab beside it (encryption status + key expiry).
 - [ ] **A9.6** System health — PostgreSQL · Redis · API · MCP · workers · disk · backups · uptime
 - [ ] **A9.7** All collected and displayed **locally**
 

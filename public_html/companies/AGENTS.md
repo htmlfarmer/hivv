@@ -243,14 +243,33 @@ only ever appears after a probe that actually failed to leave the box.
 
 ### Air-gapped installation
 
-There is **no published tarball to download yet** — signed, versioned release
-bundles are an open item. Until that lands, build the bundle yourself on a
-connected machine and carry it across:
+The **air-gap bundle** — `hivv-company-<tag>.tar.gz` with vendored
+dependencies — is built by CI (`.github/workflows/build-company-bundle.yml`),
+signed (GitHub artifact attestation) and attached to the release. On a
+**connected** machine:
 
 ```bash
-# on a CONNECTED machine — from your own checkout of the repo
+# download the bundle + its checksum from the release, then verify
+gh release download <tag> -p hivv-company-<tag>.tar.gz -p hivv-company-<tag>.sha256
+sha256sum -c hivv-company-<tag>.sha256
+# optional: confirm the signed provenance
+gh attestation verify hivv-company-<tag>.tar.gz -R htmlfarmer/hivv
+
+# carry BOTH files to the isolated network, then install — zero network
+bash install-hivv.sh --bundle hivv-company-<tag>.tar.gz
+```
+
+The installer skips `npm` when it sees the vendored marker, so the install
+makes **no network calls at all** — proven in CI under `unshare -n`
+(`tests/test_airgap_bundle.py`): a fresh network namespace, loopback only,
+and the installer's own *OUTBOUND fails* verification must pass.
+
+No release handy? Build one yourself on a connected machine (keep
+`node_modules` IN the tarball — without it the install needs the network):
+
+```bash
 tar -czf hivv-company.tar.gz \
-    --exclude=.git --exclude=node_modules --exclude='*.pyc' \
+    --exclude=.git --exclude='*.pyc' \
     -C /path/to/hivv .
 # copy hivv-company.tar.gz to the isolated network, then
 bash install-hivv.sh --bundle hivv-company.tar.gz
