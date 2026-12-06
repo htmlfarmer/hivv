@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**885 files** · **846 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**886 files** · **847 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -61,6 +61,7 @@ _repository root — guides, plans, entry scripts_
 - `HIVV_DATA_CATALOG.md` — HIVV_DATA_CATALOG - what the hive recorded, and what it should record next
 - `HIVV_DIRECTION.md` — HIVV.org — Direction Notes
 - `HIVV_FAILOVER_PLAN.md` — HIVV_FAILOVER_PLAN — "hub down, your keys still work"
+- `HIVV_FOCUS_C5_C10.md` — HIVV — FOCUS TODO: C5 Memory Network + C10 Security Testing
 - `HIVV_FREE_POOLS_PLAN.md` — HIVV FREE POOLS — the plan
 - `HIVV_GUARD_PLAN.md` — HIVV-GUARD — Trust & Anomaly Intelligence
 - `HIVV_KEYS_PLAN.md` — HIVV-KEYS — your keys, your box, one AI per conversation
