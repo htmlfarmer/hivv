@@ -198,6 +198,45 @@ everything else. Everything else in the master file is parked below.
       (the egress log must be empty, not merely small). This single run
       validates A0.10, A6.4, C4, C5-M1 and the installer at once — it is
       the highest-leverage test in this file.
+
+      **V1 PRE-FLIGHT NOTES (scouted 2026-12-06 — read before starting):**
+
+      *What already exists* — `scripts/no-egress-check.sh` proves most of V1
+      already: it boots a STRICT private gateway inside a `unshare` network
+      namespace (kernel as the backstop, so a monkey-patch gap cannot leak
+      bytes the namespace cannot send), then drives health · static · docs ·
+      chat-without-token→401 · chat-with-token passes auth · dropped doors
+      404, and finishes with **the assertion that matters** —
+      `egress-blocked.log` must be absent or empty, because P2/P5's
+      acceptance is that nothing even *tries* to leave. It runs with
+      `HIVV_DB_REQUIRED=0 HIVV_DATA_DIR=$TMP`, and deliberately keeps
+      `HIVV_HIVE_JOIN=1` so the run proves a *forced* join still never dials.
+
+      *The actual gap* — three things it does not do: *write a memory*, *back
+      it up*, *restore it*. That is the whole of V1's new work.
+
+      *How to write a memory there* — memory writes check **identity before
+      the gate** (the 2,187-pending-grants lesson), and a no-DB namespace has
+      no session table. Identity comes from `keyScopesOf()`, which accepts a
+      **signed `hivv_visitor` cookie** — signed with `.session-secret` in
+      `HIVV_DATA_DIR`, the file the gateway creates on first boot. So: let
+      the gateway boot once, read that secret, sign the cookie, POST
+      `/api/memory/remember`. A registered bee (`x-node-secret`) is the
+      other route and needs no cookie, but enrolment is more moving parts.
+      A `NO_IDENTITY` 403 here is *correct behaviour*, not a bug — do not
+      weaken the check to make the test pass.
+
+      *Backup needs no gateway* — `hivv backup` is tar + openssl over
+      `$HIVV_DATA_DIR`; it runs cold, inside the same namespace, with the
+      gateway stopped or running. That makes V1 a **sequence**, not a
+      concurrent load test: boot → chat → write memory → stop → backup →
+      wipe dir → restore → boot → read the memory back → assert the egress
+      log is still empty.
+
+      *The last assertion is the point* — every step above must leave
+      `egress-blocked.log` empty. A restore that quietly reaches for a key
+      server, or a boot that phones home for a model list, is exactly what
+      this run exists to catch.
 - [ ] **V2 · C8's memory doors, with auth.** `/v1/memory/{vaults,share,search}`
       is what makes M1–M3 *usable* rather than merely true. Auth + tenant
       boundary on those three doors only — the rest of C8 is parked.

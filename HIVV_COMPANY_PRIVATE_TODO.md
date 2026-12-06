@@ -567,19 +567,65 @@ Wave 1 starts immediately after this commit.
 
 ## A8 · Acceptance criteria (from the original plan)
 
-- [ ] **A8.1** ✅ One documented command installs the company environment
-- [ ] **A8.2** ✅ Creates an independent company instance
-- [ ] **A8.3** ✅ Company has its own PostgreSQL
-- [ ] **A8.4** ✅ All company data on company-controlled infrastructure
+> **Two marks, two meanings (the convention this section was quietly using but
+> never stated):** the inline ✅/🚧/⬜ is the *component's* status — has the
+> underlying work shipped? The **checkbox** is the *acceptance criterion* — has
+> this row been **verified end-to-end**? A row can therefore carry an inline ✅
+> and stay unticked, and that is correct, not an inconsistency. Every row below
+> now says which it is and why.
+
+- [x] **A8.1** ✅ One documented command installs the company environment —
+      **VERIFIED 2026-12-06**: `.github/workflows/installers.yml` runs
+      `companies/install-hivv.sh` non-interactively on the `company-unix`
+      matrix **and** `companies/install-hivv.ps1` on `windows-latest`, both
+      asserting the PRIVATE posture comes back. The criterion is "one documented
+      command" — CI runs exactly that one.
+- [ ] **A8.2** ✅ Creates an independent company instance — component shipped
+      (`api/lib/company-instance.js` + 8 tests: identity read back verbatim,
+      `describe()` never touches `hivv.env`, carries identity only and never
+      key material). **Still open because** no test asserts two instances on one
+      box stay independent — that needs A2.6 (separate DB credentials), parked.
+- [ ] **A8.3** ✅ Company has its own PostgreSQL — component shipped
+      (installer provisions it; A6.5 proved a real 161 MB dump has a schema).
+      **Still open because** "its own" is a *separation* claim and the test that
+      proves company rows cannot be read through the public hive's connection
+      does not exist yet (A2.6, parked).
+- [ ] **A8.4** ✅ All company data on company-controlled infrastructure —
+      component shipped (local-first: `pool` is null or the company DB, and
+      A6.4 proves zero hub connections). **Still open because** "all" includes
+      backups and logs, and no test has walked every data path to confirm none
+      writes off-box — that walk is **C10.6** in the focus file.
 - [ ] **A8.5** 🚧 Local AI models work without internet — *needs an end-to-end air-gap run*
 - [ ] **A8.6** 🚧 AI conversations and memory remain local — *needs A3.9–A3.13*
 - [ ] **A8.7** ⬜ Company users authenticate and collaborate — *A2.9–A2.13*
 - [ ] **A8.8** ⬜ Company projects and tasks work — *A3.14*
-- [ ] **A8.9** 🚧 MCP works locally — *A4.7*
+- [x] **A8.9** ✅ MCP works locally — *A4.7 + A7.6* — **VERIFIED 2026-12-06**:
+      A4.7 pins that `/mcp` **answers** on a company install rather than 404,
+      and A7.6 goes further with a live `initialize` → `tools/list` round-trip
+      (23 tools, every one carrying a name and an `inputSchema`) plus the spec
+      refusal when a client forgets the `Accept` header. Not-404 alone would
+      not have been enough to tick this.
 - [ ] **A8.10** ⬜ Observatory works locally — *A9*
-- [ ] **A8.11** ✅ Global hive disabled
-- [ ] **A8.12** ✅ Cloud AI disabled
-- [ ] **A8.13** ✅ Telemetry disabled
+- [x] **A8.11** ✅ Global hive disabled — **VERIFIED 2026-12-06 at three
+      layers**: config (`test_company_privacy.py` asserts `hive.enabled is
+      False` for Company Private **and** that `company+hive-join` is *rejected*,
+      not silently downgraded) · doors (A6.4: `/api/nodes/register`,
+      `/api/keys/donate`, `/api/relay/jobs`, `/api/partner/manifest` all 404
+      `disabled_in_private_mode`) · network (A6.4's zero-connection assertion
+      with an empty egress log).
+- [x] **A8.12** ✅ Cloud AI disabled — **VERIFIED 2026-12-06 at three
+      layers**: config (`cloud.enabled is False`, and `strict+cloud` is a
+      *rejected* combination) · route (`api/tests/cloud-tier.test.js` — the
+      privacy gate refuses the cloud tier and never even *builds* cloud
+      candidates when privacy is not `any`) · runtime (`LOCAL_ONLY_VIOLATION`
+      / 503 covered in three files: when no local model answers, HIVV **says
+      so** rather than silently reaching for another AI — the original
+      requirement, and the reason this row matters more than the other two).
+- [x] **A8.13** ✅ Telemetry disabled — **VERIFIED 2026-12-06 at two
+      layers**: config (`telemetry.enabled is False`, and `strict+telemetry`
+      is rejected) · door (A6.4: `/api/telemetry/overview` → 404
+      `disabled_in_private_mode`). **Honest limit:** this proves the *door* is
+      closed, not that no background task emits — that is C10.6's log scan.
 - [ ] **A8.14** 🚧 **External network access blocked at the OS level** — *A0.10*
       **shipped 2026-12-05** (recipes for systemd/nftables/pf/Windows + the
       DNS-bypass close, and `verify-privacy` now REPORTS Layer 2 as
@@ -592,11 +638,25 @@ Wave 1 starts immediately after this commit.
       **A6.4 ✅ · A6.7 ✅** (both shipped, suite green in CI). **A6.5 open**
       (database-isolation tests) — so the criterion is not yet met, and this
       stays open rather than riding the two that are done.
-- [ ] **A8.16** ⬜ Backups and recovery work — *A2.7*
+- [x] **A8.16** ✅ Backups and recovery work — *A2.7 + A1.16* —
+      **VERIFIED 2026-12-06**: `tests/test_backup.py` (9 tests) round-trips a
+      real archive including restore, rejects a wrong passphrase, and warns on a
+      clear-text archive that holds `HIVV_DB_PASSWORD`/`HIVV_ADMIN_TOKEN`.
+      `companies/BACKUPS.md` covers the systemd timer and OS-at-rest.
+      **What this does NOT cover:** restoring on *different* hardware, and the
+      corrupted-backup path — both are **C10.8's drill** in the focus file.
 - [x] **A8.17** ✅ Updates do not compromise privacy — *A7.9* shipped
       2026-12-05: the update path has no write to the posture file and no
       assignment to a privacy var, pinned by 4 tests.
-- [ ] **A8.18** ✅ **An external AI can discover and explain the whole install from hivv.org**
+- [x] **A8.18** ✅ **An external AI can discover and explain the whole install
+      from hivv.org** — **VERIFIED LIVE 2026-12-06, probed not assumed**:
+      `/ai.txt` answers with a `★ PRIVATE / COMPANY INSTALL — READ THIS FIRST
+      IF DATA MUST NOT LEAVE` section that carries the original question
+      verbatim (*"How do I set up a local HIVV for my company that is
+      private?"*), names the company installer and **explicitly warns that the
+      public installer heartbeats to hivv.org and is wrong for a company**.
+      `/companies/quickstart.json` → 200 (machine-readable steps, A5.19) and
+      `/companies/AGENTS.md` → 200. This was the original ask, closed.
 
 > **Definition of success:** he installs HIVV, opens his browser, connects his
 > company's AI tools, and starts solving real business problems — **without ever
