@@ -723,6 +723,9 @@
   "public_html/companies/README.md": [
    "tests/test_private_docs.py"
   ],
+  "public_html/companies/backup-hivv.sh": [
+   "tests/test_company_backups.py"
+  ],
   "public_html/companies/install-hivv.sh": [
    "tests/test_airgap_bundle.py",
    "tests/test_company_privacy.py"
@@ -1487,6 +1490,9 @@
    "api/lib/relay.js",
    "api/routes/code-routes.js",
    "public_html/hivv-cli.py"
+  ],
+  "tests/test_company_backups.py": [
+   "public_html/companies/backup-hivv.sh"
   ],
   "tests/test_company_privacy.py": [
    "api/lib/egress-policy.js",

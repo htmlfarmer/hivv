@@ -143,6 +143,12 @@ the config file. Lines are marked **VERIFIED** (probed) or **CONFIGURED**
 
 ## OS-level egress (recommended, not automated)
 
+> **Full recipes — systemd · nftables · pf · Windows · DNS (A0.12) — live in
+> [`PRIVACY.md` §7](PRIVACY.md).
+> `hivv company verify-privacy` probes them and reports
+> `Layer 2 (OS egress profile): ACTIVE · NOT APPLIED · UNKNOWN` —
+> advisory, never part of the verdict.**
+
 ```ini
 # systemd unit
 [Service]
@@ -162,6 +168,29 @@ curl -sS --max-time 4 https://api.openai.com/v1/models && echo LEAK || echo bloc
 
 The installer performs exactly this probe and only prints
 `External access: BLOCKED` when it fails.
+
+## Encryption at rest (A2.8)
+
+HIVV does **not** invent its own disk cryptography — the OS owns that, and
+this is where you turn it on:
+
+| Layer | What | How |
+|---|---|---|
+| **Key material** (HIVV's own) | API keys and secrets in `keys/*.json` and the database are encrypted with **AES-256-GCM**, unlocked by `HIVV_ENCRYPTION_KEY` (0600 in `/etc/hivv/hivv.env`) | automatic — nothing to do |
+| **Linux — full disk** | LUKS/dm-crypt on the volume holding `/var/lib/hivv` | `cryptsetup luksFormat /dev/<vol>` at install; or an encrypted LVM logical volume |
+| **Linux — single dir** | fscrypt or an encrypted loopback file mounted over `/var/lib/hivv` | when full-disk encryption isn't possible |
+| **macOS** | FileVault (APFS encrypted) | System Settings → Privacy & Security → FileVault |
+| **Windows** | BitLocker (or an encrypted VHD for the data dir) | `Manage-BitLocker -MountLetter C -EncryptionMethod XtsAes256 -Enable` |
+| **Cloud VMs** | the provider's encrypted volume/snapshot (all major clouds encrypt at rest by default — verify the *account* setting, not the marketing page) | disk-encryption keys stay with the account |
+| **Backups** | whatever holds `backups/*.tar.gz` must be encrypted the same way — a backup is the data too | same volume, or an encrypted remote target |
+
+**Honest boundary:** encryption at rest protects a stolen disk or a
+disks-returned-to-the-vendor scenario. It does not protect data from a
+process that can read it while the machine is unlocked — that is what
+egress control (above) and `keys/*.json` at 0600 are for. The
+`HIVV_ENCRYPTION_KEY` value itself is a secret: losing it makes the
+encrypted key material unrecoverable (store it with your other
+secrets — it never leaves the box).
 
 ## Known limitations — stated honestly
 

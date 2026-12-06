@@ -339,7 +339,11 @@ class TestTheOfflineChatSection:
         assert "CHAT WHILE HIVV.ORG IS DOWN" in out
         for rung in ("1 local", "2 keys", "3 opencode", "keys probe"):
             assert rung in out, f"the ladder must name its rung: {rung}"
-        assert "hivv chat --local" in out, "rung 1 is a command, not a word"
+        # CI has no local LLM listening, so rung 1 honestly offers
+        # `hivv llm setup` instead of `hivv chat --local` — the pin is that
+        # rung 1 carries a COMMAND either way, never a bare word.
+        assert ("hivv chat --local" in out) or ("hivv llm setup" in out), (
+            "rung 1 is a command, not a word")
         assert "HIVV_KEY_PASSPHRASE" in out or "locked" not in out, (
             "a sealed key must be named with the way to open it")
 

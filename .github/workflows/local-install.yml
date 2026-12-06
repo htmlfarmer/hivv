@@ -178,7 +178,10 @@ jobs:
         # this the run dies at COLLECTION with "No module named 'yaml'"
         # before a single assertion is reached (it did, on every push to
         # main, for 3 straight runs on 2026-11-25).
-        run: python -m pip install --quiet pytest pyyaml
+        # cryptography is REQUIRED by tests/test_key_encryption.py (keys at
+        # rest, P7) — without it CI fails with ModuleNotFoundError while
+        # every dev box (which has it installed) stays green.
+        run: python -m pip install --quiet pytest pyyaml cryptography
       - name: Node tests
         working-directory: api
         # --test-timeout is the fix for an indefinite hang: node defaults to

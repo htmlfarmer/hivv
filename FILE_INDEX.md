@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**868 files** · **829 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**870 files** · **831 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -787,6 +787,7 @@ _the advanced chat UI — shell, theme, app logic (3 files on purpose)_
 - `public_html/companies/PRIVACY.md` — HIVV Company Private — the privacy architecture
 - `public_html/companies/README.md` — HIVV Company Private — directory index
 - `public_html/companies/SECURITY.md` — Security architecture — HIVV Company Private
+- `public_html/companies/backup-hivv.sh` — backup-hivv.sh — automatic, configurable backups for a company install (A2.7)
 - `public_html/companies/checksums.txt` — 35a4b83e0849bccd25f37d6ccce7d938cd1e0488491b9daedc7c4461650fc877 AGENTS.md
 - `public_html/companies/index.html` — Private Company HIVV — 100% Local, 100% Private
 - `public_html/companies/install-hivv.ps1` — install-hivv.ps1 — install a PRIVATE, COMPANY-OWNED HIVV on Windows.
@@ -1090,6 +1091,7 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_cli_private_refusal.py` — tests/test_cli_private_refusal.py — C2: the CLI on a private install.
 - `tests/test_cli_spinner.py` — The CLI's waiting screen — an animated line on STDERR, never on stdout.
 - `tests/test_codemem.py` — hivv learn / hivv recall — CODEMEM v0, the shared engineering memory.
+- `tests/test_company_backups.py` — A2.7 — automatic, configurable backups: the backup script, round-tripped.
 - `tests/test_company_privacy.py` — tests/test_company_privacy.py — the network-isolation suite.
 - `tests/test_company_provider_cli.py` — tests/test_company_provider_cli.py — P6: the company provider commands.
 - `tests/test_console_noise.py` — tests/test_console_noise.py — three browser-reported console errors on

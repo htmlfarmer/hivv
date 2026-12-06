@@ -80,6 +80,17 @@ jobs:
             hivv-company-${{ inputs.version }}.tar.gz
             hivv-company-${{ inputs.version }}.sha256
 
+      # A1.13: signature VERIFICATION, proven in CI — an attestation nobody
+      # can verify is a sticker. gh verifies against this repo's own
+      # published identities, so a broken key or wrong subject fails HERE,
+      # not on the air-gapped box that trusted it.
+      - name: Verify the attestation (A1.13)
+        run: |
+          gh attestation verify "hivv-company-${{ inputs.version }}.tar.gz" \
+            -R "${{ github.repository }}" \
+            --format json > /dev/null
+          echo "attestation verified ✓"
+
       - uses: actions/upload-artifact@v4
         with:
           name: hivv-company-${{ inputs.version }}
