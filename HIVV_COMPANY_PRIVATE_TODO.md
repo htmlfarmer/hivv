@@ -17,6 +17,23 @@ this conversation onward. Nothing here is lost; nothing is tracked twice.
 
 ---
 
+# ⏭ ACTIVE FOCUS (2026-12-06) → [`HIVV_FOCUS_C5_C10.md`](HIVV_FOCUS_C5_C10.md)
+
+> The next stretch of work is **C5 memory network + C10 security testing +
+> three vital items** (air-gap run · memory doors · memory ACLs), written as an
+> execution list with a test named against every item.
+>
+> **Everything else in this file is PARKED** — deliberately deferred, with the
+> reason recorded in [the parked table](HIVV_FOCUS_C5_C10.md#parked--everything-else-on-hold-with-a-reason).
+> Parked ≠ deleted: every item below keeps its full description here, nothing is
+> ticked, and the parked table says *why not now* for each one.
+>
+> This file remains the single source of truth for **every idea ever raised**.
+> The focus file **selects** from it; it does not replace it. When a parked item
+> is picked up, it moves back into active work here.
+
+---
+
 # ⚡ FINISH PLAN (2026-12-03) — every open item, in waves, nothing dropped
 
 > The waves below are the execution order for "finish this file". Each open
@@ -56,7 +73,7 @@ this conversation onward. Nothing here is lost; nothing is tracked twice.
 > built AND tested) · A7.1–A7.4 (company CI jobs · strict-no-egress ·
 > malicious-outbound tests) · A1.13 (attestation + in-CI verify) · A2.8
 > (SECURITY.md) · A2.7 (`backup-hivv.sh` + restore round-trip test).
-> **Open: A4.7/A4.8 (blocked on Q4).**
+> **RESOLVED 2026-12-06: A4.7/A4.8 shipped — Q4 decided (MCP + A2A KEPT).**
 
 | Item | What |
 |---|---|
@@ -68,10 +85,10 @@ this conversation onward. Nothing here is lost; nothing is tracked twice.
 | **A6.7** | Privacy-acceptance suite wired to CI |
 | **A6.6** | Deployment matrix (Ubuntu · Debian · Windows · macOS · Docker · air-gapped) |
 | **A9.5** | Privacy Observatory panel (posture + blocked attempts, legible to a human) |
-| **A4.7 / A4.8** | MCP + A2A verified local-only — blocked on the Q4 gate decision (/mcp is DROP'd today) |
+| **A4.7 / A4.8** | ✅ MCP + A2A verified local-only — **Q4 DECIDED 2026-12-06**: `/mcp` and `/api/a2a` are KEPT. See A4.7 below for the reasoning and A4.8 for the auth finding. |
 | **A1.15** | --with-llm wired (flag parses, body doesn't) |
 | **A7.1–A7.4** | Company edition in Actions · installer matrix · strict-with-internet-off · malicious-outbound |
-| **A2.7 / A2.8** | Automatic backups + encryption-at-rest (= backlog P7) |
+| **A2.7 / A2.8** | ✅ Automatic backups + encryption-at-rest — shipped twice over (their `backup-hivv.sh` + my `hivv backup`), roles documented in `BACKUPS.md` |
 | **A1.13** | Signed release artifacts (⚠ needs signing accounts — may cap at sha256-pinned) |
 
 ## Wave 3 — EPICS (decompose into their own plans; multi-session, not one sitting)
@@ -301,9 +318,36 @@ Wave 1 starts immediately after this commit.
       (#121): the manifest carries `edition` + `privacy_mode` from the one
       resolver (unknown on failed posture, never a guess) + two stable feature
       keys; contrast-tested personal-vs-company
-- [ ] **A4.7** ⬜ **MCP works cleanly against a local-only node** with no hub connectivity —
-      verify, and gate per-tool permissions + the policy verdict
-- [ ] **A4.8** ⬜ **A2A works locally** without hivv.org
+- [x] **A4.7** ✅ **MCP works cleanly against a local-only node** — SHIPPED
+      2026-12-06, and **the Q4 decision is made**: `/mcp` moved from
+      `PRIVATE_DROP` to `PRIVATE_KEEP`. It was dropped for *"its tools
+      reference the hive"*, but a local-only node needs MCP to be useful at
+      all, and the protections already existed rather than being hoped for:
+      the private bearer gate does **not** apply (`/mcp` is not `/api/*`), so
+      MCP carries its own auth — no key = **anonymous visitor tier** (works
+      with no database), a key with no backend = honest 503; every tool call
+      runs `policy.gate` (strict refuses hive-shaped tools, allows local
+      ones); the default bind is loopback. A tool that needs the hub FAILS
+      with a reason — never a silent cloud substitution. Pinned by a LIVE
+      test (POST against a real company gateway, the A9.5 lesson: a route
+      list saying "kept" executes nothing) plus the counter-test that the
+      hive doors around it still 404. 14/14 in company-privacy.
+      (was: open, blocked on Q4 — the per-tool permission gating it asked
+      for is `policy.gate`, already in front of every MCP tool call)
+- [x] **A4.8** ✅ **A2A works locally** without hivv.org — SHIPPED
+      2026-12-06, same call as A4.7: `/api/a2a` + the agent cards moved from
+      `PRIVATE_DROP` to `PRIVATE_KEEP`. The wording that blocked it
+      ("agent-to-agent federation") described the HIVE use; the door's
+      purpose is agents talking to each other, which is exactly what a
+      company box needs. **The auth finding is better than expected**: the
+      private bearer gate DOES apply (`/api/a2a` starts with `/api/`), so a
+      company install returns **401 without the bearer** — kept AND
+      protected, rather than the anonymous-visitor tier A2A otherwise
+      offers. Pinned live: no bearer → 401 (never `disabled_in_private_mode`),
+      with bearer → the JSON-RPC endpoint answers; plus the agent card
+      answering (it was route-only and 404ing, while its `.well-known`
+      twin is static and served before the gate — a partition that listed
+      the card as dropped while the door was kept would lie about itself).
 - [x] **A4.9** ✅ **`/api/public/status` must not leak internal company topology**
       — SHIPPED (#121): closed by the private route gate (DROP → 404
       disabled_in_private_mode) and PINNED by A6.4's dropped-doors test
@@ -381,9 +425,24 @@ Wave 1 starts immediately after this commit.
       · does not register a node · does not send prompts/documents/memory outward
       · no external model fallback · **keeps operating with NO internet**
       · reports unavailable services rather than silently substituting
-- [ ] **A6.5** ⬜ **Database isolation tests** — all company data in the company DB ·
-      no public credentials present · none exposed via API · user permissions ·
-      employee isolation · document + memory access control · backup restore
+- [ ] **A6.5** 🚧 **Database isolation tests** — the TESTABLE HALF shipped
+      2026-12-06 in `tests/test_db_isolation.py` (3, skips honestly with no
+      PostgreSQL per the local-first law): **the `pg_dump` path of
+      `hivv backup` had never actually run** — every earlier test used
+      `--no-db`, so the database half of a backup was unproven; it now dumps
+      the real 161 MB database and the test asserts the archive carries a
+      valid `db.sql` (`PostgreSQL database dump` + `CREATE TABLE` — a dump
+      with no schema would restore to nothing). Plus the **clear-text
+      footgun** found while writing it: an unencrypted archive contains
+      `hivv.env`, which carries `HIVV_DB_PASSWORD` and `HIVV_ADMIN_TOKEN` —
+      the command now WARNs in place, naming what is exposed and how to fix
+      it, and the encrypted path deliberately does **not** warn (crying wolf
+      trains people to ignore the warning).
+      **Still open, and blocked honestly:** user permissions · employee
+      isolation · document + memory access control — those need **A2.9**
+      (user management) and **A3.10** (memory permissions), which are epics
+      not yet built. "No public credentials present" needs a company DB to
+      assert against (this box runs the public hive's).
 - [x] **A6.6** ✅ **Deployment matrix** — SHIPPED 2026-12-05 as
       `companies/DEPLOYMENT.md`: six platforms with **what CI proves** kept
       separate from **what is documented** (a matrix with six earned ticks it
@@ -422,7 +481,19 @@ Wave 1 starts immediately after this commit.
       `hivv company verify-privacy` — which exits 1 on any FAIL. The
       CLI's env-file search gained $HIVV_DATA_DIR/hivv.env (where
       setup-local.sh writes it), so a data-dir install verifies too.
-- [ ] **A6.8** ⬜ **Security documentation**: threat model · data-flow diagram · network egress
+- [x] **A6.8** ✅ **Security documentation**: threat model · data-flow diagram ·
+      network egress — SHIPPED 2026-12-06 in `companies/SECURITY.md`. Threat
+      model and network egress (§3 deny-by-default + the OS-level recipes)
+      already existed; **the data-flow diagram was the missing third** and is
+      now a section of its own: one ASCII diagram separating *solid = stays
+      on the box* from *dashed = leaves only through an administrator's
+      door*, with five reading rules — prompts never reach a non-local
+      model (and a missing one fails honestly rather than substituting),
+      memory/docs have **no outbound arrow at all**, what leaves is only the
+      explicit allowlist, backups leave by hand, and the dashed lines are the
+      entire attack surface. It names the three files that ENFORCE it
+      (egress-guard · privacy-mode · the router's fallback refusal) so the
+      diagram is a claim with its proof attached, not a drawing.
       matrix · auth model · encryption model · backup/recovery · update procedure ·
       incident response · known limitations
 
@@ -458,8 +529,27 @@ Wave 1 starts immediately after this commit.
       the log line carries host+reason only — never the payload it blocked.
       Uses its **own spawn** so A6.4's "empty egress log" law keeps holding
       for the main box. 10/10 suite green.
-- [ ] **A7.5** Migration tests · upgrade tests · backup/recovery tests
-- [ ] **A7.6** API + MCP compatibility tests
+- [x] **A7.5** ✅ Migration tests · upgrade tests · backup/recovery tests —
+      VERIFIED 2026-12-06 rather than assumed: **migrations** →
+      `.github/workflows/migrations.yml` applies every migration to a fresh
+      database and verifies (`scripts/check-migrations.sh`); **upgrades** →
+      `tests/test_upgrade_review.py` (the upgrade-gate FP/FN canaries) +
+      `tests/test_upgrade_privacy.py` (A7.9, below); **backup/recovery** →
+      `tests/test_backup.py` round-trips a real archive and
+      `tests/test_db_isolation.py` dumps a real 161 MB database and checks
+      the dump has a schema (a dump with no schema restores to nothing).
+- [x] **A7.6** ✅ API + MCP compatibility tests — SHIPPED 2026-12-06.
+      **API** → `tests/test_api_contract.py` (5: no phantom doors, no
+      undocumented drift). **MCP, end to end** → two new LIVE tests in
+      `api/tests/company-privacy.test.js`: a real `initialize` →
+      `tools/list` round-trip against a running gateway (every tool carries
+      a name and an `inputSchema`, because that is what a client renders
+      from), and the **spec refusal** — a client that forgets
+      `Accept: application/json, text/event-stream` gets a JSON-RPC
+      `-32000 Not Acceptable`, never an HTML 500. Plus the pieces that
+      already existed: `mcp-tool-registration.test.js` (the server
+      registers without throwing) and `interop.test.js` (our client parses,
+      and A2A/bridge/blnq states map onto ours). 16/16.
 - [ ] **A7.7** OpenAPI + company manifest **generated**, not hand-written
 - [ ] **A7.8** Published docs verified against the release
 - [x] **A7.9** ✅ **No upgrade silently changes privacy settings** —
@@ -709,8 +799,20 @@ HIVV_ALLOWED_PEERS=node2.corp,node3.corp,10.0.0.5,node:9f3a…
 - [x] **prevent unauthorized task execution** — malformed input is a refusal,
       never a crash
 - [ ] worker selection · execution tracking · **failures · retries · merge**
-- [ ] human approval · cancellation · expiration (manifest expiry exists;
-      job-level cancellation does not)
+- [ ] human approval — the one piece of this line still open
+- [x] **cancellation · expiration** — SHIPPED 2026-12-06. `canceled` and
+      `expired` join STATES as TERMINAL states (additive: every pre-existing
+      transition unchanged, so W4 forward-only still holds and old serialized
+      jobs still parse). Cancellation works from EITHER live state — queued
+      or running — and needs **no result** (there is no outcome to record,
+      only a reason); a fully-cancelled job reports `canceled`, never
+      `done`, because a machine that calls stopped work done is lying.
+      **The real bug this fixed: `expires_at` was written by createJob and
+      NEVER READ** — a job's ttl was decorative and a stale job would
+      dispatch forever. `readyTasks(job, now)` now returns `[]` past the
+      deadline (non-mutating half) and `expireIfYet(job, now)` records WHY
+      (the mutating half, idempotent — terminal states are terminal).
+      7 new tests → work-dispatch 18/18.
 - [ ] local-only AND distributed execution · cost/resource limits
 
 ### The four levels of distributed work
@@ -776,6 +878,12 @@ HIVV_ALLOWED_PEERS=node2.corp,node3.corp,10.0.0.5,node:9f3a…
 
 ## C5 · HIVV-MEMORY NETWORK ⬜ — **RAG stays client/company-side**
 
+> **▶ Now the active focus** — decomposed into waves M1–M4 with a test per item
+> in [`HIVV_FOCUS_C5_C10.md`](HIVV_FOCUS_C5_C10.md#part-1--c5--hivv-memory-network).
+> Audited 2026-12-06: local embedding, read-permission choke-point, access
+> grants and delete/export **already exist** — the real gaps are a vector index
+> for memory, encryption at rest, a tenant-isolation proof, and a log scan.
+
 - [ ] **local** ingestion · **local** embedding · **local** vector search
 - [ ] independently owned vaults · tenant isolation · private storage providers
 - [ ] encrypted storage · encrypted backup
@@ -806,7 +914,22 @@ HIVV_ALLOWED_PEERS=node2.corp,node3.corp,10.0.0.5,node:9f3a…
       the law in `guard.js` header + `guard.test.js`, AND structurally:
       `policy.js` requires neither guard nor honey (the policy gate reads
       nothing from reputation — enforced, not conventional)
-- [ ] **private trust lists** (org-scoped allow/deny the operator owns) —
+- [x] **private trust lists** (org-scoped allow/deny the operator owns) —
+      SHIPPED 2026-12-06 as `api/lib/trust-list.js` + `$HIVV_DATA_DIR/trust.json`
+      (same shape and place as the admin egress allowlist — one file
+      convention, not two). **deny** filters routing candidates right beside
+      GUARD's quarantine with the same fail-open law; **allow** cancels a
+      guard *demotion* and nothing else (it returns `base`, never a bonus).
+      Five laws, all pinned by 8 tests: **T1 trust only, never
+      authorization** — proven by a SOURCE PIN that `policy.js` never
+      requires this module or reads that file, because that is the one claim
+      a unit test of the file itself cannot make · **T2 fail-open with a
+      reason** (malformed JSON → empty list + reason, never deny-all — a
+      typo must not lock the hive out of its own work) · **T3 read fresh per
+      call** (edit = no restart) · **T4 nothing leaves** (no door publishes a
+      peer list — that is topology) · **T5 a filter that would empty the
+      list does not apply** (routing to the worst bee beats routing to
+      nobody). Existing trust+guard suites still 42/42.
       genuinely missing: nothing in `trust.js` reads an operator-maintained
       list, and no door writes one. This is C6's real remainder.
 - [ ] organization identities (an org principal above a single bee's key)
@@ -891,6 +1014,12 @@ HIVV_ALLOWED_PEERS=node2.corp,node3.corp,10.0.0.5,node:9f3a…
       asks "which key fell back?"
 
 ## C10 · Security testing ⬜
+
+> **▶ Now the active focus** — each bullet below is mapped to the test file
+> that closes it in [`HIVV_FOCUS_C5_C10.md`](HIVV_FOCUS_C5_C10.md#part-2--c10--security-testing).
+> Audited 2026-12-06: replay and signature are already pinned; the two real
+> holes are **no-sensitive-info-in-logs (never tested)** and **unauthorized
+> workers at the work/memory doors**.
 
 [ ] peer identity · encrypted transport · signature validation · replay
 [ ] unauthorized workers cannot access jobs · company memory isolation

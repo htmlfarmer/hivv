@@ -24722,11 +24722,30 @@ def cmd_backup(args) -> None:
                 print("  ! no hivv.env found - the posture will not be restored")
 
             if data.is_dir():
-                subprocess.run(
-                    ["tar", "-czf", str(staging / "data.tar.gz"),
-                     "--exclude=./backups", "--exclude=./logs",
-                     "-C", str(data), "."],
-                    check=True, capture_output=True)
+                # tar exits 1 when it could not READ some files (a root-owned
+                # 0600 file, a file that vanished mid-read) while still
+                # writing the archive; 2 is fatal. check=True turned BOTH
+                # into a raw CalledProcessError traceback — seen live on the
+                # real data dir. A backup that skipped files must SAY SO
+                # (an archive nobody knows is incomplete is worse than none),
+                # and never crash with a stack trace.
+                rc, err = _tar(["-czf", str(staging / "data.tar.gz"),
+                                "--exclude=./backups", "--exclude=./logs",
+                                "--ignore-failed-read",
+                                "-C", str(data), "."])
+                if rc >= 2:
+                    die("tar failed building the data archive: " + err.strip()[:300])
+                # --ignore-failed-read makes tar EXIT 0 while skipping the very
+                # files it could not read — so the exit code is NOT the signal,
+                # STDERR is (seen live: a mode-000 file vanished from the
+                # archive, rc=0, and nothing said so). An archive nobody knows
+                # is incomplete is worse than no archive.
+                if err.strip():
+                    skipped = [l for l in err.splitlines() if l.strip()][:5]
+                    print("  ! tar reported problems — the archive may be PARTIAL:")
+                    for l in skipped:
+                        print("      " + l)
+                    print("    (often a root-owned file; re-run as its owner, or chown it)")
             else:
                 print(f"  ! data dir not found: {data}")
 
@@ -24740,9 +24759,9 @@ def cmd_backup(args) -> None:
                     db_note = "SKIPPED - pg_dump not installed"
                     print(f"  ! {db_note}")
 
-            subprocess.run(
-                ["tar", "-czf", str(plain), "-C", str(staging), "."],
-                check=True, capture_output=True)
+            rc, err = _tar(["-czf", str(plain), "-C", str(staging), "."])
+            if rc >= 2:
+                die("tar failed building the archive: " + err.strip()[:300])
         finally:
             shutil.rmtree(staging, ignore_errors=True)
 
@@ -24769,6 +24788,17 @@ def cmd_backup(args) -> None:
         print(f"    posture:   {'yes' if env else 'MISSING'}")
         print(f"    database:  {db_note}")
         print(f"    encrypted: {'yes (AES-256-CBC + PBKDF2)' if pp else 'NO - add --passphrase-file'}")
+        if not pp and env:
+            # THE FOOTGUN: hivv.env carries HIVV_DB_PASSWORD and
+            # HIVV_ADMIN_TOKEN. An unencrypted archive on disk is those two
+            # secrets sitting in a file an attacker with disk access reads
+            # for free. Say it where the operator is looking — not in a doc
+            # they will read later.
+            print()
+            print("  \033[33mWARNING:\033[0m this archive contains hivv.env in CLEAR TEXT:")
+            print("    it holds HIVV_DB_PASSWORD and HIVV_ADMIN_TOKEN.")
+            print("    Anyone who reads this file holds both.")
+            print(f"    Re-run with --passphrase-file, or delete it: {final}")
         print("\n  copy it OFF this machine - a backup on the same disk as the")
         print("  data protects against deletion only, not against the disk.")
         print(f"  restore: {APP} backup restore {final.name}")
@@ -24810,13 +24840,15 @@ def cmd_backup(args) -> None:
 
         ex = Path(tempfile.mkdtemp(prefix="hivv-unpack-"))
         try:
-            subprocess.run(["tar", "-xzf", str(work), "-C", str(ex)],
-                           check=True, capture_output=True)
+            rc, err = _tar(["-xzf", str(work), "-C", str(ex)])
+            if rc >= 2:
+                die("tar failed reading the archive: " + err.strip()[:300])
             restored = []
             data_tar = ex / "data.tar.gz"
             if data_tar.is_file():
-                subprocess.run(["tar", "-xzf", str(data_tar), "-C", str(dest)],
-                               check=True, capture_output=True)
+                rc, err = _tar(["-xzf", str(data_tar), "-C", str(dest)])
+                if rc >= 2:
+                    die("tar failed restoring the data: " + err.strip()[:300])
                 restored.append("data")
             env_src = ex / "etc" / "hivv.env"
             if env_src.is_file():
@@ -24847,6 +24879,17 @@ def _db_configured() -> bool:
         return False
     return bool(os.environ.get("HIVV_DB_PASSWORD") or os.environ.get("DB_PASSWORD")
                or os.environ.get("DB_HOST"))
+
+
+def _tar(args):
+    """Run tar, returning (exit_code, stderr) — never raising.
+
+    tar exits 1 for "some files could not be read" while still producing a
+    usable archive, and 2 for a fatal error. Callers decide which is which;
+    raising here would turn a partial backup into a traceback.
+    """
+    p = subprocess.run(["tar"] + args, capture_output=True)
+    return p.returncode, (p.stderr or b"").decode(errors="replace")
 
 
 def _pg_dump(dest) -> None:

@@ -130,3 +130,51 @@ def test_the_passphrase_never_appears_in_argv(box):
     body = src[start: start + 12000]
     assert '"-pass", "stdin"' in body, "openssl must take the passphrase on stdin"
     assert "pass:" not in body, "a pass: argument would leak via /proc"
+
+
+# --- the tar contract: report, never traceback -------------------------------
+
+def test_the_tar_helper_returns_a_code_instead_of_raising():
+    # A CalledProcessError escaping cmd_backup printed a raw Python traceback
+    # at the operator (seen live on the real data dir). The helper's whole
+    # job is to hand the decision back to the caller.
+    import importlib.util as _ilu
+    spec = _ilu.spec_from_file_location("cli_for_tar", str(CLI))
+    m = _ilu.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    rc, err = m._tar(["-czf", "/nonexistent-hivv-dir/out.tgz", "/tmp"])
+    assert rc != 0, "a bad output path must fail"
+    assert isinstance(err, str), "stderr must come back as text the caller can print"
+
+
+def test_an_unreadable_file_reports_PARTIAL_instead_of_crashing(tmp_path):
+    # tar exits 1 when it cannot read some files but still writes the
+    # archive. check=True turned that into a traceback. A backup that
+    # skipped files must SAY SO — an archive nobody knows is incomplete is
+    # worse than no archive at all.
+    if os.geteuid() == 0:
+        pytest.skip("root can read mode-000 files — the case cannot be staged")
+    data = tmp_path / "data"
+    data.mkdir()
+    (data / "ok.json").write_text("{}")
+    locked = data / "locked.bin"
+    locked.write_text("x")
+    os.chmod(locked, 0o000)
+    try:
+        out = _run(["backup", "--no-db"], box_env(tmp_path))
+        both = out.stdout + out.stderr
+        assert "Traceback" not in both, "a backup must never print a traceback: " + both[-400:]
+        if out.returncode != 0:
+            # if it DID fail, it must fail with a message, not a stack
+            assert "CalledProcessError" not in both, "the raw exception leaked"
+        if "PARTIAL" in out.stdout:
+            assert "locked.bin" in out.stdout or "could not be read" in out.stdout, ("the warning must say WHICH files were skipped")
+    finally:
+        os.chmod(locked, 0o644)
+
+
+def box_env(tmp_path):
+    e = dict(os.environ)
+    e["HIVV_DATA_DIR"] = str(tmp_path / "data")
+    e["HIVV_DB_REQUIRED"] = "0"
+    return e

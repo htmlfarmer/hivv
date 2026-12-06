@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**883 files** · **844 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**887 files** · **848 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -61,6 +61,7 @@ _repository root — guides, plans, entry scripts_
 - `HIVV_DATA_CATALOG.md` — HIVV_DATA_CATALOG - what the hive recorded, and what it should record next
 - `HIVV_DIRECTION.md` — HIVV.org — Direction Notes
 - `HIVV_FAILOVER_PLAN.md` — HIVV_FAILOVER_PLAN — "hub down, your keys still work"
+- `HIVV_FOCUS_C5_C10.md` — HIVV — FOCUS TODO: C5 Memory Network + C10 Security Testing
 - `HIVV_FREE_POOLS_PLAN.md` — HIVV FREE POOLS — the plan
 - `HIVV_GUARD_PLAN.md` — HIVV-GUARD — Trust & Anomaly Intelligence
 - `HIVV_KEYS_PLAN.md` — HIVV-KEYS — your keys, your box, one AI per conversation
@@ -274,6 +275,7 @@ _the engines — router, policy gate, toolkit, honey, telemetry, task queue, cli
 - `api/lib/textparse.js` — api/lib/textparse.js — deterministic text → structure.
 - `api/lib/tool-stream.js` — api/lib/tool-stream.js — run a tool loop inside a STREAMING chat response.
 - `api/lib/toolkit.js` — api/lib/toolkit.js — THE CATALOG. Twelve tools, one source of truth.
+- `api/lib/trust-list.js` — api/lib/trust-list.js — the operator's own trust list (C6).
 - `api/lib/trust.js` — api/lib/trust.js — MEASURED trust for a bee (Phase 5 of the identity layer).
 - `api/lib/usage-shape.js` — api/lib/usage-shape.js — ONE shape for a provider's usage.
 - `api/lib/usage-tracker.js` — token usage logging + per-model char→token estimates
@@ -530,6 +532,7 @@ _live-gateway test suite (node:test — needs a running gateway)_
 - `api/tests/tool-profiles.test.js` — api/tests/tool-profiles.test.js — the speed/context-window lever.
 - `api/tests/track.test.js` — api/tests/track.test.js — /track/ : the per-bee tracker, and the honesty
 - `api/tests/traffic-count.test.js` — api/tests/traffic-count.test.js — pins the SERVED-TRAFFIC accounting.
+- `api/tests/trust-list.test.js` — api/tests/trust-list.test.js — C6: the operator's own trust list.
 - `api/tests/trust.test.js` — api/tests/trust.test.js — pins Phase 5: MEASURED trust for the router.
 - `api/tests/usage-shape.test.js` — api/tests/usage-shape.test.js — ONE shape for a provider's usage.
 - `api/tests/version-date.test.js` — WHEN was each CLI version built? — sha8 → 'YYYY-MM-DD HH:MM' from git.
@@ -1111,6 +1114,7 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_database_analysis.py` — Database analysis — the laws, pinned where the deploy gate can see them.
 - `tests/test_database_page.py` — Database page — the click law, and the zero law, pinned.
 - `tests/test_db_doors.py` — The database-backed doors must contain VALID SQL, not just plausible SQL.
+- `tests/test_db_isolation.py` — A6.5 - database isolation: the part that is testable TODAY.
 - `tests/test_details_and_llm_switch.py` — `hivv details` · bare `hivv <bee>` · `hivv tasks` · `hivv llm upgrade|downgrade|revert`.
 - `tests/test_dev_tools.py` — git + gh at install time — for people who want to work with the source.
 - `tests/test_dial_setup.py` — P2P default for OpenCode: the local dial shim, with the hub as the fallback.

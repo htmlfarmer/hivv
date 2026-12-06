@@ -228,6 +228,31 @@ const PRIVATE_KEEP = [
     '/status',
     '/account',
     '/connect',
+    // A4.7 — the Q4 decision, made: MCP is KEPT on a company install.
+    // It was dropped for "its tools reference the hive", but a local-only
+    // node needs MCP to be useful at all (A4.7's whole ask), and the
+    // protections are already there rather than hoped for:
+    //   · the private bearer gate does NOT apply (path is /mcp, not /api/*)
+    //     — so MCP carries its OWN auth: no key = anonymous visitor tier
+    //     (works with no database), a key with no backend = honest 503,
+    //   · every tool call runs through policy.gate — strict refuses the
+    //     hive-shaped tools and allows the local ones,
+    //   · the default bind is loopback, so the door is not on the LAN.
+    // A tool that needs the hub FAILS with a reason; it never silently
+    // substitutes a cloud call. Revisit if a future MCP version needs an
+    // unauthenticated write path.
+    '/mcp',
+    // A4.8 — the same decision for A2A: the door is KEPT so two agents on
+    // this box (or on the company network) can exchange tasks WITHOUT
+    // hivv.org. Its auth is the same shape as MCP's: a Bearer key resolves
+    // to a principal, no key is the anonymous visitor tier — rate-limited
+    // and policy-gated, never unauthenticated-and-unchecked. The cards are
+    // discovery for it; /.well-known/* are static (served before this gate
+    // anyway) and /agent-card.json is the routed one that was 404ing.
+    '/api/a2a',
+    '/agent-card.json',
+    '/.well-known/agent-card.json',
+    '/.well-known/agent.json',
 ];
 
 /**
@@ -239,7 +264,7 @@ const PRIVATE_KEEP = [
 const PRIVATE_DROP = [
     // ── the hive core (R5: no registration, heartbeat, relay, donation) ──
     '/api/agents',        // hive agent registry + inbox
-    '/api/a2a',           // agent-to-agent federation
+    // '/api/a2a' is NOT dropped: see PRIVATE_KEEP (A4.8, same call as A4.7).
     '/api/activity',      // hive activity feed
     '/api/bridge',        // hive-to-hive bridge
     '/api/coding',        // dispatches jobs to coder BEES
@@ -293,13 +318,13 @@ const PRIVATE_DROP = [
     '/api/dog',           // novelty page
     '/api/earth',         // novelty page
     '/bee',               // public bee profiles (/bee/v1, /bee/:username …)
-    '/agent-card.json',   // A2A agent card (federation)
-    '/.well-known/agent-card.json', // A2A v1.0 card — live route (static dotfiles 404 anyway)
-    '/.well-known/agent.json',      // A2A v0.2 card
+    // A2A cards moved to PRIVATE_KEEP (A4.8) — they are discovery for a
+    // door we now keep; listing them as dropped while keeping the door
+    // would be a partition that lies about itself.
     // ── federation + discovery surfaces ──
     '/v1/capabilities',   // publishes the TOOL catalog to the hive-shaped world
     '/v1/free',           // free-pool discovery under /v1
-    '/mcp',               // MCP server — its tools reference the hive (Q4 open)
+    // '/mcp' is NOT dropped: see PRIVATE_KEEP (A4.7, the Q4 decision).
     '/veil',              // the founder's Easter egg — harmless, but not company software
 ];
 
