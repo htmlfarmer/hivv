@@ -109,16 +109,22 @@ def _run(args, env_extra=None, timeout=120):
                           timeout=timeout, env=env)
 
 
+# Intent flags are STATE: tools.enabled / tools.disabled / boot.off all live
+# in STATE_DIR, and an off flag left behind by one test would make the NEXT
+# test's _tools_desired() answer False and fail for the wrong reason.
+_STATE_FLAGS = ("watch-state.json", "tools.enabled", "tools.disabled", "boot.off")
+
+
 @pytest.fixture(autouse=True)
 def _clean_watch_state():
     """The watchdog's state lives in the module's temp STATE_DIR — never let
     one test's spent budget bleed into the next test's decision."""
-    for name in ("watch-state.json", "tools.enabled"):
+    for name in _STATE_FLAGS:
         p = cli.STATE_DIR / name
         if p.exists():
             p.unlink()
     yield
-    for name in ("watch-state.json", "tools.enabled"):
+    for name in _STATE_FLAGS:
         p = cli.STATE_DIR / name
         if p.exists():
             p.unlink()

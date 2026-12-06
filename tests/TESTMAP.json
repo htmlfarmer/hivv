@@ -823,6 +823,7 @@
    "tests/test_no_auto_download.py",
    "tests/test_nodes_offline.py",
    "tests/test_nodes_table.py",
+   "tests/test_on_off.py",
    "tests/test_os_egress_profile.py",
    "tests/test_prefs_cli.py",
    "tests/test_propose_cli.py",
@@ -1875,6 +1876,9 @@
    "public_html/js/observatory.js",
    "public_html/observatory.html",
    "public_html/observatory/index.html"
+  ],
+  "tests/test_on_off.py": [
+   "public_html/hivv-cli.py"
   ],
   "tests/test_openapi_drift.py": [
    "public_html/openapi.yaml"
