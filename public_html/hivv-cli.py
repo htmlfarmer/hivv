@@ -23993,6 +23993,17 @@ def cmd_backup(args) -> None:
         print(f"    posture:   {'yes' if env else 'MISSING'}")
         print(f"    database:  {db_note}")
         print(f"    encrypted: {'yes (AES-256-CBC + PBKDF2)' if pp else 'NO - add --passphrase-file'}")
+        if not pp and env:
+            # THE FOOTGUN: hivv.env carries HIVV_DB_PASSWORD and
+            # HIVV_ADMIN_TOKEN. An unencrypted archive on disk is those two
+            # secrets sitting in a file an attacker with disk access reads
+            # for free. Say it where the operator is looking — not in a doc
+            # they will read later.
+            print()
+            print("  \033[33mWARNING:\033[0m this archive contains hivv.env in CLEAR TEXT:")
+            print("    it holds HIVV_DB_PASSWORD and HIVV_ADMIN_TOKEN.")
+            print("    Anyone who reads this file holds both.")
+            print(f"    Re-run with --passphrase-file, or delete it: {final}")
         print("\n  copy it OFF this machine - a backup on the same disk as the")
         print("  data protects against deletion only, not against the disk.")
         print(f"  restore: {APP} backup restore {final.name}")

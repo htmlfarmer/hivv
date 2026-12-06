@@ -408,9 +408,24 @@ Wave 1 starts immediately after this commit.
       · does not register a node · does not send prompts/documents/memory outward
       · no external model fallback · **keeps operating with NO internet**
       · reports unavailable services rather than silently substituting
-- [ ] **A6.5** ⬜ **Database isolation tests** — all company data in the company DB ·
-      no public credentials present · none exposed via API · user permissions ·
-      employee isolation · document + memory access control · backup restore
+- [ ] **A6.5** 🚧 **Database isolation tests** — the TESTABLE HALF shipped
+      2026-12-06 in `tests/test_db_isolation.py` (3, skips honestly with no
+      PostgreSQL per the local-first law): **the `pg_dump` path of
+      `hivv backup` had never actually run** — every earlier test used
+      `--no-db`, so the database half of a backup was unproven; it now dumps
+      the real 161 MB database and the test asserts the archive carries a
+      valid `db.sql` (`PostgreSQL database dump` + `CREATE TABLE` — a dump
+      with no schema would restore to nothing). Plus the **clear-text
+      footgun** found while writing it: an unencrypted archive contains
+      `hivv.env`, which carries `HIVV_DB_PASSWORD` and `HIVV_ADMIN_TOKEN` —
+      the command now WARNs in place, naming what is exposed and how to fix
+      it, and the encrypted path deliberately does **not** warn (crying wolf
+      trains people to ignore the warning).
+      **Still open, and blocked honestly:** user permissions · employee
+      isolation · document + memory access control — those need **A2.9**
+      (user management) and **A3.10** (memory permissions), which are epics
+      not yet built. "No public credentials present" needs a company DB to
+      assert against (this box runs the public hive's).
 - [x] **A6.6** ✅ **Deployment matrix** — SHIPPED 2026-12-05 as
       `companies/DEPLOYMENT.md`: six platforms with **what CI proves** kept
       separate from **what is documented** (a matrix with six earned ticks it

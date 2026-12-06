@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**882 files** · **843 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**883 files** · **844 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -1111,6 +1111,7 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_database_analysis.py` — Database analysis — the laws, pinned where the deploy gate can see them.
 - `tests/test_database_page.py` — Database page — the click law, and the zero law, pinned.
 - `tests/test_db_doors.py` — The database-backed doors must contain VALID SQL, not just plausible SQL.
+- `tests/test_db_isolation.py` — A6.5 - database isolation: the part that is testable TODAY.
 - `tests/test_details_and_llm_switch.py` — `hivv details` · bare `hivv <bee>` · `hivv tasks` · `hivv llm upgrade|downgrade|revert`.
 - `tests/test_dev_tools.py` — git + gh at install time — for people who want to work with the source.
 - `tests/test_dial_setup.py` — P2P default for OpenCode: the local dial shim, with the hub as the fallback.
