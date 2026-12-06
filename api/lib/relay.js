@@ -5,13 +5,61 @@
 // node's long-poll inbox (already exists) → node runs it locally → node POSTs
 // the result back with the per-job secret → caller polls getJob(id).
 //
-// Everything is in-memory: jobs are short-lived (TTL), results are small,
-// and a gateway restart mid-job just means the caller retries the normal way.
+// IN-FLIGHT jobs survive a gateway restart (B5/D6): queued and running jobs
+// are persisted to api/data/relay.json — debounced, 0600, the same pattern
+// as inbox.json. Finished jobs are NOT written: they are history nobody can
+// act on, and keeping the file to in-flight work is what stops a completed
+// test run (or a busy day) from seeding the next boot with stale capacity.
+// The per-job secret rides to disk with the job — same trust domain as
+// inbox.json (gitignored api/data/, owner-only).
 
 const crypto = require('crypto');
 const telemetry = require('./telemetry');
+const liveBus = require('./live-bus');   // the refresh channel (real-time dashboards)
 
 const store = new Map();     // jobId -> job (job.secret lives ONLY on the object)
+
+// ── persistence (B5) ───────────────────────────────────────────────────────
+const path = require('path');
+const RELAY_FILE = process.env.HIVV_RELAY_FILE
+  || path.join(__dirname, '..', 'data', 'relay.json');
+let _persistTimer = null;
+
+function _persistSoon() {
+  if (_persistTimer) clearTimeout(_persistTimer);
+  _persistTimer = setTimeout(_persist, 250);
+}
+
+function _persist() {
+  try {
+    const fs = require('fs');
+    const jobs = [];
+    for (const j of store.values()) {
+      if (j.status === 'queued' || j.status === 'running') jobs.push(j);
+    }
+    fs.writeFileSync(RELAY_FILE, JSON.stringify({ jobs }));
+    try { fs.chmodSync(RELAY_FILE, 0o600); } catch (_e) {}
+  } catch (e) { console.error('[RELAY] persist failed:', e.message); }
+}
+
+function _loadPersisted() {
+  try {
+    const fs = require('fs');
+    if (!fs.existsSync(RELAY_FILE)) return;
+    const obj = JSON.parse(fs.readFileSync(RELAY_FILE, 'utf8'));
+    const now = Date.now();
+    let n = 0;
+    for (const j of Array.isArray(obj.jobs) ? obj.jobs : []) {
+      if (!j || !j.id || typeof j.expires_at !== 'number') continue;
+      if (now > j.expires_at) continue;        // TTL already ran — nothing to resume
+      if (j.status !== 'queued' && j.status !== 'running') continue;
+      store.set(j.id, j);
+      n++;
+    }
+    if (n) console.log('[RELAY] restored ' + n + ' in-flight job(s) across restart');
+  } catch (e) { console.error('[RELAY] restore failed:', e.message); }
+}
+_loadPersisted();   // module init: the hub comes back with its queue
 
 // MEASUREMENT — relay_jobs_total is the metric SLO_DEFS `relay.availability`
 // has always named and NOTHING ever recorded (the SLO read `unknown` since it
@@ -117,6 +165,8 @@ function createJob({ nodeId, request, requester = null, ttlMs = null, traceparen
   }
   _relayCount({});                      // accepted: the SLO's total
   _queueGauge();
+  _persistSoon();                       // in-flight work must survive a restart
+  liveBus.emitRefresh({ topic: 'relay' });
   return { job: _jobPublic(job, { withSecret: true }) };
 }
 
@@ -169,6 +219,8 @@ function completeJob(id, { secret, result, error, traceparent = null } = {}) {
   } catch (_e) { /* telemetry must never break a job */ }
   _relayCount({ status: error ? 'error' : 'ok' });
   _queueGauge();
+  _persistSoon();                       // no longer in-flight → drop from the file
+  liveBus.emitRefresh({ topic: 'relay' });
   return { job: _jobPublic(j) };
 }
 
@@ -183,17 +235,20 @@ function _queueGauge() {
 // expiry sweep
 setInterval(() => {
   const now = Date.now();
+  let changed = false;
   for (const [id, j] of store) {
     if (now > j.expires_at) {
       if (j.status === 'queued' || j.status === 'running') {
         j.status = 'expired'; j.error = 'expired';
+        changed = true;
         // An expired job is a relay that did NOT serve — a failure, so it
         // wears status:'error' for the SLO and reason:'expired' for the panel.
         _relayCount({ status: 'error', reason: 'expired' });
       }
-      if (now > j.expires_at + 60000) store.delete(id);
+      if (now > j.expires_at + 60000) { store.delete(id); changed = true; }
     }
   }
+  if (changed) _persistSoon();
 }, 5000).unref();
 
 function stats() {

@@ -473,6 +473,10 @@ const SESSION_TTL = 7 * 24 * 60 * 60 * 1000;
 const ANONYMOUS_TTL = 90 * 24 * 60 * 60 * 1000; // 90 days for anonymous
 // Session cache (in-memory LRU for performance, PostgreSQL is source of truth)
 const sessionCache = new Map();
+// The optional Redis session layer (D2 follow-through): no-op unless
+// REDIS_URL is set — see lib/redis-sessions.js for the fail-open law.
+const redisSessions = require('./lib/redis-sessions');
+redisSessions.init().catch(() => {});
 const SESSION_CACHE_MAX = 10000;
 const anonymousSessions = new Map();
 
@@ -635,6 +639,10 @@ async function createSession(userId, username, role = 'user') {
 
     // Cache in memory for fast lookups
     sessionCache.set(token, { userId, username, role, createdAt: Date.now() });
+    // Redis layer (no-op without REDIS_URL): survives a gateway restart and
+    // will share sessions across processes when clustering lands. The DB row
+    // above stays the durable truth either way.
+    await redisSessions.setSession(token, { userId, username, role, createdAt: Date.now() }, SESSION_TTL);
     return token;
 }
 
@@ -652,6 +660,21 @@ async function getSession(req) {
             return null;
         }
         return session;
+    }
+
+    // Redis layer between memory and the DB (fail-open: any error or miss
+    // falls through to the query below, exactly as before this layer).
+    const fromRedis = await redisSessions.getSession(token);
+    if (fromRedis) {
+        if (Date.now() - fromRedis.createdAt > SESSION_TTL) {
+            await redisSessions.delSession(token, fromRedis.userId);
+            return null;
+        }
+        if (sessionCache.size >= SESSION_CACHE_MAX) {
+            sessionCache.delete(sessionCache.keys().next().value);
+        }
+        sessionCache.set(token, fromRedis);
+        return fromRedis;
     }
 
     // PostgreSQL is source of truth
@@ -965,6 +988,8 @@ const authLimiter = rateLimit({
 app.use('/api/auth/login', authLimiter);
 app.use('/api/auth/register', authLimiter);
 app.use('/api/auth/link-account', authLimiter);
+app.use('/api/auth/reset-password', authLimiter);   // brute-force guard on the code
+app.use('/api/auth/recovery-code', authLimiter);
 
 // CSRF Protection - generate tokens
 const csrfTokens = new Map();
@@ -1784,6 +1809,22 @@ app.get('/api/visitor/id', (req, res) => {
     });
 });
 
+// ── PASSWORD RESET WITHOUT AN EMAIL PIPE ──────────────────────────────────
+// Registration shows a recovery CODE once; only its sha256 is stored. The
+// code is 128 bits of hex formatted for humans (hivv-xxxx-xxxx-xxxx-xxxx).
+// Why not email: no mailer exists in this stack, and a local-first install
+// may have zero outbound network — a recovery flow that needs SMTP is a
+// recovery flow that does not exist here.
+function _genRecoveryCode() {
+    const hex = crypto.randomBytes(8).toString('hex');
+    return 'hivv-' + hex.replace(/(.{4})(?=.)/g, '$1-');
+}
+function _hashRecoveryCode(code) {
+    // Lowercased so a user retyping from a screenshot in caps still works —
+    // the code is generated lowercase hex, so this is normalization, not loss.
+    return crypto.createHash('sha256').update(String(code || '').trim().toLowerCase()).digest('hex');
+}
+
 app.post('/api/auth/register', async (req, res) => {
     const { username, password, email, display_name, link_visitor_id } = req.body;
     if (!username || !password) {return res.status(400).json({ error: 'username and password required' });}
@@ -1805,10 +1846,13 @@ app.post('/api/auth/register', async (req, res) => {
         }
 
         const hash = await bcrypt.hash(password, 12);
+        // Shown ONCE, right here: there is no email pipe to send it through
+        // (recovery codes, see _genRecoveryCode above).
+        const recoveryCode = _genRecoveryCode();
 
         const result = await pool.query(
-            'INSERT INTO users (username, password_hash, email, display_name, role, visitor_id) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id, username, display_name, role, created_at',
-            [username.toLowerCase(), hash, email || null, display_name || username, 'user', link_visitor_id || null]
+            'INSERT INTO users (username, password_hash, email, display_name, role, visitor_id, recovery_code_hash) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id, username, display_name, role, created_at',
+            [username.toLowerCase(), hash, email || null, display_name || username, 'user', link_visitor_id || null, _hashRecoveryCode(recoveryCode)]
         );
 
         const user = result.rows[0];
@@ -1830,6 +1874,9 @@ app.post('/api/auth/register', async (req, res) => {
             success: true,
             user: { id: user.id, username: user.username, display_name: user.display_name, role: user.role },
             session_token: token,
+            // ONCE — the only time this value is ever returned. Save it: it
+            // is how you reset your password (POST /api/auth/reset-password).
+            recovery_code: recoveryCode,
             linked_visits: link_visitor_id ? await getAnonymousVisitCount(link_visitor_id) : 0
         });
     } catch (err) {
@@ -1881,6 +1928,69 @@ app.post('/api/auth/login', async (req, res) => {
             linked_visits: link_visitor_id ? await getAnonymousVisitCount(link_visitor_id) : 0,
             ...(dream ? { dream } : {})
         });
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
+// ── FORGOT PASSWORD — username + recovery code (no email in this stack) ────
+// Mounted on authLimiter below. ONE generic error for "no such user", "no
+// code set yet" and "wrong code": the response must never tell an attacker
+// which half was right. A successful reset rotates the code AND deletes
+// every session — a reset that left old sessions alive would not be one.
+app.post('/api/auth/reset-password', async (req, res) => {
+    const { username, recovery_code, new_password } = req.body;
+    if (!username || !recovery_code || !new_password) {
+        return res.status(400).json({ error: 'username, recovery code and new password required' });
+    }
+    if (String(new_password).length < 6) {
+        return res.status(400).json({ error: 'password must be at least 6 characters' });
+    }
+    try {
+        const result = await pool.query(
+            'SELECT id, recovery_code_hash FROM users WHERE username = $1 AND is_active = TRUE',
+            [String(username).toLowerCase()]
+        );
+        const user = result.rows[0];
+        const given = _hashRecoveryCode(recovery_code);
+        const stored = user && user.recovery_code_hash;
+        const ok = !!stored && stored.length === given.length
+            && crypto.timingSafeEqual(Buffer.from(stored), Buffer.from(given));
+        if (!ok) {
+            return res.status(401).json({ error: 'invalid username or recovery code' });
+        }
+        const hash = await bcrypt.hash(String(new_password), 12);
+        const rotated = _genRecoveryCode();
+        await pool.query(
+            'UPDATE users SET password_hash = $1, recovery_code_hash = $2 WHERE id = $3',
+            [hash, _hashRecoveryCode(rotated), user.id]
+        );
+        await pool.query('DELETE FROM sessions WHERE user_id = $1', [user.id]);
+        for (const [tok, s] of sessionCache) {
+            if (s && s.userId === user.id) sessionCache.delete(tok);
+        }
+        await redisSessions.purgeUser(user.id);   // the same law, third layer
+        console.log('[AUTH] password reset: user ' + user.id + ' — sessions invalidated, recovery code rotated');
+        res.json({
+            success: true,
+            recovery_code: rotated,
+            message: 'password set — your old sessions are signed out; save this new recovery code',
+        });
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
+// Rotate your own recovery code while signed in (right after registration,
+// or when the printed one is somewhere you no longer trust). Shown ONCE.
+app.post('/api/auth/recovery-code', requireAuth, async (req, res) => {
+    try {
+        const userId = req.session.userId || req.session.user_id;
+        if (!userId) return res.status(401).json({ error: 'Login required', code: 'AUTH_REQUIRED' });
+        const rotated = _genRecoveryCode();
+        await pool.query('UPDATE users SET recovery_code_hash = $1 WHERE id = $2',
+                         [_hashRecoveryCode(rotated), userId]);
+        res.json({ success: true, recovery_code: rotated });
     } catch (err) {
         res.status(500).json({ error: err.message });
     }
@@ -1999,7 +2109,9 @@ app.delete('/api/auth/api-key', csrfValidate, async (req, res) => {
 app.post('/api/auth/logout', async (req, res) => {
     const token = req.signedCookies?.hivv_session || req.headers['x-session-token'];
     if (token) {
+        const cached = sessionCache.get(token);
         sessionCache.delete(token);
+        await redisSessions.delSession(token, cached && cached.userId);
         try { await pool.query('DELETE FROM sessions WHERE token = $1', [token]); } catch (e) { /* ignore */ }
     }
     res.clearCookie('hivv_session');

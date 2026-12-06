@@ -389,6 +389,13 @@ class Orchestrator {
       version: nodeData.version || '2.0.0',
       capabilities: nodeData.capabilities || [],
       volunteer: nodeData.volunteer ?? existing?.volunteer ?? false,
+      // Share-card consent (C5): the BEE's flag — announced on register and
+      // every heartbeat. Absent (an agent that predates the flag) = true =
+      // today's behaviour, so nothing changes for anyone who never sends it;
+      // "false" makes /api/hive/share-card/<id>.* 404. Preserved across a
+      // re-register exactly like tools/volunteer: a re-register from an
+      // older CLI must not silently re-enable a card the bee refused.
+      share_card: nodeData.share_card ?? existing?.share_card ?? true,
       local_models: nodeData.local_models || [],
       // The bee's diagnosis of its own LLM (bind / slot size). Additive: an
       // agent that never sends it just leaves an empty list here, and
@@ -495,6 +502,10 @@ class Orchestrator {
       attrs: { state: isNew ? 'new' : 'existing', version: String(nodeData.version || '').slice(0, 24) || undefined },
     });
 
+    // REAL-TIME: the roster changed — a dashboard re-reads it NOW instead of
+    // waiting for its next poll (the refresh channel, live-bus.js).
+    require('./live-bus').emitRefresh({ topic: 'nodes' });
+
     this._saveNodes();
     return this.nodes.get(nodeId);
   }
@@ -550,6 +561,13 @@ class Orchestrator {
     if (opts.public_ip) node.public_ip = opts.public_ip;
     if (data.version) node.version = data.version;
     if (data.volunteer !== undefined) node.volunteer = data.volunteer;
+    // Share-card consent rides EVERY heartbeat (the same law as volunteer and
+    // tailscale_ip: the heartbeat is the truth — "hivv share --card-off" must
+    // land even when the bee never re-registers). Absent = leave alone: an
+    // old agent that never sends the field keeps whatever it had.
+    if (data.share_card !== undefined) {
+      node.share_card = data.share_card !== false && data.share_card !== 'false';
+    }
     // The MODEL LIST is re-announced every heartbeat, exactly like tools.
     //
     // WHY (yalla, 2026-11-22): the CLI stopped re-registering on every agent

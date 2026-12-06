@@ -5812,6 +5812,9 @@ def cmd_agent(stop_event) -> None:
             "client": f"{APP}/{VERSION}",
             "metrics": metrics,
             "volunteer": _vol_on_reg,
+            # Share-card consent (C5) — rides register AND heartbeat so the
+            # flag lands whether or not the bee ever re-registers.
+            "share_card": st.get("share_card", True),
             "tools": _tools_reg, "tools_port": TOOLS_PORT if _tools_reg else 0,
             "local_models": local_models,
             "llm_issues": _llm_issues_reg}
@@ -5946,6 +5949,9 @@ def cmd_agent(stop_event) -> None:
                                        "local_models": _hb_models,
                                        "llm_issues": _hb_issues,
                                        "volunteer": _vol_on,
+                                       # Share-card consent (C5) — every beat
+                                       # is the truth, same law as volunteer.
+                                       "share_card": st.get("share_card", True),
                                        "tools": _tools_hb, "tools_port": TOOLS_PORT if _tools_hb else 0,
                                        "quality_score": (st.get("exam") or {}).get("score"),
                                        "selftest": st.get("selftest"),
@@ -27349,9 +27355,29 @@ def cmd_volunteer(args) -> None:
 def cmd_share(args) -> None:
     """Broadcast what you're working on to the hivv network.
     Usage: hivv share "working on climate models" [--problem=abc123] [--card]
+           hivv share --card-off | --card-on    consent: render my card or not (C5)
     """
     st = read_state()
     node_id = st.get("node_id")
+
+    # ── card consent (C5): opt your bee OUT of rendered cards ──────────
+    # The flag travels state → heartbeat → hub (no new endpoint, no extra
+    # credential): the agent re-announces it every beat, so it lands even
+    # without a re-register. Absent = allowed = today's behaviour, and the
+    # hub keeps it across re-registers, so an old CLI can't silently
+    # re-enable a card this one turned off.
+    if getattr(args, "card_off", False) or getattr(args, "card_on", False):
+        want = bool(getattr(args, "card_on", False))
+        st["share_card"] = want
+        write_state(st)
+        if want:
+            print(f"\033[1;32m✓\033[0m share cards ON — \033[1m{APP} share --card\033[0m works again "
+                  "(takes effect on the next heartbeat)")
+        else:
+            print(f"\033[1;32m✓\033[0m share cards OFF — /api/hive/share-card/"
+                  f"{node_id or '(register first)'} now 404s (takes effect on the next heartbeat)")
+        return
+
     if not node_id:
         print(f"\033[1;33m!\033[0m your bee isn't registered yet — start it first:")
         print(f"  \033[1m{APP} start\033[0m  then try \033[1m{APP} share\033[0m again")
@@ -27383,6 +27409,8 @@ def cmd_share(args) -> None:
         print(f"  \033[1m{APP} share \"<message>\"\033[0m           tell the hive what you're doing")
         print(f"  \033[1m{APP} share \"fixing bug\" --problem=123\033[0m  link to a problem ID")
         print(f"  \033[1m{APP} share --clear\033[0m                  clear your work status")
+        print(f"  \033[1m{APP} share --card\033[0m                   save your bee card (SVG)")
+        print(f"  \033[1m{APP} share --card-off\033[0m               opt your bee OUT of share cards")
         print(f"  \033[1m{APP} feed\033[0m                       see what others are working on\n")
         return
 
@@ -38226,6 +38254,12 @@ def build_parser() -> argparse.ArgumentParser:
     sp_sh.add_argument("--problem", dest="problem", metavar="ID", help="link a problem ID")
     sp_sh.add_argument("--clear", action="store_true", help="clear your work status")
     sp_sh.add_argument("--card", action="store_true", help="save a shareable bee card (SVG) with your stats")
+    # Consent (C5): the bee's own opt-out — rides the heartbeat to the hub,
+    # which then 404s /api/hive/share-card/<id>.* for this node.
+    sp_sh.add_argument("--card-off", dest="card_off", action="store_true",
+                       help="opt your bee OUT of share cards (the hub stops rendering them)")
+    sp_sh.add_argument("--card-on", dest="card_on", action="store_true",
+                       help="opt back IN (default: cards are on)")
     sp_hn = sub.add_parser("honey", help="your bee card: honey, rank, streak — hivv honey [--board]")
     sp_hn.add_argument("node", nargs="?", help="another bee's name (default: you)")
     sp_hn.add_argument("--board", action="store_true", help="show the leaderboard instead")
