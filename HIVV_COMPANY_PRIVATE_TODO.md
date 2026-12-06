@@ -449,7 +449,19 @@ Wave 1 starts immediately after this commit.
       `hivv company verify-privacy` — which exits 1 on any FAIL. The
       CLI's env-file search gained $HIVV_DATA_DIR/hivv.env (where
       setup-local.sh writes it), so a data-dir install verifies too.
-- [ ] **A6.8** ⬜ **Security documentation**: threat model · data-flow diagram · network egress
+- [x] **A6.8** ✅ **Security documentation**: threat model · data-flow diagram ·
+      network egress — SHIPPED 2026-12-06 in `companies/SECURITY.md`. Threat
+      model and network egress (§3 deny-by-default + the OS-level recipes)
+      already existed; **the data-flow diagram was the missing third** and is
+      now a section of its own: one ASCII diagram separating *solid = stays
+      on the box* from *dashed = leaves only through an administrator's
+      door*, with five reading rules — prompts never reach a non-local
+      model (and a missing one fails honestly rather than substituting),
+      memory/docs have **no outbound arrow at all**, what leaves is only the
+      explicit allowlist, backups leave by hand, and the dashed lines are the
+      entire attack surface. It names the three files that ENFORCE it
+      (egress-guard · privacy-mode · the router's fallback refusal) so the
+      diagram is a claim with its proof attached, not a drawing.
       matrix · auth model · encryption model · backup/recovery · update procedure ·
       incident response · known limitations
 

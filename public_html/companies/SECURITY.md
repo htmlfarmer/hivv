@@ -35,6 +35,70 @@ LAYER 2 — operating-system egress block (RECOMMENDED, not automated)
 gateway process can attempt egress our policy never sees. Apply Layer 2 for
 real isolation — see §"OS-level egress".
 
+## Data flow — where a company's bytes can go
+
+One diagram, because every control above exists to keep these arrows where
+they are. **Solid = stays on the box. Dashed = leaves, and only when an
+administrator opened the door.**
+
+```
+                    ┌──────────────────────────────────────────────┐
+   staff / agent ──▶│  gateway  127.0.0.1:3011                    │
+   (MCP, chat,      │                                             │
+    API, browser)   │   prompts ──────▶ local model (llama/ollama) │──▶ reply
+                    │                  ──────────────▶ stays local │    (in)
+                    │                                             │
+                    │   memory · docs · uploads                   │
+                    │      └─▶ $HIVV_DATA_DIR  (files)            │
+                    │      └─▶ company PostgreSQL (optional)      │
+                    │            ── never a public DB ──           │
+                    │                                             │
+                    │   posture: hivv.env  (0600)                 │
+                    └──────────────────────────────────────────────┘
+                         │                    │
+                         │ DASHED             │ DASHED
+                         ▼                    ▼
+              ┌──────────────────┐   ┌─────────────────────────┐
+              │ admin allowlist  │   │ backups (manual carry)  │
+              │ + company LAN    │   │ AES-256-CBC if --pass.. │
+              │ (explicit hosts) │   │ → off the machine YOUR  │
+              └──────────────────┘   │   way, not a cron to    │
+                                     │   somewhere public       │
+                                     └─────────────────────────┘
+
+   ══ BLOCKED BY DEFAULT, no configuration needed ══
+   cloud AI  ·  public hive  ·  telemetry  ·  external tools
+   external memory  ·  OS-level egress (once §7 is applied)
+```
+
+**Reading it:**
+
+1. **Prompts never reach a model that is not this box's.** Local inference
+   is the only arrow out of the gateway's top half, and it points at
+   `127.0.0.1`. If no local model answers, the request fails honestly —
+   it is never re-pointed at a cloud provider (`LOCAL_ONLY_VIOLATION`).
+2. **Memory and documents have no outbound arrow at all.** They land in
+   `$HIVV_DATA_DIR` or the company database. There is no code path that
+   ships them outward, because there is no outward path to ship them on.
+3. **What leaves is only what an administrator opened**: the explicit
+   egress allowlist and the company LAN. Both are names the operator
+   wrote, reviewed like firewall rules.
+4. **Backups leave by hand.** `hivv backup` writes to local disk and tells
+   you to carry it off; it never uploads. Encryption is opt-in per archive
+   (`--passphrase-file`), because the passphrase is yours to keep.
+5. **The dashed lines are the entire attack surface.** Everything solid is
+   process-local. If a control in the sections above is not working, an
+   arrow in this diagram has moved — and `hivv company verify-privacy`
+   is how you check it.
+
+**Where this is enforced** (not just described): `api/lib/egress-guard.js`
+patches sockets **before any module loads**, `api/lib/privacy-mode.js`
+fails closed at startup on a contradictory config, and the router refuses
+an external fallback rather than substituting one. The diagram is the claim;
+those three files are the proof.
+
+---
+
 ## Controls
 
 ### 1. Fail-closed configuration
