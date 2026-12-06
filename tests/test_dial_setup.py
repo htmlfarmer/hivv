@@ -366,11 +366,17 @@ class TestEnsureStop:
         monkeypatch.setattr(cli, "_service_state", lambda *a, **k: None)
         monkeypatch.setattr(cli, "_dial_install_service",
                             lambda *a, **k: None)
-        # The 8s budget _dial_ensure gives _dial_wait is about a COLD START
-        # on a loaded box. This test is not about that, but the wait must
-        # still POLL -- a shim that is 1s from answering is not a dead shim.
-        def _fast_wait(port=None, seconds=4.0):
-            deadline = time.time() + min(seconds, 4.0)
+        # The 8s budget _dial_ensure gives _dial_wait IS about a COLD START
+        # on a loaded box — and this test needs it: a cold `hivv-cli.py dial`
+        # is 0.4s on an idle box and over 4s mid-suite, so a faster budget
+        # fails on load rather than on the --pin behaviour under test.
+        def _fast_wait(port=None, seconds=8.0):
+            # HONOUR the caller's budget. The old `min(seconds, 4.0)` threw
+            # away _dial_ensure's 8s cold-start allowance, and that is what
+            # made this flake: the shim measures 0.4s idle but exceeds 4s
+            # while the full suite is running — so the test failed on LOAD,
+            # never on the --pin behaviour it exists to check.
+            deadline = time.time() + seconds
             while time.time() < deadline:
                 if cli._dial_health(port, timeout=0.5):
                     return True
@@ -396,8 +402,13 @@ class TestEnsureStop:
         monkeypatch.setattr(cli, "_dial_install_service",
                             lambda *a, **k: None)
 
-        def _fast_wait(port=None, seconds=4.0):
-            deadline = time.time() + min(seconds, 4.0)
+        def _fast_wait(port=None, seconds=8.0):
+            # HONOUR the caller's budget. The old `min(seconds, 4.0)` threw
+            # away _dial_ensure's 8s cold-start allowance, and that is what
+            # made this flake: the shim measures 0.4s idle but exceeds 4s
+            # while the full suite is running — so the test failed on LOAD,
+            # never on the --pin behaviour it exists to check.
+            deadline = time.time() + seconds
             while time.time() < deadline:
                 if cli._dial_health(port, timeout=0.5):
                     return True

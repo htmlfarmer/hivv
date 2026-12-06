@@ -125,10 +125,26 @@ CODE=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 8 -X POST \
     -d '{"model":"x","messages":[]}' "http://127.0.0.1:$PORT/v1/chat/completions")
 case "$CODE" in 401|403) fail "chat with valid token -> $CODE (auth broken)";; *) pass "chat with valid token passes auth (-> $CODE)";; esac
 
-for p in /api/relay/jobs /api/keys/donate /api/nodes/register /mcp; do
+# /mcp IS KEPT on a company install — A4.7 (2026-12-06, "the Q4 decision
+# made from evidence": a local-only node needs MCP to be useful at all, and
+# it carries its OWN auth + policy.gate + a loopback default bind). This
+# list still asserted the DROPPED answer because it was written by 2ba6c01
+# (2026-12-03), three days BEFORE that decision — so the no-egress gate has
+# been red ever since on a route nobody meant to drop.
+#
+# Assert the decision instead of the stale one: a GET on a POST-only door
+# answers 405, which is the "mounted" shape. If someone re-drops MCP this
+# fails, and they change private-mode.js AND this line together — the
+# decision never moves silently in one direction.
+for p in /api/relay/jobs /api/keys/donate /api/nodes/register; do
     CODE=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 5 "http://127.0.0.1:$PORT$p")
     [ "$CODE" = "404" ] && pass "dropped $p -> 404" || fail "$p -> $CODE (want 404)"
 done
+CODE=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 5 "http://127.0.0.1:$PORT/mcp")
+case "$CODE" in
+    404) fail "/mcp -> 404: A4.7 KEEPS MCP on a company install — if that changed, change api/lib/private-mode.js too";;
+    *)   pass "/mcp kept (A4.7) -> $CODE";;
+esac
 
 # ── idle: give any async dialer time to fire ───────────────────────────────
 say "== idle ${IDLE}s (nothing may dial out) =="
