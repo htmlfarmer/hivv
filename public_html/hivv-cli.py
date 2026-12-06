@@ -24522,6 +24522,238 @@ def _detect_os_egress_profile(run=None, which=None):
     # which state=UNKNOWN does not establish.
     _tool = evidence[0].split(":")[0].split()[0]
     return {"state": "UNKNOWN", "evidence": evidence, "layer": _tool}
+def cmd_backup(args) -> None:
+    """A2.7 / A1.16 - backup, restore and list this install.
+
+    WHAT GOES IN (in order of importance):
+      etc/hivv.env   the posture file - without it a restore is a
+                     differently-configured box, not this one
+      data/          memory, files, instance-id - the company's records
+      db.sql         the PostgreSQL dump, when a database is configured
+
+    WHAT NEVER GOES IN: logs (they grow, they are not state) and the
+    backups directory itself (recursion).
+
+    ENCRYPTION (A1.16): --passphrase-file wraps the archive in
+    AES-256-CBC + PBKDF2 through OPENSSL - an established implementation,
+    never a hand-rolled cipher. The passphrase is passed on STDIN, never
+    in argv (argv is world-readable in /proc while the call runs).
+    """
+    action = getattr(args, "action", None) or "create"
+
+    def _data_dir():
+        d = os.environ.get("HIVV_DATA_DIR")
+        if d:
+            return Path(d)
+        return Path.home() / ".local" / "share" / "hivv"
+
+    def _find_env():
+        cands = []
+        dd = os.environ.get("HIVV_DATA_DIR")
+        if dd:
+            cands.append(Path(dd) / "hivv.env")
+        cands += [Path("/etc/hivv/hivv.env"),
+                  Path.home() / ".config" / "hivv" / "hivv.env",
+                  Path.home() / ".local" / "share" / "hivv" / "hivv.env"]
+        for p in cands:
+            if p.is_file():
+                return p
+        return None
+
+    def _passphrase():
+        pf = getattr(args, "passphrase_file", None)
+        if not pf:
+            return None
+        p = Path(pf)
+        if not p.is_file():
+            die(f"passphrase file not found: {p}")
+        v = p.read_text(encoding="utf-8").strip()
+        if len(v) < 8:
+            die("passphrase must be at least 8 characters")
+        return v
+
+    def _openssl():
+        import shutil as _shutil
+        return _shutil.which("openssl")
+
+    # ---- list ------------------------------------------------------------
+    if action == "list":
+        bdir = _data_dir() / "backups"
+        if not bdir.is_dir():
+            print(f"  no backups yet - {bdir} does not exist")
+            print(f"  make one: {APP} backup")
+            return
+        rows = sorted(bdir.glob("hivv-backup-*"))
+        if not rows:
+            print(f"  no backups in {bdir}")
+            return
+        print(f"\n  {bdir}")
+        for f in rows:
+            sz = f.stat().st_size
+            enc = " (encrypted)" if f.name.endswith(".enc") else ""
+            print(f"    {f.name}  {sz/1024/1024:.1f} MB{enc}")
+        print(f"\n  restore: {APP} backup restore <file>")
+        return
+
+    # ---- create ----------------------------------------------------------
+    if action == "create":
+        data = _data_dir()
+        outdir = Path(getattr(args, "out", None) or (data / "backups"))
+        outdir.mkdir(parents=True, exist_ok=True)
+        ts = time.strftime("%Y%m%d-%H%M%S")
+        plain = outdir / f"hivv-backup-{ts}.tar.gz"
+
+        staging = Path(tempfile.mkdtemp(prefix="hivv-bak-"))
+        try:
+            env = _find_env()
+            if env:
+                (staging / "etc").mkdir(parents=True, exist_ok=True)
+                shutil.copy2(env, staging / "etc" / "hivv.env")
+            else:
+                print("  ! no hivv.env found - the posture will not be restored")
+
+            if data.is_dir():
+                subprocess.run(
+                    ["tar", "-czf", str(staging / "data.tar.gz"),
+                     "--exclude=./backups", "--exclude=./logs",
+                     "-C", str(data), "."],
+                    check=True, capture_output=True)
+            else:
+                print(f"  ! data dir not found: {data}")
+
+            db_note = "skipped (no database configured)"
+            if not getattr(args, "no_db", False) and _db_configured():
+                import shutil as _sh
+                if _sh.which("pg_dump"):
+                    _pg_dump(staging / "db.sql")
+                    db_note = "included"
+                else:
+                    db_note = "SKIPPED - pg_dump not installed"
+                    print(f"  ! {db_note}")
+
+            subprocess.run(
+                ["tar", "-czf", str(plain), "-C", str(staging), "."],
+                check=True, capture_output=True)
+        finally:
+            shutil.rmtree(staging, ignore_errors=True)
+
+        final = plain
+        pp = _passphrase()
+        if pp:
+            if not _openssl():
+                die("--passphrase-file needs openssl on PATH")
+            final = plain.with_name(plain.name + ".enc")
+            # -pass stdin: the passphrase never appears in argv (/proc)
+            p = subprocess.run(
+                ["openssl", "enc", "-aes-256-cbc", "-pbkdf2", "-salt",
+                 "-in", str(plain), "-out", str(final), "-pass", "stdin"],
+                input=pp.encode(), capture_output=True)
+            if p.returncode != 0:
+                plain.unlink(missing_ok=True)
+                die("openssl enc failed: " + p.stderr.decode(errors="replace")[:300])
+            plain.unlink(missing_ok=True)
+
+        digest = hashlib.sha256(final.read_bytes()).hexdigest()
+        print(f"\n  \033[32mOK\033[0m backup written: {final}")
+        print(f"    size:      {final.stat().st_size/1024/1024:.1f} MB")
+        print(f"    sha256:    {digest}")
+        print(f"    posture:   {'yes' if env else 'MISSING'}")
+        print(f"    database:  {db_note}")
+        print(f"    encrypted: {'yes (AES-256-CBC + PBKDF2)' if pp else 'NO - add --passphrase-file'}")
+        print("\n  copy it OFF this machine - a backup on the same disk as the")
+        print("  data protects against deletion only, not against the disk.")
+        print(f"  restore: {APP} backup restore {final.name}")
+        return
+
+    # ---- restore ---------------------------------------------------------
+    if action == "restore":
+        target = getattr(args, "target", None)
+        if not target:
+            die(f"restore needs an archive: {APP} backup restore <file>")
+        src = Path(target)
+        if not src.is_file():
+            cand = _data_dir() / "backups" / target
+            if cand.is_file():
+                src = cand
+            else:
+                die(f"archive not found: {target}")
+
+        work = src
+        pp = _passphrase()
+        if src.name.endswith(".enc"):
+            if not pp:
+                die("this archive is encrypted - pass --passphrase-file")
+            if not _openssl():
+                die("decrypting needs openssl on PATH")
+            tmp = Path(tempfile.mkdtemp(prefix="hivv-restore-")) / "archive.tar.gz"
+            p = subprocess.run(
+                ["openssl", "enc", "-d", "-aes-256-cbc", "-pbkdf2",
+                 "-in", str(src), "-out", str(tmp), "-pass", "stdin"],
+                input=pp.encode(), capture_output=True)
+            if p.returncode != 0:
+                die("wrong passphrase, or the archive is corrupt")
+            work = tmp
+
+        dest = Path(getattr(args, "to", None) or _data_dir())
+        if dest.exists() and any(dest.iterdir()) and not getattr(args, "force", False):
+            die(f"{dest} is not empty - pass --force to overwrite")
+        dest.mkdir(parents=True, exist_ok=True)
+
+        ex = Path(tempfile.mkdtemp(prefix="hivv-unpack-"))
+        try:
+            subprocess.run(["tar", "-xzf", str(work), "-C", str(ex)],
+                           check=True, capture_output=True)
+            restored = []
+            data_tar = ex / "data.tar.gz"
+            if data_tar.is_file():
+                subprocess.run(["tar", "-xzf", str(data_tar), "-C", str(dest)],
+                               check=True, capture_output=True)
+                restored.append("data")
+            env_src = ex / "etc" / "hivv.env"
+            if env_src.is_file():
+                env_dest = dest / "hivv.env"
+                shutil.copy2(env_src, env_dest)
+                os.chmod(env_dest, 0o600)
+                restored.append("posture (hivv.env, 0600)")
+            dbf = ex / "db.sql"
+            if dbf.is_file():
+                (dest / "db.sql").write_bytes(dbf.read_bytes())
+                restored.append("database dump (db.sql - restore with psql)")
+        finally:
+            shutil.rmtree(ex, ignore_errors=True)
+
+        print(f"\n  \033[32mOK\033[0m restored into {dest}")
+        print(f"    parts: {', '.join(restored) or 'nothing found in the archive'}")
+        if (dest / "db.sql").is_file():
+            print("    next: psql -h localhost -U <user> -d <db> < db.sql")
+        print(f"\n  restart the gateway to pick it up: {APP} restart")
+        return
+
+    die(f"unknown backup action: {action} (use create | restore | list)")
+
+
+def _db_configured() -> bool:
+    """A database counts as configured when the gateway would use one."""
+    if os.environ.get("HIVV_DB_REQUIRED") == "0":
+        return False
+    return bool(os.environ.get("HIVV_DB_PASSWORD") or os.environ.get("DB_PASSWORD")
+               or os.environ.get("DB_HOST"))
+
+
+def _pg_dump(dest) -> None:
+    """Dump with the gateway's own connection env. Never echoes a password."""
+    env = dict(os.environ)
+    cmd = ["pg_dump", "--no-owner", "--no-privileges"]
+    if env.get("DB_NAME"):
+        cmd += ["-d", env["DB_NAME"]]
+    if env.get("DB_HOST"):
+        cmd += ["-h", env["DB_HOST"]]
+    if env.get("DB_USER"):
+        cmd += ["-U", env["DB_USER"]]
+    with open(dest, "wb") as f:
+        p = subprocess.run(cmd, stdout=f, stderr=subprocess.PIPE, env=env)
+    if p.returncode != 0:
+        raise SystemExit("pg_dump failed: " + p.stderr.decode(errors="replace")[:300])
 def cmd_company(args) -> None:
     """Company-private install: status · privacy · verify-privacy.
 
@@ -39530,6 +39762,18 @@ def build_parser() -> argparse.ArgumentParser:
     sp_m.add_argument("--provider", default=None, help="filter by provider (e.g. openai, anthropic, groq, local)")
     sp_m.add_argument("--local", action="store_true", help="show only your local models")
     sp_m.add_argument("--bees", action="store_true", help="only show which models run on which bees")
+    sp_bk = sub.add_parser("backup", help="backup / restore / list this install (config + data + database; AES-256 with --passphrase-file)")
+    sp_bk.add_argument("action", nargs="?", default="create",
+                       choices=["create", "restore", "list"],
+                       help="create = make one · restore = put one back · list = show existing")
+    sp_bk.add_argument("target", nargs="?", default=None,
+                       help="archive to restore (path, or a name from the backups dir)")
+    sp_bk.add_argument("--out", default=None, help="directory to write the archive into (default: $HIVV_DATA_DIR/backups)")
+    sp_bk.add_argument("--to", dest="to", default=None, help="restore: destination directory")
+    sp_bk.add_argument("--passphrase-file", default=None,
+                       help="read the encryption passphrase from this file (AES-256-CBC + PBKDF2 via openssl; passed on stdin, never argv)")
+    sp_bk.add_argument("--no-db", action="store_true", help="skip the database dump")
+    sp_bk.add_argument("--force", action="store_true", help="restore: overwrite a non-empty destination")
     sp_co = sub.add_parser("company", help="company-private install: status / privacy / verify-privacy / doctor / provider")
     sp_co.add_argument("action", nargs="?", default="status",
                        choices=["status", "privacy", "verify-privacy", "doctor", "provider"],
@@ -43860,6 +44104,9 @@ COMMANDS = _resolve_cmds({
     "whoami":          "cmd_whoami",
     "models":          "cmd_models",
     "doctor":          "cmd_doctor",
+    # ONE entry: cmd_name is argv[0], and cmd_backup reads args.action
+    # ("backup restore" keys would be dead — only `llm` resolves two words).
+    "backup":          "cmd_backup",
     "company":         "cmd_company",
     "company status":  "cmd_company",
     "company privacy": "cmd_company",
@@ -44784,6 +45031,7 @@ def _print_sub_help(cmd: str) -> None:
         "whoami":    "GET /api/control/health (cheap liveness check)",
         "doctor":    "one-glance health report (install + hub + agent + bee + version)\n  output is pasteable for support",
         "company":   "company-private install: `hivv company verify-privacy` proves external egress is off",
+        "backup":    "backup / restore / list this install — config + data + database; --passphrase-file encrypts (AES-256-CBC + PBKDF2 via openssl)",
         "eval":      "study bench: golden questions × route modes, scored\n  usage: hivv eval run [--modes smart,fast] [--repeat N] [--suite FILE]\n  cases: hivv eval cases [--suite FILE]",
         "eval run":  "run a suite across route modes and score the answers\n  flags: --modes a,b,c · --model PIN (gemma-4, qwen…) · --suite FILE · --repeat N · --timeout S · --json · --no-save · --strict",
         "eval cases": "print the cases in a suite (default: builtin)\n  usage: hivv eval cases [--suite FILE]",
