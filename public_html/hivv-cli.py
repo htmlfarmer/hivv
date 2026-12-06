@@ -30224,14 +30224,35 @@ _LLM_TIERS = [
          ("qwen3:4b",         "~3 GB RAM, very capable"),
          ("llama-3.2:3b",     "~2 GB RAM, Meta's mid"),
      ]},
-    {"tier": "no-gpu-low",   "min_ram_gb": 8, "max_ram_gb": 96, "min_cpu": 4, "max_cpu": 7,
+    # No max_ram: a 128 GB / 6-core box belongs HERE (4-7 cores, so the
+    # 4 GB budget applies and qwen3:1.7b fits it), not in the tiny
+    # catch-all below — the old 96 GB ceiling stranded it there.
+    {"tier": "no-gpu-low",   "min_ram_gb": 8, "min_cpu": 4, "max_cpu": 7,
      "require": {"gpu": False, "apple_silicon": False},
      "models": [
          ("qwen3:1.7b",       "~1.5 GB RAM, snappy on 4-7 core CPU"),
          ("llama-3.2:3b",     "~2 GB RAM, Meta's mid"),
          ("phi-3.5-mini",     "~2.4 GB RAM, Microsoft small"),
      ]},
-    {"tier": "no-gpu-tiny",  "min_ram_gb": 0, "max_ram_gb": 8,  "max_cpu": 3,
+    # BIG RAM, no GPU — the band the 96 GB caps above used to miss, so a
+    # 128 GB / 16-core box fell through to "could not classify hardware"
+    # (backlog L2). Its budget is 8 GB (half of RAM, capped), so these are
+    # the biggest models that still run FAST here — not the biggest that fit.
+    {"tier": "no-gpu-big-ram", "min_ram_gb": 96, "min_cpu": 8,
+     "require": {"gpu": False, "apple_silicon": False},
+     "models": [
+         ("qwen3:8b",         "~5 GB RAM, the pick a 128 GB box deserves"),
+         ("llama-3.1:8b",     "~4.9 GB RAM, Meta's 8B"),
+         ("qwen3:4b",         "~2.6 GB RAM, when 8B is too slow"),
+     ]},
+    # THE CATCH-ALL, on purpose — it is checked LAST, so widening it cannot
+    # shadow anything; it only converts a non-answer into a sensible one.
+    # It used to read `max_ram_gb: 8, max_cpu: 3`, which is what created the
+    # second L2 gap: a 4 GB / 8-core laptop matched NOTHING (the tiers above
+    # want 8 GB of RAM, this one wanted <= 3 cores) and fell out of
+    # classification entirely. RAM is the real constraint on such a box —
+    # cores do not conjure gigabytes.
+    {"tier": "no-gpu-tiny",  "min_ram_gb": 0,
      "require": {"gpu": False, "apple_silicon": False},
      "models": [
          ("qwen3:0.6b",       "~0.6 GB RAM, ultra-tiny — for 2-core boxes"),
