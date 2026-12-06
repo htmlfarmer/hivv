@@ -129,7 +129,6 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/migrations/050_hivv_graph_edges.sql` | `tests/test_graph.py` |
 | `api/migrations/053_ai_key_spend_controls.sql` | `tests/test_key_spend_controls.py` |
 | `api/migrations/054_hivv_feedback_ledger.sql` | `tests/test_feedback_triage.py` |
-| `api/migrations/057_user_recovery_codes.sql` | `tests/test_password_reset.py` |
 | `api/routes/a2a-routes.js` | `api/tests/interop.test.js`, `tests/test_policy_bypass.py`, `tests/test_private_docs.py` |
 | `api/routes/bridge-routes.js` | `tests/test_policy_bypass.py` |
 | `api/routes/code-routes.js` | `api/tests/code-store.test.js`, `tests/test_codemem.py`, `tests/test_policy_bypass.py` |

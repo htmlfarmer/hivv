@@ -367,7 +367,7 @@ _SQL schema — numbered and idempotent; 007 honey/perf/relay, 008 capabilities/
 - `api/migrations/055_ai_key_share.sql` — 055_ai_key_share.sql — THE SHARE: how much of the owner's key the hive may spend.
 - `api/migrations/056_ai_key_access.sql` — 056_ai_key_access.sql — WHO may spend a key.
 - `api/migrations/057_ai_providers_grok_zai_qwen.sql` — 057 - XAI (Grok), Z.AI (Zhipu) and ALIBABA (Qwen): three providers the
-- `api/migrations/057_user_recovery_codes.sql` — 057_user_recovery_codes.sql — password reset WITHOUT an email pipe.
+- `api/migrations/058_user_recovery_codes.sql` — 058_user_recovery_codes.sql — password reset WITHOUT an email pipe.
 
 ## `api/routes/`
 

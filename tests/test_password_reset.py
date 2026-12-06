@@ -38,7 +38,7 @@ def _src() -> str:
 # ── the storage ────────────────────────────────────────────────────────────
 
 def test_migration_adds_the_column():
-    mig = REPO / "api" / "migrations" / "057_user_recovery_codes.sql"
+    mig = REPO / "api" / "migrations" / "058_user_recovery_codes.sql"
     assert mig.exists(), "the recovery-code migration must exist"
     body = mig.read_text(encoding="utf-8")
     assert "ALTER TABLE users ADD COLUMN IF NOT EXISTS recovery_code_hash" in body

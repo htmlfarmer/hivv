@@ -1,4 +1,4 @@
--- 057_user_recovery_codes.sql — password reset WITHOUT an email pipe.
+-- 058_user_recovery_codes.sql — password reset WITHOUT an email pipe.
 --
 -- The stack ships no mailer, and a local-first install may have no outbound
 -- network at all, so "we emailed you a link" cannot be the recovery flow.
