@@ -436,6 +436,9 @@
    "api/tests/tool-profiles.test.js",
    "api/tests/warm-cache.test.js"
   ],
+  "api/lib/trust-list.js": [
+   "api/tests/trust-list.test.js"
+  ],
   "api/lib/trust.js": [
    "api/tests/trust.test.js"
   ],
@@ -1394,6 +1397,9 @@
   "api/tests/traffic-count.test.js": [
    "api/lib/orchestrator.js",
    "api/lib/router.js"
+  ],
+  "api/tests/trust-list.test.js": [
+   "api/lib/trust-list.js"
   ],
   "api/tests/trust.test.js": [
    "api/lib/attest.js",

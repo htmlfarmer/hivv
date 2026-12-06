@@ -187,6 +187,14 @@ function _baseRouterTrustScore(node, honeyRankScore) {
 // being absent or broken must never break routing (fail-open to base).
 function _guardModulate(nodeId, base) {
   if (!nodeId || !Number.isFinite(base)) return base;
+  // C6 — the operator's ALLOW list overrides GUARD's demotion, nothing else.
+  // "I vouch for this bee" means observed signals do not penalise it; it
+  // grants no authority whatsoever (T1: trust only, never authorization —
+  // policy.gate never reads trust.json, and this line cannot change that).
+  // Fail-open to the normal path if the file is unreadable.
+  try {
+    if (require('./trust-list').isAllowed(nodeId)) return base;
+  } catch (_e) { /* fall through to the observed path */ }
   let g = null;
   try { g = require('./guard').trustOf(nodeId); } catch (_e) { return base; }
   if (!g || g.trust == null) return base;            // unproven → neutral

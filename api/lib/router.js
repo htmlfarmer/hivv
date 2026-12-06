@@ -1526,6 +1526,24 @@ class AIRouter {
                 }
             }
         }
+        // C6 — the operator's deny list (trust.json): a peer they will not
+        // use, whatever it has proven. Same fail-open law as the quarantine
+        // above, and the same THE LAW: this decides WHERE work goes, never
+        // WHAT may happen — the policy gate never reads trust.json
+        // (reputation is never security authorization).
+        if (targets.length >= 2) {
+            let denied = null;
+            try { denied = require('./trust-list').filterCandidates(targets); }
+            catch (_e) { denied = null; }
+            if (denied && denied.length < targets.length) {
+                if (denied.length) {
+                    console.log(`[TRUST] deny list removed ${targets.length - denied.length} candidate(s)`);
+                    targets = denied;
+                } else {
+                    console.log('[TRUST] deny list would empty candidates — routing unfiltered (fail-open)');
+                }
+            }
+        }
         if (targets.length < 2) return targets;
         const scored = await this._scoreTargets(targets, mode, options);
         // S12 — keep the VERDICT, not just the order. _scoreTargets computes

@@ -860,7 +860,22 @@ HIVV_ALLOWED_PEERS=node2.corp,node3.corp,10.0.0.5,node:9f3a…
       the law in `guard.js` header + `guard.test.js`, AND structurally:
       `policy.js` requires neither guard nor honey (the policy gate reads
       nothing from reputation — enforced, not conventional)
-- [ ] **private trust lists** (org-scoped allow/deny the operator owns) —
+- [x] **private trust lists** (org-scoped allow/deny the operator owns) —
+      SHIPPED 2026-12-06 as `api/lib/trust-list.js` + `$HIVV_DATA_DIR/trust.json`
+      (same shape and place as the admin egress allowlist — one file
+      convention, not two). **deny** filters routing candidates right beside
+      GUARD's quarantine with the same fail-open law; **allow** cancels a
+      guard *demotion* and nothing else (it returns `base`, never a bonus).
+      Five laws, all pinned by 8 tests: **T1 trust only, never
+      authorization** — proven by a SOURCE PIN that `policy.js` never
+      requires this module or reads that file, because that is the one claim
+      a unit test of the file itself cannot make · **T2 fail-open with a
+      reason** (malformed JSON → empty list + reason, never deny-all — a
+      typo must not lock the hive out of its own work) · **T3 read fresh per
+      call** (edit = no restart) · **T4 nothing leaves** (no door publishes a
+      peer list — that is topology) · **T5 a filter that would empty the
+      list does not apply** (routing to the worst bee beats routing to
+      nobody). Existing trust+guard suites still 42/42.
       genuinely missing: nothing in `trust.js` reads an operator-maintained
       list, and no door writes one. This is C6's real remainder.
 - [ ] organization identities (an org principal above a single bee's key)
