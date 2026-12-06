@@ -227,13 +227,17 @@ test('A6.4: hive doors are 404 disabled_in_private_mode (incl. A4.6 + A4.9)', as
     '/api/free/providers',
     '/api/github',
     '/api/bridge/requests',
-    '/api/a2a',
+    // '/api/a2a' removed: A4.8 keeps it (same call as A4.7/MCP) — pinned
+    // as ANSWERING in the A4.8 test below, which is the stronger claim.
     '/api/control/nodes',
     '/api/telemetry/overview',
     '/api/route/dial',
     '/api/coding/jobs',
     '/api/proposals',
-    '/mcp',
+    // '/mcp' removed from this list: A4.7 decided Q4 — MCP is KEPT on a
+    // company install (its own auth + policy.gate, loopback bind). It is
+    // pinned as ANSWERING in the A4.7 test below, which is the stronger
+    // claim: 404 here would fail that one anyway.
   ];
   for (const p of dropped) {
     const r = await probe(priv.base, p);
@@ -346,6 +350,102 @@ test('A7.4: a malicious outbound attempt is refused and recorded', async () => {
     if (!line.trim()) continue;
     assert.ok(!/prompt|messages|authorization/i.test(line),
       'the blocked-attempt log must not carry content: ' + line);
+  }
+});
+
+
+// ── A4.7: MCP works on a company-local node (the Q4 decision, proven) ───────
+//
+// /mcp sat in PRIVATE_DROP for "its tools reference the hive" — which meant a
+// company install got 404 on the one protocol local agents use. A4.7 asks for
+// MCP against a local-only node with NO hub connectivity.
+//
+// This is the A9.5 lesson applied: the route list said /mcp was dropped, the
+// comment said Q4 might revisit it — neither executes anything. Only a POST
+// against a real company gateway proves the door is actually open.
+test('A4.7: MCP answers on a company install — not 404', async () => {
+  const init = JSON.stringify({
+    jsonrpc: '2.0', id: 1, method: 'initialize',
+    params: {
+      protocolVersion: '2024-11-05',
+      capabilities: {},
+      clientInfo: { name: 'a47-test', version: '0.0.0' },
+    },
+  });
+  const r = await probe(priv.base, '/mcp', {
+    method: 'POST',
+    body: init,
+    headers: {
+      'Content-Type': 'application/json',
+      'Accept': 'application/json, text/event-stream',
+    },
+  });
+  assert.notEqual(r.status, 404,
+    'MCP is dropped on a company install — A4.7 unblocks by keeping it');
+  assert.equal(r.status, 200,
+    'MCP must answer on a local-only node: ' + r.status + ' ' + r.text.slice(0, 300));
+  // stateless per-request: the response is JSON-RPC naming the server
+  assert.ok(r.text.includes('serverInfo') || r.text.includes('result'),
+    'initialize must return a JSON-RPC result: ' + r.text.slice(0, 300));
+});
+
+test('A4.7: the company install still refuses the HIVE doors around MCP', async () => {
+  // keeping MCP must not open the hive — the drop list still applies
+  for (const p of ['/api/agents', '/api/bridge', '/api/nodes/register']) {
+    const r = await probe(priv.base, p);
+    assert.equal(r.status, 404, p + ' must stay dropped on a company install');
+  }
+});
+
+
+// ── A4.8: A2A works locally, without hivv.org (same call as A4.7) ───────────
+//
+// /api/a2a sat in PRIVATE_DROP as "agent-to-agent federation" — hive-shaped
+// wording for a door whose whole purpose is agents talking to EACH OTHER.
+// A4.8 asks for exactly that, minus the hub.
+//
+// The claim is deliberately narrow: the door ANSWERS. Whether a task then
+// succeeds depends on policy.gate, which is the control that should decide
+// that — not a route list that 404s the protocol before anyone asks.
+test('A4.8: A2A answers on a company install — not 404', async () => {
+  const body = JSON.stringify({
+    jsonrpc: '2.0', id: 1, method: 'GetAgentCard', params: {},
+  });
+  // WITHOUT the bearer: the private gate must demand auth (401), never the
+  // route-gate's 404. That is the stronger outcome — kept AND protected,
+  // rather than the anonymous visitor tier A2A would otherwise offer.
+  const anon = await probe(priv.base, '/api/a2a', {
+    method: 'POST', body,
+    headers: { 'Content-Type': 'application/json' },
+  });
+  assert.ok(!(anon.status === 404 && anon.text.includes('disabled_in_private_mode')),
+    'A2A is dropped on a company install — A4.8 unblocks by keeping it: '
+    + anon.status + ' ' + anon.text.slice(0, 200));
+  assert.equal(anon.status, 401,
+    'a company install must demand the bearer before any task: ' + anon.status);
+
+  // WITH the bearer: it answers the protocol.
+  const r = await probe(priv.base, '/api/a2a', {
+    method: 'POST', body,
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: 'Bearer ' + TOKEN,
+    },
+  });
+  assert.ok(r.status === 200 || r.status === 400 || r.status === 405,
+    'A2A must answer the JSON-RPC endpoint: ' + r.status + ' ' + r.text.slice(0, 300));
+});
+
+test('A4.8: the agent card answers — discovery for the door we keep', async () => {
+  const r = await probe(priv.base, '/agent-card.json');
+  assert.ok(!(r.status === 404 && r.text.includes('disabled_in_private_mode')),
+    'the routed agent card is dropped while its endpoint is kept — '
+    + 'a partition that lies about itself: ' + r.status);
+  assert.ok(r.status === 200 || r.status === 404,
+    'the card must answer or honestly not exist: ' + r.status);
+  if (r.status === 200) {
+    assert.ok(r.text.includes('name') || r.text.includes('capabilities'),
+      'a200 card must describe the agent: ' + r.text.slice(0, 200));
   }
 });
 

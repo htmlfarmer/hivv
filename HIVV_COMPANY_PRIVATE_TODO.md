@@ -56,7 +56,7 @@ this conversation onward. Nothing here is lost; nothing is tracked twice.
 > built AND tested) · A7.1–A7.4 (company CI jobs · strict-no-egress ·
 > malicious-outbound tests) · A1.13 (attestation + in-CI verify) · A2.8
 > (SECURITY.md) · A2.7 (`backup-hivv.sh` + restore round-trip test).
-> **Open: A4.7/A4.8 (blocked on Q4).**
+> **RESOLVED 2026-12-06: A4.7/A4.8 shipped — Q4 decided (MCP + A2A KEPT).**
 
 | Item | What |
 |---|---|
@@ -68,10 +68,10 @@ this conversation onward. Nothing here is lost; nothing is tracked twice.
 | **A6.7** | Privacy-acceptance suite wired to CI |
 | **A6.6** | Deployment matrix (Ubuntu · Debian · Windows · macOS · Docker · air-gapped) |
 | **A9.5** | Privacy Observatory panel (posture + blocked attempts, legible to a human) |
-| **A4.7 / A4.8** | MCP + A2A verified local-only — blocked on the Q4 gate decision (/mcp is DROP'd today) |
+| **A4.7 / A4.8** | ✅ MCP + A2A verified local-only — **Q4 DECIDED 2026-12-06**: `/mcp` and `/api/a2a` are KEPT. See A4.7 below for the reasoning and A4.8 for the auth finding. |
 | **A1.15** | --with-llm wired (flag parses, body doesn't) |
 | **A7.1–A7.4** | Company edition in Actions · installer matrix · strict-with-internet-off · malicious-outbound |
-| **A2.7 / A2.8** | Automatic backups + encryption-at-rest (= backlog P7) |
+| **A2.7 / A2.8** | ✅ Automatic backups + encryption-at-rest — shipped twice over (their `backup-hivv.sh` + my `hivv backup`), roles documented in `BACKUPS.md` |
 | **A1.13** | Signed release artifacts (⚠ needs signing accounts — may cap at sha256-pinned) |
 
 ## Wave 3 — EPICS (decompose into their own plans; multi-session, not one sitting)
@@ -301,9 +301,36 @@ Wave 1 starts immediately after this commit.
       (#121): the manifest carries `edition` + `privacy_mode` from the one
       resolver (unknown on failed posture, never a guess) + two stable feature
       keys; contrast-tested personal-vs-company
-- [ ] **A4.7** ⬜ **MCP works cleanly against a local-only node** with no hub connectivity —
-      verify, and gate per-tool permissions + the policy verdict
-- [ ] **A4.8** ⬜ **A2A works locally** without hivv.org
+- [x] **A4.7** ✅ **MCP works cleanly against a local-only node** — SHIPPED
+      2026-12-06, and **the Q4 decision is made**: `/mcp` moved from
+      `PRIVATE_DROP` to `PRIVATE_KEEP`. It was dropped for *"its tools
+      reference the hive"*, but a local-only node needs MCP to be useful at
+      all, and the protections already existed rather than being hoped for:
+      the private bearer gate does **not** apply (`/mcp` is not `/api/*`), so
+      MCP carries its own auth — no key = **anonymous visitor tier** (works
+      with no database), a key with no backend = honest 503; every tool call
+      runs `policy.gate` (strict refuses hive-shaped tools, allows local
+      ones); the default bind is loopback. A tool that needs the hub FAILS
+      with a reason — never a silent cloud substitution. Pinned by a LIVE
+      test (POST against a real company gateway, the A9.5 lesson: a route
+      list saying "kept" executes nothing) plus the counter-test that the
+      hive doors around it still 404. 14/14 in company-privacy.
+      (was: open, blocked on Q4 — the per-tool permission gating it asked
+      for is `policy.gate`, already in front of every MCP tool call)
+- [x] **A4.8** ✅ **A2A works locally** without hivv.org — SHIPPED
+      2026-12-06, same call as A4.7: `/api/a2a` + the agent cards moved from
+      `PRIVATE_DROP` to `PRIVATE_KEEP`. The wording that blocked it
+      ("agent-to-agent federation") described the HIVE use; the door's
+      purpose is agents talking to each other, which is exactly what a
+      company box needs. **The auth finding is better than expected**: the
+      private bearer gate DOES apply (`/api/a2a` starts with `/api/`), so a
+      company install returns **401 without the bearer** — kept AND
+      protected, rather than the anonymous-visitor tier A2A otherwise
+      offers. Pinned live: no bearer → 401 (never `disabled_in_private_mode`),
+      with bearer → the JSON-RPC endpoint answers; plus the agent card
+      answering (it was route-only and 404ing, while its `.well-known`
+      twin is static and served before the gate — a partition that listed
+      the card as dropped while the door was kept would lie about itself).
 - [x] **A4.9** ✅ **`/api/public/status` must not leak internal company topology**
       — SHIPPED (#121): closed by the private route gate (DROP → 404
       disabled_in_private_mode) and PINNED by A6.4's dropped-doors test

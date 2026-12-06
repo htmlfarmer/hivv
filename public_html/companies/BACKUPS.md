@@ -17,6 +17,27 @@ depends on them:
 **Never included:** `logs/` (they grow; they are not state) and
 `backups/` itself (recursion — a backup of the backups).
 
+## Two ways to back up — and which to use
+
+Two implementations landed a day apart. They are **complementary**, not
+duplicate — each covers what the other cannot:
+
+| | `hivv backup` (this doc) | `companies/backup-hivv.sh` |
+|---|---|---|
+| Needs the CLI installed? | **yes** | **no** — standalone, runs from the bundle |
+| Restore | **a command** (`backup restore`) | manual (`tar` + `pg_restore`, hint in the manifest) |
+| Encryption | **yes** (`--passphrase-file`) | no — pair it with an encrypted `--dest` |
+| Retention | not built in | **yes** (`--keep`, default 14) |
+| Integrity | one sha256 for the archive | **per-part sha256 manifest** |
+
+**Use `hivv backup` day to day** — it is the one with restore and
+encryption, which are the parts you need at 3 a.m. Use the script when the
+CLI is not there yet (air-gap bootstrap, a box being rebuilt) or when you
+want rotating retention without writing a timer.
+
+Both are LOCAL-ONLY: neither makes an outbound call. A backup that needs
+the internet is not a backup.
+
 ## Making one
 
 ```bash
