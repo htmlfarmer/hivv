@@ -7851,7 +7851,8 @@ def cmd_gpu(args):
 
 
 def _llm_vram_gate(model_path: str, port: int,
-                    gpu: int | None = None) -> tuple[bool, str]:
+                    gpu: int | None = None,
+                    offload: bool = True) -> tuple[bool, str]:
     """Pre-flight before spawning llama-server → (ok, msg).
 
     masjid 2026-11-18: a stray qwen on :8081 plus a full 4 GB card meant the
@@ -7859,7 +7860,12 @@ def _llm_vram_gate(model_path: str, port: int,
     SIGABRT → systemd restart-storm forever. This gate refuses the two
     GROSS mistakes (card already full · another llama owns a tight card) and
     warns on thin headroom; StartLimit bounds whatever slips through.
-    ok=False → do not start (message says what to do). Override: HIVV_LLM_FORCE_START=1."""
+    ok=False → do not start (message says what to do). Override: HIVV_LLM_FORCE_START=1.
+
+    `offload=False` says the model is NOT going onto this card (CPU launch —
+    `_llm_effective_offload()`), so every check below would be a false alarm
+    about a card the model never touches. The callers pass it because the
+    default here is the SAFE one: gate when in doubt."""
     if os.environ.get("HIVV_LLM_FORCE_START"):
         return True, ""
     # THE CARD MATTERS. Asking for the machine-wide minimum refuses a
@@ -7876,12 +7882,25 @@ def _llm_vram_gate(model_path: str, port: int,
             return True, ""
     except (TypeError, ValueError):
         pass
+    if not offload:
+        return True, ""                  # no -ngl → llama.cpp runs it on the CPU
     free, total = free_total
     try:
         file_mib = os.path.getsize(model_path) // (1024 * 1024)
     except OSError:
         return True, ""                  # caller already validated the file
     headroom = file_mib + 768            # weights (worst case full offload) + KV/compute floor
+    # TOO SMALL is not FULL. A 512 MiB card with 512 MiB free has nothing on
+    # it — it simply cannot hold this model, and "GPU is full" sent people
+    # hunting for stray processes on a card that was never busy (512 MB
+    # report, 2026-12-05). No amount of reaping helps: the TOTAL is short.
+    if total < headroom:
+        return False, (f"GPU too small for {os.path.basename(model_path)}: "
+                       f"{total} MiB total, ~{headroom} MiB needed "
+                       f"(weights + the 768 MiB KV floor) — nothing fits this "
+                       f"card. Run it on the CPU: {APP} llm config --set ngl=0 "
+                       f"&& {APP} restart llm · or pick a model that fits: "
+                       f"{APP} llm suggest · override: HIVV_LLM_FORCE_START=1")
     if free < 1024:
         return False, (f"GPU is full: {free}/{total} MiB free — llama-server "
                        f"would abort on its first prompt. consumers: "
@@ -7916,7 +7935,10 @@ def _llm_start_component() -> tuple[bool, str]:
     cfg = _llm_config()
     model = str(cfg.get("model") or llm.get("model") or "")
     if not model:
-        dflt = "gemma-4:e2b"
+        # Adopt whatever GGUF is actually HERE — never one hardcoded model.
+        # A box that downloaded qwen3:0.6b looked unconfigured forever,
+        # because only gemma-4:e2b was ever checked.
+        dflt = _llm_model_on_disk()      # "" when nothing is here — see below
         info = _GGUF_MODELS.get(dflt)
         if info and os.path.exists(os.path.join(_LLAMA_CPP_MODELS, info["file"])):
             llm = {"model": dflt, "port": 8080, "host": "127.0.0.1", "ctx": 4096}
@@ -7984,7 +8006,8 @@ def _llm_start_component() -> tuple[bool, str]:
                         _gpu = int(_unit[len("llama-gpu"):].split(".")[0])
                     except ValueError:
                         _gpu = None
-                g_ok, g_msg = _llm_vram_gate(_mp, port, gpu=_gpu)
+                g_ok, g_msg = _llm_vram_gate(
+                    _mp, port, gpu=_gpu, offload=_llm_effective_offload())
                 if not g_ok:
                     return False, g_msg
                 if g_msg:
@@ -8091,7 +8114,8 @@ def _llm_start_component() -> tuple[bool, str]:
         return False, f"model file problem: {reason} — {APP} llm pull-gguf {model}"
     cmd = [srv, "-m", model_path, "-c", str(ctx), "--host", host,
            "--port", str(port)] + _llm_extra_args()
-    g_ok, g_msg = _llm_vram_gate(model_path, port)
+    g_ok, g_msg = _llm_vram_gate(model_path, port,
+                                 offload=_llm_effective_offload())
     if not g_ok:
         return False, g_msg
     if g_msg:
@@ -13276,10 +13300,37 @@ def _fallback_guard_ok(force: bool = False, url: str = "") -> tuple[bool, str]:
     return (True, "")
 
 
+def _fallback_chat() -> dict:
+    """What still ANSWERS when the hub is down — every read is local.
+
+    The offline half of the escape hatch: the ladder's rungs (local LLM ·
+    stored keys · the shim) plus the breaker's state, so `hivv fallback`
+    can say what works right now instead of only where to download from."""
+    hb, hb_left = _hub_health_state()
+    keys = _key_list()
+    ready = [str(k.get("name") or "?") for k in keys
+             if not k.get("_locked") and k.get("api_key")
+             and k.get("api_endpoint")]
+    locked = [str(k.get("name") or "?") for k in keys if k.get("_locked")]
+    open_ports = []
+    for p in _local_chat_ports():
+        if _tcp_ok("127.0.0.1", p, timeout=0.25):
+            open_ports.append(p)
+    return {
+        "hub": ("down" if hb == "down"
+                else ("probing" if hb == "probe" else "up")),
+        "hub_retry_in_s": (int(hb_left) + 1) if hb == "down" else None,
+        "local_llm_ports": open_ports,
+        "keys_ready": ready,
+        "keys_locked": locked,
+    }
+
+
 def _fallback_report() -> dict:
     """The escape hatch, as data. No network — this is what you read when
     there is no network."""
     return {
+        "chat": _fallback_chat(),
         "repo": FALLBACK_REPO,
         "branch": FALLBACK_BRANCH,
         "raw_base": FALLBACK_RAW_BASE,
@@ -13315,6 +13366,35 @@ def cmd_fallback(args) -> None:
     print(f"    update    {info['update']}")
     print(f"    help      {info['help']}")
     print(f"    report    {info['issues']}   (not the hub — the hub is the thing that is down)")
+    chat = info.get("chat") or {}
+    print(f"\n  \033[1mCHAT WHILE HIVV.ORG IS DOWN\033[0m")
+    print(f"    \033[2mthe ladder engages by itself — this is what it can reach:\033[0m")
+    if chat.get("hub") == "down":
+        print(f"    hub       \033[33mdown\033[0m — already failing fast, retry in "
+              f"{chat.get('hub_retry_in_s')}s ({APP} health probes through it)")
+    else:
+        print(f"    hub       {chat.get('hub')} — the moment it is not, the ladder runs")
+    ports = chat.get("local_llm_ports") or []
+    if ports:
+        print(f"   1 local    \033[32mlistening on {', '.join(str(p) for p in ports)}\033[0m"
+              f" — {APP} chat --local")
+    else:
+        print(f"   1 local    none listening — {APP} llm setup")
+    ready = chat.get("keys_ready") or []
+    if ready:
+        print(f"   2 keys     \033[32m{len(ready)} ready\033[0m ({', '.join(ready)})"
+              f" — {APP} chat falls back to them; the banner names WHO answered")
+    else:
+        print(f"   2 keys     none yet — {APP} keys add <provider> <key>"
+              f"  \033[2m(keeps a local copy, works offline)\033[0m")
+    locked = chat.get("keys_locked") or []
+    if locked:
+        print(f"             \033[33m{len(locked)} locked\033[0m ({', '.join(locked)})"
+              f" — set HIVV_KEY_PASSPHRASE to open them")
+    print(f"   3 opencode  the dial shim keeps ONE baseURL alive from your keys"
+          f" — 127.0.0.1:{_dial_port()}/v1")
+    print(f"             probe one: {APP} keys probe <name>"
+          f"  \033[2m(direct to the provider — the hub is never involved)\033[0m")
     print(f"\n  \033[1mIF YOU SUSPECT HIVV.ORG IS COMPROMISED\033[0m")
     print(f"    \033[2mDo NOT use your installed hivv binary to fix it — it may be the")
     print(f"    thing that is compromised. Three steps, in this order:\033[0m")
@@ -16628,6 +16708,49 @@ def cmd_add(args) -> None:
     if not api_key:
         die(f"api_key required for {provider}\n  usage: {APP} add {provider} <api-key>")
 
+    # ── Phase 4A (HIVV_FAILOVER_PLAN): prove it, keep a LOCAL copy, THEN
+    # donate. The hub being DOWN must not lose the key (K4), and a key the
+    # PROVIDER rejects must never be stored (K3 — the proof is direct,
+    # never via hivv.org). A provider the CLI has no endpoint for and no
+    # --endpoint given keeps the OLD hub-only path: an endpoint-less local
+    # file could not call anyone when the outage comes, so we never
+    # pretend otherwise — the success path names what to run instead.
+    prov = str(provider or "").lower()
+    base = ""
+    dialect = "openai"
+    if endpoint:
+        base, dialect = _key_endpoint_for(endpoint)
+        if not base:
+            die(f"{endpoint!r} is not an endpoint I can talk to")
+    else:
+        row = _KEY_PROVIDER_DEFAULTS.get(prov)
+        if row:
+            base, dialect = row[0], row[1]
+            # the one place the URL rule bends (same as 'hivv keys add')
+            if prov == "anthropic" and dialect != "anthropic":
+                dialect = "anthropic"
+                base = base.rstrip("/")
+                if base.endswith("/v1"):
+                    base = base[:-3]
+    local_path = None
+    if base:
+        model = (str(getattr(args, "model", None) or "")
+                 or (_key_default_model(prov) or None))
+        _key_prove(base, api_key, dialect, prov, model)
+        rec = {
+            "name": _key_slug(name or provider),
+            "provider": prov,
+            "api_key": api_key,
+            "api_endpoint": base,
+            "format": dialect,
+            "model": model,
+            "added_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "hub_key_id": None,
+        }
+        local_path = _key_write(rec)
+        print(f"  \033[32m✓\033[0m saved locally: {local_path} "
+              f"\033[2m(mode 0600 — works offline)\033[0m")
+
     body = {"provider": provider, "api_key": api_key, "name": name}
     if endpoint:
         body["endpoint"] = endpoint
@@ -16649,6 +16772,11 @@ def cmd_add(args) -> None:
             print(f"    \033[2mkeep it yours: {APP} add {provider} --personal\033[0m")
         print(f"    name:     {p.get('name', '?')}")
         print(f"    endpoint: {p.get('endpoint', '?')}")
+        if not local_path:
+            # No offline copy was possible (no endpoint known) — say what
+            # would make one, instead of implying the fallback exists.
+            print(f"    \033[2moffline fallback: {APP} keys add https://<{prov}-host>/v1 "
+                  f"keeps a local copy for hub outages\033[0m")
         print(f"    {p.get('message', '')}\n")
     else:
         print(f"\n  \033[31m✗ failed to add {provider}\033[0m")
@@ -16656,6 +16784,11 @@ def cmd_add(args) -> None:
             print(f"    {p.get('error', p)}")
             if p.get("code") == "IDENTITY_REQUIRED" and p.get("hint"):
                 print(f"    \033[2m{p['hint']}\033[0m")
+        if code == 0 and local_path:
+            # K4: the hub's silence (or refusal to reach it) must never
+            # read as a lost key — the local copy IS the point of 4A.
+            print(f"    \033[33mthe key IS saved on this box\033[0m "
+                  f"(proven, mode 0600) — bind it later: {APP} keys list")
         print()
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -16693,6 +16826,10 @@ _KEY_PROVIDERS = {
     "custom",
     # MINIMAX + XIAOMI MIMO — routable AND donatable.
     "minimax", "mimo", "xiaomi",
+    # XAI (Grok), Z.AI (GLM), ALIBABA (Qwen) - routable AND donatable.
+    # (The drift guard in tests/test_hivv_keys.py pins this list against
+    # the hub, so a provider the hub accepts can never be refused here.)
+    "xai", "z_ai", "alibaba", "qwen", "groq", "zhipu",
     # the free/trial pools
     "nvidia", "huggingface", "github_models", "cerebras", "cloudflare",
     "cohere", "pollinations", "siliconflow", "runcrate", "sambanova",
@@ -16727,6 +16864,14 @@ _KEY_PROVIDER_HOSTS = {
     "stepfun.com":                   "stepfun",
     "api.moonshot.cn":               "moonshot",
     "moonshot.cn":                   "moonshot",
+    # XAI (Grok). The api.x.ai host names xai.
+    "api.x.ai":                     "xai",
+    "x.ai":                        "xai",
+    # Z.AI (Zhipu, international). The .ai host is the global one; the
+    # .cn host is the Chinese product and stays zhipu.
+    "api.z.ai":                     "z_ai",
+    # ALIBABA (Qwen / DashScope). The international host.
+    "intl.dashscope.aliyuncs.com":    "alibaba",
 }
 
 # The default endpoint + dialect + model of a provider, for `keys add
@@ -16741,6 +16886,16 @@ _KEY_PROVIDER_DEFAULTS = {
     "google":     ("https://generativelanguage.googleapis.com/v1beta", "openai", "gemini-flash-lite-latest"),
     "minimax":    ("https://api.minimax.io/v1", "openai", "MiniMax-M3.1-Flash"),
     "mimo":       ("https://token-plan-sgp.xiaomimimo.com/v1", "openai", "mimo-v2.6-pro"),
+    # XAI (Grok). The key prefix is "xai-" - DISTINCTIVE, so the
+    # detector asks xAI first and is done in one request.
+    "xai":       ("https://api.x.ai/v1", "openai", "grok-4"),
+    # Z.AI (Zhipu, international). The key is <id>.<secret> - a shape
+    # nothing else has, so the DOT is the signal.
+    "z_ai":      ("https://api.z.ai/api/paas/v4", "openai", "glm-4.5"),
+    # ALIBABA (Qwen / DashScope, international). The key is sk- like
+    # OpenAI's, so its hint is WEAKER - but it still has a signature:
+    # DashScope keys are 32 hex characters after the prefix.
+    "alibaba":   ("https://dashscope.aliyuncs.com/compatible-mode/v1", "openai", "qwen-max"),
     "mistral":    ("https://api.mistral.ai/v1", "openai", "mistral-medium-latest"),
     "groq":       ("https://api.groq.com/openai/v1", "openai", "llama-3.3-70b-versatile"),
     "deepseek":   ("https://api.deepseek.com/v1", "openai", "deepseek-chat"),
@@ -16988,13 +17143,20 @@ _KEY_OPENCODE_PACKAGES = {
     "openai": "@opencode/ai/providers/openai-compatible",
     "anthropic": "@opencode/ai/providers/anthropic",
     "google": "@opencode/ai/providers/google",
+    # The three that ship their OWN package: each speaks a wire shape the
+    # openai-compatible one does not (xAI auth, Z.AI id.secret, and the
+    # DashScope compatible-mode quirks).
+    "xai": "@opencode/ai/providers/xai",
+    "z_ai": "@opencode/ai/providers/zai",
+    "alibaba": "@opencode/ai/providers/alibaba",
 }
 
 # The provider names OpenCode already has BUILT IN. Writing one of these
 # into the config would SHADOW the built-in provider (and its own
 # credential handling) — so a key for one of them is written under a
 # distinct name. "openai" becomes "openai-yours".
-_KEY_OPENCODE_RESERVED = frozenset(("openai", "anthropic", "google", "github-copilot"))
+_KEY_OPENCODE_RESERVED = frozenset(("openai", "anthropic", "google", "github-copilot",
+                             "xai", "z_ai", "alibaba", "groq"))
 
 def _key_opencode_providers() -> dict:
     """The OpenCode provider entries for the keys on THIS box.
@@ -17024,19 +17186,38 @@ def _key_opencode_providers() -> dict:
         kf = _key_raw_path(name)
         if not kf.exists():
             continue   # the raw file is written with the record
-        dialect = str(rec.get("format") or "").strip().lower()
-        if not dialect:
-            row = _KEY_PROVIDER_DEFAULTS.get(provider)
-            dialect = (row[1] if row else "") or "openai"
-        package = _KEY_OPENCODE_PACKAGES.get(dialect,
-                                             "@opencode/ai/providers/openai-compatible")
+        # The PACKAGE is chosen by the PROVIDER first (xai, z_ai and
+        # alibaba each ship their own, and all three are openai-shaped on
+        # the wire - so the dialect alone cannot tell them apart), and by
+        # the DIALECT second (anthropic is the only dialect that is not
+        # openai-shaped).
+        package = _KEY_OPENCODE_PACKAGES.get(provider)
+        if not package:
+            dialect = str(rec.get("format") or "").strip().lower()
+            if not dialect:
+                row = _KEY_PROVIDER_DEFAULTS.get(provider)
+                dialect = (row[1] if row else "") or "openai"
+            package = _KEY_OPENCODE_PACKAGES.get(dialect,
+                                                 "@opencode/ai/providers/openai-compatible")
         # The config key: the provider, unless that would shadow a
         # built-in OpenCode provider.
         cfg_name = provider
         if provider in _KEY_OPENCODE_RESERVED:
             cfg_name = provider + "-yours"
+        # The DISPLAY name: a provider id is not a product name. "z_ai"
+        # reads as "Z_ai" and "alibaba" as "Alibaba" - but the product is
+        # Z.AI (GLM) and Alibaba (Qwen), and a human reads the product.
+        _DISPLAY = {
+            "z_ai": "Z.AI (GLM)",
+            "alibaba": "Alibaba (Qwen)",
+            "xai": "xAI (Grok)",
+            "mimo": "Xiaomi MiMo",
+            "minimax": "MiniMax",
+            "openai": "OpenAI",
+            "anthropic": "Anthropic",
+        }
         entry = {
-            "name": provider.capitalize() + " (yours)",
+            "name": _DISPLAY.get(provider, provider.capitalize()) + " (yours)",
             "package": package,
             "settings": {
                 "baseURL": endpoint,
@@ -17084,12 +17265,16 @@ def _key_write(rec: dict) -> Path:
     except OSError as e:
         die(f"cannot create the key directory {d}: {e}")
     body = {k: v for k, v in rec.items() if not str(k).startswith("_")}
+    # P7: with HIVV_KEY_PASSPHRASE set the RECORD goes to disk sealed
+    # (see the envelope above); without it this is today's plaintext —
+    # built BEFORE the temp file opens so a missing library dies cleanly.
+    payload = _key_encrypt_blob(body)
     path = _key_path(body.get("name") or "key")
     tmp = path.with_name(path.name + ".tmp")
     try:
         fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(json.dumps(body, indent=2) + "\n")
+            fh.write(json.dumps(payload, indent=2) + "\n")
         os.replace(str(tmp), str(path))
         os.chmod(str(path), 0o600)
     except OSError as e:
@@ -17117,8 +17302,81 @@ def _key_write(rec: dict) -> Path:
     return path
 
 
+# ── P7: keys AT REST (HIVV_FAILOVER_PLAN Phase 5) ─────────────────────────
+#
+# With HIVV_KEY_PASSPHRASE set, every key RECORD ($STATE_DIR/keys/*.json)
+# is stored as scrypt + AES-256-GCM — the passphrase is read from the env
+# (company installs put it in hivv.env, next to the posture it protects).
+# Unset = today's plaintext, byte for byte: encryption is opt-in, so a
+# plain local install never gains a lock it has no key for.
+#
+# The format is pinned so BOTH languages read it: Python writes, the
+# GATEWAY (api/lib/local-mode.js readLocalKeys) reads the same bytes with
+# node:crypto — same scrypt params (N=16384, r=8, p=1, dkLen=32), same
+# 12-byte nonce, ct and tag stored separately. Cross-language parity is a
+# test, not a hope (tests/test_key_encryption.py).
+#
+# Scope: the *.json RECORDS. The raw <name>.key file exists so OpenCode
+# can point at it ({file:...}) — an external tool cannot decrypt us, so it
+# stays plaintext BY DESIGN,0600, and is only a convenience beside the
+# record (the record is the truth).
+_KEY_ENC_VERSION = "scrypt-aes-256-gcm-v1"
+
+
+def _key_passphrase() -> str:
+    return str(os.environ.get("HIVV_KEY_PASSPHRASE") or "")
+
+
+def _key_encrypt_blob(obj: dict) -> dict:
+    """The on-disk envelope for a key record (see the header above)."""
+    if not _key_passphrase():
+        return obj
+    try:
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    except ImportError:
+        die("HIVV_KEY_PASSPHRASE is set but the 'cryptography' package is "
+            "missing — install it (pip install cryptography) or unset the "
+            "passphrase")
+    salt = os.urandom(16)
+    nonce = os.urandom(12)
+    key = hashlib.scrypt(_key_passphrase().encode("utf-8"), salt=salt,
+                         n=16384, r=8, p=1, dklen=32)
+    blob = json.dumps(obj, separators=(",", ":")).encode("utf-8")
+    sealed = AESGCM(key).encrypt(nonce, blob, None)   # ct || tag
+    return {"enc": _KEY_ENC_VERSION,
+            "salt": base64.b64encode(salt).decode("ascii"),
+            "nonce": base64.b64encode(nonce).decode("ascii"),
+            "ct": base64.b64encode(sealed[:-16]).decode("ascii"),
+            "tag": base64.b64encode(sealed[-16:]).decode("ascii")}
+
+
+def _key_decrypt_blob(data: dict, name: str = "") -> dict | None:
+    """The record inside an envelope — None when it cannot be opened
+    (wrong or missing passphrase, missing library, tampered file)."""
+    if not _key_passphrase():
+        return None
+    try:
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+        salt = base64.b64decode(str(data.get("salt") or ""))
+        nonce = base64.b64decode(str(data.get("nonce") or ""))
+        ct = base64.b64decode(str(data.get("ct") or ""))
+        tag = base64.b64decode(str(data.get("tag") or ""))
+        key = hashlib.scrypt(_key_passphrase().encode("utf-8"), salt=salt,
+                             n=16384, r=8, p=1, dklen=32)
+        blob = AESGCM(key).decrypt(nonce, ct + tag, None)
+        out = json.loads(blob.decode("utf-8"))
+        return out if isinstance(out, dict) else None
+    except Exception:
+        return None
+
+
 def _key_read_file(path) -> dict | None:
-    """Read one key file. A missing or malformed file is None — never a crash."""
+    """Read one key file. A missing or malformed file is None — never a crash.
+
+    An ENVELOPE is opened here — the one choke point every consumer goes
+    through (list · probe · the degraded ladder · the shim). An envelope
+    that cannot open (no/wrong HIVV_KEY_PASSPHRASE) reads as a LOCKED
+    record: named, unusable, never silently vanished."""
     try:
         raw = Path(path).read_text(encoding="utf-8", errors="replace")
     except (OSError, ValueError):
@@ -17127,7 +17385,14 @@ def _key_read_file(path) -> dict | None:
         data = json.loads(raw)
     except (json.JSONDecodeError, ValueError):
         return None
-    return data if isinstance(data, dict) else None
+    if not isinstance(data, dict):
+        return None
+    if data.get("enc"):
+        inner = _key_decrypt_blob(data, Path(path).stem)
+        if inner is None:
+            return {"_locked": True, "name": Path(path).stem}
+        return inner
+    return data
 
 
 def _key_load(name: str) -> dict:
@@ -17139,6 +17404,9 @@ def _key_load(name: str) -> dict:
     if not rec:
         die(f"the key file for {name!r} is unreadable or malformed: {path}\n"
             f"  it is a local file — move it aside and add the key again")
+    if rec.get("_locked"):
+        die(f"the key file for {name!r} is LOCKED — it is encrypted and "
+            f"this shell has no (or the wrong) HIVV_KEY_PASSPHRASE")
     rec.setdefault("name", _key_slug(name))
     rec["_path"] = str(path)
     return rec
@@ -17300,6 +17568,10 @@ def _key_looks_like_secret(text: str) -> bool:
 
 # The distinctive prefixes — a shape that identifies exactly ONE provider.
 # The most specific shape wins.
+# A key with a DOT in the middle: <id>.<secret>. Only Z.AI (Zhipu)
+# has that shape.
+_KEY_DOTTED_KEY_RE = re.compile(r"^[A-Za-z0-9_-]{8,64}\.[A-Za-z0-9_-]{16,128}$")
+
 _KEY_SHAPE_HINTS = (
     ("sk-or-v1-", "openrouter"),
     ("sk-ant-", "anthropic"),
@@ -17308,6 +17580,8 @@ _KEY_SHAPE_HINTS = (
     ("tp-scm", "mimo"),
     ("AIza", "google"),
     ("gsk_", "groq"),
+    # XAI (Grok) - "xai-" is distinctive, so Grok is asked FIRST.
+    ("xai-", "xai"),
 )
 
 # The GENERIC "sk-" family: too many to be a hint, so they are the tail
@@ -17318,6 +17592,10 @@ _KEY_GENERIC_TAIL = (
     "siliconflow", "novita", "chutes", "deepinfra", "nebius", "baseten",
     "replicate", "scaleway", "upstage", "ai21", "vercel", "portkey", "ovh",
     "cerebras", "cohere", "huggingface", "nvidia", "perplexity",
+    # XAI (Grok), Z.AI (Zhipu) and ALIBABA (Qwen). The first two have
+    # distinctive shapes and are asked FIRST by the hint; they are here
+    # too, so a key whose shape lies still finds them.
+    "xai", "z_ai", "alibaba",
 )
 
 # D5 — the pools that take any key. They are never probed, because a
@@ -17326,7 +17604,7 @@ _KEY_NO_AUTH_POOLS = frozenset(("github_models", "pollinations"))
 
 
 def _key_shape_hint(api_key: str) -> str:
-    """The provider this key's PREFIX suggests — "" when it says nothing.
+    """The provider this key's SHAPE suggests - "" when it says nothing.
 
     D1: a hint is never a proof. It only decides who is asked FIRST.
     """
@@ -17336,6 +17614,11 @@ def _key_shape_hint(api_key: str) -> str:
     for prefix, provider in _KEY_SHAPE_HINTS:
         if k.startswith(prefix):
             return provider
+    # Z.AI (Zhipu) - the key is <id>.<secret>: a DOT in the middle, which
+    # no other provider has. The shape IS the signal - and there is
+    # exactly one such provider, so a dot in the middle is a safe hint.
+    if _KEY_DOTTED_KEY_RE.match(k):
+        return "z_ai"
     return ""
 
 
@@ -17616,6 +17899,25 @@ def _key_effective_model(rec: dict) -> str:
     return "provider default"
 
 
+def _key_backup_state(rec: dict) -> str:
+    """Phase 6 (HIVV_FAILOVER_PLAN): is this key a real BACKUP — offline,
+    hub-free? 'ready' = the file is here, mode 0600, openable ·
+    'locked' = sealed, no/wrong HIVV_KEY_PASSPHRASE · 'missing' = the
+    record is gone · 'ready-insecure' = present but world-readable."""
+    if rec.get("_locked"):
+        return "locked"
+    p = rec.get("_path")
+    if not p:
+        return "missing"
+    try:
+        mode = os.stat(p).st_mode & 0o777
+    except OSError:
+        return "missing"
+    if mode != 0o600:
+        return "ready-insecure"
+    return "ready"
+
+
 def _key_status_once(name: str, rec: dict) -> str:
     """The live numbers for one key, as text. One door, one answer."""
     provider = str(rec.get("provider") or "?")
@@ -17653,6 +17955,12 @@ def _key_status_once(name: str, rec: dict) -> str:
 
     out = []
     out.append(f"[1m{APP} keys status {name}[0m - {provider} - {model} - {privacy}")
+    _bk = _key_backup_state(rec)
+    _bk_line = {"ready": "ready on this box (file, mode 0600)",
+                "ready-insecure": "present but mode is NOT 0600 — fix it",
+                "locked": "SEALED — set HIVV_KEY_PASSPHRASE to open it",
+                "missing": "MISSING — the file is gone from this box"}.get(_bk, _bk)
+    out.append(f"  backup:  {_bk_line}")
     out.append(f"  access: {str(rec.get('access_scope') or 'owner')}"
                + (f"  (who: {', '.join(rec.get('share_to') or [])})"
                   if rec.get("share_to") else ""))
@@ -17716,6 +18024,7 @@ def _key_status_json(name: str, rec: dict) -> dict:
         "ceiling": ceiling,
         "left": left,
         "hub_key_id": rec.get("hub_key_id"),
+        "backup": _key_backup_state(rec),
         "source": "/api/keys/usage (the hub live window)",
         "unavailable": door_error,
     }
@@ -17867,6 +18176,7 @@ def cmd_keys_list(args) -> None:
                 "models": r.get("models") or [],
                 "hub_key_id": r.get("hub_key_id"),
                 "fingerprint": _key_fingerprint(r.get("api_key")),
+                "locked": bool(r.get("_locked")),
                 "path": r.get("_path"),
             } for r in recs],
         }, indent=2))
@@ -17880,6 +18190,11 @@ def cmd_keys_list(args) -> None:
     print(f"\033[1m{APP} keys\033[0m — {len(recs)} on this box")
     print(f"  {'NAME':<16}{'PROVIDER':<12}{'PRIVACY':<9}{'SHARE':<7}{'HUB':<7}{'MODEL':<24}{'KEY':<15}MODELS")
     for r in recs:
+        if r.get("_locked"):
+            # P7: an envelope this shell cannot open — named, never vanished.
+            print(f"  {str(r.get('name',''))[:15]:<16}"
+                  f"\033[33mLOCKED\033[0m — encrypted; set HIVV_KEY_PASSPHRASE")
+            continue
         models = r.get("models") or []
         shown = ", ".join(str(m) for m in models[:2])
         if len(models) > 2:
@@ -18000,6 +18315,45 @@ def cmd_key_auto(args) -> None:
     cmd_keys_add(args)
 
 
+def _key_prove(base: str, api_key: str, dialect: str, provider: str,
+               model: str | None = None) -> tuple:
+    """K3 — a key that does not work is not stored: prove it DIRECTLY
+    against the provider (never hivv.org) BEFORE anything is written.
+
+    The model's list when the provider has one, else ONE 1-token
+    completion. Dies with a REDACTED reason; returns (models,
+    list_status) for the caller's record. Shared by 'hivv keys add' and
+    'hivv add' (Phase 4A) so the two can never prove differently."""
+    models, mstatus, _mraw = _key_models(base, api_key, dialect)
+    if models:
+        print(f"  \033[32m✓\033[0m the key works — {len(models)} model(s)")
+        for m in models[:12]:
+            print(f"      \033[2m{m}\033[0m")
+        if len(models) > 12:
+            print(f"      \033[2m… and {len(models) - 12} more\033[0m")
+        return models, mstatus
+    # /models would not say → prove the key with ONE 1-token completion
+    probe_model = model or _key_default_model(provider)
+    body = {"messages": [{"role": "user", "content": "hi"}], "max_tokens": 1}
+    if probe_model:
+        body["model"] = probe_model
+    status, raw, _ms = _key_request(
+        _key_chat_url(base, dialect), api_key, dialect,
+        method="POST", body=body, timeout=45)
+    if status == 0:
+        die(f"could not reach {base} — {raw}")
+    if status in (401, 403):
+        die(f"the provider refused the key (HTTP {status}) — nothing was stored\n"
+            f"  {_key_redact(raw, api_key)[:300]}")
+    if 200 <= status < 300:
+        print(f"  \033[32m✓\033[0m the key works (HTTP {status}) — "
+              f"this provider has no model list (its /models answered {mstatus})")
+        return [], mstatus
+    die(f"the provider answered HTTP {status} — nothing was stored\n"
+        f"  {_key_redact(raw, api_key)[:300]}")
+    return [], mstatus
+
+
 def cmd_keys_add(args) -> None:
     """hivv keys add <url|provider> — give it a URL, it works out the rest."""
     target = str(getattr(args, "name", None) or "").strip()
@@ -18073,33 +18427,9 @@ def cmd_keys_add(args) -> None:
             f"{' or '.join(_key_env_names(provider))}")
 
     # ── 4 · prove it works BEFORE storing anything ───────────────────
-    models, mstatus, _mraw = _key_models(base, api_key, dialect)
-    if models:
-        print(f"  \033[32m✓\033[0m the key works — {len(models)} model(s)")
-        for m in models[:12]:
-            print(f"      \033[2m{m}\033[0m")
-        if len(models) > 12:
-            print(f"      \033[2m… and {len(models) - 12} more\033[0m")
-    else:
-        # /models would not say → prove the key with ONE 1-token completion
-        probe_model = str(getattr(args, "model", None) or "") or _key_default_model(provider)
-        body = {"messages": [{"role": "user", "content": "hi"}], "max_tokens": 1}
-        if probe_model:
-            body["model"] = probe_model
-        status, raw, _ms = _key_request(
-            _key_chat_url(base, dialect), api_key, dialect,
-            method="POST", body=body, timeout=45)
-        if status == 0:
-            die(f"could not reach {base} — {raw}")
-        if status in (401, 403):
-            die(f"the provider refused the key (HTTP {status}) — nothing was stored\n"
-                f"  {_key_redact(raw, api_key)[:300]}")
-        if 200 <= status < 300:
-            print(f"  \033[32m✓\033[0m the key works (HTTP {status}) — "
-                  f"this provider has no model list (its /models answered {mstatus})")
-        else:
-            die(f"the provider answered HTTP {status} — nothing was stored\n"
-                f"  {_key_redact(raw, api_key)[:300]}")
+    models, mstatus = _key_prove(
+        base, api_key, dialect, provider,
+        str(getattr(args, "model", None) or "") or None)
 
     # ── 5 · the privacy ───────────────────────────────────────────────
     if getattr(args, "private", False):
@@ -20934,7 +21264,7 @@ def _chat_local_only(msg: str, *, stream: bool = True, think_off: bool = True) -
         + ", ".join(str(p) for p in ports[:6]) + ")\n"
         f"    just installed / not started yet: {APP} llm setup\n"
         f"    was it running before? it DIED — check: tail -20 {STATE_DIR}/llama-setup.log\n"
-        f"    garbage output earlier = likely corrupt file: {APP} llm pull-gguf gemma-4:e2b"
+        f"    garbage output earlier = likely corrupt file: {APP} llm pull-gguf {_llm_model_on_disk() or _llm_default_pick()}"
         f" (resumes + verifies) then {APP} llm setup\n"
         f"    or chat with the hive: {APP} chat \"{msg[:40]}\"")
 
@@ -20985,6 +21315,10 @@ def _degrade_chat(msg: str, *, stream: bool, think_off: bool,
     max_tok = int(os.environ.get("HIVV_DEGRADE_MAX_TOKENS", "1024"))
     for rec in keys:
         label = str(rec.get("name") or "key")
+        if rec.get("_locked"):
+            # P7: the fallback tier says WHY it cannot use this key.
+            notes.append(f"{label}: locked — set HIVV_KEY_PASSPHRASE")
+            continue
         base = str(rec.get("api_endpoint") or "")
         api_key = str(rec.get("api_key") or "")
         if not base or not api_key:
@@ -23820,6 +24154,34 @@ def cmd_doctor(args) -> None:
                       # broke the very command that repairs a broken install.
     print(f"\033[1m{APP} doctor\033[0m — {time.strftime('%Y-%m-%d %H:%M:%S')}")
     print(f"hub = {HUB}   client = {VERSION}")
+
+    # --- the two OFFLINE facts (Phase 6, HIVV_FAILOVER_PLAN) ---------------
+    # Is the breaker open, and how many keys are ready if it is? Local
+    # reads only — doctor must answer these with the hub dead.
+    _hb, _hb_left = _hub_health_state()
+    if _hb == "down":
+        print("  breaker:  " + _warn(
+            f"OPEN — failing fast, retry in {int(_hb_left) + 1}s "
+            f"({APP} health probes through it)"))
+    elif _hb == "probe":
+        print("  breaker:  " + _warn("half-open — the next call probes the hub"))
+    else:
+        print("  breaker:  " + _ok("closed"))
+    _bk = _key_list()
+    _rdy = [k for k in _bk if not k.get("_locked") and k.get("api_key")
+            and k.get("api_endpoint")]
+    _lck = [k for k in _bk if k.get("_locked")]
+    if _rdy:
+        _names = ", ".join(str(k.get("name")) for k in _rdy[:4])
+        print("  fallback: " + _ok(
+            f"{len(_rdy)} local key(s) ready ({_names}"
+            f"{', …' if len(_rdy) > 4 else ''}) — chat degrades to them"))
+    else:
+        print("  fallback: " + _warn(
+            f"no local keys — hub-only until one is added ({APP} keys add)"))
+    if _lck:
+        print("  locked:   " + _warn(
+            f"{len(_lck)} sealed — set HIVV_KEY_PASSPHRASE to open them"))
 
     # --- install -----------------------------------------------------------
     print("\n\033[1minstall\033[0m")
@@ -28564,15 +28926,58 @@ def _llm_gpu_offload_default() -> bool:
     there. Same rule on a legacy Mac (macOS < 11): it builds CPU-only, so
     `-ngl 99` would be offload requested of a binary with nothing to
     offload to.
+
+    And the same rule for a card too SMALL for anything we ship: a 512 MB
+    card cannot hold the weights plus the 768 MiB KV floor, so `-ngl 99`
+    asks it to allocate what it never had — the model runs on the CPU
+    instead, and `hivv llm suggest` says so out loud. At least one card
+    must fit at least one model. An UNKNOWN vram gets the benefit of the
+    doubt (a size we could not read is not evidence of a tiny card).
     """
     if sys.platform == "darwin":
         return not _darwin_legacy()
-    for g in _llm_gpus():
-        if g.get("backend") in ("cuda", "vulkan", "hip"):
-            return True
-        if g.get("vram_mib"):
+    gpus = _llm_gpus()
+    if not gpus:
+        return False
+    try:
+        smallest = _llm_ladder()[0]      # smallest catalog key, by size
+    except Exception:
+        smallest = None
+    for g in gpus:
+        if not (g.get("backend") in ("cuda", "vulkan", "hip")
+                or g.get("vram_mib")):
+            continue
+        vram = int(g.get("vram_mib") or 0)
+        if not vram or smallest is None:
+            return True                  # size unknown → benefit of the doubt
+        if _llm_model_fits(smallest, vram):
             return True
     return False
+
+
+def _llm_effective_offload(cfg: dict | None = None) -> bool:
+    """Will the NEXT launch put the model ON the GPU? (the -ngl decision)
+
+    The same ladder `_llm_extra_args` walks — config ngl > $HIVV_LLM_NGL >
+    the platform default — because the VRAM gate must gate the launch that
+    is actually going to happen. Gating a CPU launch refuses models for a
+    card they were never going to touch, and a launch with no -ngl at all
+    is llama.cpp's own default of 0 (CPU).
+    """
+    cfg = _llm_config() if cfg is None else cfg
+    try:
+        n = cfg.get("ngl")
+        if n not in (None, ""):
+            return int(n) != 0
+    except (TypeError, ValueError):
+        pass
+    env = os.environ.get("HIVV_LLM_NGL", "").strip()
+    if env:
+        try:
+            return int(env) != 0
+        except ValueError:
+            pass
+    return _llm_gpu_offload_default()
 
 
 def _llm_gpu_pin_env(gpus: list, gpu_index: int) -> tuple[str, str]:
@@ -29196,6 +29601,15 @@ def _llm_pick_model(specs):
     ram       = specs.get("ram_gb") or 0
     cpu_count = specs.get("cpu_count") or 1
     apple     = bool(specs.get("apple_silicon"))
+    # MINE (ai-llm-suggest): a GPU that matched its VRAM RANGE but holds NO
+    # model (a 1 GiB card: even the 0.46 GB model needs weights + the 768 MiB
+    # KV floor). `has_gpu` above only rules out cards BELOW the floor, so this
+    # is the band it cannot see — without it those boxes skip the CPU tiers
+    # too and fall through to "could not classify hardware".
+    gpu_too_small = None      # (name, vram_gb) once proven
+    # THEIRS (ai-llm-ux): the measured-zero note. A 0.0 GB iGPU makes
+    # `has_gpu` False, so the CPU tiers answer — say WHY, naming the card,
+    # instead of pretending the box has no GPU at all.
     _igpu_note = ""
     if specs.get("gpu") and not has_gpu:
         _igpu_note = (f" · {gpu_spec.get('name', 'GPU')} has {vram_gb} GB VRAM — "
@@ -29221,27 +29635,248 @@ def _llm_pick_model(specs):
             # nothing does (a 2 GB card must not be handed a 3 GB model).
             fits = [m for m in t["models"] if _llm_model_fits(m[0], vram_mib)]
             if not fits:
+                gname = (specs.get("gpu") or {}).get("name", "GPU")
+                gpu_too_small = (gname, vram_gb)
                 continue
             gname = (specs.get("gpu") or {}).get("name", "GPU")
             gven  = (specs.get("gpu") or {}).get("vendor", "gpu")
             return (t["tier"], fits,
                     f"{gname} ({gven}) with {vram_gb} GB VRAM detected")
-        # CPU-only tiers — explicitly skip when the box has a GPU
-        # (so GPU boxes can't accidentally fall into a CPU tier).
-        if has_gpu:
+        # CPU-only tiers — skip when the box has a USABLE GPU (so GPU boxes
+        # can't accidentally fall into a CPU tier). A GPU too small for ANY
+        # model is no GPU for our purposes: the model will run on the CPU.
+        if has_gpu and not gpu_too_small:
             continue
         # Match on RAM + CPU core count.
         min_r = t.get("min_ram_gb", 0); max_r = t.get("max_ram_gb", 9999)
         min_c = t.get("min_cpu", 0);    max_c = t.get("max_cpu", 9999)
         if min_r <= ram <= max_r and min_c <= cpu_count <= max_c:
-            if t["tier"] == "no-gpu-8core":
+            if gpu_too_small:
+                why = (f"{gpu_too_small[0]} with {gpu_too_small[1]} GB VRAM holds no "
+                       f"model — CPU picks ({cpu_count} cores / {ram} GB RAM)")
+            elif t["tier"] == "no-gpu-8core":
                 why = f"{cpu_count}-core CPU, no GPU — gemma4:e2b is the sweet spot"
             else:
                 why = f"{cpu_count}-core CPU, {ram} GB RAM, no GPU — CPU-friendly models"
             return (t["tier"], t["models"], why + _igpu_note)
     # Fallback — couldn't classify (very rare; e.g. ram is huge, no GPU, <8 cores).
+    if gpu_too_small:
+        return ("fallback", _FALLBACK_TIER["models"],
+                f"{gpu_too_small[0]} with {gpu_too_small[1]} GB VRAM holds no model "
+                f"— defaulting to smallest tier (CPU)")
     return ("fallback", _FALLBACK_TIER["models"],
             "could not classify hardware — defaulting to smallest tier" + _igpu_note)
+
+
+# ── WHICH model? the hardware picks, the PERSON chooses ──────────────────────
+#
+# `llm setup` used to hardcode gemma-4:e2b (3.1 GB) as the thing to download
+# on EVERY box — a 2-core laptop and a 512 MB card included — while `llm
+# suggest` already had the tier engine that answers the question properly.
+# These three helpers hand that answer to the download step, and hand the
+# DECISION to the person, with what fits printed next to each option.
+
+
+def _llm_specs_vram_mib(specs: dict | None) -> int:
+    """The biggest card's VRAM in MiB, from EITHER spelling.
+
+    `_llm_sys_specs()` reports `gpu.vram_gb` (rounded) while the inventory
+    rows carry `gpu.vram_mib` (exact). Reading only one of them is how a
+    fit check silently answers "no card" on a perfectly good GPU box.
+    """
+    g = ((specs or {}).get("gpu")) or {}
+    try:
+        if g.get("vram_mib"):
+            return int(g["vram_mib"])
+        return int(round(float(g.get("vram_gb") or 0) * 1024))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _llm_ram_budget_gb(specs: dict | None) -> float:
+    """GB a model may occupy when it must run on the CPU.
+
+    `_ollama_budget`'s CPU branch exactly — minus its GPU term, which
+    would answer the wrong question on a box whose card is too small to
+    hold anything (0.5 GB of "budget" from a 512 MB card is not a budget).
+    """
+    specs = specs or {}
+    ram = float(specs.get("ram_gb") or 8)
+    cpu = int(specs.get("cpu_count") or 1)
+    return round(min(ram * 0.5, 4.0 if cpu < 8 else 8.0), 1)
+
+
+def _llm_default_pick(specs: dict | None = None) -> str:
+    """The catalog key THIS box should download by default.
+
+    The hardware's own tier answer — the same engine `llm suggest` uses —
+    resolved to a catalog key. `gemma-4:e2b` survives only as the
+    FALLBACK when the tier engine has nothing to say; it is no longer the
+    first guess. A 512 MB card or a 2-core box must not be handed a 3.1 GB
+    download just because the hive likes it (it is a fine model — on a box
+    that can hold it).
+    """
+    try:
+        if specs is None:
+            specs = _llm_sys_specs()
+        tier, models, _why = _llm_pick_model(specs)
+        resolved = [k for k in (_gguf_for_tag(n) for n, _d in models)
+                    if k and k in _GGUF_MODELS]
+        if tier == "fallback" and resolved:
+            # The engine could NOT classify this box — "smallest tier" is a
+            # safe default, not an opinion (a 128 GB box would otherwise be
+            # handed a 0.4 GB model). Let the RAM budget decide instead:
+            # half of RAM, capped, is exactly the "still fast here" ceiling
+            # `_ollama_budget` defines, so the biggest model under it is the
+            # most capable pick that is still a sensible one.
+            budget = _llm_ram_budget_gb(specs)
+            for k in reversed(_llm_ladder()):
+                if float((_GGUF_MODELS.get(k) or {}).get("size_gb") or 0) <= budget:
+                    return k
+        for key in resolved:
+            return key
+    except Exception:
+        pass
+    return "gemma-4:e2b"
+
+
+def _llm_fit_note(key: str, specs: dict | None) -> str:
+    """One honest phrase about whether `key` belongs on THIS box."""
+    specs = specs or {}
+    size = float((_GGUF_MODELS.get(key) or {}).get("size_gb") or 0)
+    vram = _llm_specs_vram_mib(specs)
+    if vram:
+        if _llm_model_fits(key, vram):
+            return "fits the GPU"
+        return ("runs on the CPU" if size <= _llm_ram_budget_gb(specs)
+                else "too big for this box")
+    if not specs:
+        return ""
+    return "fits this box" if size <= _llm_ram_budget_gb(specs) else "too big for this box"
+
+
+def _llm_choose_download(default_key: str, specs: dict | None = None) -> str:
+    """WHICH model to download — several choices, smallest first.
+
+    The tier engine already said what the hardware should run
+    (`_llm_default_pick`); this puts the options in front of the person
+    with one honest line about what fits the card, and lets them pick.
+    Enter keeps the hardware's pick. A non-TTY, a closed stdin and any
+    surprise all fall straight back to `default_key` — a menu is a
+    courtesy, never a wall.
+    """
+    specs = dict(specs or _llm_sys_specs() or {})
+    try:
+        _tier, models, _why = _llm_pick_model(specs)
+        tier_keys = [k for k in (_gguf_for_tag(n) for n, _d in models) if k]
+    except Exception:
+        tier_keys = []
+    try:
+        ladder = _llm_ladder()
+    except Exception:
+        ladder = []
+    vram = _llm_specs_vram_mib(specs)
+
+    def _affordable(k):
+        """Fits the card, or fits the RAM it would fall back to."""
+        if vram and _llm_model_fits(k, vram):
+            return True
+        size = float((_GGUF_MODELS.get(k) or {}).get("size_gb") or 0)
+        return size <= _llm_ram_budget_gb(specs)
+
+    # A SPREAD, not a wall of near-identical tiny models: the tier's own
+    # picks, the tiniest (a slow box deserves a real 0.5B option), and the
+    # biggest this box could still run — so the menu spans what is possible
+    # instead of four models that differ by 300 MB.
+    biggest = None
+    for k in reversed(ladder):
+        if _affordable(k):
+            biggest = k
+            break
+
+    keys: list = []
+
+    def _add(k):
+        if k and k in _GGUF_MODELS and k not in keys and len(keys) < 8:
+            keys.append(k)
+
+    # ORDER IS PRIORITY: the fillers at the end are the ones a cap drops.
+    for k in tier_keys:            # 1. what THIS hardware says it should run
+        _add(k)
+    _add(default_key)              # 2. the pick itself (usually already #1)
+    _add(biggest)                  # 3. the top of what this box can run
+    for k in ladder[:4]:           # 4. the small end — the 0.5B / 1B class
+        _add(k)
+    keys.sort(key=lambda k: (float((_GGUF_MODELS[k] or {}).get("size_gb") or 0), k))
+    if not keys:
+        return default_key
+
+    gname = str(((specs.get("gpu") or {}).get("name")) or "GPU")
+    print()
+    print(f"  \033[1mwhich model should this box download?\033[0m")
+    if vram:
+        fits = [k for k in keys if _llm_model_fits(k, vram)]
+        if fits:
+            print(f"  \033[2m{len(fits)} of these fit your {gname} ({vram} MiB); "
+                  f"the others run on the CPU\033[0m")
+        else:
+            print(f"  \033[33mNONE of these fit your {gname} ({vram} MiB) — "
+                  f"every option below runs on the CPU\033[0m")
+    for i, k in enumerate(keys, 1):
+        info = _GGUF_MODELS[k]
+        mark = "   \033[1m← your hardware's pick\033[0m" if k == default_key else ""
+        print(f"    {i}) {k:<16} ~{info.get('size_gb', '?')} GB   "
+              f"{_llm_fit_note(k, specs)}{mark}")
+    if not sys.stdin.isatty():
+        return default_key
+    while True:
+        try:
+            ans = input(f"  model [1-{len(keys)}] (Enter = {default_key}): ").strip()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            return default_key
+        if not ans:
+            return default_key
+        if ans.isdigit() and 1 <= int(ans) <= len(keys):
+            return keys[int(ans) - 1]
+        if ans in _GGUF_MODELS:
+            return ans
+        print(f"  ? type 1-{len(keys)}, or a model key")
+
+
+def _llm_model_on_disk() -> str:
+    """A catalog key whose GGUF really is in the models dir — or "".
+
+    Hints and defaults must name a file that EXISTS. "download
+    gemma-4:e2b" on a box that already has qwen3:0.6b is advice about the
+    wrong machine, and `hivv start llm` used to adopt ONLY gemma-4:e2b —
+    so a box that downloaded anything else looked unconfigured forever.
+    """
+    try:
+        have = set(os.listdir(_LLAMA_CPP_MODELS))
+    except OSError:
+        return ""
+    if not have:
+        return ""
+    # config first (operator intent), then state — and NO hardware probe:
+    # the ladder scan below already covers every key, so asking the tier
+    # engine here would shell out to find out what a directory listing
+    # already knows.
+    order = [str(_llm_config().get("model") or "")]
+    try:
+        order.append(str((read_state() or {}).get("llm") or {}).get("model") or "")
+    except Exception:
+        pass
+    for cand in order:
+        k = _gguf_for_tag(cand)
+        f = (_GGUF_MODELS.get(k) or {}).get("file") or ""
+        if k and f in have:
+            return k
+    for k in _llm_ladder():                 # anything else that is here
+        f = (_GGUF_MODELS.get(k) or {}).get("file") or ""
+        if f in have:
+            return k
+    return ""
 
 
 # ── hivv llm doctor — figure out what's wrong with the local LLM ─────────────
@@ -29393,7 +30028,10 @@ def cmd_llm_doctor(args) -> None:
     st = read_state() or {}
     llm = dict(st.get("llm") or {})
     if not llm.get("model"):
-        dflt = "gemma-4:e2b"
+        # Adopt whatever GGUF is actually HERE — never one hardcoded model.
+        # A box that downloaded qwen3:0.6b looked unconfigured forever,
+        # because only gemma-4:e2b was ever checked.
+        dflt = _llm_model_on_disk()      # "" when nothing is here — see below
         info = _GGUF_MODELS.get(dflt)
         if info and os.path.exists(os.path.join(_LLAMA_CPP_MODELS, info["file"])):
             llm = {"model": dflt, "port": 8080}
@@ -29641,7 +30279,8 @@ def cmd_llm_config(args) -> None:
                           "ctx": st_llm.get("ctx") or cfg.get("ctx") or 4096,
                           "port": st_llm.get("port") or cfg.get("port") or 8080,
                           "host": st_llm.get("host") or cfg.get("host") or "127.0.0.1",
-                          "model": st_llm.get("model") or cfg.get("model") or "gemma-4:e2b"},
+                          "model": st_llm.get("model") or cfg.get("model")
+                                   or _llm_default_pick()},
             "api_key_set": bool(cfg.get("api_key")),
         }, indent=2, default=str))
         return
@@ -29716,12 +30355,12 @@ your box. works with ollama or hand-built llama.cpp.
   llm revert [--yes]             back to the previous model
                              (default SUGGESTS and changes nothing; --yes switches)
 
-\033[1mllama.cpp quickstart (gemma-4:e2b example):\033[0m
-  {APP} llm setup                       # all three steps in one command
+\033[1mllama.cpp quickstart (llm setup picks a model for YOUR hardware):\033[0m
+  {APP} llm setup                       # all three steps — and it ASKS which model
   {APP} llm install-llama --auto        # ─ or step by step ─
-  {APP} llm pull-gguf gemma-4:e2b
+  {APP} llm pull-gguf <key>             # any key — setup offers the ones THIS box can run
   small (<3B) choices: {APP} llm setup --model qwen3:1.7b  (or llama-3.2:3b · llama-3.2:1b · qwen3:0.6b · gemma-1b)
-  {APP} llm serve-llama gemma-4:e2b
+  {APP} llm serve-llama <key>
   (each step prints the NEXT command when it finishes)
 
 \033[1mollama examples:\033[0m
@@ -29971,8 +30610,9 @@ def cmd_llm_detect(args):
         print()
         print(f"  \033[1mllama.cpp (native GGUF, no container):\033[0m")
         print(f"    {APP} llm install-llama --auto    # build from source")
-        print(f"    {APP} llm pull-gguf gemma-4:e2b     # download GGUF model")
-        print(f"    {APP} llm serve-llama gemma-4:e2b  # launch server")
+        _hm = _llm_default_pick()
+        print(f"    {APP} llm pull-gguf {_hm}     # download a GGUF model (this box's pick)")
+        print(f"    {APP} llm serve-llama {_hm}  # launch server")
         print()
         print(f"  \033[1mthen:\033[0m")
         print(f"    {APP} llm suggest            # see recommended models")
@@ -30140,6 +30780,19 @@ def cmd_llm_suggest(args):
         print(f"  gpu=Apple Silicon  (Metal)")
     else:
         print(f"  gpu=(none detected)")
+    # WHAT FITS ON THE CARD — the question a 512 MB box actually has.
+    # `_llm_pick_model` already refuses to recommend a model the card
+    # cannot hold; this says the RESULT out loud, including the honest
+    # "nothing fits, so these run on the CPU" answer.
+    _vram = _llm_specs_vram_mib(specs)
+    if _vram:
+        _fits = [n for n, _d in models
+                 if _llm_model_fits(_gguf_for_tag(n) or n, _vram)]
+        if _fits:
+            print(f"  fits on the GPU ({_vram} MiB): {' · '.join(_fits)}")
+        else:
+            print(f"  fits on the GPU ({_vram} MiB): \033[33mNOTHING\033[0m — "
+                  f"every model above runs on the CPU here")
     print()
     print(f"  \033[1mrecommendation (tier: {tier}):\033[0m")
     for name, desc in models:
@@ -30964,7 +31617,7 @@ def cmd_llm_install(args):
         print()
         print(f"  \033[1mRecommended — llama.cpp (what the whole hive runs, no brew/docker):")
         print(f"    {APP} llm install-llama --auto     # build from source")
-        print(f"    {APP} llm pull-gguf gemma-4:e2b     # download a model")
+        print(f"    {APP} llm pull-gguf {_llm_default_pick()}     # download a model (this box's pick)")
         print(f"    {APP} llm setup                   # serve + verify in one shot\033[0m")
         print(_gguf_menu())
         print()
@@ -32280,8 +32933,11 @@ def cmd_llm_install_llama(args):
         print(f"    llama-cli --help   # verify it works")
         print()
         print("  \033[1mstep 6 — model + server (the hivv part):\033[0m")
-        print(f"    {APP} llm pull-gguf gemma-4:e2b      # ~3.1 GB (gemma-4 — latest, proven in-hive)")
-        print(f"    {APP} llm serve-llama gemma-4:e2b   # launch the API on :8080")
+        _hm = _llm_default_pick()
+        _hs = (_GGUF_MODELS.get(_hm) or {}).get("size_gb", "?")
+        print(f"    {APP} llm pull-gguf {_hm}      # ~{_hs} GB — what THIS box should run")
+        print(f"    {APP} llm serve-llama {_hm}   # launch the API on :8080")
+        print(f"    (want other sizes? {APP} llm setup asks you — or {APP} llm suggest)")
         print()
         print("  Run \033[1m--auto\033[0m to execute steps automatically:")
         print(f"    {APP} llm install-llama --auto")
@@ -32298,9 +32954,11 @@ def cmd_llm_install_llama(args):
     if not getattr(args, "no_prebuilt", False):
         if _llama_prebuilt_install():
             print()
-            print(f"  \033[1mnext:\033[0m {APP} llm pull-gguf gemma-4:e2b   "
-                  f"\033[2m(~3.1 GB)\033[0m")
-            print(f"        {APP} llm serve-llama gemma-4:e2b")
+            _hm = _llm_default_pick()
+            _hs = (_GGUF_MODELS.get(_hm) or {}).get("size_gb", "?")
+            print(f"  \033[1mnext:\033[0m {APP} llm pull-gguf {_hm}   "
+                  f"\033[2m(~{_hs} GB — this box's pick; {APP} llm setup offers choices)\033[0m")
+            print(f"        {APP} llm serve-llama {_hm}")
             return
         if _llama_prebuilt_arch():
             # Say WHY we are about to compile — silence here reads as a hang.
@@ -32412,9 +33070,11 @@ def cmd_llm_install_llama(args):
             print(advice)
         print()
         print(f"  \033[1m→ next: grab a model, then serve it:\033[0m")
-        print(f"    {APP} llm pull-gguf gemma-4:e2b      # ~3.1 GB (gemma-4 — latest)")
-        print(f"    {APP} llm serve-llama gemma-4:e2b   # launch the API on :8080")
-        print(f"  (or skip the ceremony — do all steps in one command: {APP} llm setup)")
+        _hm = _llm_default_pick()
+        _hs = (_GGUF_MODELS.get(_hm) or {}).get("size_gb", "?")
+        print(f"    {APP} llm pull-gguf {_hm}      # ~{_hs} GB — what THIS box should run")
+        print(f"    {APP} llm serve-llama {_hm}   # launch the API on :8080")
+        print(f"  (or skip the ceremony — it asks you which model: {APP} llm setup)")
     else:
         die(f"build succeeded but llama-server not found at {bin_path}")
 
@@ -33768,7 +34428,8 @@ def cmd_llm_serve_llama(args):
 
     cmd = [srv_bin, "-m", model_path, "-c", str(ctx_size), "--host", host,
            "--port", str(port)] + _llm_extra_args(_cfg)
-    g_ok, g_msg = _llm_vram_gate(model_path, port)
+    g_ok, g_msg = _llm_vram_gate(model_path, port,
+                                 offload=_llm_effective_offload(_cfg))
     if not g_ok:
         die(g_msg)
     if g_msg:
@@ -34050,7 +34711,8 @@ def cmd_llm_setup_multi(args, report: bool = True) -> None:
             except Exception:
                 pass
         # NOW the gate — the card is free, or the model is already on it.
-        g_ok, g_msg = _llm_vram_gate(mp, p["port"], gpu=p["gpu"])
+        g_ok, g_msg = _llm_vram_gate(mp, p["port"], gpu=p["gpu"],
+                                     offload=_llm_effective_offload())
         if not g_ok:
             warn(g_msg)
             continue
@@ -34135,7 +34797,16 @@ def cmd_llm_setup(args) -> None:
     scope = _llm_ask_scope(getattr(args, "scope", None), yes=yes)
 
     _cfg = _llm_config()
-    model = str(getattr(args, "model", None) or _cfg.get("model") or "gemma-4:e2b")
+    # WHO DECIDES. An explicit --model, or a model already saved in the
+    # config, is a choice already made — honor it. Otherwise the HARDWARE
+    # picks the default (the tier engine, never a hardcoded 3.1 GB) and the
+    # person makes the real choice at the download step below.
+    _explicit = bool(getattr(args, "model", None)) or bool(_cfg.get("model"))
+    _specs = None
+    model = str(getattr(args, "model", None) or _cfg.get("model") or "")
+    if not model:
+        _specs = _llm_sys_specs()
+        model = _llm_default_pick(_specs)
     port = int(getattr(args, "port", None) or _cfg.get("port") or 8080)
     ctx = int(getattr(args, "ctx", None) or _cfg.get("ctx") or 4096)
     host = str(getattr(args, "host", None) or _cfg.get("host") or "127.0.0.1")
@@ -34202,6 +34873,18 @@ def cmd_llm_setup(args) -> None:
         if not os.access(srv_bin, os.X_OK):
             die("build finished but llama-server is missing — see output above")
 
+    # NOTHING ON DISK YET, and nobody named a model → this is the moment
+    # to choose. The hardware picked the default; now several options go in
+    # front of the person (smallest first, with what fits the card printed
+    # beside each), so a slow box is never handed a 3.1 GB download it
+    # never asked for. `--yes`, an explicit choice and a non-TTY all skip
+    # the menu and take the hardware's pick.
+    if not _explicit and not yes and sys.stdin.isatty():
+        if _specs is None:
+            _specs = _llm_sys_specs()
+        if not os.path.exists(os.path.join(_LLAMA_CPP_MODELS,
+                                           _GGUF_MODELS[model]["file"])):
+            model = _llm_choose_download(model, _specs)
     info = _GGUF_MODELS[model]
     model_path = os.path.join(_LLAMA_CPP_MODELS, info["file"])
 
@@ -34300,7 +34983,8 @@ def cmd_llm_setup(args) -> None:
                 f"    stop that program, or serve elsewhere: {APP} llm setup --port {port + 1} --yes")
         cmd = [srv_bin, "-m", model_path, "-c", str(ctx), "--host", host,
                "--port", str(port)] + _llm_extra_args()
-        g_ok, g_msg = _llm_vram_gate(model_path, port)
+        g_ok, g_msg = _llm_vram_gate(model_path, port,
+                                     offload=_llm_effective_offload())
         if not g_ok:
             die(g_msg)
         if g_msg:
@@ -35465,6 +36149,39 @@ def _dial_routes_load() -> dict:
         return {"dial_id": str(st.get("dial_id") or ""), "candidates": good}
     except (OSError, json.JSONDecodeError, ValueError):
         return {}
+
+
+def _local_key_candidates() -> list:
+    """The stored-keys tier of the shim's ladder (Phase 3, HIVV_FAILOVER_PLAN).
+
+    Built fresh from $STATE_DIR/keys/*.json on every request, so a deleted
+    key disappears at once. The candidates carry NAMES, endpoints and
+    dialects — NEVER key material (L2): the Authorization header is built
+    from the file itself at request time, not from any route cache. This is
+    what makes OpenCode survive a total outage with ONE baseURL: the shim
+    still answers when the hub and every bee are gone, from the keys the
+    user already has."""
+    out = []
+    for rec in _key_list():
+        base = str(rec.get("api_endpoint") or "")
+        api_key = str(rec.get("api_key") or "")
+        if not base or not api_key:
+            continue
+        dialect = str(rec.get("format") or "openai")
+        model = (str(rec.get("model") or "")
+                 or (_key_default_model(rec.get("provider")) or ""))
+        out.append({
+            "transport": "local-key",
+            "endpoint": _key_chat_url(base, dialect),
+            "node_id": f"key:{rec.get('name') or 'key'}",
+            "label": str(rec.get("name") or "key"),
+            "provider": str(rec.get("provider") or rec.get("name") or "key"),
+            "dialect": dialect,
+            "model": model,
+            "stick_key": None,
+            "ticket": "",
+        })
+    return out
 
 
 def _dial_off_marker() -> Path:
@@ -37247,6 +37964,8 @@ def cmd_dial(args) -> None:
     def _report(cand, ok, latency_ms):
         """Fire-and-forget: tell the hub how the forwarded request went."""
         transport = cand.get("transport")
+        if transport == "local-key":
+            return   # the hub did NOT route this — never claim it did (L3)
         if transport not in ("direct", "hub", "relay"):
             transport = "direct"
 
@@ -37305,7 +38024,8 @@ def cmd_dial(args) -> None:
                         age = int(time.time() - cache["ts"]) if cache["ts"] else 0
                     self._send_json(200, {"ok": True, "shim": "hivv-dial",
                                           "pid": os.getpid(),
-                                          "candidates": n, "cache_age_s": age})
+                                          "candidates": n, "cache_age_s": age,
+                                          "provider_keys": len(_key_list())})
                     return
                 if path == "/v1/models":
                     data = [{"id": mid, "object": "model", "created": created,
@@ -37356,6 +38076,12 @@ def cmd_dial(args) -> None:
                 # ── 2. dial the hub (cached 60s; last_good forever) ─
                 cands, _dial_id = _dial(auth, len(raw) // 4,
                                          bool(body.get("tools")), mode, model)
+                # Phase 3: the stored-keys tier — AFTER the bees/hub, so a key
+                # only speaks when the hive cannot, and present even when the
+                # dial came back empty (cold start + hub down). Never under
+                # --pin: a pin is an explicit choice of ONE target.
+                if not pin:
+                    cands = list(cands or []) + _local_key_candidates()
                 if not cands:
                     self._send_json(502, {"error": {
                         "message": "hivv dial: hub unreachable and no cached route",
@@ -37388,6 +38114,15 @@ def cmd_dial(args) -> None:
                 # NB: Content-Length is per-candidate — a direct bee may get
                 # the model field rewritten (_fwd_payload), which changes size.
 
+                # The stored-key records, read ONCE per request and only when
+                # a key candidate is actually in the list (L2: memory only —
+                # nothing here is written to disk or logs).
+                key_recs = None
+                if any(isinstance(c, dict) and c.get("transport") == "local-key"
+                       for c in cands):
+                    key_recs = {str(r.get("name") or ""): r
+                                for r in _key_list()}
+
                 chosen = None
                 status = 0
                 stream_err = None    # upstream transport error (no rotation once committed)
@@ -37402,6 +38137,20 @@ def cmd_dial(args) -> None:
                     fwd.pop("X-Hivv-Ticket", None)   # ticket is per-candidate
                     if cand.get("ticket"):
                         fwd["X-Hivv-Ticket"] = str(cand["ticket"])
+                    if cand.get("transport") == "local-key":
+                        # The client's HIVV credential means nothing to a
+                        # provider: the STORED key speaks for this box, in the
+                        # dialect the provider needs, read from the file at
+                        # request time. Key deleted since the dial → this
+                        # candidate is skipped (the ladder keeps rotating).
+                        krec = (key_recs or {}).get(str(cand.get("label") or ""))
+                        if not krec or not krec.get("api_key"):
+                            continue
+                        fwd.pop("Authorization", None)
+                        fwd.pop("x-api-key", None)
+                        fwd.update(_key_auth_headers(
+                            str(krec["api_key"]),
+                            str(cand.get("dialect") or "openai")))
                     payload = _fwd_payload(raw, body, cand)
                     fwd["Content-Length"] = str(len(payload))
                     conn = None
@@ -37428,6 +38177,14 @@ def cmd_dial(args) -> None:
                                     self.send_header(hk, hv.replace("\r", " ").replace("\n", " "))
                                 except Exception:
                                     pass   # skip an unencodable header, keep the stream
+                            if chosen.get("transport") == "local-key":
+                                # L3: say WHO answered — the provider never
+                                # sends this itself, and the hub was not in
+                                # the path at all.
+                                self.send_header(
+                                    "X-Hivv-Answered-By",
+                                    f"{chosen.get('provider')}/{chosen.get('model')}"
+                                    f" (direct, local-key)")
                             self.send_header("Cache-Control", "no-cache")
                             self.send_header("Connection", "close")
                             self.end_headers()
@@ -37481,7 +38238,7 @@ def cmd_dial(args) -> None:
                     return
                 ok = status < 500 and stream_err is None
                 transport = chosen.get("transport")
-                if transport not in ("direct", "hub", "relay"):
+                if transport not in ("direct", "hub", "relay", "local-key"):
                     transport = "direct"
                 print(f"[DIAL] {time.strftime('%H:%M:%S')} "
                       f"{chosen.get('node_id') or '?'} {chosen.get('model') or '?'} "
@@ -38574,7 +39331,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp_su = sp_llm.add_parser("setup",
                               help="ONE-SHOT: build llama.cpp + download GGUF + serve + ask about boot (hivv install llm)")
     sp_su.add_argument("--model", default=None, metavar="KEY",
-                       help="GGUF model key (default: gemma-4:e2b — latest, proven in-hive)")
+                       help="GGUF model key (default: picked for THIS hardware — "
+                            "hivv llm suggest; setup ASKS you when you do not pass one)")
     sp_su.add_argument("--port", type=int, default=None,
                        help="serve port (default: llm config, else 8080)")
     sp_su.add_argument("--host", default=None,

@@ -447,6 +447,90 @@ paths:
                             content: { type: string }
                         finish_reason: { type: string }
 
+  /v1/responses:
+    post:
+      tags: [Chat]
+      summary: OpenAI-compatible RESPONSES API (what the Codex CLI speaks)
+      description: |
+        The OpenAI **Responses** surface - the one the Codex CLI uses
+        (wire_api = responses). HIVV serves both wire shapes: this one for
+        code-model clients, and /v1/chat/completions for everything else.
+        It is the SAME door underneath: the same auth, the same quota, the
+        same policy gate, the same router - only the shape of the request
+        and the answer differ.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [input]
+              properties:
+                model: { type: string, default: auto, example: auto }
+                instructions: { type: string, description: "Becomes the system message." }
+                input:
+                  type: array
+                  items:
+                    type: object
+                    properties:
+                      role: { type: string, enum: [user, assistant, developer, system] }
+                      type: { type: string }
+                      content:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            type: { type: string, enum: [input_text, output_text, input_image] }
+                            text: { type: string }
+                tools:
+                  type: array
+                  items:
+                    type: object
+                    properties:
+                      type: { type: string, example: function }
+                      name: { type: string }
+                      description: { type: string }
+                      parameters: { type: object }
+                stream: { type: boolean, default: false }
+                max_output_tokens: { type: integer }
+                temperature: { type: number }
+      responses:
+        '200':
+          description: OK - a Response object, or an SSE event stream
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id: { type: string }
+                  object: { type: string, example: response }
+                  status: { type: string, example: completed }
+                  model: { type: string }
+                  output:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        type: { type: string, enum: [message, function_call] }
+                        role: { type: string }
+                        content:
+                          type: array
+                          items:
+                            type: object
+                            properties:
+                              type: { type: string, example: output_text }
+                              text: { type: string }
+                        call_id: { type: string }
+                        name: { type: string }
+                        arguments: { type: string }
+                  output_text: { type: string }
+                  usage:
+                    type: object
+                    properties:
+                      input_tokens: { type: integer }
+                      output_tokens: { type: integer }
+                      total_tokens: { type: integer }
+
   /bee/v1/{username}:
     get:
       tags: [Bee]

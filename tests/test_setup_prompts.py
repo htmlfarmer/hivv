@@ -180,12 +180,16 @@ class TestSetupPrompts:
                     or "cloud API key later" in all_out), (
                 "the answer 'no local model' must be honoured"
             )
+        # The STDOUT tail matters most: all_out is out+err, so a
+        # truncated assertion message ends on stderr (the menus) and
+        # hides WHERE the script stopped — twice now. Print both.
         assert "Join the hive now?" in all_out, (
-            "joining the hive must be asked"
+            "joining the hive must be asked — "
+            f"STDOUT TAIL: {out[-900:]!r} STDERR TAIL: {err[-300:]!r}"
         )
         assert "Not joining the hive" in all_out, (
             "the answer 'do not join' must be honoured — "
-            f"TAIL: {all_out[-900:]!r}"
+            f"STDOUT TAIL: {out[-900:]!r}"
         )
         assert "HIVV_HIVE_JOIN=1 to" not in all_out, (
             "the script must do the join, not print a manual instruction"

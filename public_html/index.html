@@ -1516,6 +1516,8 @@
           <button id="hivv-install-copy" type="button" style="background:transparent;border:1px solid #d97706;color:#fbbf24;padding:4px 10px;border-radius:6px;font-size:.75rem;cursor:pointer;font-family:inherit">copy</button>
         </div>
         <div id="hivv-install-hint" style="font-size:.78rem;color:#a8a29e;margin-top:8px">macOS · Linux · Auto-updates itself · Zero deps</div>
+        <div id="hivv-install-fallback" style="font-size:.76rem;color:#78716c;margin-top:7px">no curl? (Ubuntu Desktop &amp; Debian ship <strong style="color:#a8a29e;font-weight:600">wget</strong> instead)
+          <code style="color:#fbbf24;background:#0c0a09;border:1px solid #292524;padding:1px 6px;border-radius:4px">wget -qO- https://hivv.org/install-hivv.sh | bash</code></div>
       </div>
       <div style="display:flex;gap:10px;flex-wrap:wrap">
         <a href="/cli.html" style="display:inline-block;padding:11px 20px;background:#d97706;color:#1c1917;border-radius:8px;font-weight:600;font-size:.92rem;text-decoration:none;transition:transform .15s" onmouseover="this.style.background='#fbbf24';this.style.color='#1c1917'" onmouseout="this.style.background='#d97706';this.style.color='#1c1917'">View CLI guide →</a>
@@ -1551,6 +1553,10 @@
         document.getElementById('hivv-install-cmd').textContent = c.cmd;
         document.getElementById('hivv-install-prompt').textContent = c.prompt;
         document.getElementById('hivv-install-hint').textContent = c.hint;
+        // the wget fallback is a SHELL alternative — a Windows visitor must
+        // never be shown a bash line under the PowerShell command.
+        var fb = document.getElementById('hivv-install-fallback');
+        if (fb) fb.style.display = (os === 'win') ? 'none' : '';
         Array.prototype.forEach.call(tabs.children, function (b) {
           var on = b.getAttribute('data-os') === os;
           b.classList.toggle('active', on);

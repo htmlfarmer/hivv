@@ -3128,235 +3128,426 @@ function dataClassOf(req) {
     return v;
 }
 
-app.post('/v1/chat/completions', async (req, res) => {
-    const startTime = Date.now();
-    let { model, messages, stream, temperature, top_p, max_tokens, provider, api_url, apiUrl, capability, route, tools, tool_choice, frequency_penalty, presence_penalty, stop, thinking } = req.body || {};
-    // HIVV-MATCH learning link: this request may carry the match_id it came
-    // from. Provenance's real success bit then settles the match — the
-    // automatic half of "learn from whether previous matches succeeded".
-    // A malformed id is dropped, never trusted (it only writes its own row).
-    const hivvMatchId = hivvMatchIdOf(req);
-    const _settleMatch = (ok) => {
-        if (hivvMatchId) matchLib.settle(hivvMatchId, !!ok, 'provenance').catch(() => {});
-    };
-    // HIVV-MATCH: a free-text task in the body ranks candidates by semantic
-    // fit (factors.semantic). Absent → NEUTRAL → unchanged routing.
-    const hivvIntent = typeof req.body?.intent === 'string' ? req.body.intent.slice(0, 2000) : undefined;
-    let targetApiUrl = api_url || apiUrl || (req.query?.api_url ? String(req.query.api_url) : null);
-    // SSRF: this is a URL we are about to FETCH on the caller's behalf.
-    if (!(await guardCustomApiUrl(req, res, targetApiUrl))) return;
+// The OpenAI-compatible chat surface, as a NAMED handler.
+//
+// It is a function and not an inline route because the RESPONSES door
+// (api/lib/responses-adapter.js) reuses it: the same auth, the same
+// quota, the same policy gate, the same router. Reimplementing any of
+// that would be a second door with different laws - and a second
+// door is how a policy gap happens.
+async function chatCompletionsHandler(req, res) {
+        const startTime = Date.now();
+        let { model, messages, stream, temperature, top_p, max_tokens, provider, api_url, apiUrl, capability, route, tools, tool_choice, frequency_penalty, presence_penalty, stop, thinking } = req.body || {};
+        // HIVV-MATCH learning link: this request may carry the match_id it came
+        // from. Provenance's real success bit then settles the match — the
+        // automatic half of "learn from whether previous matches succeeded".
+        // A malformed id is dropped, never trusted (it only writes its own row).
+        const hivvMatchId = hivvMatchIdOf(req);
+        const _settleMatch = (ok) => {
+            if (hivvMatchId) matchLib.settle(hivvMatchId, !!ok, 'provenance').catch(() => {});
+        };
+        // HIVV-MATCH: a free-text task in the body ranks candidates by semantic
+        // fit (factors.semantic). Absent → NEUTRAL → unchanged routing.
+        const hivvIntent = typeof req.body?.intent === 'string' ? req.body.intent.slice(0, 2000) : undefined;
+        let targetApiUrl = api_url || apiUrl || (req.query?.api_url ? String(req.query.api_url) : null);
+        // SSRF: this is a URL we are about to FETCH on the caller's behalf.
+        if (!(await guardCustomApiUrl(req, res, targetApiUrl))) return;
 
-    // A5: model aliases double as route modes for ANY OpenAI client — picking
-    // model "smart" == route.mode=quality with model "auto". (OpenCode sends the
-    // mode via per-model `body` merge; plain clients get it from the model name.)
-    const ROUTE_ALIASES = { auto: null, smart: 'quality', fast: 'fast', cheap: 'cost', private: 'private' };
-    if (model && Object.prototype.hasOwnProperty.call(ROUTE_ALIASES, String(model).toLowerCase())) {
-        const alias = String(model).toLowerCase();
-        if (ROUTE_ALIASES[alias]) { route = { ...(route || {}), mode: route?.mode || ROUTE_ALIASES[alias] }; }
-        model = 'auto';
-    }
+        // A5: model aliases double as route modes for ANY OpenAI client — picking
+        // model "smart" == route.mode=quality with model "auto". (OpenCode sends the
+        // mode via per-model `body` merge; plain clients get it from the model name.)
+        const ROUTE_ALIASES = { auto: null, smart: 'quality', fast: 'fast', cheap: 'cost', private: 'private' };
+        if (model && Object.prototype.hasOwnProperty.call(ROUTE_ALIASES, String(model).toLowerCase())) {
+            const alias = String(model).toLowerCase();
+            if (ROUTE_ALIASES[alias]) { route = { ...(route || {}), mode: route?.mode || ROUTE_ALIASES[alias] }; }
+            model = 'auto';
+        }
 
-    // A2: OpenAI-compatible clients send Authorization: Bearer <key> — resolve it
-    // to a principal for quota/usage. Absent or empty header = anonymous tier
-    // (back-compat: existing clients never sent one).
-    let bearerUserId = null;
-    let peerHive = null;   // bridge peer identity: Authorization: Bearer hive:<name>
-    const authHeader = req.headers.authorization || '';
-    // Accept a bare `hive:<name>` as well as `Bearer hive:<name>`. The
-    // open-hives client sends the bare form (no scheme — it identifies itself
-    // rather than authenticates), and requiring the prefix meant every peer
-    // request fell through to the anonymous tier: the ledger recorded it as
-    // peer_hive = NULL, so per-hive accounting looked complete and was wrong.
-    // Only the hive: form is accepted bare; every other token still needs the
-    // scheme, so a stray `Basic <...>` header cannot be mistaken for a key.
-    const authToken = authHeader.toLowerCase().startsWith('bearer ')
-        ? authHeader.slice(7).trim()
-        : (authHeader.toLowerCase().startsWith('hive:') ? authHeader.trim() : '');
-    // PRIVATE MODE: the gate above already validated this bearer against
-    // HIVV_ADMIN_TOKEN (constant-time). The DB lookups below exist to map
-    // HIVE tokens to principals — there is no DB and no hive here, so skip
-    // them: same outcome (anonymous principal) without two warning lines
-    // per request. (HIVV_PRIVATE_PLAN.md P5-style quieting, own file.)
-    if (authToken && !privateMode.isPrivate()) {
-        const token = authToken;
-        if (token) {
-            // A registered bridge hive may identify itself as "hive:<name>"
-            // OR plainly as its brand ("kwaai") — KwaaiNet's inference_api_key
-            // sends whatever we told it to. Match exact or domain-prefix against
-            // verified peers; anything else falls through to the user-key path.
-            const name = (token.startsWith('hive:') ? token.slice(5) : token).toLowerCase();
-            let matchedPeer = false;
-            try {
-                const br = await pool.query(
-                    "SELECT remote_hive FROM hivv_bridges WHERE (remote_hive = $1 OR remote_hive LIKE $1 || '.%') AND status = 'verified' LIMIT 1",
-                    [name]);
-                if (br.rows.length) {
-                    matchedPeer = true;
-                    peerHive = name;
-                    req._peerHive = name;   // ledger writes read it from req
-                }
-            } catch (e) { console.warn(`[AUTH] bridge peer lookup failed: ${e.message}`); }
-            if (!matchedPeer && token.startsWith('hive:')) {
-                return res.status(401).json({ error: { message: 'Unknown bridge peer', type: 'invalid_request_error', code: 'invalid_api_key' } });
-            }
-            if (!matchedPeer) {
+        // A2: OpenAI-compatible clients send Authorization: Bearer <key> — resolve it
+        // to a principal for quota/usage. Absent or empty header = anonymous tier
+        // (back-compat: existing clients never sent one).
+        let bearerUserId = null;
+        let peerHive = null;   // bridge peer identity: Authorization: Bearer hive:<name>
+        const authHeader = req.headers.authorization || '';
+        // Accept a bare `hive:<name>` as well as `Bearer hive:<name>`. The
+        // open-hives client sends the bare form (no scheme — it identifies itself
+        // rather than authenticates), and requiring the prefix meant every peer
+        // request fell through to the anonymous tier: the ledger recorded it as
+        // peer_hive = NULL, so per-hive accounting looked complete and was wrong.
+        // Only the hive: form is accepted bare; every other token still needs the
+        // scheme, so a stray `Basic <...>` header cannot be mistaken for a key.
+        const authToken = authHeader.toLowerCase().startsWith('bearer ')
+            ? authHeader.slice(7).trim()
+            : (authHeader.toLowerCase().startsWith('hive:') ? authHeader.trim() : '');
+        // PRIVATE MODE: the gate above already validated this bearer against
+        // HIVV_ADMIN_TOKEN (constant-time). The DB lookups below exist to map
+        // HIVE tokens to principals — there is no DB and no hive here, so skip
+        // them: same outcome (anonymous principal) without two warning lines
+        // per request. (HIVV_PRIVATE_PLAN.md P5-style quieting, own file.)
+        if (authToken && !privateMode.isPrivate()) {
+            const token = authToken;
+            if (token) {
+                // A registered bridge hive may identify itself as "hive:<name>"
+                // OR plainly as its brand ("kwaai") — KwaaiNet's inference_api_key
+                // sends whatever we told it to. Match exact or domain-prefix against
+                // verified peers; anything else falls through to the user-key path.
+                const name = (token.startsWith('hive:') ? token.slice(5) : token).toLowerCase();
+                let matchedPeer = false;
                 try {
-                    const kr = await pool.query('SELECT id FROM users WHERE api_key = $1 LIMIT 1', [token]);
-                    if (kr.rows.length) { bearerUserId = kr.rows[0].id; }
-                    else { return res.status(401).json({ error: { message: 'Invalid API key', type: 'invalid_request_error', code: 'invalid_api_key' } }); }
-                } catch (e) { console.warn(`[AUTH] bearer lookup failed: ${e.message}`); }
+                    const br = await pool.query(
+                        "SELECT remote_hive FROM hivv_bridges WHERE (remote_hive = $1 OR remote_hive LIKE $1 || '.%') AND status = 'verified' LIMIT 1",
+                        [name]);
+                    if (br.rows.length) {
+                        matchedPeer = true;
+                        peerHive = name;
+                        req._peerHive = name;   // ledger writes read it from req
+                    }
+                } catch (e) { console.warn(`[AUTH] bridge peer lookup failed: ${e.message}`); }
+                if (!matchedPeer && token.startsWith('hive:')) {
+                    return res.status(401).json({ error: { message: 'Unknown bridge peer', type: 'invalid_request_error', code: 'invalid_api_key' } });
+                }
+                if (!matchedPeer) {
+                    try {
+                        const kr = await pool.query('SELECT id FROM users WHERE api_key = $1 LIMIT 1', [token]);
+                        if (kr.rows.length) { bearerUserId = kr.rows[0].id; }
+                        else { return res.status(401).json({ error: { message: 'Invalid API key', type: 'invalid_request_error', code: 'invalid_api_key' } }); }
+                    } catch (e) { console.warn(`[AUTH] bearer lookup failed: ${e.message}`); }
+                }
             }
         }
-    }
-    // Generation params forwarded to the router / providers as `gen`
-    const gen = {};
-    if (temperature != null) gen.temperature = parseFloat(temperature);
-    if (max_tokens != null) gen.max_tokens = parseInt(max_tokens, 10);
-    if (top_p != null) gen.top_p = parseFloat(top_p);
-    if (frequency_penalty != null) gen.frequency_penalty = parseFloat(frequency_penalty);
-    if (presence_penalty != null) gen.presence_penalty = parseFloat(presence_penalty);
-    if (stop) gen.stop = stop;
-    if (thinking != null) gen.thinking = thinking === true || thinking === 'true' || thinking === '1';
+        // Generation params forwarded to the router / providers as `gen`
+        const gen = {};
+        if (temperature != null) gen.temperature = parseFloat(temperature);
+        if (max_tokens != null) gen.max_tokens = parseInt(max_tokens, 10);
+        if (top_p != null) gen.top_p = parseFloat(top_p);
+        if (frequency_penalty != null) gen.frequency_penalty = parseFloat(frequency_penalty);
+        if (presence_penalty != null) gen.presence_penalty = parseFloat(presence_penalty);
+        if (stop) gen.stop = stop;
+        if (thinking != null) gen.thinking = thinking === true || thinking === 'true' || thinking === '1';
 
-    const session = await getSession(req);
-    const visitorId = getVisitorId(req, res);
-    const userId = bearerUserId || session?.userId;
-    const ip = req.ip || req.connection.remoteAddress;
-    // hivv OS envelope: WHO is asking + HOW they want it routed
-    const osOpts = {
-        // THE DATA CLASS - the retention gate reads this (see dataClassOf).
-        data_class: dataClassOf(req),
-        // THE CONVERSATION - so the router can keep ONE AI per conversation
-        // (lib/conversation-affinity.js). Optional: without it the router
-        // fingerprints the first user message instead.
-        conversation_id: req.body && (req.body.conversation_id || req.body.conversationId
-            || (req.body.metadata && req.body.metadata.conversation_id)) || null,
-        principal: peerHive ? `hive:${peerHive}` : (userId ? `user:${userId}` : visitorId),
-        capability: capability || 'reasoning',
-        route: route || {},
-        node: _nodeIdOf(req),
-        gen,
-        // K2: verified scopes for personal-key selection (selectKey).
-        keyScopes: await keyScopesOf(req, userId || null),
-    };
+        const session = await getSession(req);
+        const visitorId = getVisitorId(req, res);
+        const userId = bearerUserId || session?.userId;
+        const ip = req.ip || req.connection.remoteAddress;
+        // hivv OS envelope: WHO is asking + HOW they want it routed
+        const osOpts = {
+            // THE DATA CLASS - the retention gate reads this (see dataClassOf).
+            data_class: dataClassOf(req),
+            // THE CONVERSATION - so the router can keep ONE AI per conversation
+            // (lib/conversation-affinity.js). Optional: without it the router
+            // fingerprints the first user message instead.
+            conversation_id: req.body && (req.body.conversation_id || req.body.conversationId
+                || (req.body.metadata && req.body.metadata.conversation_id)) || null,
+            principal: peerHive ? `hive:${peerHive}` : (userId ? `user:${userId}` : visitorId),
+            capability: capability || 'reasoning',
+            route: route || {},
+            node: _nodeIdOf(req),
+            gen,
+            // K2: verified scopes for personal-key selection (selectKey).
+            keyScopes: await keyScopesOf(req, userId || null),
+        };
 
-    const ipCheck = ipLimiter.check(ip);
-    if (!ipCheck.allowed) {
-        // Retry-After is a HEADER (RFC 7231), and the open-hives client reads
-        // exactly that — it reports "Retry-After: not specified" when only the
-        // JSON body carries the number. The body keeps retry_after for OpenAI-
-        // shaped clients; the header is for protocol-shaped ones.
-        const retryAfter = Math.max(1, Math.ceil((ipCheck.resetAt - Date.now()) / 1000));
-        res.set('Retry-After', String(retryAfter));
-        return res.status(429).json({
-            error: { message: 'Rate limit exceeded', type: 'rate_limit_error', retry_after: retryAfter }
-        });
-    }
-
-    if (userId) {
-        const quotaCheck = await rateLimiter.checkLimit(userId);
-        if (!quotaCheck.allowed) {
-            // Quota windows are hourly/daily and checkLimit does not report a
-            // reset instant, so this is a floor rather than a measurement:
-            // "not before a minute" is true and is all a peer hive needs to
-            // back off correctly.
-            //
-            // MEASURE — a rejection the gate actually enforced. This is the
-            // only quota429 in the gateway; the Observatory's MEASURE door
-            // reads this counter for quota consumption, so it is recorded
-            // HERE, at the moment of refusal, not reconstructed later.
-            try { telemetryLib.counter('quota_rejections_total', { reason: 'quota' }); } catch (_e) { /* telemetry must never break a rejection */ }
-            res.set('Retry-After', '60');
+        const ipCheck = ipLimiter.check(ip);
+        if (!ipCheck.allowed) {
+            // Retry-After is a HEADER (RFC 7231), and the open-hives client reads
+            // exactly that — it reports "Retry-After: not specified" when only the
+            // JSON body carries the number. The body keeps retry_after for OpenAI-
+            // shaped clients; the header is for protocol-shaped ones.
+            const retryAfter = Math.max(1, Math.ceil((ipCheck.resetAt - Date.now()) / 1000));
+            res.set('Retry-After', String(retryAfter));
             return res.status(429).json({
-                error: { message: 'Quota exceeded', type: 'quota_exceeded', details: quotaCheck.remaining, retry_after: 60 }
+                error: { message: 'Rate limit exceeded', type: 'rate_limit_error', retry_after: retryAfter }
             });
         }
-    }
 
-    if (!messages || !Array.isArray(messages)) {
-        return res.status(400).json({ error: { message: 'messages array is required', type: 'invalid_request_error' } });
-    }
-
-    // Auto-attach the toolkit (same rules as /api/chat). A client that sends
-    // its own tools keeps them.
-    const effectiveTools = resolveToolAttachment(req, tools);
-    const toolsAttached = Array.isArray(effectiveTools) && effectiveTools.length > 0;
-    const toolMsgList = [HIVV_IDENTITY_MSG, ...(toolsAttached ? [toolSystemMessage(effectiveTools), ...timeSystemMessages(messages)] : []), ...messages];
-
-    const useStream = stream === true || stream === 'true' || (req.headers.accept && req.headers.accept.includes('text/event-stream'));
-
-    // First-TOKEN latency for SSE: stamp the first frame that carries REAL
-    // content (role/null/empty frames — and reasoning-only frames — don't
-    // count). Non-stream replies get ttfb = duration: the whole JSON is the
-    // first byte. Without this, the streaming default never measured TTFB.
-    let v1TtfbMs = null;
-    if (useStream) {
-        const _origWrite = res.write.bind(res);
-        res.write = (chunk, ...rest) => {
-            if (v1TtfbMs === null && chunk != null
-                // `reasoning_content` FIRST: a thinking model (gemma-4) opens with
-                // reasoning frames, and the custom-endpoint path FORWARDS them to the
-                // client. The old pattern required a quote immediately before
-                // `content`, which `"reasoning_content":"` does not have, so the first
-                // token was stamped at the END of the reply — ttfb came out equal to
-                // duration, `hivv speeds` classified the row as non-stream and dropped
-                // it, and the first-token stats reported nothing (0 of 70 local-custom
-                // rows carried a distinct ttfb).
-                && /"(?:reasoning_content|content)":"(?:[^"\\]|\\.)+/.test(String(chunk))) {
-                v1TtfbMs = Date.now() - startTime;
-            }
-            return _origWrite(chunk, ...rest);
-        };
-    }
-
-    try {
-        // Non-streaming requests go through chatCompletion()
-        if (!useStream) {
-            // ── the tool loop ────────────────────────────────────────────────
-            // The model asks for a tool → the hub runs it → the model answers.
-            // This is what makes "any AI can use any tool" true for every
-            // OpenAI-compatible client (OpenCode, Cline, Continue, a script).
-            const MAX_TOOL_ROUNDS = 5;
-            const v1MsgList = toolMsgList.slice();
-            let data = null;
-            for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
-                data = await router.chatCompletion(v1MsgList, {
-                    model, provider, userId, stream: false,
-                    apiUrl: targetApiUrl,
-                    tools: effectiveTools,
-                    toolChoice: tool_choice ?? null,
-                    intent: hivvIntent,   // HIVV-MATCH: semantic ranking
-                    ...osOpts,
-                    // DEEPER TELEMETRY: the caller's trace travels with the
-                    // request, so a trace that started at a peer hive stays
-                    // ONE story across the crossing. The edge has already
-                    // inherited any inbound traceparent, so its formatted
-                    // value carries the SAME trace id plus this request's
-                    // span as parent — http.request → hive.chat, one waterfall.
-                    traceparent: req.hivvTraceparent || req.headers.traceparent || null,
-                    timeout: max_tokens ? Math.min(max_tokens * 100, 120000) : 120000
+        if (userId) {
+            const quotaCheck = await rateLimiter.checkLimit(userId);
+            if (!quotaCheck.allowed) {
+                // Quota windows are hourly/daily and checkLimit does not report a
+                // reset instant, so this is a floor rather than a measurement:
+                // "not before a minute" is true and is all a peer hive needs to
+                // back off correctly.
+                //
+                // MEASURE — a rejection the gate actually enforced. This is the
+                // only quota429 in the gateway; the Observatory's MEASURE door
+                // reads this counter for quota consumption, so it is recorded
+                // HERE, at the moment of refusal, not reconstructed later.
+                try { telemetryLib.counter('quota_rejections_total', { reason: 'quota' }); } catch (_e) { /* telemetry must never break a rejection */ }
+                res.set('Retry-After', '60');
+                return res.status(429).json({
+                    error: { message: 'Quota exceeded', type: 'quota_exceeded', details: quotaCheck.remaining, retry_after: 60 }
                 });
-                if (!data.ok) break;
-                const assistantMsg = data.data?.choices?.[0]?.message;
-                const toolCalls = assistantMsg?.tool_calls;
-                if (!toolCalls || !toolCalls.length) break;
-                v1MsgList.push(assistantMsg);
-                if (!toolsAttached) {
-                    // The client opted OUT of tools — never run one.
+            }
+        }
+
+        if (!messages || !Array.isArray(messages)) {
+            return res.status(400).json({ error: { message: 'messages array is required', type: 'invalid_request_error' } });
+        }
+
+        // Auto-attach the toolkit (same rules as /api/chat). A client that sends
+        // its own tools keeps them.
+        const effectiveTools = resolveToolAttachment(req, tools);
+        const toolsAttached = Array.isArray(effectiveTools) && effectiveTools.length > 0;
+        const toolMsgList = [HIVV_IDENTITY_MSG, ...(toolsAttached ? [toolSystemMessage(effectiveTools), ...timeSystemMessages(messages)] : []), ...messages];
+
+        const useStream = stream === true || stream === 'true' || (req.headers.accept && req.headers.accept.includes('text/event-stream'));
+
+        // First-TOKEN latency for SSE: stamp the first frame that carries REAL
+        // content (role/null/empty frames — and reasoning-only frames — don't
+        // count). Non-stream replies get ttfb = duration: the whole JSON is the
+        // first byte. Without this, the streaming default never measured TTFB.
+        let v1TtfbMs = null;
+        if (useStream) {
+            const _origWrite = res.write.bind(res);
+            res.write = (chunk, ...rest) => {
+                if (v1TtfbMs === null && chunk != null
+                    // `reasoning_content` FIRST: a thinking model (gemma-4) opens with
+                    // reasoning frames, and the custom-endpoint path FORWARDS them to the
+                    // client. The old pattern required a quote immediately before
+                    // `content`, which `"reasoning_content":"` does not have, so the first
+                    // token was stamped at the END of the reply — ttfb came out equal to
+                    // duration, `hivv speeds` classified the row as non-stream and dropped
+                    // it, and the first-token stats reported nothing (0 of 70 local-custom
+                    // rows carried a distinct ttfb).
+                    && /"(?:reasoning_content|content)":"(?:[^"\\]|\\.)+/.test(String(chunk))) {
+                    v1TtfbMs = Date.now() - startTime;
+                }
+                return _origWrite(chunk, ...rest);
+            };
+        }
+
+        try {
+            // Non-streaming requests go through chatCompletion()
+            if (!useStream) {
+                // ── the tool loop ────────────────────────────────────────────────
+                // The model asks for a tool → the hub runs it → the model answers.
+                // This is what makes "any AI can use any tool" true for every
+                // OpenAI-compatible client (OpenCode, Cline, Continue, a script).
+                const MAX_TOOL_ROUNDS = 5;
+                const v1MsgList = toolMsgList.slice();
+                let data = null;
+                for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
+                    data = await router.chatCompletion(v1MsgList, {
+                        model, provider, userId, stream: false,
+                        apiUrl: targetApiUrl,
+                        tools: effectiveTools,
+                        toolChoice: tool_choice ?? null,
+                        intent: hivvIntent,   // HIVV-MATCH: semantic ranking
+                        ...osOpts,
+                        // DEEPER TELEMETRY: the caller's trace travels with the
+                        // request, so a trace that started at a peer hive stays
+                        // ONE story across the crossing. The edge has already
+                        // inherited any inbound traceparent, so its formatted
+                        // value carries the SAME trace id plus this request's
+                        // span as parent — http.request → hive.chat, one waterfall.
+                        traceparent: req.hivvTraceparent || req.headers.traceparent || null,
+                        timeout: max_tokens ? Math.min(max_tokens * 100, 120000) : 120000
+                    });
+                    if (!data.ok) break;
+                    const assistantMsg = data.data?.choices?.[0]?.message;
+                    const toolCalls = assistantMsg?.tool_calls;
+                    if (!toolCalls || !toolCalls.length) break;
+                    v1MsgList.push(assistantMsg);
+                    if (!toolsAttached) {
+                        // The client opted OUT of tools — never run one.
+                        for (const tc of toolCalls) {
+                            v1MsgList.push({
+                                role: 'tool',
+                                tool_call_id: tc.id,
+                                content: 'tools are not available on this request — answer without them',
+                            });
+                        }
+                        break;
+                    }
                     for (const tc of toolCalls) {
+                        const fn = tc.function || tc.function_ || {};
+                        let targs = {};
+                        try { targs = JSON.parse(fn.arguments || '{}'); } catch (_e) { /* bad args */ }
+                        const tres = await toolkitLib.execute(fn.name, targs || {}, {
+                            principal: osOpts.principal,
+                            keyScopes: osOpts.keyScopes,   // verified scopes (memory law)
+                            transport: 'hub',
+                            ip,
+                            isAdmin: isAdminRequest(req),
+                            reason: 'v1 tool exec during chat',
+                            node: _nodeIdOf(req),
+                            via: 'hub',
+                        });
                         v1MsgList.push({
                             role: 'tool',
                             tool_call_id: tc.id,
+                            content: tres.ok
+                                ? formatToolResultPublic(tres.tool, tres.data)
+                                : String(tres.error || 'the tool failed'),
+                        });
+                    }
+                }
+                if (!data.ok) {
+                    if (data.denied) return res.status(403).json({ error: { message: data.error, type: 'policy_denied', policy: data.policy } });
+                    if (data.asked) return res.status(202).json({ verdict: 'MAYBE', policy: data.policy, grant_id: data.policy?.grant_id, message: `human approval required — hivv approve ${data.policy?.grant_id}` });
+                    if (data.privacyBlocked || data.costBlocked) return res.status(403).json({ error: { message: data.error, type: data.privacyBlocked ? 'privacy_blocked' : 'cost_blocked' } });
+                    // The PROMPT was too big for the model's context window.
+                    // That is the caller's problem to fix, not a server
+                    // outage — say so with 413 instead of "server_error".
+                    if (data.contextOverflow) {
+                        return res.status(413).json({ error: { message: data.error, type: 'exceed_context_size_error', detail: data.detail } });
+                    }
+                    return res.status(503).json({ error: { message: data.error, type: 'server_error' } });
+                }
+                const tokenEstimate = usageTracker.estimateFromCompletion(data.data, messages);
+                // Durable provenance: WHO asked, which model/node answered, when,
+                // how long, what it cost. Fire-and-forget — never blocks the reply.
+                requestProvenance.recordAsync({
+                    request_id: req.hivvRequestId || crypto.randomUUID(),
+                    endpoint: '/v1/chat/completions',
+                    method: req.method,
+                    feature: 'chat',
+                    status: 'success',
+                    match_id: hivvMatchId,
+                    user_id: userId || null,
+                    anonymous_visitor_id: userId ? null : visitorId,
+                    principal: osOpts.principal,
+                    api_key_id: data.keyId || null,
+                    ip_address: ip,
+                    user_agent: req.headers['user-agent'],
+                    request_sha256: crypto.createHash('sha256')
+                        .update(JSON.stringify(messages || [])).digest('hex'),
+                    input_bytes: Buffer.byteLength(JSON.stringify(messages || []), 'utf8'),
+                    output_bytes: Buffer.byteLength(JSON.stringify(data.data || {}), 'utf8'),
+                    input_tokens: tokenEstimate.inputTokens,
+                    output_tokens: tokenEstimate.outputTokens,
+                    provider: data.provider || null,
+                    provider_id: data.providerId || null,
+                    model: data.servedModel || model || 'auto',
+                    answered_by: data.answeredBy || null,
+                    answered_by_node: _nodeFromReceipt(data.answeredBy || ''),
+                    transport: String(data.answeredBy || '').includes('relay') ? 'relay'
+                        : (data.answeredBy ? 'direct' : (data.provider || 'cloud')),
+                    route_mode: route?.mode || null,
+                    // S12 — the winner's factor vector (direct path only; the
+                    // key is ABSENT when nothing scored, never an empty guess)
+                    metadata: data.routeFactors ? { route_factors: data.routeFactors } : undefined,
+                    capability: capability || 'reasoning',
+                    policy_receipt: data.policyReceipt || null,
+                    policy_verdict: data.policyReceipt ? 'allow' : null,
+                    started_at_ms: startTime,
+                    completed_at_ms: Date.now(),
+                    duration_ms: Date.now() - startTime,
+                    ttfb_ms: v1TtfbMs ?? (Date.now() - startTime),
+                    cost_usd: 0,
+                    cost_estimated: false,
+                    tokens_per_sec: data.tokensPerSec || null,
+                    success: true,
+                    privacy: { privacy_class: 'private' },
+                });
+                _settleMatch(true);   // answered for real → the match succeeded
+                await usageTracker.logRequest({
+                    peerHive: req._peerHive || null,
+                    userId: userId || null,
+                    keyId: data.keyId || null,
+                    providerId: data.providerId || null,
+                    model: data.servedModel || model,
+                    inputTokens: tokenEstimate.inputTokens,
+                    outputTokens: tokenEstimate.outputTokens,
+                    cost: 0,
+                    latencyMs: Date.now() - startTime,
+                    status: 'success',
+                    ipAddress: ip,
+                    userAgent: req.headers['user-agent'],
+                    endpoint: 'chat/completions',
+                    anonymousVisitorId: userId ? null : visitorId
+                });
+                await trackAnonymousSession(visitorId, ip, req.headers['user-agent']);
+                if (data.answeredBy && !res.headersSent) {
+                    res.setHeader('X-Hivv-Answered-By', data.answeredBy);
+                }
+                if (data.policyReceipt && !res.headersSent) {
+                    res.setHeader('X-Hivv-Policy', data.policyReceipt);
+                }
+                // Signed route receipt (Phase 6): non-streaming → the answer
+                // digest IS included, so a client can hash the body it received
+                // and match it against the hub's signature.
+                if (!res.headersSent) {
+                    try {
+                        const _ansSha = crypto.createHash('sha256')
+                            .update(JSON.stringify(data.data || {})).digest('hex');
+                        // The physical-horizon verdict (the edge/horizon problem)
+                        const _hor = require('./lib/horizon').forAnsweredBy(
+                            data.answeredBy, (n) => orch.nodes.get(n));
+                        res.setHeader('X-Hivv-Horizon',
+                            require('./lib/horizon').header(_hor));
+                        const _rcpt = require('./lib/identity').routeReceiptHeader({
+                            answeredBy: data.answeredBy || 'unknown',
+                            transport: String(data.answeredBy).includes('(relay)') ? 'relay'
+                                : String(data.answeredBy).includes('(cloud)') ? 'cloud' : 'direct',
+                            answerSha256: _ansSha,
+                            durationMs: Date.now() - startTime,
+                            horizon: _hor,
+                        });
+                        if (_rcpt) res.setHeader('X-Hivv-Receipt', _rcpt);
+                    } catch (_e) { console.error('[HORIZON-DEBUG]', _e && _e.message); }
+                }
+                return res.json(data.data);
+            }
+
+            // ── streaming with a real tool loop ─────────────────────────────────
+            // The interceptor holds back the tool-call frames and forwards the
+            // content frames live, so the client sees one clean answer and never
+            // has to implement a tool loop of its own.
+            const V1_MAX_ROUNDS = 5;
+            const v1StreamMsgs = toolMsgList.slice();
+            let result = null;
+            for (let round = 0; round < V1_MAX_ROUNDS; round++) {
+                const interceptor = new toolStreamLib.ToolStreamInterceptor(res, { maxRounds: V1_MAX_ROUNDS });
+                result = await router.routeWithFailover(v1StreamMsgs, {
+                    provider,
+                    model,
+                    userId,
+                    apiUrl: targetApiUrl,
+                    stream: useStream,
+                    tools: effectiveTools,
+                    toolChoice: tool_choice ?? null,
+                    intent: hivvIntent,   // HIVV-MATCH: semantic ranking
+                    plainStream: req.headers['x-hivv-plain'] === '1',
+                    ...osOpts,
+                    response: interceptor,
+                    timeout: max_tokens ? Math.min(max_tokens * 100, 120000) : 120000
+                });
+                if (!result.ok) {
+                    if (!res.headersSent) {
+                        if (result.denied) return res.status(403).json({ error: { message: result.error, type: 'policy_denied', policy: result.policy } });
+                        if (result.asked) return res.status(202).json({ verdict: 'MAYBE', policy: result.policy, grant_id: result.policy?.grant_id, message: `human approval required — hivv approve ${result.policy?.grant_id}` });
+                        if (result.privacyBlocked || result.costBlocked) return res.status(403).json({ error: { message: result.error, type: result.privacyBlocked ? 'privacy_blocked' : 'cost_blocked' } });
+                        if (result.contextOverflow) return res.status(413).json({ error: { message: result.error, type: 'exceed_context_size_error', detail: result.detail } });
+                        return res.status(503).json({ error: { message: result.error, type: 'server_error' } });
+                    }
+                    interceptor.release();
+                    interceptor.finish();
+                    break;
+                }
+                if (!interceptor.hadToolCalls()) {
+                    interceptor.release();
+                    interceptor.finish();
+                    break;
+                }
+                const calls = interceptor.toolCalls();
+                v1StreamMsgs.push(interceptor.assistantMessage());
+                if (!toolsAttached) {
+                    for (const call of calls) {
+                        v1StreamMsgs.push({
+                            role: 'tool',
+                            tool_call_id: call.id || `call_${round}`,
                             content: 'tools are not available on this request — answer without them',
                         });
                     }
+                    interceptor.release();
+                    interceptor.finish();
                     break;
                 }
-                for (const tc of toolCalls) {
-                    const fn = tc.function || tc.function_ || {};
+                for (const call of calls) {
                     let targs = {};
-                    try { targs = JSON.parse(fn.arguments || '{}'); } catch (_e) { /* bad args */ }
-                    const tres = await toolkitLib.execute(fn.name, targs || {}, {
+                    try { targs = JSON.parse(call.function.arguments || '{}'); } catch (_e) { /* bad args */ }
+                    const tres = await toolkitLib.execute(call.function.name, targs || {}, {
                         principal: osOpts.principal,
                         keyScopes: osOpts.keyScopes,   // verified scopes (memory law)
                         transport: 'hub',
@@ -3366,324 +3557,149 @@ app.post('/v1/chat/completions', async (req, res) => {
                         node: _nodeIdOf(req),
                         via: 'hub',
                     });
-                    v1MsgList.push({
+                    v1StreamMsgs.push({
                         role: 'tool',
-                        tool_call_id: tc.id,
+                        tool_call_id: call.id || `call_${round}`,
                         content: tres.ok
                             ? formatToolResultPublic(tres.tool, tres.data)
                             : String(tres.error || 'the tool failed'),
                     });
                 }
-            }
-            if (!data.ok) {
-                if (data.denied) return res.status(403).json({ error: { message: data.error, type: 'policy_denied', policy: data.policy } });
-                if (data.asked) return res.status(202).json({ verdict: 'MAYBE', policy: data.policy, grant_id: data.policy?.grant_id, message: `human approval required — hivv approve ${data.policy?.grant_id}` });
-                if (data.privacyBlocked || data.costBlocked) return res.status(403).json({ error: { message: data.error, type: data.privacyBlocked ? 'privacy_blocked' : 'cost_blocked' } });
-                // The PROMPT was too big for the model's context window.
-                // That is the caller's problem to fix, not a server
-                // outage — say so with 413 instead of "server_error".
-                if (data.contextOverflow) {
-                    return res.status(413).json({ error: { message: data.error, type: 'exceed_context_size_error', detail: data.detail } });
+                if (round === V1_MAX_ROUNDS - 1) {
+                    interceptor.release();
+                    interceptor.finish();
                 }
-                return res.status(503).json({ error: { message: data.error, type: 'server_error' } });
             }
-            const tokenEstimate = usageTracker.estimateFromCompletion(data.data, messages);
-            // Durable provenance: WHO asked, which model/node answered, when,
-            // how long, what it cost. Fire-and-forget — never blocks the reply.
+
+            // Add provider info to response headers (visible to CLI and non-streaming clients)
+            if (result.ok && result.provider && !res.headersSent) {
+                res.setHeader('X-Hivv-Provider', result.provider);
+            }
+
+            if (!result.ok) {
+                if (result.denied) return res.status(403).json({ error: { message: result.error, type: 'policy_denied', policy: result.policy } });
+                if (result.asked) return res.status(202).json({ verdict: 'MAYBE', policy: result.policy, grant_id: result.policy?.grant_id, message: `human approval required — hivv approve ${result.policy?.grant_id}` });
+                if (result.privacyBlocked || result.costBlocked) return res.status(403).json({ error: { message: result.error, type: result.privacyBlocked ? 'privacy_blocked' : 'cost_blocked' } });
+                // The prompt was too big for the model's context window — the
+                // caller's problem, so 413 and not a server outage.
+                if (result.contextOverflow) {
+                    return res.status(413).json({ error: { message: result.error, type: 'exceed_context_size_error', detail: result.detail } });
+                }
+                return res.status(503).json({ error: { message: result.error, type: 'server_error' } });
+            }
+
+            const tokenEstimate = usageTracker.estimateFromMessages(messages);
+            // streaming: prefer the router's counted content-chunks over the 0 estimate
+            if (Number.isFinite(result.totalTokens) && result.totalTokens > 0) {
+                tokenEstimate.outputTokens = result.totalTokens;
+            }
+            const cost = 0;
+
+            if (userId && result.keyId) {
+                await usageTracker.logRequest({
+                    peerHive: req._peerHive || null,
+                    userId,
+                    keyId: result.keyId,
+                    providerId: result.providerId,
+                    model: result.servedModel || model,
+                    inputTokens: tokenEstimate.inputTokens,
+                    outputTokens: tokenEstimate.outputTokens,
+                    cost,
+                    latencyMs: Date.now() - startTime,
+                    status: 'success',
+                    ipAddress: ip,
+                    userAgent: req.headers['user-agent'],
+                    endpoint: 'chat/completions',
+                    tokensPerSec: result.tokensPerSec
+                });
+            } else {
+                await usageTracker.logRequest({
+                    peerHive: req._peerHive || null,
+                    userId: null,
+                    keyId: result.keyId || null,
+                    providerId: result.providerId || null,
+                    model: result.servedModel || model,
+                    inputTokens: tokenEstimate.inputTokens,
+                    outputTokens: tokenEstimate.outputTokens,
+                    cost,
+                    latencyMs: Date.now() - startTime,
+                    status: 'success',
+                    ipAddress: ip,
+                    userAgent: req.headers['user-agent'],
+                    endpoint: 'chat/completions',
+                    anonymousVisitorId: visitorId,
+                    tokensPerSec: result.tokensPerSec
+                });
+            }
+
+            await trackAnonymousSession(visitorId, ip, req.headers['user-agent']);
+
+            // Durable provenance for the STREAMING path (the default everywhere) —
+            // same row shape as the non-stream branch, but with the real
+            // first-token time captured by the res.write stamp above.
             requestProvenance.recordAsync({
                 request_id: req.hivvRequestId || crypto.randomUUID(),
                 endpoint: '/v1/chat/completions',
                 method: req.method,
                 feature: 'chat',
                 status: 'success',
+                success: true,
                 match_id: hivvMatchId,
                 user_id: userId || null,
                 anonymous_visitor_id: userId ? null : visitorId,
                 principal: osOpts.principal,
-                api_key_id: data.keyId || null,
+                api_key_id: result.keyId || null,
                 ip_address: ip,
                 user_agent: req.headers['user-agent'],
                 request_sha256: crypto.createHash('sha256')
                     .update(JSON.stringify(messages || [])).digest('hex'),
                 input_bytes: Buffer.byteLength(JSON.stringify(messages || []), 'utf8'),
-                output_bytes: Buffer.byteLength(JSON.stringify(data.data || {}), 'utf8'),
                 input_tokens: tokenEstimate.inputTokens,
                 output_tokens: tokenEstimate.outputTokens,
-                provider: data.provider || null,
-                provider_id: data.providerId || null,
-                model: data.servedModel || model || 'auto',
-                answered_by: data.answeredBy || null,
-                answered_by_node: _nodeFromReceipt(data.answeredBy || ''),
-                transport: String(data.answeredBy || '').includes('relay') ? 'relay'
-                    : (data.answeredBy ? 'direct' : (data.provider || 'cloud')),
+                provider: result.provider || null,
+                provider_id: result.providerId || null,
+                model: result.servedModel || model || 'auto',
+                answered_by: result.answeredBy || null,
+                answered_by_node: _nodeFromReceipt(result.answeredBy || ''),
+                transport: String(result.answeredBy || '').includes('relay') ? 'relay'
+                    : (result.answeredBy ? 'direct' : (result.provider || 'cloud')),
                 route_mode: route?.mode || null,
-                // S12 — the winner's factor vector (direct path only; the
-                // key is ABSENT when nothing scored, never an empty guess)
-                metadata: data.routeFactors ? { route_factors: data.routeFactors } : undefined,
+                // S12 — the winner's factor vector (direct path only)
+                metadata: result.routeFactors ? { route_factors: result.routeFactors } : undefined,
                 capability: capability || 'reasoning',
-                policy_receipt: data.policyReceipt || null,
-                policy_verdict: data.policyReceipt ? 'allow' : null,
                 started_at_ms: startTime,
                 completed_at_ms: Date.now(),
                 duration_ms: Date.now() - startTime,
                 ttfb_ms: v1TtfbMs ?? (Date.now() - startTime),
                 cost_usd: 0,
                 cost_estimated: false,
-                tokens_per_sec: data.tokensPerSec || null,
-                success: true,
+                tokens_per_sec: result.tokensPerSec || null,
                 privacy: { privacy_class: 'private' },
             });
-            _settleMatch(true);   // answered for real → the match succeeded
-            await usageTracker.logRequest({
-                peerHive: req._peerHive || null,
-                userId: userId || null,
-                keyId: data.keyId || null,
-                providerId: data.providerId || null,
-                model: data.servedModel || model,
-                inputTokens: tokenEstimate.inputTokens,
-                outputTokens: tokenEstimate.outputTokens,
-                cost: 0,
-                latencyMs: Date.now() - startTime,
-                status: 'success',
-                ipAddress: ip,
-                userAgent: req.headers['user-agent'],
-                endpoint: 'chat/completions',
-                anonymousVisitorId: userId ? null : visitorId
+            _settleMatch(true);   // streamed a real answer → the match succeeded
+
+        } catch (err) {
+            console.error('Chat completion error:', err);
+            _settleMatch(false);  // the request carrying this match_id blew up
+            errorLog.recordAsync({
+                error: err,
+                endpoint: '/v1/chat/completions',
+                model: model || null,
+                user_agent: req.headers['user-agent'],
+                status: 500,
             });
-            await trackAnonymousSession(visitorId, ip, req.headers['user-agent']);
-            if (data.answeredBy && !res.headersSent) {
-                res.setHeader('X-Hivv-Answered-By', data.answeredBy);
-            }
-            if (data.policyReceipt && !res.headersSent) {
-                res.setHeader('X-Hivv-Policy', data.policyReceipt);
-            }
-            // Signed route receipt (Phase 6): non-streaming → the answer
-            // digest IS included, so a client can hash the body it received
-            // and match it against the hub's signature.
-            if (!res.headersSent) {
-                try {
-                    const _ansSha = crypto.createHash('sha256')
-                        .update(JSON.stringify(data.data || {})).digest('hex');
-                    // The physical-horizon verdict (the edge/horizon problem)
-                    const _hor = require('./lib/horizon').forAnsweredBy(
-                        data.answeredBy, (n) => orch.nodes.get(n));
-                    res.setHeader('X-Hivv-Horizon',
-                        require('./lib/horizon').header(_hor));
-                    const _rcpt = require('./lib/identity').routeReceiptHeader({
-                        answeredBy: data.answeredBy || 'unknown',
-                        transport: String(data.answeredBy).includes('(relay)') ? 'relay'
-                            : String(data.answeredBy).includes('(cloud)') ? 'cloud' : 'direct',
-                        answerSha256: _ansSha,
-                        durationMs: Date.now() - startTime,
-                        horizon: _hor,
-                    });
-                    if (_rcpt) res.setHeader('X-Hivv-Receipt', _rcpt);
-                } catch (_e) { console.error('[HORIZON-DEBUG]', _e && _e.message); }
-            }
-            return res.json(data.data);
+            res.status(500).json({ error: { message: err.message, type: 'server_error' } });
         }
+}
 
-        // ── streaming with a real tool loop ─────────────────────────────────
-        // The interceptor holds back the tool-call frames and forwards the
-        // content frames live, so the client sees one clean answer and never
-        // has to implement a tool loop of its own.
-        const V1_MAX_ROUNDS = 5;
-        const v1StreamMsgs = toolMsgList.slice();
-        let result = null;
-        for (let round = 0; round < V1_MAX_ROUNDS; round++) {
-            const interceptor = new toolStreamLib.ToolStreamInterceptor(res, { maxRounds: V1_MAX_ROUNDS });
-            result = await router.routeWithFailover(v1StreamMsgs, {
-                provider,
-                model,
-                userId,
-                apiUrl: targetApiUrl,
-                stream: useStream,
-                tools: effectiveTools,
-                toolChoice: tool_choice ?? null,
-                intent: hivvIntent,   // HIVV-MATCH: semantic ranking
-                plainStream: req.headers['x-hivv-plain'] === '1',
-                ...osOpts,
-                response: interceptor,
-                timeout: max_tokens ? Math.min(max_tokens * 100, 120000) : 120000
-            });
-            if (!result.ok) {
-                if (!res.headersSent) {
-                    if (result.denied) return res.status(403).json({ error: { message: result.error, type: 'policy_denied', policy: result.policy } });
-                    if (result.asked) return res.status(202).json({ verdict: 'MAYBE', policy: result.policy, grant_id: result.policy?.grant_id, message: `human approval required — hivv approve ${result.policy?.grant_id}` });
-                    if (result.privacyBlocked || result.costBlocked) return res.status(403).json({ error: { message: result.error, type: result.privacyBlocked ? 'privacy_blocked' : 'cost_blocked' } });
-                    if (result.contextOverflow) return res.status(413).json({ error: { message: result.error, type: 'exceed_context_size_error', detail: result.detail } });
-                    return res.status(503).json({ error: { message: result.error, type: 'server_error' } });
-                }
-                interceptor.release();
-                interceptor.finish();
-                break;
-            }
-            if (!interceptor.hadToolCalls()) {
-                interceptor.release();
-                interceptor.finish();
-                break;
-            }
-            const calls = interceptor.toolCalls();
-            v1StreamMsgs.push(interceptor.assistantMessage());
-            if (!toolsAttached) {
-                for (const call of calls) {
-                    v1StreamMsgs.push({
-                        role: 'tool',
-                        tool_call_id: call.id || `call_${round}`,
-                        content: 'tools are not available on this request — answer without them',
-                    });
-                }
-                interceptor.release();
-                interceptor.finish();
-                break;
-            }
-            for (const call of calls) {
-                let targs = {};
-                try { targs = JSON.parse(call.function.arguments || '{}'); } catch (_e) { /* bad args */ }
-                const tres = await toolkitLib.execute(call.function.name, targs || {}, {
-                    principal: osOpts.principal,
-                    keyScopes: osOpts.keyScopes,   // verified scopes (memory law)
-                    transport: 'hub',
-                    ip,
-                    isAdmin: isAdminRequest(req),
-                    reason: 'v1 tool exec during chat',
-                    node: _nodeIdOf(req),
-                    via: 'hub',
-                });
-                v1StreamMsgs.push({
-                    role: 'tool',
-                    tool_call_id: call.id || `call_${round}`,
-                    content: tres.ok
-                        ? formatToolResultPublic(tres.tool, tres.data)
-                        : String(tres.error || 'the tool failed'),
-                });
-            }
-            if (round === V1_MAX_ROUNDS - 1) {
-                interceptor.release();
-                interceptor.finish();
-            }
-        }
 
-        // Add provider info to response headers (visible to CLI and non-streaming clients)
-        if (result.ok && result.provider && !res.headersSent) {
-            res.setHeader('X-Hivv-Provider', result.provider);
-        }
+app.post('/v1/chat/completions', chatCompletionsHandler);
 
-        if (!result.ok) {
-            if (result.denied) return res.status(403).json({ error: { message: result.error, type: 'policy_denied', policy: result.policy } });
-            if (result.asked) return res.status(202).json({ verdict: 'MAYBE', policy: result.policy, grant_id: result.policy?.grant_id, message: `human approval required — hivv approve ${result.policy?.grant_id}` });
-            if (result.privacyBlocked || result.costBlocked) return res.status(403).json({ error: { message: result.error, type: result.privacyBlocked ? 'privacy_blocked' : 'cost_blocked' } });
-            // The prompt was too big for the model's context window — the
-            // caller's problem, so 413 and not a server outage.
-            if (result.contextOverflow) {
-                return res.status(413).json({ error: { message: result.error, type: 'exceed_context_size_error', detail: result.detail } });
-            }
-            return res.status(503).json({ error: { message: result.error, type: 'server_error' } });
-        }
+// THE RESPONSES SURFACE - the /v1/responses door (api/lib/responses-door.js).
+// It reuses the chat handler, so the auth, the quota, the policy gate
+// and the router are the SAME door wearing a different wire shape.
+require('./lib/responses-door').register(app, chatCompletionsHandler);
 
-        const tokenEstimate = usageTracker.estimateFromMessages(messages);
-        // streaming: prefer the router's counted content-chunks over the 0 estimate
-        if (Number.isFinite(result.totalTokens) && result.totalTokens > 0) {
-            tokenEstimate.outputTokens = result.totalTokens;
-        }
-        const cost = 0;
-
-        if (userId && result.keyId) {
-            await usageTracker.logRequest({
-                peerHive: req._peerHive || null,
-                userId,
-                keyId: result.keyId,
-                providerId: result.providerId,
-                model: result.servedModel || model,
-                inputTokens: tokenEstimate.inputTokens,
-                outputTokens: tokenEstimate.outputTokens,
-                cost,
-                latencyMs: Date.now() - startTime,
-                status: 'success',
-                ipAddress: ip,
-                userAgent: req.headers['user-agent'],
-                endpoint: 'chat/completions',
-                tokensPerSec: result.tokensPerSec
-            });
-        } else {
-            await usageTracker.logRequest({
-                peerHive: req._peerHive || null,
-                userId: null,
-                keyId: result.keyId || null,
-                providerId: result.providerId || null,
-                model: result.servedModel || model,
-                inputTokens: tokenEstimate.inputTokens,
-                outputTokens: tokenEstimate.outputTokens,
-                cost,
-                latencyMs: Date.now() - startTime,
-                status: 'success',
-                ipAddress: ip,
-                userAgent: req.headers['user-agent'],
-                endpoint: 'chat/completions',
-                anonymousVisitorId: visitorId,
-                tokensPerSec: result.tokensPerSec
-            });
-        }
-
-        await trackAnonymousSession(visitorId, ip, req.headers['user-agent']);
-
-        // Durable provenance for the STREAMING path (the default everywhere) —
-        // same row shape as the non-stream branch, but with the real
-        // first-token time captured by the res.write stamp above.
-        requestProvenance.recordAsync({
-            request_id: req.hivvRequestId || crypto.randomUUID(),
-            endpoint: '/v1/chat/completions',
-            method: req.method,
-            feature: 'chat',
-            status: 'success',
-            success: true,
-            match_id: hivvMatchId,
-            user_id: userId || null,
-            anonymous_visitor_id: userId ? null : visitorId,
-            principal: osOpts.principal,
-            api_key_id: result.keyId || null,
-            ip_address: ip,
-            user_agent: req.headers['user-agent'],
-            request_sha256: crypto.createHash('sha256')
-                .update(JSON.stringify(messages || [])).digest('hex'),
-            input_bytes: Buffer.byteLength(JSON.stringify(messages || []), 'utf8'),
-            input_tokens: tokenEstimate.inputTokens,
-            output_tokens: tokenEstimate.outputTokens,
-            provider: result.provider || null,
-            provider_id: result.providerId || null,
-            model: result.servedModel || model || 'auto',
-            answered_by: result.answeredBy || null,
-            answered_by_node: _nodeFromReceipt(result.answeredBy || ''),
-            transport: String(result.answeredBy || '').includes('relay') ? 'relay'
-                : (result.answeredBy ? 'direct' : (result.provider || 'cloud')),
-            route_mode: route?.mode || null,
-            // S12 — the winner's factor vector (direct path only)
-            metadata: result.routeFactors ? { route_factors: result.routeFactors } : undefined,
-            capability: capability || 'reasoning',
-            started_at_ms: startTime,
-            completed_at_ms: Date.now(),
-            duration_ms: Date.now() - startTime,
-            ttfb_ms: v1TtfbMs ?? (Date.now() - startTime),
-            cost_usd: 0,
-            cost_estimated: false,
-            tokens_per_sec: result.tokensPerSec || null,
-            privacy: { privacy_class: 'private' },
-        });
-        _settleMatch(true);   // streamed a real answer → the match succeeded
-
-    } catch (err) {
-        console.error('Chat completion error:', err);
-        _settleMatch(false);  // the request carrying this match_id blew up
-        errorLog.recordAsync({
-            error: err,
-            endpoint: '/v1/chat/completions',
-            model: model || null,
-            user_agent: req.headers['user-agent'],
-            status: 500,
-        });
-        res.status(500).json({ error: { message: err.message, type: 'server_error' } });
-    }
-});
 
 // Direct and legacy endpoints supporting { message, api_url } and /chat/stream
 app.post(['/api/chat', '/v1/chat/stream'], async (req, res) => {

@@ -114,6 +114,37 @@ function localKeysDir() {
   return path.join(dataDir(), 'keys');
 }
 
+// P7 (HIVV_FAILOVER_PLAN Phase 5): open a SEALED key record. Same
+// envelope the CLI writes — scrypt (N=16384, r=8, p=1, dkLen=32) +
+// AES-256-GCM with ct and tag stored separately; the params are mirrored
+// in public_html/hivv-cli.py and pinned by a cross-language parity test
+// (tests/test_key_encryption.py), not by hope. No or wrong
+// HIVV_KEY_PASSPHRASE → null: the key is skipped WITH A REASON, never
+// sent half-open.
+function _unlockKeyRecord(raw, fname) {
+  const pass = process.env.HIVV_KEY_PASSPHRASE;
+  if (!pass) {
+    console.warn('[LOCAL-KEYS] ' + fname + ': sealed (no HIVV_KEY_PASSPHRASE) — skipped');
+    return null;
+  }
+  try {
+    const salt = Buffer.from(String(raw.salt || ''), 'base64');
+    const nonce = Buffer.from(String(raw.nonce || ''), 'base64');
+    const ct = Buffer.from(String(raw.ct || ''), 'base64');
+    const tag = Buffer.from(String(raw.tag || ''), 'base64');
+    const key = crypto.scryptSync(pass, salt, 32, { N: 16384, r: 8, p: 1 });
+    const d = crypto.createDecipheriv('aes-256-gcm', key, nonce);
+    d.setAuthTag(tag);
+    const pt = Buffer.concat([d.update(ct), d.final()]);
+    const rec = JSON.parse(pt.toString('utf8'));
+    return rec && typeof rec === 'object' ? rec : null;
+  } catch (e) {
+    console.warn('[LOCAL-KEYS] ' + fname + ': cannot open sealed key (' +
+                 e.message + ') — wrong HIVV_KEY_PASSPHRASE?');
+    return null;
+  }
+}
+
 function readLocalKeys() {
   const dir = localKeysDir();
   const out = [];
@@ -122,8 +153,13 @@ function readLocalKeys() {
   for (const f of files) {
     if (!f.endsWith('.json')) continue;
     try {
-      const raw = JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8'));
-      if (!raw || !raw.api_key) continue;
+      let raw = JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8'));
+      if (!raw) continue;
+      if (raw.enc) {
+        raw = _unlockKeyRecord(raw, f);
+        if (!raw) continue;      // sealed and unopenable — reason logged above
+      }
+      if (!raw.api_key) continue;
       out.push({
         name: raw.name || path.basename(f, '.json'),
         api_key: String(raw.api_key),

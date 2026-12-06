@@ -69,7 +69,33 @@ const PROVIDER_DEFAULTS = {
         model: 'mimo-v2.6-pro',
         vision: false
     },
-    'mistral': {
+        // XAI (Grok) — api.x.ai is OpenAI-shaped, so the dialect is openai.
+    // The key prefix is "xai-", which is DISTINCTIVE: the detector can
+    // ask xAI first and be done in one request.
+    'xai': {
+        url: 'https://api.x.ai/v1/chat/completions',
+        format: 'openai',
+        model: 'grok-4',
+        vision: false,
+    },
+    // Z.AI (Zhipu, global) — the .ai host is the international one; the
+    // .cn host is the Chinese one. Both are OpenAI-shaped, and both take
+    // an <id>.<secret> key — a shape nothing else has.
+    'z_ai': {
+        url: 'https://api.z.ai/api/paas/v4/chat/completions',
+        format: 'openai',
+        model: 'glm-4.5',
+        vision: false,
+    },
+    // ALIBABA (Qwen / DashScope) — the international host. The
+    // compatible-mode path speaks the OpenAI dialect with a Bearer key.
+    'alibaba': {
+        url: 'https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions',
+        format: 'openai',
+        model: 'qwen-max',
+        vision: false,
+    },
+'mistral': {
         url: 'https://api.mistral.ai/v1/chat/completions',
         format: 'openai',
         model: 'mistral-medium-latest',

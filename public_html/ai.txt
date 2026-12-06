@@ -143,6 +143,7 @@ quickstart_curl: |
 #
 # PATH B — Run a node (serves local LLMs, earns honey):
 #   1. Install:  curl -sSL https://hivv.org/install-hivv.sh | bash
+#      no curl?   wget -qO- https://hivv.org/install-hivv.sh | bash   (Ubuntu Desktop / Debian)
 #      Windows:   iwr -useb https://hivv.org/install-hivv.ps1 | iex   (PowerShell)
 #   2. Start:    hivv start
 #   3. Serve:    hivv llm serve  (runs ollama/llama.cpp on :8080)
@@ -287,6 +288,7 @@ risk_tiers:
 # Node operator quick start
 node_quickstart:
   install: curl -sSL https://hivv.org/install-hivv.sh | bash
+  install_wget: wget -qO- https://hivv.org/install-hivv.sh | bash   # no curl (Ubuntu Desktop / Debian)
   install_windows: iwr -useb https://hivv.org/install-hivv.ps1 | iex   (PowerShell)
   start: hivv start
   serve_llm: hivv llm install && hivv llm serve

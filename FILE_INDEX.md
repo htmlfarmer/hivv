@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**871 files** · **832 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**877 files** · **838 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -255,6 +255,8 @@ _the engines — router, policy gate, toolkit, honey, telemetry, task queue, cli
 - `api/lib/redis-test.js` — api/lib/redis-test.js — D2: Redis connectivity test (sessions not migrated yet).
 - `api/lib/relay.js` — api/lib/relay.js — hub-mediated inference jobs for NAT'd volunteer nodes.
 - `api/lib/request-provenance.js` — api/lib/request-provenance.js — record EVERY HIVV request with rich,
+- `api/lib/responses-adapter.js` — api/lib/responses-adapter.js - the OpenAI RESPONSES API, spoken by HIVV.
+- `api/lib/responses-door.js` — api/lib/responses-door.js - the /v1/responses surface.
 - `api/lib/review-provenance.js` — api/lib/review-provenance.js — rich, privacy-aware review provenance.
 - `api/lib/review-registry.js` — api/lib/review-registry.js — private, operator-side record of who reviewed
 - `api/lib/route-bucket.js` — api/lib/route-bucket.js — WHAT KIND of request is this, for zero AI calls.
@@ -364,6 +366,7 @@ _SQL schema — numbered and idempotent; 007 honey/perf/relay, 008 capabilities/
 - `api/migrations/054_hivv_feedback_ledger.sql` — THE FEEDBACK LEDGER'S TRAIL.
 - `api/migrations/055_ai_key_share.sql` — 055_ai_key_share.sql — THE SHARE: how much of the owner's key the hive may spend.
 - `api/migrations/056_ai_key_access.sql` — 056_ai_key_access.sql — WHO may spend a key.
+- `api/migrations/057_ai_providers_grok_zai_qwen.sql` — 057 - XAI (Grok), Z.AI (Zhipu) and ALIBABA (Qwen): three providers the
 - `api/migrations/057_user_recovery_codes.sql` — 057_user_recovery_codes.sql — password reset WITHOUT an email pipe.
 
 ## `api/routes/`
@@ -507,6 +510,7 @@ _live-gateway test suite (node:test — needs a running gateway)_
 - `api/tests/quarantine-recovery.test.js` — THE FAILURE THIS GUARDS AGAINST
 - `api/tests/relay-persist.test.js` — api/tests/relay-persist.test.js — B5/D6: in-flight relay jobs survive a
 - `api/tests/request-provenance.test.js` — api/tests/request-provenance.test.js — privacy + SQL-shape contract tests.
+- `api/tests/responses-adapter.test.js` — api/tests/responses-adapter.test.js - the OpenAI RESPONSES surface.
 - `api/tests/ritual.test.js` — api/tests/ritual.test.js — pins the ritual layer's foundations:
 - `api/tests/route-bucket.test.js` — api/tests/route-bucket.test.js — the zero-call classifier.
 - `api/tests/route-factors.test.js` — api/tests/route-factors.test.js — the routing factor vector.
@@ -1098,6 +1102,7 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_contribution.py` — HIVV AI CONTRIBUTION SCORE — honey read by KIND, not as one number.
 - `tests/test_contributors.py` — Tests for the contributor stats — the hub module and the CLI command.
 - `tests/test_cross_network.py` — Cross-network integration test: HIVV ↔ BLNQ.
+- `tests/test_curl_free_install.py` — The install must not require curl.
 - `tests/test_data_catalog.py` — Tests for scripts/gen_data_catalog.py + HIVV_DATA_CATALOG.md.
 - `tests/test_database_analysis.py` — Database analysis — the laws, pinned where the deploy gate can see them.
 - `tests/test_database_page.py` — Database page — the click law, and the zero law, pinned.
@@ -1141,6 +1146,7 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_installer_ci.py` — CI must run the ONE-LINE installers on every OS we ship them for.
 - `tests/test_installer_path.py` — The installer must leave `hivv` working in the NEXT terminal, not this one.
 - `tests/test_isolation_fixes.py` — The cross-user isolation fixes — pinned where the deploy gate can see them.
+- `tests/test_key_encryption.py` — P7 — keys AT REST: sealed records, one envelope, two languages.
 - `tests/test_key_spend_controls.py` — S7 — donor spend controls (HIVV_BACKLOG §S7): pins for what the node
 - `tests/test_knowledge_observatory.py` — tests/test_knowledge_observatory.py — the CROSS-CUTTING laws of
 - `tests/test_leaderboard.py` — tests/test_leaderboard.py — THE AI LEADERBOARD (hivv.org/leaderboard/).
