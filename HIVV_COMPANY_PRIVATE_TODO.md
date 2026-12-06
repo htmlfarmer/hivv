@@ -763,8 +763,20 @@ HIVV_ALLOWED_PEERS=node2.corp,node3.corp,10.0.0.5,node:9f3a…
 - [x] **prevent unauthorized task execution** — malformed input is a refusal,
       never a crash
 - [ ] worker selection · execution tracking · **failures · retries · merge**
-- [ ] human approval · cancellation · expiration (manifest expiry exists;
-      job-level cancellation does not)
+- [ ] human approval — the one piece of this line still open
+- [x] **cancellation · expiration** — SHIPPED 2026-12-06. `canceled` and
+      `expired` join STATES as TERMINAL states (additive: every pre-existing
+      transition unchanged, so W4 forward-only still holds and old serialized
+      jobs still parse). Cancellation works from EITHER live state — queued
+      or running — and needs **no result** (there is no outcome to record,
+      only a reason); a fully-cancelled job reports `canceled`, never
+      `done`, because a machine that calls stopped work done is lying.
+      **The real bug this fixed: `expires_at` was written by createJob and
+      NEVER READ** — a job's ttl was decorative and a stale job would
+      dispatch forever. `readyTasks(job, now)` now returns `[]` past the
+      deadline (non-mutating half) and `expireIfYet(job, now)` records WHY
+      (the mutating half, idempotent — terminal states are terminal).
+      7 new tests → work-dispatch 18/18.
 - [ ] local-only AND distributed execution · cost/resource limits
 
 ### The four levels of distributed work

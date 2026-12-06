@@ -40,8 +40,12 @@ const HEX32 = /^[0-9a-f]{64}$/;
 
 const LEVELS = Object.freeze([0, 1, 2, 3]);
 const LEVEL_NAMES = Object.freeze(['local', 'sanitized', 'encrypted', 'confidential']);
-const STATES = Object.freeze(['pending', 'dispatched', 'done', 'failed']);
-const TERMINAL = new Set(['done', 'failed']);
+// C3: 'canceled' (an operator stopped it) and 'expired' (the job's own ttl
+// elapsed) join the machine as TERMINAL states. They are additive — every
+// pre-existing transition is unchanged, so the forward-only law (W4) still
+// holds and an old serialized job still parses.
+const STATES = Object.freeze(['pending', 'dispatched', 'done', 'failed', 'canceled', 'expired']);
+const TERMINAL = new Set(['done', 'failed', 'canceled', 'expired']);
 
 class WorkError extends Error {
   constructor(message, detail) {
@@ -164,11 +168,42 @@ function _hasCycle(tasks) {
   return false;
 }
 
-/** Tasks whose dependencies are all done — the only ones eligible to dispatch. */
-function readyTasks(job) {
+/**
+ * Tasks whose dependencies are all done — the only ones eligible to dispatch.
+ *
+ * C3: an EXPIRED job yields nothing, whether or not anyone has called
+ * expireIfYet(). Before this, `expires_at` was written by createJob and
+ * never read — a job's ttl was decorative, and a stale job would dispatch
+ * forever. Returning [] is the non-mutating half of the enforcement (this
+ * function must not rewrite the job it was handed); expireIfYet() is the
+ * half that records WHY nothing is dispatchable.
+ */
+function readyTasks(job, now = Date.now()) {
+  if (Number.isFinite(job.expires_at) && now > job.expires_at) return [];
   const byId = new Map(job.tasks.map((t) => [t.id, t]));
   return job.tasks.filter((t) => t.state === 'pending'
     && t.depends_on.every((d) => byId.get(d) && byId.get(d).state === 'done'));
+}
+
+/**
+ * C3: record expiry on the tasks themselves (pure — returns a new job).
+ *
+ * readyTasks() already refuses to dispatch an expired job; this makes the
+ * REASON visible in the state, so an operator looking at a stuck job sees
+ * 'expired' rather than a pending task that will never move. Idempotent:
+ * calling it twice on an already-expired job returns it unchanged (terminal
+ * states are terminal, so transition() refuses a second pass for us).
+ */
+function expireIfYet(job, now = Date.now()) {
+  if (!Number.isFinite(job.expires_at) || now <= job.expires_at) return job;
+  let out = job;
+  for (const t of job.tasks) {
+    if (TERMINAL.has(t.state)) continue;
+    out = transition(out, t.id, 'expired', {
+      now, result: `ttl elapsed at ${new Date(job.expires_at).toISOString()}`,
+    });
+  }
+  return out;
 }
 
 /** W2 in query form: can this task EVER leave the company? */
@@ -187,7 +222,14 @@ function transition(job, taskId, to, { worker = null, result = null, now = Date.
   if (TERMINAL.has(task.state)) {
     throw new WorkError('task is already terminal — state only moves forward', { taskId, state: task.state });
   }
-  const allowed = { pending: ['dispatched'], dispatched: ['done', 'failed'] };
+  // C3: cancellation and expiry may happen from EITHER live state — a
+  // queued task can be cancelled before dispatch, and a running one can be
+  // cancelled or expire mid-flight. Neither needs a `result`: there is no
+  // outcome to record, only a reason.
+  const allowed = {
+    pending: ['dispatched', 'canceled', 'expired'],
+    dispatched: ['done', 'failed', 'canceled', 'expired'],
+  };
   if (!allowed[task.state].includes(to)) {
     throw new WorkError('illegal transition', { taskId, from: task.state, to });
   }
@@ -197,16 +239,25 @@ function transition(job, taskId, to, { worker = null, result = null, now = Date.
   const next = { ...task, state: to, finished_at: now };
   if (to === 'done') { next.result = result; next.worker = worker; }
   if (to === 'failed') { next.error = result || 'failed'; }
+  if (to === 'canceled') { next.error = result || 'canceled by issuer'; }
+  if (to === 'expired') { next.error = result || 'job ttl elapsed'; }
 
   const tasks = job.tasks.slice();
   tasks[idx] = next;
   const allDone = tasks.every((t) => TERMINAL.has(t.state));
   const anyFailed = tasks.some((t) => t.state === 'failed');
-  return {
-    ...job,
-    tasks,
-    state: allDone ? (anyFailed ? 'failed' : 'done') : job.state,
-  };
+  const anyCanceled = tasks.some((t) => t.state === 'canceled');
+  const anyExpired = tasks.some((t) => t.state === 'expired');
+  // A job whose work stopped is NOT done: reporting 'done' for a job the
+  // operator cancelled would be the state machine lying about the outcome.
+  let jobState = job.state;
+  if (allDone) {
+    jobState = anyFailed ? 'failed'
+      : anyCanceled ? 'canceled'
+      : anyExpired ? 'expired'
+      : 'done';
+  }
+  return { ...job, tasks, state: jobState };
 }
 
 /** The job's own classification, after planning (W1). */
@@ -229,6 +280,8 @@ module.exports = {
   LEVELS,
   LEVEL_NAMES,
   STATES,
+  TERMINAL,
+  expireIfYet,
   WorkError,
   createJob,
   plan,

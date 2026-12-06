@@ -192,3 +192,90 @@ test('W5/P1: a malformed envelope is a refusal, never a crash', () => {
 test('the four levels are the plan’s four, in order', () => {
   assert.deepEqual(wm.LEVEL_NAMES, ['local', 'sanitized', 'encrypted', 'confidential']);
 });
+
+
+// ── C3: cancellation and expiry (the two states that were missing) ──────────
+//
+// WHY THESE TWO: the machine had no way for work to STOP except by
+// succeeding or failing. An operator who wants a stuck job gone had no verb,
+// and — the actual bug — createJob() wrote expires_at and NOTHING ever read
+// it: a job's ttl was decorative, and a stale job would dispatch forever.
+
+test('C3: a queued task can be cancelled, and cancellation is terminal', () => {
+  const a = H();
+  let job = wm.plan(newJob(), [{ id: a, privacyLevel: 1 }]);
+  job = wm.transition(job, a, 'canceled', { result: 'operator stopped it' });
+  assert.equal(job.tasks[0].state, 'canceled');
+  assert.equal(job.tasks[0].error, 'operator stopped it');
+  assert.equal(wm.summarize(job).state, 'canceled',
+    'a cancelled job must NOT report done — that is the machine lying');
+  assert.throws(() => wm.transition(job, a, 'dispatched'),
+    (e) => /terminal/.test(e.message), 'canceled is terminal');
+});
+
+test('C3: a RUNNING task can be cancelled too', () => {
+  const a = H();
+  let job = wm.plan(newJob(), [{ id: a, privacyLevel: 1 }]);
+  job = wm.transition(job, a, 'dispatched');
+  job = wm.transition(job, a, 'canceled');
+  assert.equal(job.tasks[0].state, 'canceled');
+  assert.equal(wm.summarize(job).state, 'canceled');
+});
+
+test('C3: cancellation needs no result — there is no outcome to record', () => {
+  const a = H();
+  let job = wm.plan(newJob(), [{ id: a, privacyLevel: 1 }]);
+  job = wm.transition(job, a, 'canceled');
+  assert.equal(job.tasks[0].error, 'canceled by issuer');
+});
+
+test('C3: done and failed stay terminal — cancel cannot rewrite them', () => {
+  const a = H();
+  let job = wm.plan(newJob(), [{ id: a, privacyLevel: 1 }]);
+  job = wm.transition(job, a, 'dispatched');
+  job = wm.transition(job, a, 'done', { result: 'ok' });
+  assert.throws(() => wm.transition(job, a, 'canceled'),
+    (e) => /terminal/.test(e.message), 'a finished task stays finished');
+});
+
+test('C3: expiry was decorative — readyTasks now refuses an expired job', () => {
+  const a = H();
+  const job = wm.plan(
+    wm.createJob({ issuer: issuer.principalId, ttlMs: 1000, now: 0 }),
+    [{ id: a, privacyLevel: 0 }]);
+  assert.ok(Number.isFinite(job.expires_at), 'createJob records expires_at');
+  // before the deadline: dispatchable
+  assert.equal(wm.readyTasks(job, 500).length, 1, 'not yet due');
+  // after it: nothing, whether or not anyone recorded the expiry
+  assert.deepEqual(wm.readyTasks(job, 2000), [],
+    'an expired job must dispatch NOTHING — before this the ttl was never read');
+});
+
+test('C3: expireIfYet records WHY, and is idempotent', () => {
+  const a = H();
+  const job = wm.plan(
+    wm.createJob({ issuer: issuer.principalId, ttlMs: 1000, now: 0 }),
+    [{ id: a, privacyLevel: 0 }]);
+  const live = wm.expireIfYet(job, 500);
+  assert.equal(live.tasks[0].state, 'pending', 'not due yet — unchanged');
+  assert.equal(live, job, 'and returned unchanged, not a copy');
+
+  const dead = wm.expireIfYet(job, 2000);
+  assert.equal(dead.tasks[0].state, 'expired', 'due tasks are recorded expired');
+  assert.match(dead.tasks[0].error, /ttl elapsed/, 'the reason names the ttl');
+  assert.equal(wm.summarize(dead).state, 'expired');
+
+  // terminal states are terminal — a second pass must not throw or double-count
+  const again = wm.expireIfYet(dead, 3000);
+  assert.equal(again.tasks[0].state, 'expired');
+  assert.equal(again.tasks[0].error, dead.tasks[0].error, 'idempotent');
+});
+
+test('C3: a fully-expired job reports expired, not done', () => {
+  const a = H(), b = H();
+  const job = wm.plan(
+    wm.createJob({ issuer: issuer.principalId, ttlMs: 1000, now: 0 }),
+    [{ id: a, privacyLevel: 0 }, { id: b, privacyLevel: 0 }]);
+  const dead = wm.expireIfYet(job, 2000);
+  assert.equal(wm.summarize(dead).state, 'expired');
+});
