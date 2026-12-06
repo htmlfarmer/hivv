@@ -18,6 +18,7 @@ Run: python3 -m pytest tests/test_redis_sessions.py -q
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -45,8 +46,15 @@ const rs = require(%s);
   console.log('noop-ok');
 })();
 """ % json.dumps(str(REPO / "api" / "lib" / "redis-sessions.js"))
+    # Resolve node BEFORE scrubbing PATH. The scrub is the point (REDIS_URL
+    # from this box must never leak into the assertion), but a scrubbed PATH
+    # also hides the runner node — GitHub installs it under
+    # /opt/hostedtoolcache, so invoking "node" by name raised
+    # FileNotFoundError and this test failed on CI while passing on every
+    # dev box. shutil.which reads THIS process env, so it still finds it.
+    node = shutil.which("node") or "node"
     env = {"PATH": "/usr/bin:/bin", "HOME": "/tmp"}
-    r = subprocess.run([sys.executable.replace("python", "node") if False else "node", "-e", script],
+    r = subprocess.run([node, "-e", script],
                        capture_output=True, text=True, timeout=60, env=env)
     # node, not python — the module is JS; env is scrubbed so REDIS_URL from
     # this box can never leak into the assertion.

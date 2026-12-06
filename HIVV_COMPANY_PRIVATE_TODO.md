@@ -17,6 +17,23 @@ this conversation onward. Nothing here is lost; nothing is tracked twice.
 
 ---
 
+# ⏭ ACTIVE FOCUS (2026-12-06) → [`HIVV_FOCUS_C5_C10.md`](HIVV_FOCUS_C5_C10.md)
+
+> The next stretch of work is **C5 memory network + C10 security testing +
+> three vital items** (air-gap run · memory doors · memory ACLs), written as an
+> execution list with a test named against every item.
+>
+> **Everything else in this file is PARKED** — deliberately deferred, with the
+> reason recorded in [the parked table](HIVV_FOCUS_C5_C10.md#parked--everything-else-on-hold-with-a-reason).
+> Parked ≠ deleted: every item below keeps its full description here, nothing is
+> ticked, and the parked table says *why not now* for each one.
+>
+> This file remains the single source of truth for **every idea ever raised**.
+> The focus file **selects** from it; it does not replace it. When a parked item
+> is picked up, it moves back into active work here.
+
+---
+
 # ⚡ FINISH PLAN (2026-12-03) — every open item, in waves, nothing dropped
 
 > The waves below are the execution order for "finish this file". Each open
@@ -861,6 +878,12 @@ HIVV_ALLOWED_PEERS=node2.corp,node3.corp,10.0.0.5,node:9f3a…
 
 ## C5 · HIVV-MEMORY NETWORK ⬜ — **RAG stays client/company-side**
 
+> **▶ Now the active focus** — decomposed into waves M1–M4 with a test per item
+> in [`HIVV_FOCUS_C5_C10.md`](HIVV_FOCUS_C5_C10.md#part-1--c5--hivv-memory-network).
+> Audited 2026-12-06: local embedding, read-permission choke-point, access
+> grants and delete/export **already exist** — the real gaps are a vector index
+> for memory, encryption at rest, a tenant-isolation proof, and a log scan.
+
 - [ ] **local** ingestion · **local** embedding · **local** vector search
 - [ ] independently owned vaults · tenant isolation · private storage providers
 - [ ] encrypted storage · encrypted backup
@@ -991,6 +1014,12 @@ HIVV_ALLOWED_PEERS=node2.corp,node3.corp,10.0.0.5,node:9f3a…
       asks "which key fell back?"
 
 ## C10 · Security testing ⬜
+
+> **▶ Now the active focus** — each bullet below is mapped to the test file
+> that closes it in [`HIVV_FOCUS_C5_C10.md`](HIVV_FOCUS_C5_C10.md#part-2--c10--security-testing).
+> Audited 2026-12-06: replay and signature are already pinned; the two real
+> holes are **no-sensitive-info-in-logs (never tested)** and **unauthorized
+> workers at the work/memory doors**.
 
 [ ] peer identity · encrypted transport · signature validation · replay
 [ ] unauthorized workers cannot access jobs · company memory isolation
