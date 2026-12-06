@@ -762,6 +762,7 @@
   "public_html/hivv-cli.py": [
    "tests/test_add_personal.py",
    "tests/test_ask_flags.py",
+   "tests/test_backup.py",
    "tests/test_bee_chat.py",
    "tests/test_board.py",
    "tests/test_boot_command.py",
@@ -815,6 +816,7 @@
    "tests/test_location_independence.py",
    "tests/test_memory.py",
    "tests/test_mind.py",
+   "tests/test_no_auto_download.py",
    "tests/test_nodes_offline.py",
    "tests/test_nodes_table.py",
    "tests/test_on_off.py",
@@ -1033,6 +1035,7 @@
    "tests/test_cli_install.py",
    "tests/test_install_handoff.py",
    "tests/test_install_scope.py",
+   "tests/test_no_auto_download.py",
    "tests/test_repo_scripts.py",
    "tests/test_scan_secrets.py",
    "tests/test_setup_auto.py",
@@ -1439,6 +1442,9 @@
   "tests/test_ask_flags.py": [
    "public_html/hivv-cli.py"
   ],
+  "tests/test_backup.py": [
+   "public_html/hivv-cli.py"
+  ],
   "tests/test_bee_chat.py": [
    "public_html/hivv-cli.py"
   ],
@@ -1827,6 +1833,10 @@
   ],
   "tests/test_nn_bench.py": [
    "scripts/nn-bench/bench.py"
+  ],
+  "tests/test_no_auto_download.py": [
+   "public_html/hivv-cli.py",
+   "setup.sh"
   ],
   "tests/test_nodes_offline.py": [
    "api/server.js",
