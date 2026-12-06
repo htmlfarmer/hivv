@@ -76,8 +76,10 @@ def _routes_of_file(mount: str, rel: str) -> set:
         return set()
     src = fp.read_text(encoding="utf-8", errors="replace")
     out = set()
+    # router.* for mounted router files, app.* for lib doors that register
+    # against the app handed to register() (the (a3) style above).
     for m in re.finditer(
-            r"router\.(get|post|put|delete|patch)\('([^']*)'", src):
+            r"(?:router|app)\.(get|post|put|delete|patch)\('([^']*)'", src):
         method, sub = m.group(1).upper(), m.group(2)
         full = (mount.rstrip("/") if sub == "/"
                 else mount.rstrip("/") + "/" + sub.lstrip("/"))
@@ -114,6 +116,14 @@ def _registered_endpoints() -> set:
     # app.post(['/api/chat', '/v1/chat/stream'], ...) takes an ARRAY, and a
     # regex that wants a quote right after the paren silently misses every
     # multi-path registration — which is how /api/chat looked like a phantom.
+    # (a3) doors registered through a lib module:
+    # require('./x-door').register(app, ...) — the handler lives where no
+    # mount and no inline app.post appears in server.js. /v1/responses read
+    # as a PHANTOM on both sides of a merge this way (2026-12-05): the doc
+    # was right, the door was live, the scanner just never opened it.
+    for rel in re.findall(r"require\('([^']+)'\)\.register\(app", srv):
+        out |= _routes_of_file("", rel)
+
     for m in re.finditer(
             r"app\.(get|post|put|delete|patch)\(\s*(\[[^\]]*\]|'[^']+')",
             srv):
