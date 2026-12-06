@@ -689,6 +689,7 @@
    "tests/test_bridge.py",
    "tests/test_cli_install.py",
    "tests/test_cli_link.py",
+   "tests/test_cmd_chips.py",
    "tests/test_console_noise.py",
    "tests/test_curl_free_install.py",
    "tests/test_inline_handlers.py",
@@ -823,6 +824,7 @@
    "tests/test_no_auto_download.py",
    "tests/test_nodes_offline.py",
    "tests/test_nodes_table.py",
+   "tests/test_on_off.py",
    "tests/test_os_egress_profile.py",
    "tests/test_prefs_cli.py",
    "tests/test_propose_cli.py",
@@ -1067,6 +1069,7 @@
    "api/lib/providers.js",
    "api/lib/router.js"
   ],
+  "api/tests/cmd-chip.test.js": [],
   "api/tests/code-store.test.js": [
    "api/lib/code-store.js",
    "api/routes/code-routes.js"
@@ -1092,6 +1095,7 @@
   "api/tests/degenerate.test.js": [
    "api/lib/degenerate.js"
   ],
+  "api/tests/drawer.test.js": [],
   "api/tests/dream-routes.test.js": [
    "api/routes/party-routes.js"
   ],
@@ -1517,6 +1521,9 @@
   "tests/test_cli_spinner.py": [
    "public_html/hivv-cli.py"
   ],
+  "tests/test_cmd_chips.py": [
+   "public_html"
+  ],
   "tests/test_codemem.py": [
    "api/lib/relay.js",
    "api/routes/code-routes.js",
@@ -1875,6 +1882,9 @@
    "public_html/js/observatory.js",
    "public_html/observatory.html",
    "public_html/observatory/index.html"
+  ],
+  "tests/test_on_off.py": [
+   "public_html/hivv-cli.py"
   ],
   "tests/test_openapi_drift.py": [
    "public_html/openapi.yaml"

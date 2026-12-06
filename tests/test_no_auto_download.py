@@ -12,8 +12,10 @@ the test with no download having happened.
 
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -73,13 +75,36 @@ def test_setup_sh_default_never_reaches_a_model_download():
 
 
 def test_llm_setup_without_yes_and_without_a_tty_refuses_to_download():
+    # HERMETIC — everything the CLI derives from $HOME (llama.cpp, models,
+    # state, config) lands in a temp dir, so this test can plant the one
+    # precondition it needs without touching the developer real install.
+    tmp = Path(tempfile.mkdtemp(prefix="hivv-nodl-"))
     env = dict(os.environ)
     # safety net: if the guard were broken, the fetch dies instantly
     # against this dead proxy instead of pulling gigabytes.
     env["https_proxy"] = "http://127.0.0.1:1"
     env["http_proxy"] = "http://127.0.0.1:1"
     env["HTTPS_PROXY"] = "http://127.0.0.1:1"
-    env["HIVV_LLM_DIR"] = "/tmp/hivv-nodl-test-" + str(os.getpid())
+    env["HOME"] = str(tmp)
+    env["HIVV_STATE_DIR"] = str(tmp / "state")
+    env["HIVV_CONFIG_DIR"] = str(tmp / "config")
+    # The RAM preflight is a DIFFERENT rule and would die before the download
+    # guard is ever reached — CI runners are small, and proving "no automatic
+    # downloads" is not the same claim as "this box has 4 GB free".
+    env["HIVV_LLM_FORCE_START"] = "1"
+    # THE BUG THIS FIXES: `llm setup` asks "build llama.cpp now?" BEFORE it
+    # asks anything about the MODEL. On a box with no compiled llama-server
+    # (every CI runner) the run died at the BUILD guard with "not a TTY" —
+    # which satisfied the first two asserts while proving NOTHING about the
+    # download guard this file exists for. It passed on dev boxes only
+    # because they happen to have llama.cpp already built. Plant a stub so
+    # [1/3] is satisfied and [2/3] is what actually gets exercised, on
+    # every machine.
+    bindir = tmp / "llama.cpp" / "build" / "bin"
+    bindir.mkdir(parents=True)
+    stub = bindir / ("llama-server.exe" if sys.platform == "win32" else "llama-server")
+    stub.write_text("#!/bin/sh\nexit 0\n")
+    stub.chmod(0o755)
     try:
         p = subprocess.run(
             [sys.executable, str(CLI), "llm", "setup"],
@@ -88,13 +113,15 @@ def test_llm_setup_without_yes_and_without_a_tty_refuses_to_download():
             cwd=str(REPO),
         )
     finally:
-        import shutil
-        shutil.rmtree(env["HIVV_LLM_DIR"], ignore_errors=True)
+        shutil.rmtree(tmp, ignore_errors=True)
     out = (p.stdout or "") + (p.stderr or "")
     assert "not a TTY" in out, "llm setup must REFUSE without tty/yes; got: " + out[-600:]
     assert "re-run with --yes" in out
     # the step HEADER prints before the ask (it says what WOULD happen), so
     # '[2/3]' alone proves nothing — what proves the guard held is that the
     # download did not happen and no fetch was attempted.
+    assert "[1/3]" in out and "llama.cpp built" in out, (
+        "the build step must be satisfied, or this test is proving the wrong"
+        "guard: " + out[-600:])
     assert "model not downloaded" in out, "it must report the model as not downloaded"
     assert "download failed" not in out, "it attempted a fetch without approval"

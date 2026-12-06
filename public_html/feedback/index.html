@@ -24,7 +24,7 @@ td.msg .body{color:var(--dim);white-space:pre-wrap;word-break:break-word}
 td.reply{color:var(--dim);max-width:320px;white-space:pre-wrap}
 </style><style>/* cross-page fade: the @view-transition opt-in must be INLINE in the page head — Chrome reads it while parsing the head, so a JS-injected stylesheet (command.css) always arrived too late (every navigation aborted with 'ViewTransition opt-in disabled'). Pinned by tests/test_console_noise.py. */@media (prefers-reduced-motion: no-preference){@view-transition{navigation:auto}}</style></head><body>
 <div class="wrap">
-<h1>📥 Feedback queue</h1>
+<h1>📥 Feedback queue <button type="button" class="hivv-cmd-chip" data-hivv-cmd="hivv feedback --all" data-hivv-cmd-why="the same queue — operator view, from the hub box"></button></h1>
 <p class="sub">every report filed by a person or an AI · and whether the hive has read it yet</p>
 
 <div id="gate" class="item">checking…</div>
@@ -39,4 +39,5 @@ run a triage pass: <code>hivv feedback --triage</code> · answer a report: <code
 <script src="/js/hivv-nav.js"></script>
 <script src="/js/hivv-cadence.js"></script>
 <script src="/js/feedback-queue.js"></script>
+<script src="/js/hivv-cmd.js"></script>
 </body></html>

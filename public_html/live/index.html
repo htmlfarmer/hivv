@@ -22,27 +22,57 @@ th,td{text-align:left;padding:7px 10px;border-bottom:1px solid var(--line)}th{co
 #ticker{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 12px;max-height:230px;overflow:auto;font-family:ui-monospace,Menlo,monospace;font-size:12.5px}
 #ticker div{padding:3px 0;border-bottom:1px dashed #1a2130;color:#aeb9cd}
 .err{color:var(--red)}
+/* WHEN: a clock AND an age, everywhere. A timestamp with no age is a claim;
+   a page whose data cannot be dated is a page you cannot trust. */
+.whenbar{display:flex;flex-wrap:wrap;gap:6px 14px;align-items:baseline;background:var(--card);
+ border:1px solid var(--line);border-radius:10px;padding:9px 12px;margin-bottom:14px;
+ font-family:ui-monospace,Menlo,monospace;font-size:12.5px;color:#aeb9cd}
+.whenbar b{color:var(--dim);font-weight:600;font-size:11px;text-transform:uppercase;
+ letter-spacing:.08em;margin-right:5px}
+.whenbar .clock-now{color:#00ff88}
+.asof{display:inline-block;font-family:ui-monospace,Menlo,monospace;font-size:10.5px;
+ font-weight:400;letter-spacing:.04em;color:#5c667a;text-transform:none;
+ margin-left:8px;vertical-align:middle}
+.asof.stale{color:var(--gold)}
+.card .asof{display:block;margin-top:5px}
+#beetable tbody tr{cursor:pointer}
+#beetable tbody tr:hover{background:rgba(0,240,255,.07)}
+#ticker .tick-row{cursor:pointer;padding:3px 0;border-bottom:1px dashed #1a2130;
+ color:#aeb9cd;display:block}
+#ticker .tick-row:hover{background:rgba(0,240,255,.07)}
+#ticker .tick-row .tk-when{color:#5c667a}
+#ticker .tick-row.err{color:#ff4d5e}
+.wire-line{cursor:pointer}
+.wire-line:hover{background:rgba(0,240,255,.07)}
 .foot{color:var(--dim);font-size:12px;margin-top:26px;border-top:1px solid var(--line);padding-top:12px}
 </style><style>/* cross-page fade: the @view-transition opt-in must be INLINE in the page head — Chrome reads it while parsing head, so a JS-injected stylesheet (command.css) always arrived too late and every navigation aborted (tests/test_console_noise.py pins this). */@media (prefers-reduced-motion: no-preference){@view-transition{navigation:auto}}</style></head><body>
 <div class="wrap">
 <h1>📡 The Hive, live</h1>
 <p class="sub">what the hivv is doing and who we are connected to · refreshes itself · <span class="pulse"></span> streaming</p>
-<div class="grid">
- <div class="card"><div class="k">Hive mood (5 min)</div><div class="v" id="mood">…</div><div class="n" id="moodn">loading</div></div>
- <div class="card"><div class="k">Requests</div><div class="v" id="req">…</div><div class="n" id="reqn">last hour / today</div></div>
- <div class="card"><div class="k">Bees online</div><div class="v" id="bees" data-hivv-stat="bees.online" data-hivv-default="…">…</div><div class="n" id="beesn">of <span data-hivv-stat="bees.registered" data-hivv-default="…">…</span> registered</div></div>
- <div class="card"><div class="k">Connected hives</div><div class="v" id="peers" data-hivv-stat="bridge.peers" data-hivv-default="…">…</div><div class="n" id="peersn">hivv.org (self) + verified peers</div></div>
+<div class="whenbar">
+ <span><b>now</b><span class="clock-now" id="clock-now">…</span></span>
+ <span><b>utc</b><span id="clock-utc">…</span></span>
+ <span id="clock-note">every panel below carries its own “measured at” stamp</span>
 </div>
-<h2>🐝 Bees</h2>
-<table id="beetable"><thead><tr><th>Bee</th><th>Status</th><th>Capacity</th><th>CPU</th><th>Model</th><th>Location</th></tr></thead><tbody></tbody></table>
-<h2>🔌 Bridge</h2>
+<div class="grid">
+ <div class="card"><div class="k">Hive mood (5 min)</div><div class="v" id="mood">…</div><div class="n" id="moodn">loading</div><div class="asof" id="asof-mood">…</div></div>
+ <div class="card"><div class="k">Requests</div><div class="v" id="req">…</div><div class="n" id="reqn">last hour / today</div><div class="asof" id="asof-req">…</div></div>
+ <div class="card"><div class="k">Bees online</div><div class="v" id="bees" data-hivv-stat="bees.online" data-hivv-default="…">…</div><div class="n" id="beesn">of <span data-hivv-stat="bees.registered" data-hivv-default="…">…</span> registered</div><div class="asof" id="asof-beescard">…</div></div>
+ <div class="card"><div class="k">Connected hives</div><div class="v" id="peers" data-hivv-stat="bridge.peers" data-hivv-default="…">…</div><div class="n" id="peersn">hivv.org (self) + verified peers</div><div class="asof" id="asof-peers">…</div></div>
+</div>
+<h2>🐝 Bees <span class="asof" id="asof-bees">…</span><button type="button" class="hivv-cmd-chip" data-hivv-cmd="hivv nodes" data-hivv-cmd-why="the same roster, per bee — capacity, cpu, model, location"></button></h2>
+<p class="sub" style="margin:-4px 0 8px;font-size:12.5px">click any bee for everything the hub knows about it</p>
+<table id="beetable"><thead><tr><th>Bee</th><th>Status</th><th>Capacity</th><th>CPU</th><th>Model</th><th>Location</th><th>Seen</th></tr></thead><tbody></tbody></table>
+<h2>🔌 Bridge <span class="asof" id="asof-bridge">…</span></h2>
 <table><tbody>
 <tr><td id="brpeer">peer hive</td><td class="ok" id="brstate">allowance <span data-hivv-stat="bridge.allowance_percent" data-hivv-format="pct" data-hivv-default="…">…</span> · <span data-hivv-stat="bridge.allowance_mode" data-hivv-default="…">…</span></td><td class="mono" id="brload">…</td></tr>
 </tbody></table>
-<h2>🔴 Live wire <span class="wire-tag">SSE · instant</span></h2>
+<h2>🔴 Live wire <span class="wire-tag">SSE · instant</span><span class="asof" id="asof-wire">…</span></h2>
+<p class="sub" style="margin:-4px 0 8px;font-size:12.5px">click any line for the full record of that event</p>
 <div id="wire" class="wire"><div class="wire-empty">waiting for the hive…</div></div>
 
-<h2>⚡ Recent activity <span class="wire-tag">10s poll</span></h2>
+<h2>⚡ Recent activity <span class="wire-tag">10s poll</span><span class="asof" id="asof-activity">…</span><button type="button" class="hivv-cmd-chip" data-hivv-cmd="hivv feed" data-hivv-cmd-why="the same feed, in your terminal"></button></h2>
+<p class="sub" style="margin:-4px 0 8px;font-size:12.5px">click any row for its full record — date, time, age and all</p>
 <div id="ticker">loading…</div>
 
 <style>
@@ -88,8 +118,42 @@ No PII, no prompts — counts and model names only. Pages: <a href="/watch.html"
 </div>
 <script src="/js/hivv-cadence.js"></script>
 <script src="/js/hivv-live-stream.js"></script>
+<script src="/js/hivv-time.js"></script>
+<script src="/js/hivv-cmd.js"></script>
+<script src="/js/hivv-drawer.js"></script>
+<script src="/js/hivv-node-detail.js"></script>
 <script>
 const J = async u => { const r = await fetch(u, {cache:'no-store'}); if(!r.ok) throw new Error(u+' '+r.status); return r.json(); };
+const T = window.HIVVtime;
+
+// ── WHEN ──────────────────────────────────────────────────────────────────
+// A number with no date next to it is a rumour. Every panel stamps itself at
+// the moment it is measured, and the stamps keep ageing while you look at
+// them — an age written once is an age that starts lying after 10 seconds.
+function setAsof(id, ts, verb){
+  const n = document.getElementById(id);
+  if(!n) return;
+  if(!ts){ n.textContent = 'no data yet'; n.classList.remove('stale'); return; }
+  const age = Math.max(0, Math.round((Date.now()-ts)/1000));
+  n.textContent = (verb||'measured') + ' ' + T.stamp(ts) + ' · ' + T.ago(ts);
+  n.classList.toggle('stale', age > 120);
+  n.title = T.full(ts) + '  ·  ' + T.utc(ts);
+}
+function refreshAges(){
+  document.querySelectorAll('#wire .wire-line[data-ts]').forEach(function(n){
+    n.textContent = T.stampAgo(Number(n.getAttribute('data-ts'))) + '  ' + (n._txt || '');
+  });
+  document.querySelectorAll('#ticker [data-ts]').forEach(function(n){
+    n.textContent = T.stampAgo(Number(n.getAttribute('data-ts')));
+  });
+}
+function tickClock(){
+  const now = Date.now();
+  const a = document.getElementById('clock-now'); if(a) a.textContent = T.full(now);
+  const u = document.getElementById('clock-utc'); if(u) u.textContent = T.utc(now);
+  refreshAges();
+}
+
 async function tick(){
   try{
     const s = await J('/api/public/status');
@@ -101,21 +165,55 @@ async function tick(){
     document.getElementById('moodn').textContent = (l.success_pct!=null? Math.round(l.success_pct)+'% success':'') + ' · ' + (l.requests||0) + ' req in 5m';
     document.getElementById('req').textContent = (s.last_hour&&s.last_hour.requests)||0;
     document.getElementById('reqn').textContent = 'last hour · ' + ((s.today&&s.today.requests)||0) + ' today · ' + ((s.today&&s.today.tokens)||0).toLocaleString() + ' tokens';
+    const measured = (s.gateway && s.gateway.ts) || Date.now();
+    setAsof('asof-mood', measured);
+    setAsof('asof-req', measured);
   }catch(e){}
   try{
     const n = await J('/api/control/nodes');
-    const rows = (n.nodes||[]).map(x=>{
-      const m = x.metrics||{}, mod = (x.local_models&&x.local_models[0]&&x.local_models[0].model)||'—';
-      const cap = m.available_capacity!=null? m.available_capacity : '—';
-      return '<tr><td>'+x.name+'</td><td class="'+(x.status==='online'?'ok':'warn')+'">'+x.status+'</td><td>'+cap+'</td><td>'+(m.cpu_percent!=null?m.cpu_percent+'%':'—')+'</td><td class="mono">'+mod+'</td><td>'+(x.location?x.location.city||'—':'—')+'</td></tr>';
-    }).join('');
-    document.querySelector('#beetable tbody').innerHTML = rows || '<tr><td colspan="6" class="warn">no bees registered</td></tr>';
+    // Built with the DOM, never as a string: the row carries its bee id as an
+    // attribute so a click can open the drawer, and no value can become markup.
+    const tbody = document.querySelector('#beetable tbody');
+    tbody.textContent = '';
+    const list = n.nodes || [];
+    if(!list.length){
+      const tr = document.createElement('tr');
+      const td = document.createElement('td');
+      td.colSpan = 7; td.className = 'warn'; td.textContent = 'no bees registered';
+      tr.appendChild(td); tbody.appendChild(tr);
+    } else {
+      list.forEach(x=>{
+        const m = x.metrics||{}, mod = (x.local_models&&x.local_models[0]&&x.local_models[0].model)||'—';
+        const cap = m.available_capacity!=null? m.available_capacity : '—';
+        const age = x.heartbeat_age_s;
+        const seen = age!=null ? (age<120 ? age+'s ago' : Math.round(age/60)+'m ago') : 'never';
+        const cold = age==null || age>180;
+        const cells = [x.name, x.status||'—', String(cap),
+          m.cpu_percent!=null? m.cpu_percent+'%' : '—', mod,
+          (x.location && x.location.city) ? x.location.city : '—', seen];
+        const tr = document.createElement('tr');
+        tr.setAttribute('data-node', x.id);
+        tr.title = 'click for everything the hub knows about ' + (x.name||x.id);
+        cells.forEach((v,i)=>{
+          const td = document.createElement('td');
+          td.textContent = (v==null||v==='') ? '—' : String(v);
+          if(i===1) td.className = x.status==='online' ? 'ok' : 'warn';
+          if(i===4) td.className = 'mono';
+          if(i===6 && cold) td.className = 'warn';
+          tr.appendChild(td);
+        });
+        tbody.appendChild(tr);
+      });
+    }
     document.getElementById('bees').textContent = (n.online||0);
     document.getElementById('beesn').textContent = 'of ' + (n.total||0) + ' registered';
+    setAsof('asof-bees', Date.now());
+    setAsof('asof-beescard', Date.now());
   }catch(e){}
   try{
     const b = await J('/api/bridge/load');
     document.getElementById('brload').textContent = 'load: ' + (b.latency_5m? b.latency_5m.avg_ms+'ms / '+b.latency_5m.requests+' req 5m' : 'memory only') + ' · mode ' + (b.mode||'?');
+    setAsof('asof-bridge', Date.now());
   }catch(e){ document.getElementById('brload').textContent = 'load endpoint warming up'; }
   // The peer count and the CURRENT allowance were typed into this page (a
   // hard-coded "2" and a hard-coded "85%"). The allowance moves with the
@@ -128,6 +226,7 @@ async function tick(){
       ? ('hivv.org (self) · ' + list.map(p=>p.remote_hive).join(', '))
       : 'hivv.org (self) · no verified peers yet';
     if (list[0]) document.getElementById('brpeer').textContent = list[0].remote_hive;
+    setAsof('asof-peers', Date.now());
   }catch(e){ document.getElementById('peers').textContent = '—'; }
   try{
     const al = await J('/api/bridge/allowance');
@@ -137,20 +236,132 @@ async function tick(){
   }catch(e){ document.getElementById('brstate').textContent = 'allowance unavailable'; }
   try{
     const a = await J('/api/public/activity');
-    const items = (a.activity||[]).slice(0,14).map(x=>{
-      const t = (x.ts||'').slice(11,19);
-      const st = x.status==='success'?'':' err';
-      return '<div class="'+st+'">'+t+'  '+(x.model||'?')+'  '+(x.tokens||0)+' tok  '+(x.latency_ms||0)+'ms  '+x.status+'</div>';
-    }).join('');
-    if(items) document.getElementById('ticker').innerHTML = items;
-  }catch(e){}
+    renderTicker((a.activity||[]).slice(0,14));
+    setAsof('asof-activity', (a.ts ? Date.parse(a.ts) : 0) || Date.now());
+  }catch(e){ document.getElementById('ticker').textContent = 'activity feed unavailable'; }
 }
+
+// ── the ticker: date, time AND age on every row, and the row is clickable ──
+// Built with the DOM so each row can carry its own record (row._row) for the
+// drawer. The old version sliced an ISO string to HH:MM:SS, so a request from
+// yesterday wore today's time and the whole feed read as "just now".
+function renderTicker(list){
+  const box = document.getElementById('ticker');
+  box.textContent = '';
+  if(!list.length){ box.textContent = 'no requests in the last 20'; return; }
+  list.forEach(x=>{
+    const ts = Date.parse(x.ts||'') || null;
+    const row = document.createElement('div');
+    row.className = 'tick-row' + (x.status==='success' ? '' : ' err');
+    if(ts) row.setAttribute('data-ts', ts);
+    row._row = x;
+    row.title = 'click for the full record of this request';
+    const when = document.createElement('span');
+    when.className = 'tk-when';
+    when.textContent = T.stampAgo(ts);
+    row.appendChild(when);
+    row.appendChild(document.createTextNode(
+      '  ' + (x.model||'?') + '  ' + (x.tokens||0) + ' tok  '
+      + (x.latency_ms||0) + 'ms  ' + (x.status||'')));
+    box.appendChild(row);
+  });
+}
+
+// ── click anything → the whole story of it, in a drawer ───────────────────
+function openActivity(x){
+  if(!window.HIVVdrawer) return;
+  const ts = Date.parse(x.ts||'') || null;
+  const tps = (x.tokens && x.latency_ms)
+    ? (x.tokens / (x.latency_ms/1000)).toFixed(1) : null;
+  HIVVdrawer.open({
+    kicker: 'REQUEST',
+    title: x.model || 'request',
+    sub: [x.provider && x.provider!=='unknown' ? x.provider : null, x.status,
+          T.stampAgo(ts)].filter(Boolean).join('  ·  '),
+    command: 'hivv feed',
+    commandWhy: 'the same feed, in your terminal',
+    sections: [
+      { h: 'When', rows: [
+        ['Local time', T.full(ts)],
+        ['UTC', T.utc(ts)],
+        ['Age', T.ago(ts)],
+      ]},
+      { h: 'The request', rows: [
+        ['Provider', x.provider || null],
+        ['Model', x.model || null],
+        ['Status', x.status || null,
+          x.status==='success' ? 'ok' : (x.status ? 'bad' : 'dim')],
+        ['Tokens', x.tokens!=null ? Number(x.tokens).toLocaleString() : null],
+        ['Latency', x.latency_ms!=null ? x.latency_ms + ' ms' : null],
+        ['Throughput', tps ? tps + ' tok/s' : null],
+      ]},
+    ],
+    note: 'from /api/public/activity — model, tokens, latency and status only. '
+      + 'No prompt, no IP, no identity: that is the law, not an omission.',
+  });
+}
+
+function openEvent(ev){
+  if(!window.HIVVdrawer) return;
+  const ts = Number(ev.at) || null;
+  const fields = [];
+  const put = (k,v) => { if(v!==undefined && v!==null && v!=='') fields.push([k, String(v)]); };
+  put('Capability', ev.capability);
+  put('Mode', ev.mode);
+  put('Via', ev.via);
+  put('Node', ev.node);
+  put('Model', ev.model);
+  put('Transport', ev.transport);
+  put('Endpoint', ev.endpoint);
+  if(ev.kind==='result') fields.push(['Outcome', ev.ok===false ? 'failed' : 'ok',
+    ev.ok===false ? 'bad' : 'ok']);
+  if(ev.ms!=null) fields.push(['Total', ev.ms + ' ms']);
+  if(ev.ttft!=null) fields.push(['First token', ev.ttft + ' ms']);
+  put('Error class', ev.error_class);
+
+  const sections = [
+    { h: 'When', rows: [
+      ['Local time', T.full(ts)],
+      ['UTC', T.utc(ts)],
+      ['Age', T.ago(ts)],
+    ]},
+  ];
+  if(fields.length) sections.push({ h: 'What happened', rows: fields });
+
+  HIVVdrawer.open({
+    kicker: 'LIVE EVENT',
+    title: ev.kind==='result'
+      ? ((ev.ok===false ? '\u2717 ' : '\u2713 ') + (ev.endpoint || 'request'))
+      : (ev.kind==='routing' ? '\u21e2 routed' : '\u2192 request'),
+    sub: [ev.kind, ev.node || null, T.stampAgo(ts)].filter(Boolean).join('  ·  '),
+    command: ev.node ? 'hivv node ' + ev.node
+      : (ev.kind==='request' ? 'hivv route' : 'hivv feed'),
+    commandWhy: 'the same thing, in your terminal',
+    sections: sections,
+    note: 'public event — allowlisted primitives only. No prompt, no identity, '
+      + 'no error text: the taxonomy and the numbers, nothing else.',
+  });
+}
+
+document.getElementById('beetable').addEventListener('click', function(e){
+  const tr = e.target && e.target.closest ? e.target.closest('tr[data-node]') : null;
+  if(!tr) return;
+  if(window.HIVVnodeDetail) HIVVnodeDetail.open(tr.getAttribute('data-node'));
+});
+document.getElementById('ticker').addEventListener('click', function(e){
+  const row = e.target && e.target.closest ? e.target.closest('.tick-row') : null;
+  if(row && row._row) openActivity(row._row);
+});
 // ── the tiered refresh contract of THIS page, declared in one place ──
 // 'sse' panels never poll — they ride the stream. Pollers own no timers:
 // HIVVcadence runs one timer per cadence bucket, pauses when the tab is
 // hidden, and runs everything once immediately on return.
 HIVVcadence.register({ name: 'live-wire', mechanism: 'sse' });
 HIVVcadence.register({ name: 'live-hub', mechanism: 'poll', intervalMs: 10000, run: tick });
+// The clock is a LOCAL computation — honest at 1s, fetches nothing, so a dead
+// door can never slow it down. It still rides the shared bucket rather than
+// owning a setInterval, so this page keeps exactly one timer per cadence.
+HIVVcadence.register({ name: 'live-clock', mechanism: 'poll', intervalMs: 1000, run: tickClock });
 
 // ── the live wire: requests · routings · results, the instant they happen ──
 (function () {
@@ -158,7 +369,9 @@ HIVVcadence.register({ name: 'live-hub', mechanism: 'poll', intervalMs: 10000, r
   let empty = wire.querySelector('.wire-empty');
   function line(ev) {
     if (empty) { empty.remove(); empty = null; }
-    const t = new Date(ev.at).toISOString().slice(11, 19);
+    // date + time + age, never a bare clock — an event from before the last
+    // restart must not wear a time that says "this second".
+    const t = T.stampAgo(ev.at);
     let txt;
     if (ev.kind === 'request') {
       txt = '→ request' + (ev.capability ? ' · ' + ev.capability : '') + (ev.mode ? ' · ' + ev.mode : '');
@@ -173,12 +386,24 @@ HIVVcadence.register({ name: 'live-hub', mechanism: 'poll', intervalMs: 10000, r
     }
     const div = document.createElement('div');
     div.className = 'wire-line' + (ev.kind === 'result' && ev.ok === false ? ' err' : '');
+    div.setAttribute('data-ts', ev.at);
+    div._ev = ev;
+    div._txt = txt;
+    div.title = 'click for the full record of this event';
     div.textContent = t + '  ' + txt;      // textContent: no markup can ride in
     wire.insertBefore(div, wire.firstChild);
     while (wire.children.length > 30) wire.removeChild(wire.lastChild);
+    setAsof('asof-wire', ev.at, 'last event');
   }
   HIVVStream.on('*', line);
   HIVVStream.start();
+
+  // one delegated listener on the panel, not one per line — the lines are
+  // rebuilt continuously and an inline handler would never survive that
+  wire.addEventListener('click', function (e) {
+    const line = e.target && e.target.closest ? e.target.closest('.wire-line') : null;
+    if (line && line._ev) openEvent(line._ev);
+  });
 })();
 </script><!-- U0001F41D THE live numbers — one endpoint (/api/hivv/stats), one binding,
      every page. No number on this site is typed into the HTML any more. -->

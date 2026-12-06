@@ -204,7 +204,7 @@
 
         <!-- A · VITALS — the ONE binding (hivv-live) -->
         <section class="obs-panel span12" id="obs-vitals" title="source: /api/hivv/stats (via hivv-live) and /api/observatory/see">
-          <h2>A · VITALS <span class="obs-badge">is the hive alive?</span></h2>
+          <h2>A · VITALS <span class="obs-badge">is the hive alive?</span><button type="button" class="hivv-cmd-chip" data-hivv-cmd-for="/api/hivv/stats"></button></h2>
           <div class="obs-tiles">
             <div class="obs-tile"><div class="v" data-hivv-stat="bees.online" data-hivv-format="int">—</div><div class="k">bees online</div></div>
             <div class="obs-tile"><div class="v" data-hivv-stat="models.distinct" data-hivv-format="int">—</div><div class="k">models served</div></div>
@@ -220,7 +220,7 @@
         <!-- B · TRAFFIC -->
         <section class="obs-panel span8" id="obs-traffic" title="source: /api/hive/timeline (via /api/observatory/see)">
           <h2>B · TRAFFIC <span class="obs-badge">what is it doing?</span>
-            <span class="obs-badge" id="obs-window-note"></span></h2>
+            <span class="obs-badge" id="obs-window-note"></span><button type="button" class="hivv-cmd-chip" data-hivv-cmd-for="/api/hive/timeline"></button></h2>
           <div class="obs-total-strip">
             <div><div class="v" id="obs-total-requests">—</div><div class="k">requests</div></div>
             <div><div class="v" id="obs-total-tokens">—</div><div class="k">tokens</div></div>
@@ -233,14 +233,14 @@
 
         <!-- D · TRUST lives under UNDERSTAND; the roster sits here -->
         <section class="obs-panel span4" id="obs-roster" title="source: /api/observatory/see (coarse roster projection)">
-          <h2>A2 · ROSTER <span class="obs-badge">who is here?</span></h2>
+          <h2>A2 · ROSTER <span class="obs-badge">who is here?</span><button type="button" class="hivv-cmd-chip" data-hivv-cmd-for="/api/control/nodes"></button></h2>
           <div id="obs-roster-rows"><div class="obs-empty">loading…</div></div>
           <div class="obs-note">name · liveness · place · models. No addresses, no metrics — a glance, not a probe.</div>
         </section>
 
         <!-- F · CONTRIBUTION -->
         <section class="obs-panel span5" id="obs-leaderboard" title="source: /api/hive/leaderboard (via /api/observatory/see)">
-          <h2>F · CONTRIBUTION <span class="obs-badge">who is carrying it?</span></h2>
+          <h2>F · CONTRIBUTION <span class="obs-badge">who is carrying it?</span><button type="button" class="hivv-cmd-chip" data-hivv-cmd-for="/api/hive/leaderboard"></button></h2>
           <div id="obs-events" title="source: /api/hive/events"></div>
           <div style="margin-top:8px" id="obs-leaderboard-rows"></div>
           <div class="obs-kv" style="margin-top:10px" title="source: /api/hive/goal">
@@ -269,7 +269,7 @@
       <div class="obs-grid">
 
         <section class="obs-panel span5" id="obs-guard" title="source: /api/guard/overview (public projection) via /api/observatory/understand">
-          <h2>D · TRUST <span class="obs-badge">is it healthy, and why?</span></h2>
+          <h2>D · TRUST <span class="obs-badge">is it healthy, and why?</span><button type="button" class="hivv-cmd-chip" data-hivv-cmd-for="/api/guard/overview"></button></h2>
           <div class="obs-bands" id="obs-guard-bands"></div>
           <div class="obs-kv"><span>bees in the roster</span><b id="obs-guard-count">—</b></div>
           <div id="obs-guard-signals"></div>
@@ -294,7 +294,7 @@
 
         <!-- G · ROUTING EXPLAINABILITY (plan O4) -->
         <section class="obs-panel span12" id="obs-routing" title="source: /api/capabilities/route/dry-run via /api/observatory/understand">
-          <h2>G · WHY THIS BEE <span class="obs-badge">the decision, before it happens</span></h2>
+          <h2>G · WHY THIS BEE <span class="obs-badge">the decision, before it happens</span><button type="button" class="hivv-cmd-chip" data-hivv-cmd="hivv route" data-hivv-cmd-why="the routing dry-run, before it happens"></button></h2>
           <div class="obs-note" id="obs-routing-note">the eleven factors, the weights in force, and the candidates they score</div>
           <div id="obs-routing-weights" style="margin-top:8px"></div>
           <div style="margin-top:10px" id="obs-routing-candidates"></div>
@@ -309,7 +309,7 @@
       <div class="obs-grid">
         <section class="obs-panel span7" id="obs-pulse" title="source: /api/pulse/{status,forecast,schedule} via /api/observatory/predict">
           <h2>E · PREDICTION <span class="obs-badge">what is coming?</span>
-            <span class="obs-badge-pulse" id="obs-pulse-badge">…</span></h2>
+            <span class="obs-badge-pulse" id="obs-pulse-badge">…</span><button type="button" class="hivv-cmd-chip" data-hivv-cmd-for="/api/pulse/forecast"></button></h2>
           <div class="obs-chart"><canvas id="obs-chart-forecast"></canvas></div>
           <div class="obs-note" id="obs-forecast-note">expected requests per hour, p10/p50/p90 band</div>
           <div class="obs-kv" style="margin-top:8px"><span>best window to run big jobs</span><b id="obs-window" style="max-width:65%;text-align:right">—</b></div>
@@ -328,7 +328,7 @@
     <div class="obs-tabpanel" data-panel="improve">
       <div class="obs-grid">
         <section class="obs-panel span6" id="obs-proposals" title="source: /api/proposals/stats via /api/observatory/improve">
-          <h2>H · CHANGE IN FLIGHT <span class="obs-badge">what is already improving?</span></h2>
+          <h2>H · CHANGE IN FLIGHT <span class="obs-badge">what is already improving?</span><button type="button" class="hivv-cmd-chip" data-hivv-cmd="hivv proposals --all" data-hivv-cmd-why="every proposal on this hub, and where it got to"></button></h2>
           <div id="obs-proposal-counts"><div class="obs-empty">loading…</div></div>
           <div style="margin-top:8px" id="obs-proposal-open"></div>
           <div class="obs-note">hostile-testing rows are recorded but never counted — the public door and this one agree by construction.</div>
@@ -368,7 +368,7 @@
       <div class="obs-grid">
         <section class="obs-panel span7" id="obs-measure-latency"
                  title="source: /api/observatory/measure (telemetry histograms + provenance percentiles)">
-          <h2>⏱ LATENCY &amp; TTFT <span class="obs-badge">how long the wait</span></h2>
+          <h2>⏱ LATENCY &amp; TTFT <span class="obs-badge">how long the wait</span><button type="button" class="hivv-cmd-chip" data-hivv-cmd="hivv speeds" data-hivv-cmd-why="the same measured speeds, in your terminal"></button></h2>
           <div id="obs-measure-latency-body"><div class="obs-empty">loading…</div></div>
         </section>
 
@@ -392,7 +392,7 @@
 
         <section class="obs-panel span6" id="obs-measure-errors"
                  title="source: /api/observatory/measure (telemetry error taxonomy — errors_total by class)">
-          <h2>⚠ ERRORS &amp; TIMEOUTS <span class="obs-badge">what failed, and how</span></h2>
+          <h2>⚠ ERRORS &amp; TIMEOUTS <span class="obs-badge">what failed, and how</span><button type="button" class="hivv-cmd-chip" data-hivv-cmd="hivv problems" data-hivv-cmd-why="what is breaking, right now"></button></h2>
           <div id="obs-measure-errors-body"><div class="obs-empty">loading…</div></div>
         </section>
 
@@ -547,7 +547,7 @@
     <div class="obs-tabpanel" data-panel="workflow">
       <div class="obs-grid">
         <section class="obs-panel span6" id="obs-workflow-queue" title="source: /api/observatory/workflow (task-queue stats)">
-          <h2>⚙️ QUEUE <span class="obs-badge">work in motion</span></h2>
+          <h2>⚙️ QUEUE <span class="obs-badge">work in motion</span><button type="button" class="hivv-cmd-chip" data-hivv-cmd="hivv tasks" data-hivv-cmd-why="the same live task window"></button></h2>
           <div id="obs-wf-queue"><div class="obs-empty">loading…</div></div>
         </section>
         <section class="obs-panel span6" id="obs-workflow-router" title="source: /api/observatory/workflow (router + toolkit + traces)">
@@ -562,7 +562,7 @@
     <div class="obs-tabpanel" data-panel="governance">
       <div class="obs-grid">
         <section class="obs-panel span6" id="obs-gov-policy" title="source: /api/observatory/governance (policy defaults + stats)">
-          <h2>⚖️ POLICY <span class="obs-badge">the door itself</span></h2>
+          <h2>⚖️ POLICY <span class="obs-badge">the door itself</span><button type="button" class="hivv-cmd-chip" data-hivv-cmd-for="/api/policy"></button></h2>
           <div id="obs-gov-policy-rows"><div class="obs-empty">loading…</div></div>
         </section>
         <section class="obs-panel span6" id="obs-gov-audit" title="source: /api/observatory/governance (audit chain verify + guard public projection)">
@@ -632,6 +632,7 @@
 
   <script src="/js/hivv-live.js"></script>
   <script src="/js/observatory.js"></script>
+  <script src="/js/hivv-cmd.js"></script>
   <script>Observatory.start();</script>
   <script src="/js/hivv-nav.js"></script>
 </body>

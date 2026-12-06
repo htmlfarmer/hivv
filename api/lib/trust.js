@@ -208,6 +208,14 @@ function _guardModulate(nodeId, base) {
 // must never fail the read.
 async function persist(pool, nodeId, result) {
   if (!pool || !nodeId || !result || result.overall == null) return;
+  // hivv_trust_scores.agent_id is `UUID NOT NULL REFERENCES hivv_agents(id)`.
+  // A bee NAME ("masjid") can never be written there — the upsert failed on
+  // EVERY call and logged "invalid input syntax for type uuid", which is an
+  // error nobody reading the log can act on. Reading trust is public
+  // (/track/, and now the node drawer), so that line fired for every bee
+  // anybody looked at. Attempting the impossible is not persistence.
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+      .test(String(nodeId))) return;
   const dims = result.dimensions;
   const rows = Object.entries(dims).filter(([, v]) => v != null);
   for (const [dimension, score] of rows) {

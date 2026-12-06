@@ -15,7 +15,7 @@ h1{font-size:24px;margin:0 0 4px}.sub{color:var(--dim);margin:0 0 18px;font-size
 a{color:var(--gold)}
 </style><style>/* cross-page fade: the @view-transition opt-in must be INLINE in the page head — Chrome reads it while parsing head, so a JS-injected stylesheet (command.css) always arrived too late and every navigation aborted (tests/test_console_noise.py pins this). */@media (prefers-reduced-motion: no-preference){@view-transition{navigation:auto}}</style></head><body>
 <div class="wrap">
-<h1>🪲 Bugs &amp; work in progress</h1>
+<h1>🪲 Bugs &amp; work in progress <button type="button" class="hivv-cmd-chip" data-hivv-cmd="hivv bug" data-hivv-cmd-why="research a problem in the live error log"></button></h1>
 <p class="sub">open issues on <a href="https://github.com/htmlfarmer/hivv">github.com/htmlfarmer/hivv</a> · live from the GitHub API</p>
 <div id="list">loading…</div>
 
@@ -23,7 +23,7 @@ a{color:var(--gold)}
 <p class="sub" style="margin-top:-4px">every "try and connect" we attempted, and exactly why it didn't work yet ·
 <span style="font-family:ui-monospace">GET /api/bridge/problems</span></p>
 <div id="problems">loading…</div>
-<h2 style="font-size:16px;margin:26px 0 10px;color:#f5c542">📥 Report a problem to the hive</h2>
+<h2 style="font-size:16px;margin:26px 0 10px;color:#f5c542">📥 Report a problem to the hive <button type="button" class="hivv-cmd-chip" data-hivv-cmd="hivv bug --file your report here" data-hivv-cmd-why="file this report from your terminal"></button></h2>
 <p class="sub" style="margin-top:-4px">a person or an AI can file here — it gets a real id and a status, and the hive reads the queue</p>
 <form id="report-form" class="item" style="display:flex;flex-direction:column;gap:8px">
   <div style="display:flex;gap:8px;flex-wrap:wrap">
@@ -42,6 +42,7 @@ a{color:var(--gold)}
     <span id="report-result" class="meta"></span>
   </div>
 </form>
+<script src="/js/hivv-cmd.js"></script>
 <script>
 (function(){
   var form=document.getElementById('report-form');

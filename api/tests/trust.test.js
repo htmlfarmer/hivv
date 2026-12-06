@@ -186,16 +186,25 @@ test('unit: persist writes known dimensions through the pool, survives pool deat
   };
   const result = { overall: 80, dimensions: { identity: 90, reliability: 70, history: null },
                    evidence: { identity: { bound: true }, reliability: {} } };
-  await trust.persist(fakePool, 'node-x', result);
+  // agent_id is `UUID NOT NULL REFERENCES hivv_agents(id)` — only an agent
+  // uuid can ever land in this table.
+  const AGENT = '3f1c9a2e-5b7d-4e8a-9c21-77f0a1b2c3d4';
+  await trust.persist(fakePool, AGENT, result);
   // history is null → NO row (no data must not become a zero row)
   assert.equal(calls.length, 2);
   assert.ok(calls[0].sql.includes('hivv_trust_scores'));
   assert.equal(calls[0].params[1], 'identity');
   assert.equal(calls[0].params[2], 90);
 
+  // a bee NAME is not a uuid: it must not even be ATTEMPTED. Every attempt
+  // failed at the database and logged "invalid input syntax for type uuid" —
+  // once per bee, per trust read, for a row that could never exist.
+  await trust.persist(fakePool, 'masjid', result);
+  assert.equal(calls.length, 2, 'a non-uuid id must not be attempted at all');
+
   // a dying pool must not throw out of persist
   const deadPool = { async query() { throw new Error('no db'); } };
-  await assert.doesNotReject(() => trust.persist(deadPool, 'node-x', result));
+  await assert.doesNotReject(() => trust.persist(deadPool, AGENT, result));
   // and no-pool (local-first) is a no-op
   await assert.doesNotReject(() => trust.persist(null, 'node-x', result));
 });

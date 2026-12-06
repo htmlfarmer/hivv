@@ -265,6 +265,7 @@
         <span id="banner-text">Gateway online</span>
       </span>
       <span class="version" id="banner-version">v2</span>
+      <button type="button" class="hivv-cmd-chip" data-hivv-cmd="hivv now" data-hivv-cmd-why="the whole hive in one screen, in your terminal"></button>
     </div>
     <div class="meta">
       <span>uptime: <b id="banner-uptime">—</b></span>
@@ -312,6 +313,7 @@
       <h3>
         Live Request Stream
         <span class="live"><span class="pulse"></span>streaming</span>
+        <button type="button" class="hivv-cmd-chip" data-hivv-cmd="hivv feed" data-hivv-cmd-why="the same stream, in your terminal"></button>
       </h3>
       <div class="stream" id="stream">
         <div class="stream-empty">Waiting for requests…</div>
@@ -323,14 +325,14 @@
 
     <div>
       <div class="panel" style="margin-bottom: 16px;">
-        <h3>Local Backends</h3>
+        <h3>Local Backends <button type="button" class="hivv-cmd-chip" data-hivv-cmd="hivv debug" data-hivv-cmd-why="the same local-AI inventory, in your terminal"></button></h3>
         <div id="backends">
           <div class="stream-empty">Scanning ports…</div>
         </div>
       </div>
 
       <div class="panel">
-        <h3>Models in Rotation</h3>
+        <h3>Models in Rotation <button type="button" class="hivv-cmd-chip" data-hivv-cmd="hivv models" data-hivv-cmd-why="the same catalog, in your terminal"></button></h3>
         <div class="model-grid" id="models">
           <div class="stream-empty">Loading…</div>
         </div>
@@ -352,6 +354,7 @@
 
 </div>
 
+<script src="/js/hivv-cmd.js"></script>
 <script>
 (async () => {
   const $ = (id) => document.getElementById(id);

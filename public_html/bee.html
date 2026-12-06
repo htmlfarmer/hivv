@@ -273,7 +273,7 @@
     <!-- Local AI Tab -->
     <div id="tab-local" class="tab-content">
       <div class="card card-accent-green">
-        <h2>🌐 Local AI Setup</h2>
+        <h2>🌐 Local AI Setup<button type="button" class="hivv-cmd-chip" data-hivv-cmd="hivv llm detect" data-hivv-cmd-why="the local AI servers this box can see, in your terminal"></button></h2>
         <p style="color:#888;margin-bottom:16px;">Connect to AI running on your network. Enter an IP and scan for common ports.</p>
 
         <div style="display:flex;gap:10px;margin-bottom:16px;">
@@ -309,6 +309,7 @@
 </div>
 
 <script src="/js/shared.js"></script>
+<script src="/js/hivv-cmd.js"></script>
 <script>
 const $ = (s) => document.querySelector(s);
 const $$ = (s) => document.querySelectorAll(s);

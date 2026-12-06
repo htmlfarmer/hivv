@@ -134,7 +134,7 @@
 
     <section class="viz-panel s7" id="viz-flow" data-viz="flow"
       title="source: /api/provenance/requests?view=public (recent transport + answered_by_node) · roster from /api/observatory/network">
-      <h2>1 · Live request flow</h2>
+      <h2>1 · Live request flow <button type="button" class="hivv-cmd-chip" data-hivv-cmd="hivv speeds" data-hivv-cmd-why="the same request ledger, in your terminal"></button></h2>
       <div class="viz-body">
         <p class="viz-note" id="viz-flow-note">waiting for data…</p>
         <div id="viz-flow-svg" class="viz-svgbox"></div>
@@ -163,7 +163,7 @@
 
     <section class="viz-panel s6" id="viz-speed" data-viz="speed"
       title="source: /api/hive/perf (measured EWMA, solid) · /api/models (catalog estimate, hatched)">
-      <h2>3 · Model speed — measured vs estimated</h2>
+      <h2>3 · Model speed — measured vs estimated <button type="button" class="hivv-cmd-chip" data-hivv-cmd="hivv speeds" data-hivv-cmd-why="the same measured speeds, in your terminal"></button></h2>
       <div class="viz-body">
         <p class="viz-note" id="viz-speed-note">waiting for data…</p>
         <div class="viz-chart"><canvas id="viz-speed-canvas"></canvas></div>
@@ -172,7 +172,7 @@
 
     <section class="viz-panel s6" id="viz-tps" data-viz="tps"
       title="source: /api/hive/timeline — avg_tps per usage_logs bucket">
-      <h2>4 · Tokens/sec timeline</h2>
+      <h2>4 · Tokens/sec timeline <button type="button" class="hivv-cmd-chip" data-hivv-cmd-for="/api/hive/timeline"></button></h2>
       <div class="viz-body">
         <p class="viz-note" id="viz-tps-note">waiting for data…</p>
         <div class="viz-chart"><canvas id="viz-tps-canvas"></canvas></div>
@@ -182,7 +182,7 @@
 
     <section class="viz-panel s6" id="viz-lat" data-viz="latency"
       title="source: /api/provenance/requests?view=public (histogram of duration_ms) + /api/provenance/stats?view=public (windowed p50/p95)">
-      <h2>5 · Latency distribution</h2>
+      <h2>5 · Latency distribution <button type="button" class="hivv-cmd-chip" data-hivv-cmd="hivv speeds" data-hivv-cmd-why="the same measured speeds, in your terminal"></button></h2>
       <div class="viz-body">
         <p class="viz-note" id="viz-lat-note">waiting for data…</p>
         <div class="viz-chart"><canvas id="viz-lat-canvas"></canvas></div>
@@ -192,7 +192,7 @@
 
     <section class="viz-panel s6" id="viz-err" data-viz="errors"
       title="source: /api/hive/timeline (requests vs ok per bucket) · error classes from /api/telemetry/overview (in-process since restart)">
-      <h2>6 · Error-rate timeline</h2>
+      <h2>6 · Error-rate timeline <button type="button" class="hivv-cmd-chip" data-hivv-cmd="hivv problems" data-hivv-cmd-why="what is breaking, right now"></button></h2>
       <div class="viz-body">
         <p class="viz-note" id="viz-err-note">waiting for data…</p>
         <div class="viz-chart"><canvas id="viz-err-canvas"></canvas></div>
@@ -202,7 +202,7 @@
 
     <section class="viz-panel s6" id="viz-gpu" data-viz="gpu"
       title="source: /api/control/nodes — GPU util + VRAM as reported in each bee's heartbeat (node-claimed)">
-      <h2>7 · GPU utilization</h2>
+      <h2>7 · GPU utilization <button type="button" class="hivv-cmd-chip" data-hivv-cmd="hivv top" data-hivv-cmd-why="gpu per bee, right now"></button></h2>
       <div class="viz-body">
         <p class="viz-note" id="viz-gpu-note">waiting for data…</p>
         <div id="viz-gpu-content" class="viz-meters"></div>
@@ -211,7 +211,7 @@
 
     <section class="viz-panel s6" id="viz-mem" data-viz="memory"
       title="source: /api/control/nodes — memory % as reported in each bee's heartbeat (node-claimed)">
-      <h2>8 · Memory utilization</h2>
+      <h2>8 · Memory utilization <button type="button" class="hivv-cmd-chip" data-hivv-cmd="hivv top" data-hivv-cmd-why="memory per bee, right now"></button></h2>
       <div class="viz-body">
         <p class="viz-note" id="viz-mem-note">waiting for data…</p>
         <div id="viz-mem-content" class="viz-meters"></div>
@@ -230,7 +230,7 @@
 
     <section class="viz-panel s6" id="viz-radar" data-viz="radar"
       title="source: /api/models (declared capabilities + estimated speed) + /api/control/costs/summary (list prices) — declared, not measured">
-      <h2>11 · Model capability radar</h2>
+      <h2>11 · Model capability radar <button type="button" class="hivv-cmd-chip" data-hivv-cmd-for="/api/models"></button></h2>
       <div class="viz-body">
         <p class="viz-note" id="viz-radar-note">waiting for data…</p>
         <div class="viz-chart"><canvas id="viz-radar-canvas"></canvas></div>
@@ -240,7 +240,7 @@
 
     <section class="viz-panel s6" id="viz-cost" data-viz="cost"
       title="source: /api/provenance/requests?view=public (cost_usd per hourly bucket) + /api/provenance/stats?view=public (window total)">
-      <h2>12 · Cost efficiency — cost per successful request</h2>
+      <h2>12 · Cost efficiency — cost per successful request <button type="button" class="hivv-cmd-chip" data-hivv-cmd="hivv cost" data-hivv-cmd-why="the same ledger, in dollars"></button></h2>
       <div class="viz-body">
         <p class="viz-note" id="viz-cost-note">waiting for data…</p>
         <div class="viz-chart"><canvas id="viz-cost-canvas"></canvas></div>
@@ -250,7 +250,7 @@
 
     <section class="viz-panel s6" id="viz-queue" data-viz="queue"
       title="source: /api/telemetry/overview (task queue by state) + /api/relay/stats (relay) + samples taken by this page">
-      <h2>13 · Queue depth</h2>
+      <h2>13 · Queue depth <button type="button" class="hivv-cmd-chip" data-hivv-cmd-for="/api/telemetry/tasks"></button></h2>
       <div class="viz-body">
         <p class="viz-note" id="viz-queue-note">waiting for data…</p>
         <div class="viz-chart-sm"><canvas id="viz-queue-canvas"></canvas></div>
@@ -261,7 +261,7 @@
 
     <section class="viz-panel s6" id="viz-avail" data-viz="availability"
       title="source: /api/free/observatory + /api/free/status (free pools) + /api/observatory/measure (circuit breakers)">
-      <h2>14 · Provider availability</h2>
+      <h2>14 · Provider availability <button type="button" class="hivv-cmd-chip" data-hivv-cmd="hivv free status" data-hivv-cmd-why="the free pool status, in your terminal"></button></h2>
       <div class="viz-body">
         <p class="viz-note" id="viz-avail-note">waiting for data…</p>
         <div id="viz-avail-content"></div>
@@ -293,5 +293,6 @@
 <script src="/js/hivv-live.js"></script>
 <script src="/js/viz.js"></script>
 <script src="/js/hivv-nav.js"></script>
+<script src="/js/hivv-cmd.js"></script>
 </body>
 </html>

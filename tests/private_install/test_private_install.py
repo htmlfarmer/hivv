@@ -246,10 +246,21 @@ def main() -> int:
         print("\n== 6. hive doors 404 (fail-closed partition) ==")
         for path in ("/api/relay/jobs", "/api/hive/leaderboard", "/api/keys/donate",
                      "/api/nodes/register", "/api/ip-info", "/api/free/providers",
-                     "/mcp", "/veil/space-hook", "/api/agents"):
+                     "/veil/space-hook", "/api/agents"):
             code, body = http_status(base + path)
             ok = code == 404 and "disabled_in_private_mode" in body
             check(f"404 {path}", ok, f"got {code}: {body[:80]}")
+        # /mcp is KEPT by decision (A4.7, PRIVATE_KEEP) — MCP and A2A stay
+        # mounted in private mode. Listing it as dropped while keeping the
+        # door would be "a partition that lies about itself", which is the
+        # exact wording of the comment in private-mode.js. Assert the
+        # DECISION instead: a GET reaches the transport, which answers 405
+        # (GET not allowed) — a mounted door refusing a method, not a
+        # dropped one.
+        code, body = http_status(base + "/mcp")
+        check("kept: /mcp answers instead of 404 (A4.7)",
+              code != 404 and "disabled_in_private_mode" not in body,
+              f"got {code}: {body[:80]}")
 
         print("\n== 7. kept doors still work ==")
         code, _ = http_status(f"{base}/")

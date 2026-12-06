@@ -311,7 +311,7 @@
       <div class="grid-2">
         <div class="panel">
           <div class="panel-header">
-            <h3>🌍 Network Map</h3>
+            <h3>🌍 Network Map <button type="button" class="hivv-cmd-chip" data-hivv-cmd="hivv nodes" data-hivv-cmd-why="the same roster with coordinates, in your terminal"></button></h3>
             <span class="tag tag-green" id="map-count">0 nodes</span>
           </div>
           <div class="panel-body no-pad">
@@ -320,7 +320,7 @@
         </div>
         <div class="panel">
           <div class="panel-header">
-            <h3>🔗 Network Graph</h3>
+            <h3>🔗 Network Graph <button type="button" class="hivv-cmd-chip" data-hivv-cmd="hivv nodes" data-hivv-cmd-why="the same graph of bees, in your terminal"></button></h3>
             <span class="tag tag-blue">live</span>
           </div>
           <div class="panel-body no-pad" style="height:300px;position:relative">
@@ -332,11 +332,11 @@
       <!-- CHARTS ROW: real throughput + latency (from usage ledger) -->
       <div class="grid-2">
         <div class="panel">
-          <div class="panel-header"><h3>📈 Throughput <span style="color:var(--text-dim);font-weight:400;font-size:.72rem">requests + tokens / interval</span></h3><span class="tag tag-green" id="tp-window">72h</span></div>
+          <div class="panel-header"><h3>📈 Throughput <span style="color:var(--text-dim);font-weight:400;font-size:.72rem">requests + tokens / interval</span> <button type="button" class="hivv-cmd-chip" data-hivv-cmd="hivv story" data-hivv-cmd-why="the same timeline as narrative, in your terminal"></button></h3><span class="tag tag-green" id="tp-window">72h</span></div>
           <div class="panel-body"><div class="chart-wrap"><canvas id="chart-throughput"></canvas></div></div>
         </div>
         <div class="panel">
-          <div class="panel-header"><h3>⏱ Latency <span style="color:var(--text-dim);font-weight:400;font-size:.72rem">p50 vs p95 (ms)</span></h3><span class="tag tag-orange">live</span></div>
+          <div class="panel-header"><h3>⏱ Latency <span style="color:var(--text-dim);font-weight:400;font-size:.72rem">p50 vs p95 (ms)</span> <button type="button" class="hivv-cmd-chip" data-hivv-cmd="hivv speeds" data-hivv-cmd-why="the same measured speeds, in your terminal"></button></h3><span class="tag tag-orange">live</span></div>
           <div class="panel-body"><div class="chart-wrap"><canvas id="chart-latency"></canvas></div></div>
         </div>
       </div>
@@ -344,12 +344,12 @@
       <!-- MODEL MIX + LIVE REQUEST TICKER -->
       <div class="grid-2">
         <div class="panel">
-          <div class="panel-header"><h3>🎯 Model Mix <span style="color:var(--text-dim);font-weight:400;font-size:.72rem">by requests</span></h3></div>
+          <div class="panel-header"><h3>🎯 Model Mix <span style="color:var(--text-dim);font-weight:400;font-size:.72rem">by requests</span> <button type="button" class="hivv-cmd-chip" data-hivv-cmd="hivv models" data-hivv-cmd-why="the same catalog, in your terminal"></button></h3></div>
           <div class="panel-body"><div class="chart-wrap"><canvas id="chart-providers"></canvas></div></div>
         </div>
         <div class="panel">
           <div class="panel-header">
-            <h3><span class="live-dot"></span> Live Request Stream <span style="color:var(--text-dim);font-weight:400;font-size:.7rem">what the hive is serving right now</span></h3>
+            <h3><span class="live-dot"></span> Live Request Stream <button type="button" class="hivv-cmd-chip" data-hivv-cmd="hivv feed" data-hivv-cmd-why="the same stream, in your terminal"></button> <span style="color:var(--text-dim);font-weight:400;font-size:.7rem">what the hive is serving right now</span></h3>
             <span class="tag tag-blue" id="ticker-rate">--</span>
           </div>
           <div class="panel-body no-pad">
@@ -363,7 +363,7 @@
       <!-- ACTIVITY FEED -->
       <div class="panel">
         <div class="panel-header">
-          <h3>⚡ Network Activity</h3>
+          <h3>⚡ Network Activity <button type="button" class="hivv-cmd-chip" data-hivv-cmd="hivv feed" data-hivv-cmd-why="the same activity feed, in your terminal"></button></h3>
           <button class="btn btn-outline" onclick="refreshFeed()">↻ refresh</button>
         </div>
         <div class="panel-body no-pad" style="max-height:200px;overflow-y:auto" id="activity-feed">
@@ -381,7 +381,7 @@
       </div>
       <div class="panel">
         <div class="panel-header">
-          <h3>🖥️ All Nodes</h3>
+          <h3>🖥️ All Nodes <button type="button" class="hivv-cmd-chip" data-hivv-cmd="hivv nodes" data-hivv-cmd-why="the same roster, in your terminal"></button></h3>
           <button class="btn btn-outline" onclick="refreshNodes()">↻ refresh</button>
         </div>
         <div class="panel-body no-pad" id="node-list">
@@ -393,7 +393,7 @@
     <!-- ═══ MODELS VIEW ═══ -->
     <div id="view-models" style="display:none">
       <div class="panel">
-        <div class="panel-header"><h3>🤖 Available Models</h3></div>
+        <div class="panel-header"><h3>🤖 Available Models <button type="button" class="hivv-cmd-chip" data-hivv-cmd="hivv models" data-hivv-cmd-why="the same catalog, in your terminal"></button></h3></div>
         <div class="panel-body no-pad" id="model-list">
           <div style="padding:20px;text-align:center;color:var(--text-dim)">loading models...</div>
         </div>
@@ -403,7 +403,7 @@
     <!-- ═══ HIVE VIEW (honey, goals, measured speed, relay) ═══ -->
     <div id="view-hive" style="display:none">
       <div class="panel">
-        <div class="panel-header"><h3>🐝 This Week's Hive Goal</h3>
+        <div class="panel-header"><h3>🐝 This Week's Hive Goal <button type="button" class="hivv-cmd-chip" data-hivv-cmd="hivv honey" data-hivv-cmd-why="the same goal, in your terminal"></button></h3>
           <button class="btn btn-outline" onclick="refreshHive()">↻ refresh</button></div>
         <div class="panel-body" id="hive-goal">
           <div style="padding:20px;text-align:center;color:var(--text-dim)">loading...</div>
@@ -412,7 +412,7 @@
 
       <!-- BEE SPEED RACE (animated, measured t/s) -->
       <div class="panel" style="margin-top:16px">
-        <div class="panel-header"><h3>🏁 Bee Speed Race <span style="color:var(--text-dim);font-weight:400;font-size:.72rem">measured tokens/sec — direct hops</span></h3><span class="tag tag-blue">live EWMA</span></div>
+        <div class="panel-header"><h3>🏁 Bee Speed Race <span style="color:var(--text-dim);font-weight:400;font-size:.72rem">measured tokens/sec — direct hops</span> <button type="button" class="hivv-cmd-chip" data-hivv-cmd="hivv top" data-hivv-cmd-why="the same ranking, in your terminal"></button></h3><span class="tag tag-blue">live EWMA</span></div>
         <div class="panel-body">
           <div class="race" id="speed-race"><div style="padding:16px;text-align:center;color:var(--text-dim)">speeds appear after the first routed chats ⚡</div></div>
         </div>
@@ -420,20 +420,20 @@
 
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-top:16px">
         <div class="panel">
-          <div class="panel-header"><h3>🏆 Top Bees — Leaderboard</h3></div>
+          <div class="panel-header"><h3>🏆 Top Bees — Leaderboard <button type="button" class="hivv-cmd-chip" data-hivv-cmd="hivv honey --board" data-hivv-cmd-why="the same board, in your terminal"></button></h3></div>
           <div class="panel-body no-pad" id="hive-leaderboard">
             <div style="padding:20px;text-align:center;color:var(--text-dim)">loading...</div>
           </div>
         </div>
         <div class="panel">
-          <div class="panel-header"><h3>⚡ Measured Speed — node · model · t/s</h3></div>
+          <div class="panel-header"><h3>⚡ Measured Speed — node · model · t/s <button type="button" class="hivv-cmd-chip" data-hivv-cmd="hivv speeds" data-hivv-cmd-why="the same speed log, in your terminal"></button></h3></div>
           <div class="panel-body no-pad" id="hive-perf">
             <div style="padding:20px;text-align:center;color:var(--text-dim)">loading...</div>
           </div>
         </div>
       </div>
       <div class="panel" style="margin-top:16px">
-        <div class="panel-header"><h3>📡 Relay Queue — jobs for NAT'd volunteer bees</h3></div>
+        <div class="panel-header"><h3>📡 Relay Queue — jobs for NAT'd volunteer bees <button type="button" class="hivv-cmd-chip" data-hivv-cmd="hivv tasks" data-hivv-cmd-why="the same live task window, in your terminal"></button></h3></div>
         <div class="panel-body" id="hive-relay">loading...</div>
       </div>
     </div>
@@ -447,14 +447,14 @@
         <div class="metric-card orange"><div class="label">Frontier Tiers</div><div class="value" id="cap-frontier">--</div><div class="sub">money · physical — locked until paired</div></div>
       </div>
       <div class="panel">
-        <div class="panel-header"><h3>🧬 What the Hive Can Do</h3>
+        <div class="panel-header"><h3>🧬 What the Hive Can Do <button type="button" class="hivv-cmd-chip" data-hivv-cmd="hivv cap list" data-hivv-cmd-why="the same capability list, in your terminal"></button></h3>
           <button class="btn btn-outline" onclick="refreshCaps()">↻ refresh</button></div>
         <div class="panel-body no-pad" id="cap-table">
           <div style="padding:20px;text-align:center;color:var(--text-dim)">loading capabilities...</div>
         </div>
       </div>
       <div class="panel">
-        <div class="panel-header"><h3>🗺️ Route Planner — dry-run, never executes</h3></div>
+        <div class="panel-header"><h3>🗺️ Route Planner — dry-run, never executes <button type="button" class="hivv-cmd-chip" data-hivv-cmd="hivv route" data-hivv-cmd-why="the same dry-run, in your terminal"></button></h3></div>
         <div class="panel-body">
           <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:12px">
             <select id="rp-mode" style="background:var(--bg);border:1px solid var(--border);border-radius:6px;padding:6px 10px;color:var(--text);font-size:.8rem">
@@ -483,17 +483,17 @@
       <!-- VERDICT MIX + HASH-CHAIN VISUALIZER -->
       <div class="grid-2" style="margin-bottom:16px">
         <div class="panel">
-          <div class="panel-header"><h3>⚖️ Verdict Mix <span style="color:var(--text-dim);font-weight:400;font-size:.72rem">allow / ask / deny</span></h3><span class="tag tag-green">since boot</span></div>
+          <div class="panel-header"><h3>⚖️ Verdict Mix <span style="color:var(--text-dim);font-weight:400;font-size:.72rem">allow / ask / deny</span> <button type="button" class="hivv-cmd-chip" data-hivv-cmd="hivv policy history" data-hivv-cmd-why="the same verdicts, in your terminal"></button></h3><span class="tag tag-green">since boot</span></div>
           <div class="panel-body"><div class="chart-wrap" style="height:210px"><canvas id="chart-verdicts"></canvas></div></div>
         </div>
         <div class="panel">
-          <div class="panel-header"><h3>🔗 Audit Chain <span style="color:var(--text-dim);font-weight:400;font-size:.72rem">each block hashes the previous</span></h3><span class="tag" id="chain-badge">--</span></div>
+          <div class="panel-header"><h3>🔗 Audit Chain <span style="color:var(--text-dim);font-weight:400;font-size:.72rem">each block hashes the previous</span> <button type="button" class="hivv-cmd-chip" data-hivv-cmd="hivv policy verify" data-hivv-cmd-why="verify the same chain, in your terminal"></button></h3><span class="tag" id="chain-badge">--</span></div>
           <div class="panel-body" style="overflow-x:auto"><div id="chain-viz" style="display:flex;gap:6px;align-items:center;min-height:96px"><span style="color:var(--text-dim)">loading chain…</span></div></div>
         </div>
       </div>
 
       <div class="panel">
-        <div class="panel-header"><h3>🔐 Pending Approvals — the MAYBE queue</h3>
+        <div class="panel-header"><h3>🔐 Pending Approvals — the MAYBE queue <button type="button" class="hivv-cmd-chip" data-hivv-cmd="hivv approve --list" data-hivv-cmd-why="the same queue, in your terminal"></button></h3>
           <button class="btn btn-outline" onclick="refreshPolicy()">↻ refresh</button></div>
         <div class="panel-body no-pad" id="pl-grants">
           <div style="padding:20px;text-align:center;color:var(--text-dim)">loading grants...</div>
@@ -501,17 +501,17 @@
       </div>
       <div class="grid-2">
         <div class="panel">
-          <div class="panel-header"><h3>⚖️ Default Policy per Capability</h3></div>
+          <div class="panel-header"><h3>⚖️ Default Policy per Capability <button type="button" class="hivv-cmd-chip" data-hivv-cmd="hivv policy" data-hivv-cmd-why="the same defaults, in your terminal"></button></h3></div>
           <div class="panel-body no-pad" id="pl-defaults">loading...</div>
         </div>
         <div class="panel">
-          <div class="panel-header"><h3>🧾 Audit Trail — hash-chained</h3>
+          <div class="panel-header"><h3>🧾 Audit Trail — hash-chained <button type="button" class="hivv-cmd-chip" data-hivv-cmd="hivv policy history" data-hivv-cmd-why="the same trail, in your terminal"></button></h3>
             <button class="btn btn-outline" onclick="verifyChain()">🔎 verify</button></div>
           <div class="panel-body no-pad" style="max-height:320px;overflow-y:auto" id="pl-audit">loading...</div>
         </div>
       </div>
       <div class="panel">
-        <div class="panel-header"><h3>🧩 HIVV POLICY — the eight-tuple</h3></div>
+        <div class="panel-header"><h3>🧩 HIVV POLICY — the eight-tuple <button type="button" class="hivv-cmd-chip" data-hivv-cmd="hivv policy show" data-hivv-cmd-why="the same policy, in your terminal"></button></h3></div>
         <div class="panel-body" id="pl-tuple" style="font-size:.8rem;color:var(--text-dim)">loading...</div>
       </div>
     </div>
@@ -538,7 +538,7 @@
         <div class="metric-card purple"><div class="label">Requests</div><div class="value" id="c-reqs">--</div></div>
       </div>
       <div class="panel">
-        <div class="panel-header"><h3>💰 Cost by Provider</h3></div>
+        <div class="panel-header"><h3>💰 Cost by Provider <button type="button" class="hivv-cmd-chip" data-hivv-cmd="hivv cost" data-hivv-cmd-why="the same bill, in your terminal"></button></h3></div>
         <div class="panel-body"><div class="chart-wrap"><canvas id="chart-costs"></canvas></div></div>
       </div>
     </div>
@@ -561,7 +561,7 @@
 
       <div class="panel">
         <div class="panel-header">
-          <h3>🧰 The Toolkit <span style="color:var(--text-dim);font-weight:400;font-size:.72rem">what every bee and every AI can reach — with its measured usage</span></h3>
+          <h3>🧰 The Toolkit <span style="color:var(--text-dim);font-weight:400;font-size:.72rem">what every bee and every AI can reach — with its measured usage</span> <button type="button" class="hivv-cmd-chip" data-hivv-cmd="hivv tools list" data-hivv-cmd-why="the same catalog, in your terminal"></button></h3>
           <button class="btn btn-outline" id="tl-refresh">↻ refresh</button>
         </div>
         <div class="panel-body"><div id="tl-list">loading…</div></div>
@@ -596,7 +596,7 @@
       <!-- LIVE TEST -->
       <div class="panel">
         <div class="panel-header">
-          <h3>🧪 Run a benchmark <span style="color:var(--text-dim);font-weight:400;font-size:.72rem">the hub runs and grades it — deterministic graders, no judge model</span></h3>
+          <h3>🧪 Run a benchmark <span style="color:var(--text-dim);font-weight:400;font-size:.72rem">the hub runs and grades it — deterministic graders, no judge model</span> <button type="button" class="hivv-cmd-chip" data-hivv-cmd="hivv benchmark" data-hivv-cmd-why="run the same benchmark, in your terminal"></button></h3>
         </div>
         <div class="panel-body">
           <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end;margin-bottom:12px">
@@ -630,7 +630,7 @@
       <!-- THE MODEL BOARD -->
       <div class="panel">
         <div class="panel-header">
-          <h3>🧠 Model rankings <span style="color:var(--text-dim);font-weight:400;font-size:.72rem">measured, not rated — quality ranks on the Wilson lower bound</span></h3>
+          <h3>🧠 Model rankings <span style="color:var(--text-dim);font-weight:400;font-size:.72rem">measured, not rated — quality ranks on the Wilson lower bound</span> <button type="button" class="hivv-cmd-chip" data-hivv-cmd="hivv eval report" data-hivv-cmd-why="the same rankings, in your terminal"></button></h3>
           <button class="btn btn-outline" id="bn-refresh">↻ refresh</button>
         </div>
         <div class="panel-body"><div id="bn-board">loading…</div></div>
@@ -638,7 +638,7 @@
 
       <!-- RECENT RUNS -->
       <div class="panel">
-        <div class="panel-header"><h3>📜 Recent runs <span style="color:var(--text-dim);font-weight:400;font-size:.72rem">who measured what, and when</span></h3></div>
+        <div class="panel-header"><h3>📜 Recent runs <span style="color:var(--text-dim);font-weight:400;font-size:.72rem">who measured what, and when</span> <button type="button" class="hivv-cmd-chip" data-hivv-cmd="hivv eval report" data-hivv-cmd-why="the same runs, in your terminal"></button></h3></div>
         <div class="panel-body"><div id="bn-recent">loading…</div></div>
       </div>
     </div>
@@ -646,7 +646,7 @@
     <!-- ═══ NETWORK VIEW ═══ -->
     <div id="view-network" style="display:none">
       <div class="panel">
-        <div class="panel-header"><h3>🌐 Network Topology</h3></div>
+        <div class="panel-header"><h3>🌐 Network Topology <button type="button" class="hivv-cmd-chip" data-hivv-cmd="hivv nodes" data-hivv-cmd-why="the same topology, in your terminal"></button></h3></div>
         <div class="panel-body" style="height:400px;position:relative">
           <svg id="topology-svg" style="width:100%;height:100%"></svg>
         </div>
@@ -668,7 +668,7 @@
       <!-- TRUST BANDS — belief distribution across the hive (no node ids) -->
       <div class="panel">
         <div class="panel-header">
-          <h3>🛡️ Trust Bands <span style="color:var(--text-dim);font-weight:400;font-size:.72rem">how much the hub believes each bee — intelligence, never permission</span></h3>
+          <h3>🛡️ Trust Bands <span style="color:var(--text-dim);font-weight:400;font-size:.72rem">how much the hub believes each bee — intelligence, never permission</span> <button type="button" class="hivv-cmd-chip" data-hivv-cmd="hivv guard status" data-hivv-cmd-why="the same trust view, in your terminal"></button></h3>
           <span class="tag tag-blue" id="gd-band-total">-- bees</span>
         </div>
         <div class="panel-body">
@@ -680,7 +680,7 @@
       <!-- ACTIVE SIGNALS — kind × count chips + the per-signal log -->
       <div class="panel">
         <div class="panel-header">
-          <h3>📡 Active Signals <span style="color:var(--text-dim);font-weight:400;font-size:.72rem">severity coloured like the CLI — critical · high · medium · low</span></h3>
+          <h3>📡 Active Signals <span style="color:var(--text-dim);font-weight:400;font-size:.72rem">severity coloured like the CLI — critical · high · medium · low</span> <button type="button" class="hivv-cmd-chip" data-hivv-cmd="hivv guard signals" data-hivv-cmd-why="the same signals, in your terminal"></button></h3>
           <button class="btn btn-outline" onclick="refreshGuard()">↻ refresh</button>
         </div>
         <div class="panel-body no-pad">
@@ -696,7 +696,7 @@
       <!-- WORST BEES — weakest trust first (operator view only) -->
       <div class="panel" id="gd-worst-panel">
         <div class="panel-header">
-          <h3>⚖️ Weakest Trust <span style="color:var(--text-dim);font-weight:400;font-size:.72rem">worst first — belief about behaviour, never a permission</span></h3>
+          <h3>⚖️ Weakest Trust <span style="color:var(--text-dim);font-weight:400;font-size:.72rem">worst first — belief about behaviour, never a permission</span> <button type="button" class="hivv-cmd-chip" data-hivv-cmd="hivv guard signals" data-hivv-cmd-why="the same signals, in your terminal"></button></h3>
         </div>
         <div class="panel-body no-pad" id="gd-worst">
           <div style="padding:20px;text-align:center;color:var(--text-dim)">loading...</div>
@@ -710,7 +710,7 @@
     <!-- ═══ CHAT VIEW ═══ -->
     <div id="view-chat" style="display:none">
       <div class="panel" style="height:calc(100vh - 120px);display:flex;flex-direction:column">
-        <div class="panel-header"><h3>💬 AI Chat</h3></div>
+        <div class="panel-header"><h3>💬 AI Chat <button type="button" class="hivv-cmd-chip" data-hivv-cmd="hivv chat" data-hivv-cmd-why="the same chat, from your terminal"></button></h3></div>
         <div class="panel-body" style="flex:1;overflow-y:auto" id="chat-messages"></div>
         <!-- The suggestions: ONE component, live chips (related to what you are
              typing — including the stats pivot — plus something different).
@@ -726,7 +726,7 @@
     <!-- ═══ ADD AI VIEW ═══ -->
     <div id="view-addai" style="display:none">
       <div class="panel">
-        <div class="panel-header"><h3>➕ Add AI to the Network</h3></div>
+        <div class="panel-header"><h3>➕ Add AI to the Network <button type="button" class="hivv-cmd-chip" data-hivv-cmd="hivv add" data-hivv-cmd-why="add one from your terminal"></button></h3></div>
         <div class="panel-body">
           <p style="color:var(--text-dim);margin-bottom:16px;font-size:.85rem">Add any AI provider — cloud or local — to the hivv network. It becomes available to all nodes.</p>
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;max-width:600px">
@@ -779,6 +779,7 @@
      bottom. Same file live/, map/ and system.html already use. -->
 <script src="/js/hivv-cadence.js"></script>
 <script src="/js/hivv-live-stream.js"></script>
+<script src="/js/hivv-cmd.js"></script>
 
 <script>
 // ── GLOBALS ──

@@ -437,7 +437,7 @@
     <!-- Tri-State Status Summary Banner -->
     <div class="control-header-banner">
       <div class="banner-title">
-        <h1>HIVV SYSTEM GOVERNANCE STATE</h1>
+        <h1>HIVV SYSTEM GOVERNANCE STATE <button type="button" class="hivv-cmd-chip" data-hivv-cmd="hivv policy" data-hivv-cmd-why="the YES / MAYBE / NO rules + audit, in your terminal"></button></h1>
         <p>Real-time telemetry, zero-trust permissions, and agent execution provenance.</p>
       </div>
       <div class="tristate-summary">
@@ -665,6 +665,7 @@
     </div>
   </div>
 
+<script src="/js/hivv-cmd.js"></script>
 <script>
 (function() {
   let sessionToken = localStorage.getItem('hivv_session_token');
