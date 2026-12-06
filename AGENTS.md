@@ -1905,9 +1905,17 @@ pm2 logs hivv-ai-gateway --lines 20 | grep -i "discover\|register"
 ## CLI Commands (hivv-cli.py)
 
 ### Node Management
-- `hivv start` — start the node agent (registers with hub, heartbeats every 60s)
-- `hivv stop` — stop the local agent
+- `hivv on` — **the intent verb**: start agent + local tool server AND set up
+  auto-start, so the box is still up after a reboot. Clears a stale `hivv boot no`.
+- `hivv off` — the inverse: stop both, disable auto-start, stay off across a
+  reboot. Transient — the next `hivv on`/`hivv start` reverses it.
+- `hivv start` — start the node agent (registers with hub, heartbeats every 60s).
+  Also enables auto-start **unless** `hivv boot no` was set. Does not touch tools.
+- `hivv stop` — stop the local agent **for now** — the unit stays enabled, so it
+  returns at the next reboot. Prints a note saying so. Does not touch tools.
 - `hivv restart` — stop + start
+- `hivv boot yes|no` — the durable auto-start switch. `no` is the one thing
+  `hivv start` will not override; `hivv on` will.
 - `hivv status` — PID, uptime, last heartbeat, hub connection
 - `hivv info` — hub URL, version, install paths
 - `hivv free` — host memory + swap + disk + per-process RSS
@@ -1955,7 +1963,14 @@ pm2 logs hivv-ai-gateway --lines 20 | grep -i "discover\|register"
 - `hivv route [q] --mode=X [--json]` — dry-run routing planner (who answers & why, never executes)
 - `hivv mind [search Q | cards | show ID | similar ID | advertise --title T --abstract A | retract ID | link SRC --to DST | dedupe FILE | topics]` — HIVV-MIND: knowledge discovery across homes (advertisements only — documents never leave home; `hivv mind <words…>` searches)
 - `hivv exec '<code>' [--lang python|bash|node] [--file F] [--timeout ms]` — run code in the isolated hub sandbox (MAYBE→admin-approve→docker/bwrap jail: no net, quotas, ephemeral)
-- `hivv tools [list|status|on|off|share]` — the whole toolkit catalog (what the hive can do, what it costs, who shares what) + the local tool server
+- `hivv tools [list|status|on|off|share]` — the whole toolkit catalog (what the hive can do, what it costs, who shares what) + the local tool server.
+  **`on` survives a reboot, `off` stays off** — `on` enables the systemd unit
+  (and says whether lingering is needed), or `pm2 save`s the app, or warns that
+  this box has no service manager at all. `off` *disables* the unit and stops
+  pm2 — stopping is not deciding: a merely-stopped unit is still `enabled` and
+  came right back at the next boot **and** within one watchdog tick, because
+  `_tools_desired()` read that `enabled` as your intent. `off` now writes its own
+  `tools.disabled` flag which outranks every other signal (`tests/test_on_off.py`).
 - `hivv call <tool> [--json '{...}'] [--local|--via=node]` — invoke ANY tool in the catalog (web_search, current_time, calculator, web_fetch, http_request, code_interpreter, file_read, file_search, memory, text_parser, timezone_convert, translate). Old names still work
 - `hivv watch [status|on|off|run|reset]` — the watchdog: restart a stuck local service (tools · llama · agent) without ever looping. 2 failed probes → restart, growing backoff (120s→900s), 4 restarts → QUARANTINE (a human looks, `hivv watch reset`). The agent ticks it every heartbeat; `hivv watch on` adds a dedicated unit at 30s
 - `hivv fallback [--json]` — the escape hatch: where to get the CLI if hivv.org is down (install · rescue · update · help, all from the GitHub repo). Prints with NO network. The automatic update path never contacts GitHub — the flood law
