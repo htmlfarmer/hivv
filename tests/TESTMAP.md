@@ -188,6 +188,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `public_html/companies` | `tests/test_private_docs.py` |
 | `public_html/companies/AGENTS.md` | `tests/test_private_docs.py` |
 | `public_html/companies/README.md` | `tests/test_private_docs.py` |
+| `public_html/companies/backup-hivv.sh` | `tests/test_company_backups.py` |
 | `public_html/companies/install-hivv.sh` | `tests/test_airgap_bundle.py`, `tests/test_company_privacy.py` |
 | `public_html/control.html` | `tests/test_chat_attachments.py` |
 | `public_html/css/command.css` | `tests/test_console_noise.py` |
@@ -379,6 +380,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `tests/test_cli_private_refusal.py` | `public_html/hivv-cli.py` |
 | `tests/test_cli_spinner.py` | `public_html/hivv-cli.py` |
 | `tests/test_codemem.py` | `api/lib/relay.js`, `api/routes/code-routes.js`, `public_html/hivv-cli.py` |
+| `tests/test_company_backups.py` | `public_html/companies/backup-hivv.sh` |
 | `tests/test_company_privacy.py` | `api/lib/egress-policy.js`, `api/lib/privacy-mode.js`, `api/lib/router.js`, `api/server.js`, `public_html/companies/install-hivv.sh` |
 | `tests/test_company_provider_cli.py` | `public_html/hivv-cli.py` |
 | `tests/test_console_noise.py` | `api/routes/guard-routes.js`, `api/routes/policy-routes.js`, `public_html`, `public_html/command-center.html`, `public_html/css/command.css`, `public_html/js/hivv-guard-panel.js` |

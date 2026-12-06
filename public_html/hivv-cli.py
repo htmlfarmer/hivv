@@ -23864,6 +23864,8 @@ def cmd_company(args) -> None:
     as a pass.
     """
     import json as _json
+    import shutil as _shutil
+    import subprocess as _subprocess
     import urllib.request as _urlreq
 
     action = getattr(args, "action", None) or "status"
