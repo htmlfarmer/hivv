@@ -186,7 +186,18 @@ class TestAskingNeverHangs:
         assert mod._llm_ask_scope(None) == "system"
         assert "Where should the model live" not in capsys.readouterr().out
 
+    # The scope MENU is Linux-only BY DESIGN: system scope needs systemd,
+    # and AGENTS documents the call — "the menu is only OFFERED on Linux,
+    # where it can deliver the whole promise". `_llm_ask_scope` returns
+    # early on anything else, so these two assertions have never been
+    # satisfiable on a Mac (they only ever ran on the ubuntu leg).
+    @staticmethod
+    def _need_linux():
+        if not sys.platform.startswith("linux"):
+            pytest.skip("the scope menu is Linux-only by design — system scope needs systemd")
+
     def test_menu_offers_both_choices(self, monkeypatch, capsys):
+        self._need_linux()
         mod = _load_cli()
         monkeypatch.setattr(mod.sys.stdin, "isatty", lambda: True)
         monkeypatch.setattr(mod, "_llm_detect_scope", lambda: "user")
@@ -197,6 +208,7 @@ class TestAskingNeverHangs:
         assert "Just for me" in out and "System-wide" in out
 
     def test_menu_answer_two_selects_system(self, monkeypatch):
+        self._need_linux()
         mod = _load_cli()
         monkeypatch.setattr(mod.sys.stdin, "isatty", lambda: True)
         monkeypatch.setattr(mod, "_llm_detect_scope", lambda: "user")

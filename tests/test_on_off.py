@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import argparse
 import importlib.util
+import platform
 import os
 import subprocess
 import sys
@@ -827,10 +828,18 @@ class TestStartEnsuresBoot:
             cli, "_install_agent_boot",
             lambda start=True, scope="user": seen.setdefault("start", start) or (True, "installed"))
         changed, msg = cli._ensure_agent_boot(start=False)
-        assert seen["start"] is False
+        assert seen["start"] is False, "start=False must reach the installer on EVERY platform"
         assert changed is True
-        assert "not started" in msg
-        assert "enable" in msg
+        if platform.system() == "Darwin":
+            # launchd has no separate enable: installing the agent IS the
+            # whole operation, so there is no `systemctl enable` to report
+            # and no `not started` suffix to append. The BEHAVIOUR under
+            # test — start=False reaching the installer — is asserted above;
+            # this branch only pins the wording each platform honestly uses.
+            assert "auto-start: on" in msg, msg
+        else:
+            assert "not started" in msg, msg
+            assert "enable" in msg, msg
 
     def test_a_person_always_sees_the_auto_start_answer(self, monkeypatch):
         """"Will it still be here tomorrow?" is the question this whole
@@ -863,11 +872,25 @@ class TestStartEnsuresBoot:
         monkeypatch.setattr(cli, "_systemd_user_available", lambda: True)
         monkeypatch.setattr(cli, "_systemctl",
                             lambda *a: calls.append(a) or 0)
-        monkeypatch.setattr(cli, "_install_agent_boot",
-                            lambda start=True, scope="user": (True, "installed"))
+        seen = {}
+
+        def _install(start=True, scope="user"):
+            # a real def, not `setdefault(...) or (...)`: with start=True the
+            # setdefault returns True, `True or (...)` short-circuits to a
+            # bool, and the caller cannot unpack it.
+            seen["start"] = start
+            return (True, "installed")
+        monkeypatch.setattr(cli, "_install_agent_boot", _install)
         changed, msg = cli._ensure_agent_boot(start=True)
         assert changed is True
-        assert ("--user", "start", "hivv-agent.service") in calls, calls
+        assert seen.get("start") is True, "start=True must reach the installer on EVERY platform"
+        if platform.system() == "Darwin":
+            # launchd: installing the LaunchAgent IS enable+start — there is
+            # no systemctl to call, so an empty `calls` is correct here, not a
+            # missed start.
+            assert not calls, calls
+        else:
+            assert ("--user", "start", "hivv-agent.service") in calls, calls
         assert "not started" not in msg
 
 

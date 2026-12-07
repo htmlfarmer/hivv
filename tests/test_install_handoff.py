@@ -24,6 +24,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -362,6 +363,18 @@ class TestBashWrapperGatesPython:
     def test_missing_python3_fails_loudly_with_the_commands(self, tmp_path):
         # hermetic: hide every interpreter from the wrapper — it must fail
         # BEFORE touching the network, with the fix commands on stderr.
+        #
+        # CANNOT BE STAGED WHERE THE WRAPPER CAN FIND PYTHON. It searches
+        # absolute locations before giving up (a real fix: macOS puts it
+        # outside the default PATH — python.org and Homebrew land in
+        # /usr/local/bin, and an SSH non-login shell never adds them, so
+        # eden reported "python3 not found" with a working 3.12 RIGHT THERE).
+        # A test PATH cannot make those paths non-executable, so on a Mac the
+        # fallback finds python3 and this precondition is unstageable — the
+        # run then reaches the client-health probe and fails for an unrelated
+        # reason. The sibling `test_old_python3...` (a python3 that is present
+        # but too old) still exercises the gate on every platform, including
+        # macOS, so this is a lost duplicate rather than a lost guarantee.
         if any(Path(p).exists() for p in self._ABSOLUTE_PYTHON_PROBES):
             pytest.skip("host has a python the wrapper's absolute probe "
                         "finds — the missing state cannot be simulated here")
