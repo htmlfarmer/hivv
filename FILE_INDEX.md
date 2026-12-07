@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**897 files** · **858 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**898 files** · **859 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -77,6 +77,7 @@ _repository root — guides, plans, entry scripts_
 - `HIVV_ORBIT_PLAN.md` — HIVV-ORBIT — THE ORCHESTRATION BRAIN: a declared DAG of tasks, scheduled across the hive
 - `HIVV_PERSONAL_MODELS_PLAN.md` — HIVV — Personal Models & Scoped Access: YOUR gemma, YOUR muse, free, and only when YOU talk
 - `HIVV_PLAN.md` — HIVV.org — Plan: Fun · Easy · Helpful
+- `HIVV_PRIVATE_HANDOFF.md` — HIVV PRIVATE — HANDOFF: what is left, and how to help
 - `HIVV_PRIVATE_MESH_PLAN.md` — HIVV DISTRIBUTED WORK FABRIC — private mesh, encrypted collaboration, private knowledge
 - `HIVV_PRIVATE_PLAN.md` — HIVV_PRIVATE_PLAN.md — private company mode: two-session coordination
 - `HIVV_PULSE_PLAN.md` — HIVV-PULSE — Predictive Intelligence

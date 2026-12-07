@@ -17,6 +17,15 @@ this conversation onward. Nothing here is lost; nothing is tracked twice.
 
 ---
 
+# 🤝 HANDOFF — want to help? → [`HIVV_PRIVATE_HANDOFF.md`](HIVV_PRIVATE_HANDOFF.md)
+
+> The short list of **what is left**, self-contained, each task naming the test
+> that closes it — plus the parked list, the laws, and the known loose ends.
+> **No permission needed**: branch, test, propose ([`CONTRIBUTING.md`](CONTRIBUTING.md#for-ai-agents)).
+> Read and append [`PUSHLOG.md`](PUSHLOG.md) so the next session finds your work.
+
+---
+
 # ⏭ ACTIVE FOCUS (2026-12-06) → [`HIVV_FOCUS_C5_C10.md`](HIVV_FOCUS_C5_C10.md)
 
 > The next stretch of work is **C5 memory network + C10 security testing +

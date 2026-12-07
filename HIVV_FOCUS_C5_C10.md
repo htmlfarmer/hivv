@@ -7,6 +7,9 @@ it, it **selects** from it. Anything not listed here is explicitly
 [parked](#parked--everything-else-on-hold-with-a-reason), with the reason
 recorded, so nothing is lost and nothing competes for attention.
 
+**Want to pick up a task?** [`HIVV_PRIVATE_HANDOFF.md`](HIVV_PRIVATE_HANDOFF.md)
+has the short list — self-contained, each naming its test, no permission needed.
+
 Jump to: [C5 waves](#part-1--c5--hivv-memory-network) ·
 [C10 matrix](#part-2--c10--security-testing) ·
 [PARKED](#parked--everything-else-on-hold-with-a-reason)
