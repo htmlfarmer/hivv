@@ -26,6 +26,7 @@ import os
 import re
 import socket
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -199,7 +200,16 @@ class TestTheDeadEndNamesAnExactCommand:
         assert r.returncode == 1, (r.returncode, r.stdout[-800:], r.stderr[-800:])
         out = r.stdout + r.stderr
         assert "neither curl nor wget" in out
-        assert "apt-get install -y curl" in out or "install curl" in out
+        # Which REMEDY is right is platform truth, and the law is
+        # "never dead-end: name the exact command" — satisfied differently
+        # per OS. macOS ships curl, so there is nothing to install there and
+        # the honest fix is the PATH the wrapper could not see; a Linux box
+        # gets its package manager's install line. Hardcoding the Linux one
+        # turned this red on the mac leg (L3).
+        if sys.platform == "darwin":
+            assert "/usr/bin is on your PATH" in out, out[-500:]
+        else:
+            assert "apt-get install -y curl" in out or "install curl" in out, out[-500:]
         assert "Traceback" not in out
 
 
@@ -216,26 +226,57 @@ def hub_stub(tmp_path):
     # hivv.org and downloaded the genuine file.
     (tmp_path / "hivv-cli.py").write_bytes((PUBLIC / "hivv-cli.py").read_bytes())
 
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
-
-    proc = subprocess.Popen(
-        ["python3", "-m", "http.server", str(port), "--bind", "127.0.0.1"],
-        cwd=str(tmp_path), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-    )
-    url = f"http://127.0.0.1:{port}"
-    for _ in range(50):
+    # A port is picked, the socket is CLOSED, and only then does http.server
+    # try to bind it — so the stub can lose that race (and on the macOS leg
+    # it did: every run died with `curl: (28) Failed to connect ... after
+    # 7848 ms`, which is a symptom, never a cause). The old loop waited 5s
+    # and then YIELDED ANYWAY, so the test reported an 8-second curl timeout
+    # instead of the one line that would have named the real problem.
+    #
+    # Now: retry on a fresh port, and if none comes up, fail HERE with the
+    # server's own stderr — a fixture that cannot start must say so, not
+    # hand the test a dead URL.
+    proc = None
+    url = None
+    err_path = tmp_path / "hub-stub.stderr"
+    for _attempt in range(3):
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        errf = open(err_path, "ab")
+        proc = subprocess.Popen(
+            ["python3", "-m", "http.server", str(port), "--bind", "127.0.0.1"],
+            cwd=str(tmp_path), stdout=subprocess.DEVNULL, stderr=errf,
+        )
+        errf.close()
+        for _ in range(50):
+            try:
+                with socket.create_connection(("127.0.0.1", port), timeout=0.2):
+                    break
+            except OSError:
+                time.sleep(0.1)
+        else:
+            proc.terminate()
+            proc.wait(timeout=10)
+            proc = None
+            continue
+        url = f"http://127.0.0.1:{port}"
+        break
+    if url is None:
+        detail = ""
         try:
-            with socket.create_connection(("127.0.0.1", port), timeout=0.2):
-                break
+            detail = err_path.read_text(errors="replace")[-600:]
         except OSError:
-            time.sleep(0.1)
+            pass
+        raise AssertionError(
+            "the hub stub never started listening — the test cannot run "
+            f"(3 ports tried). http.server said: {detail!r}")
     try:
         yield url
     finally:
-        proc.terminate()
-        proc.wait(timeout=10)
+        if proc is not None:
+            proc.terminate()
+            proc.wait(timeout=10)
 
 
 @pytest.fixture()

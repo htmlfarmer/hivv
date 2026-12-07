@@ -100,6 +100,10 @@ public_html/bridge-status.json
 # left by a crashed deploy is recovered by the PID check instead of tripping
 # rail 3's dirty-tree refusal and hiding the real message.
 .deploy.lock
+# a dev-boot gateway writes its log/pid into the checkout — gen_file_index
+# indexes untracked files, so these would stale FILE_INDEX for everyone
+gateway.log
+gateway.pid
 
 # scratch commit-message files (a worktree habit, not a deliverable)
 msg.txt
