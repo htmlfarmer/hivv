@@ -10,6 +10,24 @@ scanned, because they leak in two different ways:
      deleted in 2025 is still fully public once the repo is pushed, and no
      .gitignore rule can reach it.
 
+  ── A NOTE ON B's SCOPE, READ THIS BEFORE YOU BLAME YOUR DIFF ──────────────
+  `scan_history()` walks `git rev-list --objects --all`. In a clone whose
+  `.git` is SHARED with other worktrees — as the production clone is — `--all`
+  sees every session's fetched refs (~300 of them), so a blob somebody ELSE
+  pushed can turn this scanner red on a tree you never changed. Observed
+  2026-12-05: the same test passed, then failed, on a byte-identical tree,
+  because upstream pushed `6c1cb9c` in the middle of a 37-minute run — and
+  the next session hit it again the same way.
+
+  It is NOT a false positive to suppress: that blob is real, in a real ref,
+  and would ship if pushed. Diagnose ownership FIRST —
+      git diff --name-only origin/main...HEAD   # did YOU touch that file?
+      git log HEAD..origin/main                 # did main move under you?
+  A finding in a file you never changed belongs to whoever owns that ref.
+  Scoping the walk would weaken the scan (a merge brings foreign blobs INTO
+  your push), so the deliberate answer is this note plus a diagnosis in the
+  failing assertion — never a wider ignore entry.
+
 Findings are reported as file:line + the PATTERN that matched, never the value —
 printing a live credential into a report (or a chat log) is itself a leak.
 
@@ -63,7 +81,14 @@ PATTERNS = [
     ("Discord token",          r"[MN][A-Za-z0-9_\-]{23,}\.[A-Za-z0-9_\-]{6}\.[A-Za-z0-9_\-]{27,}", "BLOCK"),
     ("JWT",                    r"\beyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}", "WARN"),
     ("connection string pwd",  r"(?i)\b(?:postgres(?:ql)?|mongodb(?:\+srv)?|mysql|redis|amqp)://[^\s:/@]+:[^\s@/]{3,}@", "BLOCK"),
-    ("assigned password",      r"(?i)(?:password|passwd|pwd)[ \t]*[=:][ \t]*['\"][^'\"\s]{4,}['\"]", "BLOCK"),
+    # A VALUE starting with a dollar sign is a VARIABLE REFERENCE
+    # (shell DB_PASSWORD="$HIVV_DB_PASSWORD", JS "$(openssl rand)"), not a
+    # credential — the file holds no secret, the environment does.
+    # Flagging it rot-blocked setup.sh three times as the password block
+    # MOVED (66 -> 167 -> 274 -> 281): every merge that added a line above
+    # it broke the line-numbered ignore entry, and the finding was never
+    # real. A literal ("hunter2") still blocks — only the reference is exempt.
+    ("assigned password",      r"(?i)(?:password|passwd|pwd)[ \t]*[=:][ \t]*['\"](?!\$)[^'\"\s]{4,}['\"]", "BLOCK"),
     ("assigned secret/token",  r"(?i)(?:secret|api_key|apikey|api[_-]key|access[_-]token|auth[_-]token|private[_-]key)[ \t]*[=:][ \t]*['\"][^'\"\s]{6,}['\"]", "BLOCK"),
     ("hardcoded bearer",       r"(?i)\bBearer\s+[A-Za-z0-9._\-]{24,}", "BLOCK"),
     # HIVV-specific: the env vars that carry real material.
@@ -315,8 +340,14 @@ def scan_history():
             text = cat.stdout.decode("utf-8")
         except UnicodeDecodeError:
             continue
-        for sev, kind, lineno, _ in scan_text(text, name):
-            findings.append((sev, kind, name or sha[:8], lineno))
+        # The SAME source for the ignore check and the display: commit
+        # and tree objects have no path, so _ignored() used to receive ""
+        # while the report showed sha[:8] — an entry like "52f756f4:8"
+        # could never match (found 2026-12-05: the #147 commit MESSAGE
+        # quotes the canary and had no working suppression path).
+        src = name or sha[:8]
+        for sev, kind, lineno, _ in scan_text(text, src):
+            findings.append((sev, kind, src, lineno))
     return findings
 
 

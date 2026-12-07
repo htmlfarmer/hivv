@@ -764,6 +764,140 @@ class TestTheSetupKnowsYourKeys(unittest.TestCase):
         body = self.src[i:i + 2000]
         self.assertIn('action.startswith(("http://", "https://"))', body)
 
+
+
+
+class TestTheResponsesSurface(unittest.TestCase):
+    """Codex speaks /v1/responses; HIVV spoke only /v1/chat/completions.
+
+    A Codex pointed at hivv.org answered 404 "no such endpoint". The door
+    is a TRANSLATOR: the same auth, the same quota, the same policy gate,
+    the same router - wearing a different wire shape.
+    """
+
+    def test_the_door_exists(self):
+        self.assertTrue((API / "lib" / "responses-door.js").exists())
+        self.assertTrue((API / "lib" / "responses-adapter.js").exists())
+
+    def test_the_chat_handler_is_named_so_the_two_doors_share_it(self):
+        src = (API / "server.js").read_text()
+        self.assertIn("async function chatCompletionsHandler(req, res) {", src)
+        self.assertIn("app.post('/v1/chat/completions', chatCompletionsHandler);", src)
+        self.assertIn("responses-door').register(app, chatCompletionsHandler);", src)
+
+    def test_the_door_translates_and_delegates(self):
+        src = (API / "lib" / "responses-door.js").read_text()
+        # it delegates...
+        self.assertIn("await chatHandler(req, res)", src)
+        # ...and it does NOT route by itself
+        self.assertNotIn("require('./router')", src)
+        self.assertNotIn("pool.query", src)
+
+    def test_the_adapter_has_the_laws(self):
+        src = (API / "lib" / "responses-adapter.js").read_text()
+        # R1 routing is not reimplemented
+        self.assertIn("R1", src)
+        # R2 the tool calls cross in the Responses shape
+        self.assertIn("function_call", src)
+        self.assertIn("toChatTool", src)
+        # R3 the sequence is a contract
+        self.assertIn("response.output_text.delta", src)
+        self.assertIn("response.completed", src)
+        # and the data type must equal the event name
+        self.assertIn('type: data.type === "response" ? event : data.type', src)
+
+    def test_the_openai_surface_advertises_the_responses_door(self):
+        # a client that reads the manifest must find it
+        src = (REPO / "public_html" / "openapi.yaml").read_text()
+        self.assertIn("/v1/responses", src)
+
+
+class TestTheDonationInsert(unittest.TestCase):
+    """The donation INSERT must be SHAPE-CORRECT — it is the door every
+    key goes through, and a mismatch is a 500 for everybody.
+
+    The regression this pins: the access-scope columns (056) were added
+    to the column list, the VALUES list was not extended, and every
+    donation through /api/keys/donate died with "INSERT has more target
+    columns than expressions". The hub could not register a key at all.
+    """
+
+    def _donate_insert(self):
+        src = (API / "server.js").read_text()
+        i = src.index("INSERT INTO ai_keys\n                (provider_id, user_id, key_value")
+        return src[i:i + 900]
+
+    def _split_top_level(self, text):
+        """Split on commas that are not inside (), [] or quotes."""
+        out, cur, depth, instr = [], "", 0, False
+        for ch in text:
+            if instr:
+                cur += ch
+                if ch == "'":
+                    instr = False
+                continue
+            if ch == "'":
+                instr = True
+                cur += ch
+                continue
+            if ch in "([{":
+                depth += 1
+            elif ch in ")]}":
+                depth -= 1
+            if ch == "," and depth == 0:
+                out.append(cur.strip())
+                cur = ""
+            else:
+                cur += ch
+        if cur.strip():
+            out.append(cur.strip())
+        return out
+
+    def test_the_columns_the_values_and_the_params_all_count_the_same(self):
+        block = self._donate_insert()
+        # the COLUMN list: the first (...) after the table name
+        c0 = block.index("(")
+        c1 = block.index(")", c0)
+        cols = self._split_top_level(block[c0 + 1:c1])
+        # the VALUES list: the (...) after VALUES
+        v0 = block.index("VALUES")
+        v0 = block.index("(", v0)
+        v1 = block.index(")", v0)
+        vals = self._split_top_level(block[v0 + 1:v1])
+        # the params array: the [...] after RETURNING id
+        j = block.index("[", block.index("RETURNING id"))
+        k = block.index("]", j)
+        params = self._split_top_level(block[j + 1:k])
+
+        placeholders = [v for v in vals if v.startswith("$")]
+        self.assertEqual(
+            len(cols), len(vals),
+            "the INSERT has %d columns and %d values — Postgres refuses it"
+            % (len(cols), len(vals)))
+        self.assertEqual(
+            len(placeholders), len(params),
+            "the INSERT has %d placeholders and %d params" % (len(placeholders), len(params)))
+
+    def test_the_new_columns_are_present_and_fed(self):
+        block = self._donate_insert()
+        for col in ("access_scope", "share_to"):
+            self.assertIn(col, block, "the %s column must be in the INSERT" % col)
+        self.assertIn("plan.access_scope", block)
+        self.assertIn("plan.share_to", block)
+
+    def test_the_values_have_a_slot_for_every_placeholder(self):
+        block = self._donate_insert()
+        v0 = block.index("VALUES")
+        v0 = block.index("(", v0)
+        v1 = block.index(")", v0)
+        vals = self._split_top_level(block[v0 + 1:v1])
+        numbers = sorted(int(v.lstrip("$")) for v in vals if v.startswith("$"))
+        self.assertEqual(
+            numbers, list(range(1, len(numbers) + 1)),
+            "the placeholders must run $1..$N with no gap — a gap means a "
+            "column was added without a value")
+
+
 class TestTheAccessScope(unittest.TestCase):
     """WHO may spend a key - owner, hive, or a named list."""
 

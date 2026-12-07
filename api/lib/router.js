@@ -1526,6 +1526,24 @@ class AIRouter {
                 }
             }
         }
+        // C6 — the operator's deny list (trust.json): a peer they will not
+        // use, whatever it has proven. Same fail-open law as the quarantine
+        // above, and the same THE LAW: this decides WHERE work goes, never
+        // WHAT may happen — the policy gate never reads trust.json
+        // (reputation is never security authorization).
+        if (targets.length >= 2) {
+            let denied = null;
+            try { denied = require('./trust-list').filterCandidates(targets); }
+            catch (_e) { denied = null; }
+            if (denied && denied.length < targets.length) {
+                if (denied.length) {
+                    console.log(`[TRUST] deny list removed ${targets.length - denied.length} candidate(s)`);
+                    targets = denied;
+                } else {
+                    console.log('[TRUST] deny list would empty candidates — routing unfiltered (fail-open)');
+                }
+            }
+        }
         if (targets.length < 2) return targets;
         const scored = await this._scoreTargets(targets, mode, options);
         // S12 — keep the VERDICT, not just the order. _scoreTargets computes
@@ -1733,18 +1751,35 @@ class AIRouter {
     // Format (one JSON file per provider in $HIVV_DATA_DIR/keys):
     //   { "api_key": "...", "api_endpoint": "https://api.openai.com/v1",
     //     "model": "gpt-4o-mini", "name": "openai" }
-    async loadLocalFileKeys(keys) {
+    async loadLocalFileKeys(keys, opts) {
         if (!Array.isArray(keys) || !keys.length) return;
-        this.keysByProvider.clear();
-        this.localProviderKeys.clear();
+        // P6: merge mode APPENDS (used at the end of loadKeys, where the DB
+        // fill has just cleared the maps) — without it a company install
+        // (which REQUIRES Postgres) never read keys/*.json at all: the file
+        // path only ran when there was no database.
+        const merge = !!(opts && opts.merge);
+        if (!merge) {
+            this.keysByProvider.clear();
+            this.localProviderKeys.clear();
+        }
         for (const spec of keys) {
             const name = String(spec.name || 'local-provider').toLowerCase();
             const providerDef = PROVIDER_DEFAULTS[name] || {};
+            // THE LOOKUPS MUST MATCH WHAT PROVIDER_DEFAULTS CALLS THEM:
+            // `format` and `url`. The old `api_format` / `defaultEndpoint`
+            // names ALWAYS missed (4B) — so every local-file key was sent
+            // in the openai dialect (a local Anthropic key 404'd on
+            // /v1/messages) with no default endpoint at all. The FILE's
+            // own `format` (written by `hivv keys add`) wins first.
+            const defFormat = providerDef.format || providerDef.api_format || null;
+            const defEndpoint = providerDef.url || providerDef.defaultEndpoint || null;
+            const dialect = spec.format || spec.api_format || defFormat || 'openai';
+            const endpoint = spec.api_endpoint || spec.url || defEndpoint || null;
             const provider = new AIProvider({
                 name,
                 display_name: spec.name || name,
-                api_format: spec.api_format || providerDef.api_format || 'openai',
-                default_endpoint: spec.api_endpoint || providerDef.defaultEndpoint || null,
+                api_format: dialect,
+                default_endpoint: endpoint,
                 is_cloud: providerDef.isCloud !== false,
             });
             const key = new AIKey({
@@ -1752,7 +1787,7 @@ class AIRouter {
                 provider_id: `local:${name}`,
                 key_name: name,
                 key_value: spec.api_key,
-                api_endpoint: spec.api_endpoint || providerDef.defaultEndpoint || null,
+                api_endpoint: endpoint,
                 model: spec.model || null,
                 priority: spec.priority || 50,
                 weight: 1,
@@ -1769,7 +1804,21 @@ class AIRouter {
     }
 
     async loadKeys() {
-        if (!this.pool) return;
+        if (!this.pool) {
+            // No database: the FILE is the only key source — refresh it on
+            // every cycle too (boot already loaded it in server.js), so
+            // `hivv company provider add` lands without a restart here as
+            // well. Empty dir → keep what we have (a deleted file is
+            // removed by the next non-empty refresh only if others remain;
+            // full removal is a restart — documented, not silently stale).
+            try {
+                const fk = require('./local-mode').readLocalKeys();
+                if (fk.length) await this.loadLocalFileKeys(fk);
+            } catch (err) {
+                console.error('Failed to refresh local file keys:', err.message);
+            }
+            return;
+        }
         try {
             const result = await this.pool.query(`
                 SELECT k.*, p.name as provider_name, p.api_format, p.default_endpoint, p.is_cloud
@@ -1827,6 +1876,20 @@ class AIRouter {
             }
         } catch (err) {
             console.error('Failed to load keys:', err.message);
+        }
+        // P6: the file is the operator's LOCAL truth even WITH a database —
+        // the company install requires Postgres, so before this merge
+        // keys/*.json was read only in no-database mode and pointing a
+        // company gateway at a provider meant hand-editing the database.
+        // loadKeys just cleared + refilled, so merging here is duplicate-
+        // free within a cycle; the 60s refresh re-reads the file, which
+        // makes `hivv company provider add` land live (and a deleted file
+        // disappear on the next cycle).
+        try {
+            const fileKeys = require('./local-mode').readLocalKeys();
+            if (fileKeys.length) await this.loadLocalFileKeys(fileKeys, { merge: true });
+        } catch (err) {
+            console.error('Failed to merge local file keys:', err.message);
         }
     }
 
@@ -2642,6 +2705,29 @@ class AIRouter {
                     continue;
                 }
 
+                // BODY DEADLINE — headers are not an answer. A busy
+                // llama-server accepts (200), writes its SSE headers, then
+                // sits on a full slot for minutes: the old code cleared its
+                // timer at the headers and waited forever (live repro
+                // 2026-12-05 — provider frame received, then 45s of silence,
+                // client hung). NOTHING has been written to the client yet,
+                // so a stall here can still fail over to the next candidate.
+                const bodyTimer = setTimeout(() => controller.abort(), budgetMs);
+                const reader = response.body.getReader();
+                let firstChunk;
+                try {
+                    firstChunk = await reader.read();
+                } finally {
+                    clearTimeout(bodyTimer);
+                }
+                if (!firstChunk || firstChunk.done) {
+                    // 200 with an empty body is not an answer either.
+                    this.perf?.record({ node: this._routeLabel(local), model: AIRouter._prettyModel(local.model),
+                                        ok: false, timeout: true, latencyMs: budgetMs });
+                    console.log(`Local ${local.name} (${local.url}) sent headers then no data — failing over`);
+                    continue;
+                }
+
                 const routeNode = this._routeLabel(local);
                 const routeModel = AIRouter._prettyModel(modelName || local.model || 'local');
                 options.onRoute?.({ node: routeNode, model: routeModel, via: 'direct' });
@@ -2688,7 +2774,6 @@ class AIRouter {
                     streamToRes.write(`data: {"hivv_provider":"${providerName}"}\n\n`);
                 }
 
-                const reader = response.body.getReader();
                 const decoder = new TextDecoder();
                 let totalTokens = 0;
                 // TTFT: the instant the FIRST word reaches the client. Distinct
@@ -2825,14 +2910,24 @@ class AIRouter {
                     streamToRes.write(outputLine + '\n\n');
                 };
 
+                // IDLE DEADLINE — a stream that STOPS mid-answer is as dead as
+                // one that never started. Re-arm on every chunk: a stuck bee
+                // aborts into the catch (recorded as a timeout, EWMA-penalised)
+                // instead of holding the client's socket open forever.
+                let idleTimer = setTimeout(() => controller.abort(), budgetMs);
+                let pendingChunk = firstChunk;
                 while (true) {
-                    const { done, value } = await reader.read();
-                    if (done) {break;}
-                    const textChunk = lineBuf + decoder.decode(value, { stream: true });
+                    const chunk = pendingChunk || await reader.read();
+                    pendingChunk = null;
+                    if (chunk.done) {break;}
+                    clearTimeout(idleTimer);
+                    idleTimer = setTimeout(() => controller.abort(), budgetMs);
+                    const textChunk = lineBuf + decoder.decode(chunk.value, { stream: true });
                     const lines = textChunk.split('\n');
                     lineBuf = lines.pop(); // keep the trailing partial line for the next read
                     for (const line of lines) emitLine(line);
                 }
+                clearTimeout(idleTimer);
                 if (lineBuf) emitLine(lineBuf); // flush the final partial line
 
                 // Calculate tokens/sec
@@ -3059,6 +3154,10 @@ class AIRouter {
             streamToRes.setHeader('Connection', 'keep-alive');
             streamToRes.setHeader('X-Accel-Buffering', 'no');
 
+            // BODY DEADLINE — headers are not an answer (the same law as
+            // the local-bee path): a custom endpoint that accepts and then
+            // stalls must fail over, not hold the client's socket open.
+            let bodyTimer = setTimeout(() => controller.abort(), timeoutMs);
             const reader = response.body.getReader();
             const decoder = new TextDecoder();
             let totalTokens = 0;
@@ -3068,6 +3167,8 @@ class AIRouter {
             while (true) {
                 const { done, value } = await reader.read();
                 if (done) break;
+                clearTimeout(bodyTimer);
+                bodyTimer = setTimeout(() => controller.abort(), timeoutMs);
                 const chunk = decoder.decode(value, { stream: true });
                 streamToRes.write(chunk);
 
@@ -3090,6 +3191,7 @@ class AIRouter {
                 }
             }
 
+            clearTimeout(bodyTimer);
             const elapsed = (Date.now() - startTime) / 1000;
             // GENERATION speed, not wall clock. startTime is stamped before the
             // read loop, so `elapsed` swallowed prompt PREFILL: measured live, a

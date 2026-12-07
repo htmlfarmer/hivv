@@ -18,13 +18,14 @@ a{color:var(--gold)}
 <p class="sub">the honest version: errors, failures and slow calls — counts only, never prompts, IPs or tokens of identity</p>
 <div class="note">Raw gateway logs stay operator-only (they can contain secrets — that's what <span style="font-family:ui-monospace">secretz-hivv</span> guards).
 This page shows the <b>sanitised</b> feed: request outcomes from the usage ledger.</div>
-<h2 style="font-size:15px">Recent non-success calls</h2>
+<h2 style="font-size:15px">Recent non-success calls <button type="button" class="hivv-cmd-chip" data-hivv-cmd="hivv problems" data-hivv-cmd-why="what is failing, right now"></button></h2>
 <pre id="errs">loading…</pre>
-<h2 style="font-size:15px">Health</h2>
+<h2 style="font-size:15px">Health <button type="button" class="hivv-cmd-chip" data-hivv-cmd-for="/api/health"></button></h2>
 <pre id="health">loading…</pre>
 <p class="sub" style="margin-top:20px">More: <a href="/live/">live</a> · <a href="/bugs/">bugs</a> · <a href="/command-center.html">command center</a> ·
 <span style="font-family:ui-monospace">pm2 logs hivv-ai-gateway</span> (operator)</p>
 </div>
+<script src="/js/hivv-cmd.js"></script>
 <script>
 const J = async u => { const r = await fetch(u,{cache:'no-store'}); if(!r.ok) throw new Error(u); return r.json(); };
 async function go(){

@@ -170,6 +170,22 @@ class TestPlaceholdersAreNotSecrets:
         assert scan.scan_text("password: 'SuperSecret123456'", "api/x.js")
         assert scan.scan_text("const GH = 'ghp_" + "A" * 36 + "'", "api/x.js")
 
+    def test_a_variable_reference_is_not_a_credential(self):
+        """A value that IS a variable reference holds no secret in the file.
+
+        setup.sh: DB_PASSWORD="$HIVV_DB_PASSWORD" — the environment holds
+        the value, the file holds only the NAME. This rot-blocked the
+        line-numbered ignore entry three times (66 -> 167 -> 274 -> 281) as
+        the password block moved with every merge above it, and the
+        finding was never real. The pattern now exempts values starting
+        with $ (shell reference or command substitution); a literal
+        still blocks — pinned by test_real_secrets_still_are above.
+        """
+        # scan_text is a GENERATOR — wrap it or the assert tests nothing
+        assert list(scan.scan_text('DB_PASSWORD="$HIVV_DB_PASSWORD"', "setup.sh")) == []
+        assert list(scan.scan_text('DB_PASSWORD="$(openssl rand -hex 24)"', "setup.sh")) == []
+        assert list(scan.scan_text("db_password = '${DB_PW}'", "x.sh")) == []
+
 
 class TestAKeywordMustBeAWholeWord:
     """A checksum is not a seed because of what its FILENAME contains.
@@ -218,10 +234,69 @@ class TestShippedFilesAreClean:
         assert match("hivv encryption key", src) is None
 
     def test_scanner_exits_zero_on_the_repo(self):
-        """A clean tree must exit 0, or the hook blocks every push."""
+        """A clean tree must exit 0, or the hook blocks every push.
+
+        The failure message DIAGNOSES ownership, because this is the test
+        that cost the most time to understand: `scan_history()` walks
+        `git rev-list --objects --all`, and in a clone SHARED with
+        production `--all` sees every session's refs — so somebody else's
+        push can land mid-run and turn a byte-identical tree red. 2026-12-05:
+        passed, then failed, same tree; two full-suite runs (~30 min each)
+        went into proving it was not ours. Ten seconds of `git log
+        HEAD..origin/main` would have said so."""
         import subprocess
         r = subprocess.run([sys.executable, str(SCANNER)],
                            capture_output=True, text=True, cwd=REPO)
+        if r.returncode == 0:
+            return
+        def _git(*args):
+            try:
+                p = subprocess.run(["git", *args], capture_output=True,
+                                   text=True, cwd=REPO, timeout=30)
+                return p.stdout or ""
+            except Exception:
+                return ""
+        changed = set(_git("diff", "--name-only", "origin/main...HEAD").split())
+        behind = _git("log", "--oneline", "HEAD..origin/main").splitlines()
+        # Which FILES did the scanner block? A finding line ends in
+        # `<file>:<line>` (the colour wraps the KIND, not the path), so the
+        # last whitespace token is the path. The "/" requirement throws away
+        # headers like "secrets in history:" that also end in a colon.
+        blocked = []
+        for line in (r.stdout or "").splitlines():
+            parts = line.split()
+            if len(parts) < 2 or parts[-1].count(":") < 1:
+                continue
+            f = parts[-1].rsplit(":", 1)[0]
+            if "/" in f and not f.endswith("):"):
+                blocked.append(f)
+        mine = sorted(f for f in set(blocked) if f in changed)
+        theirs = sorted(f for f in set(blocked) if f not in changed)
+        diag = ["", "── whose red is this? ──────────────────────────────"]
+        diag.append(f"files THIS branch changed: {len(changed)}")
+        diag.append(f"commits on origin/main you do NOT have: {len(behind)}")
+        if blocked:
+            diag.append(f"files the scanner blocked: {len(set(blocked))}")
+        if mine:
+            diag.append("  YOURS: " + ", ".join(mine[:5]))
+        if theirs:
+            diag.append("  NOT yours (you never touched them): "
+                        + ", ".join(theirs[:5]))
+        if blocked and not mine:
+            diag.append("")
+            diag.append("Nothing blocked is a file you changed. This clone's")
+            diag.append(".git is SHARED with production, and scan_history()")
+            diag.append("walks `git rev-list --objects --all` — every session's")
+            diag.append("refs. Someone pushed while your run was in progress.")
+            diag.append("Verify: git log HEAD..origin/main  ·  git log -1 --format=%ci")
+            diag.append("The fix belongs to whoever owns that ref — do NOT add")
+            diag.append("an ignore entry here to make your run green.")
+        elif behind:
+            diag.append("")
+            diag.append("main moved under you; re-merge before blaming your diff:")
+            diag.append("  git fetch origin && git merge origin/main")
+        diag.append("──────────────────────────────────────────────────")
         assert r.returncode == 0, (
             "the scanner must exit 0 on its own repo:\n" + r.stdout[-3000:]
+            + "\n" + "\n".join(diag)
         )

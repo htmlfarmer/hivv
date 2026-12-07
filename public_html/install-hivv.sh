@@ -6,6 +6,13 @@
 #   curl -sSL https://hivv.org/install-hivv.sh | bash -s -- --prefix=$HOME/.local
 #   curl -sSL https://hivv.org/install-hivv.sh | bash -s -- --uninstall
 #
+# No curl? Ubuntu Desktop and Debian/minimal ship wget instead (and Ubuntu
+# 25.10+ drops wget for wcurl), so the same installer runs as:
+#   wget -qO- https://hivv.org/install-hivv.sh | bash
+#
+# Once running, the script itself needs NEITHER: every fetch inside goes
+# through _dl/_http_probe, which pick whichever of curl/wget exists.
+#
 # Package managers (same release binaries, auto-updates):
 #   winget install HIVV.hivv                          (Windows)
 #   brew tap htmlfarmer/tap && brew install hivv      (macOS)
@@ -81,6 +88,93 @@ BANNER
     printf '  %s⚡ open models · open weights · open source · no big-tech lock-in%s\n' "$COMB"
 }
 
+# ── downloader: curl OR wget, never assume either ──────────────────────
+# WHY THIS EXISTS (2026-12-05): the published one-liner is `curl`, but curl
+# is NOT on every box — Ubuntu SERVER seeds it while Ubuntu DESKTOP does
+# not, Debian/minimal ships wget instead, and Ubuntu 25.10+ drops wget for
+# wcurl (bundled with curl). So neither tool is safe to assume. Every fetch
+# in this script goes through _dl, which picks whichever this box has.
+#
+# These live ABOVE experiment() on purpose: `--experiment` runs during arg
+# parsing, long before need() and dl() are defined further down.
+
+# _dl <url> <outfile> [max-time] — download url into outfile. Non-zero on
+# failure. Symlink safety is the CALLER's job (dl() refuses to overwrite a
+# `hivv link`ed client); the other call sites write into fresh mktemp paths.
+_dl() {
+    local url="$1" out="$2" t="${3:-90}"
+    if command -v curl >/dev/null 2>&1; then
+        curl -fsSL --connect-timeout 15 --max-time "$t" -o "$out" "$url"
+    elif command -v wget >/dev/null 2>&1; then
+        wget -q --connect-timeout=15 --timeout="$t" -O "$out" "$url"
+    else
+        return 1
+    fi
+}
+
+# _dl_resume <url> <outfile> — same, but CONTINUES a partial file (the GGUF
+# is ~1 GB; restarting from zero on a flaky line is not acceptable).
+_dl_resume() {
+    local url="$1" out="$2"
+    if command -v curl >/dev/null 2>&1; then
+        curl -fsSL --connect-timeout 30 --max-time 3600 -C - -o "$out" "$url"
+    elif command -v wget >/dev/null 2>&1; then
+        wget -q -c --connect-timeout=30 --timeout=3600 -O "$out" "$url"
+    else
+        return 1
+    fi
+}
+
+# _http_probe <url> [max-time] — prints "<code>|<seconds>". The seconds
+# field is EMPTY when this box's downloader cannot measure it (wget has no
+# -w): an unknown wait is not a zero wait.
+_http_probe() {
+    local url="$1" t="${2:-30}" out
+    if command -v curl >/dev/null 2>&1; then
+        out=$(curl -sSL -o /dev/null -w '%{http_code}|%{time_total}' \
+              --connect-timeout 10 --max-time "$t" "$url" 2>/dev/null || true)
+        printf '%s' "${out:-000|}"
+    elif command -v wget >/dev/null 2>&1; then
+        # --server-response prints the status line to stderr even under -q.
+        out=$({ wget -q --spider --server-response --connect-timeout=10 \
+                     --timeout="$t" "$url" 2>&1 || true; } \
+               | awk '{gsub(/^[ \t]+/,""); if ($1 ~ /^HTTP\// && $2 ~ /^[0-9][0-9][0-9]$/) c=$2} END{print (c?c:000)}')
+        printf '%s|' "${out:-000}"
+    else
+        printf '000|'
+    fi
+}
+
+# _http_code <url> [max-time] — just the status, 000 when unreachable.
+_http_code() {
+    _http_probe "$@" | cut -d'|' -f1
+}
+
+# _http_ok <url> [max-time] — true on a 2xx/3xx answer (curl -f semantics:
+# a 404 is a FAILED fetch, not a success).
+_http_ok() {
+    local c
+    c=$(_http_code "$@") || c=000
+    case "$c" in
+        [23]??) return 0 ;;
+        *)      return 1 ;;
+    esac
+}
+
+# _entry_fetch — the FETCH half of the published one-liner, chosen for THIS
+# box. Printed advice must be a command the reader can actually run: telling
+# a wget-only box to `curl …` hands them the very error we just fixed.
+# Defaults to curl so output stays canonical where we cannot tell.
+_entry_fetch() {
+    if command -v curl >/dev/null 2>&1; then
+        printf 'curl -sSL'
+    elif command -v wget >/dev/null 2>&1; then
+        printf 'wget -qO-'
+    else
+        printf 'curl -sSL'
+    fi
+}
+
 # ── experiment: pre-install validation (dry-run) ─────────────────────
 experiment() {
     banner
@@ -102,15 +196,18 @@ experiment() {
     printf '  %sCHECK 1: HIVV HUB REACHABILITY%s\n' "$BLD" "$RST"
     printf '%s───────────────────────────────────────────────────────────────%s\n' "$DIM" "$RST"
     _info "testing connection to ${HUB}..."
-    local hub_reply hub_ms
-    hub_reply=$(curl -fsSL --connect-timeout 10 --max-time 30 \
-                -w "%{http_code}|%{time_total}" \
-                -o /dev/null "${HUB}/api/health" 2>/dev/null || echo "000|0")
-    hub_ms=$(echo "$hub_reply" | cut -d'|' -f2)
-    local hub_code
-    hub_code=$(echo "$hub_reply" | cut -d'|' -f1)
+    local hub_reply hub_ms hub_code
+    hub_reply=$(_http_probe "${HUB}/api/health")
+    hub_code=${hub_reply%%|*}
+    hub_ms=${hub_reply#*|}
     if [[ "$hub_code" == "200" ]]; then
-        _pass "HIVV hub is reachable (${hub_ms}s)"
+        # wget cannot time a request — an unknown wait prints as no time,
+        # never as a fabricated 0s.
+        if [[ -n "$hub_ms" ]]; then
+            _pass "HIVV hub is reachable (${hub_ms}s)"
+        else
+            _pass "HIVV hub is reachable"
+        fi
     else
         _fail "HIVV hub unreachable (HTTP $hub_code) — check network connection"
     fi
@@ -187,8 +284,7 @@ experiment() {
     printf '%s───────────────────────────────────────────────────────────────%s\n' "$DIM" "$RST"
     _info "downloading hivv-cli.py to temp dir (no install)..."
     local dl_rc=0
-    curl -fsSL --connect-timeout 15 --max-time 60 \
-         -o "$EXP_CLI" "${HUB}/${APP}-cli.py" 2>/dev/null || dl_rc=1
+    _dl "${HUB}/${APP}-cli.py" "$EXP_CLI" 60 || dl_rc=1
     if [[ "$dl_rc" -eq 0 ]] && [[ -s "$EXP_CLI" ]]; then
         local cli_size
         cli_size=$(wc -c < "$EXP_CLI")
@@ -317,7 +413,7 @@ experiment() {
     if [[ "$FAIL" -eq 0 ]]; then
         printf '  %s✓ All critical checks passed — ready to install!%s\n' "$GRN" "$RST"
         printf '\n  To install:\n'
-        printf '    %scurl -sSL %s/install-%s.sh | bash%s\n\n' "$CYN" "$HUB" "$APP" "$RST"
+        printf '    %s%s %s/install-%s.sh | bash%s\n\n' "$CYN" "$(_entry_fetch)" "$HUB" "$APP" "$RST"
         exit 0
     else
         printf '  %s✗ Some checks failed — fix issues before installing.%s\n' "$RED" "$RST"
@@ -344,8 +440,10 @@ while [[ $# -gt 0 ]]; do
         --experiment) DO_EXPERIMENT=1 ; shift ;;
         --uninstall) DO_UNINSTALL=1   ; shift ;;
         -h|--help)
+            # the usage line names a fetcher THIS box has (wget-only boxes
+            # get wget — the same rule the printed advice below follows)
+            printf 'usage: %s https://hivv.org/install-hivv.sh | bash [flags]\n' "$(_entry_fetch)"
             printf '%s\n' \
-              "usage: curl -sSL https://hivv.org/install-hivv.sh | bash [flags]" \
               "" \
               "  --prefix=DIR   install location (default /usr/local; \$HOME/.local for user-only)" \
               "  --no-path      skip the add-to-PATH note" \
@@ -862,7 +960,30 @@ fi
 PY_VER="$("$PYTHON_BIN" -c 'import sys;print("%d.%d.%d" % sys.version_info[:3])' 2>/dev/null || echo unknown)"
 
 if ! need curl && ! need wget; then
-    _die "need curl or wget to download the client"
+    # NEVER a bare "X is not installed" — print the exact command for THIS
+    # box, the same way the Python hint below does. A dead end here would
+    # strand a minimal install (no curl on Ubuntu Desktop, no wget on a
+    # fresh Ubuntu 25.10 server).
+    printf '  %s✗ neither curl nor wget is installed — hivv needs one to download the client.%s\n\n' "$RED$BLD" "$RST" >&2
+    printf '  Install one, then re-run this installer:\n\n' >&2
+    case "$(uname -s 2>/dev/null)" in
+        Linux)
+            if   need apt-get; then printf '    %ssudo apt-get update && sudo apt-get install -y curl%s\n' "$CYN" "$RST" >&2
+            elif need dnf;     then printf '    %ssudo dnf install -y curl%s\n' "$CYN" "$RST" >&2
+            elif need yum;     then printf '    %ssudo yum install -y curl%s\n' "$CYN" "$RST" >&2
+            elif need pacman;  then printf '    %ssudo pacman -S --noconfirm curl%s\n' "$CYN" "$RST" >&2
+            elif need apk;     then printf '    %ssudo apk add curl%s\n' "$CYN" "$RST" >&2
+            else                    printf '    %s# install curl from https://curl.se/download/%s\n' "$CYN" "$RST" >&2
+            fi ;;
+        Darwin)
+            # macOS ships /usr/bin/curl — absent here means a broken PATH
+            printf '    %s# macOS includes curl — check that /usr/bin is on your PATH%s\n' "$CYN" "$RST" >&2
+            if need brew; then printf '    %sbrew install curl%s\n' "$CYN" "$RST" >&2; fi ;;
+        *)
+            printf '    %s# install curl from https://curl.se/download/%s\n' "$CYN" "$RST" >&2 ;;
+    esac
+    printf '\n' >&2
+    exit 1
 fi
 
 # print banner + env
@@ -893,7 +1014,7 @@ case "$HIVV_MODE" in
     CLIENT_FILE="$LIB_DIR/${APP}-cli.py"; WRAPPER="$BIN_DIR/$APP"
     if [[ "$EUID" -eq 0 ]]; then SUDO=""
     elif _can_sudo; then SUDO="sudo"
-    else _die "--mode=system needs sudo — rerun with: sudo curl -sSL $HUB/install-$APP.sh | bash -s -- --mode=system"
+    else _die "--mode=system needs sudo — rerun with: sudo $(_entry_fetch) $HUB/install-$APP.sh | bash -s -- --mode=system"
     fi
     WITH_SERVICE=1
     ;;
@@ -921,7 +1042,7 @@ if [[ ! -w "$BIN_DIR" ]] || [[ ! -w "$(dirname "$LIB_DIR")" ]]; then
         printf '  %s!%s can'\''t write to %s — switching to user-local install (no sudo needed)%s\n' "$YLW" "$RST" "$BIN_DIR" "$RST"
         printf '    · you can try it without sudo — just for you\n'
         printf '    · to install system-wide for everyone later:\n'
-        printf '      %ssudo curl -sSL %s/install-%s.sh | bash%s\n\n' "$CYN" "$HUB" "$APP" "$RST"
+        printf '      %ssudo %s %s/install-%s.sh | bash%s\n\n' "$CYN" "$(_entry_fetch)" "$HUB" "$APP" "$RST"
         PREFIX="$HOME/.local"
         BIN_DIR="$PREFIX/bin"
         LIB_DIR="$PREFIX/lib/$APP"
@@ -960,11 +1081,11 @@ if [[ -z "$SUDO" ]]; then
             printf '    · auto-start on login: %shivv doctor --fix%s (per-user service)\n' "$CYN" "$RST"
         fi
         printf '    · to help others on this machine later, run with sudo:\n'
-        printf '      %ssudo curl -sSL %s/install-%s.sh | bash%s\n\n' "$CYN" "$HUB" "$APP" "$RST"
+        printf '      %ssudo %s %s/install-%s.sh | bash%s\n\n' "$CYN" "$(_entry_fetch)" "$HUB" "$APP" "$RST"
     else
         printf '  %s✓%s no-sudo install into %s — SHARED: every user on this machine can run %s%s\n' "$GRN" "$RST" "$PREFIX" "$APP" "$RST"
         printf '    · state + service remain per-user (yours: %s/.local/share/%s)\n' "$HOME" "$APP"
-        printf '    · explicit system-wide (sudo) install: sudo curl -sSL %s/install-%s.sh | bash\n\n' "$HUB" "$APP"
+        printf '    · explicit system-wide (sudo) install: sudo %s %s/install-%s.sh | bash\n\n' "$(_entry_fetch)" "$HUB" "$APP"
     fi
 fi
 
@@ -992,7 +1113,7 @@ if [[ "$ASSUME_YES" -eq 0 ]]; then
         printf '\n'
         printf '  %sTry the full install? [Y/n]%s ' "$BLD" "$RST"
         read -r ans </dev/tty 2>/dev/null || ans="y"
-        [[ "$ans" =~ ^[Nn]$ ]] && { printf '  no worries — run this again anytime with:\n'; printf '    curl -sSL %s/install-%s.sh | bash%s\n\n' "$HUB" "$APP" "$RST"; exit 0; }
+        [[ "$ans" =~ ^[Nn]$ ]] && { printf '  no worries — run this again anytime with:\n'; printf '    %s %s/install-%s.sh | bash%s\n\n' "$(_entry_fetch)" "$HUB" "$APP" "$RST"; exit 0; }
     else
         # exp_rc != 0 means FAILURES, not warnings — the old wording
         # contradicted the summary above it ("✗ Some checks failed" then
@@ -1024,14 +1145,8 @@ dl() {
     tmp=$(mktemp "${TMPDIR:-/tmp}/hivv-dl.XXXXXX") || return 1
     local retry=0
     local max_retry=2
-    local cmd=""
-    if need curl; then
-        cmd="curl -fsSL --connect-timeout 15 --max-time 90 -o '$tmp' '$url'"
-    else
-        cmd="wget -q --timeout=90 -O '$tmp' '$url'"
-    fi
     while [[ $retry -le $max_retry ]]; do
-        if bash -c "$cmd" 2>/dev/null && [[ -s "$tmp" ]] \
+        if _dl "$url" "$tmp" 90 2>/dev/null && [[ -s "$tmp" ]] \
            && ! head -1 "$tmp" 2>/dev/null | grep -qiE "<!DOCTYPE|<html"; then
             if [[ -n "$SUDO" ]]; then
                 $SUDO cp "$tmp" "$out" && $SUDO chmod 0644 "$out" && rm -f "$tmp" && return 0
@@ -1051,13 +1166,7 @@ dl() {
     # the flood law.
     if [[ -n "${FALLBACK_RAW:-}" ]]; then
         local fb_url="$FALLBACK_RAW/$(basename "$url")"
-        local fb_cmd=""
-        if need curl; then
-            fb_cmd="curl -fsSL --connect-timeout 15 --max-time 90 -o '$tmp' '$fb_url'"
-        else
-            fb_cmd="wget -q --timeout=90 -O '$tmp' '$fb_url'"
-        fi
-        if bash -c "$fb_cmd" 2>/dev/null && [[ -s "$tmp" ]] \
+        if _dl "$fb_url" "$tmp" 90 2>/dev/null && [[ -s "$tmp" ]] \
            && ! head -1 "$tmp" 2>/dev/null | grep -qiE "<!DOCTYPE|<html"; then
             printf '[hivv] hub unreachable — using the GitHub copy (%s)\n' "$fb_url" >&2
             if [[ -n "$SUDO" ]]; then
@@ -1078,7 +1187,7 @@ _spin "downloading ${HIVE}${APP}${RST} wrapper"      dl "$HUB/$APP"          "$W
 _verify_file() {
     local file="$1" label="$2"
     if head -1 "$file" 2>/dev/null | grep -qiE "<!DOCTYPE|<html"; then
-        _die "$label is an HTML page, not the expected file. The server may be misconfigured. Try: curl -sSL $HUB/$APP -o $file"
+        _die "$label is an HTML page, not the expected file. The server may be misconfigured. Try: $(_entry_fetch) $HUB/$APP -o $file"
     fi
 }
 _verify_file "$CLIENT_FILE" "CLI client"
@@ -1226,8 +1335,7 @@ if ! command -v tailscale >/dev/null 2>&1; then
                 # fork) installed NOTHING. Download to a FILE, then run the
                 # file: never pipe a download into a shell.
                 TS_SCRIPT="$(mktemp 2>/dev/null || echo /tmp/hivv-ts.$$)"
-                if curl -fsSL --connect-timeout 10 --max-time 120 \
-                        "$HUB/install-tailscale.sh" -o "$TS_SCRIPT" 2>/dev/null \
+                if _dl "$HUB/install-tailscale.sh" "$TS_SCRIPT" 120 \
                         && [[ -s "$TS_SCRIPT" ]]; then
                     sh "$TS_SCRIPT" 2>/dev/null || true
                 else
@@ -1747,7 +1855,7 @@ if should_install_llm; then
       MODEL_PATH="${MODEL_DIR}/${GGUF_FILE}"
       if [[ -s "$MODEL_PATH" ]]; then
         _say "model already on disk — ${CYN}${GGUF_FILE}${RST}"
-      elif _spin "downloading ${CYN}${GGUF_FILE}${RST}" curl -fL --connect-timeout 30 --max-time 3600 -C - "$GGUF_URL" -o "$MODEL_PATH"; then
+      elif _spin "downloading ${CYN}${GGUF_FILE}${RST}" _dl_resume "$GGUF_URL" "$MODEL_PATH"; then
         _say "model ready — ${APP} will use it for local AI tasks"
       else
         _warn "model download failed — retry later: ${APP} llm pull-gguf ${LLM_MODEL}"
@@ -1767,7 +1875,7 @@ if should_install_llm; then
     # cannot borrow compute that nothing is answering on.
     if [[ -n "$MODEL_PATH" ]] && [[ -x "$LLAMA_BIN_DIR/llama-server" ]]; then
       LLM_PORT=8080
-      if need curl && curl -fsS --connect-timeout 2 --max-time 4 "http://127.0.0.1:${LLM_PORT}/v1/models" >/dev/null 2>&1; then
+      if _http_ok "http://127.0.0.1:${LLM_PORT}/v1/models" 4; then
         _say "local LLM already serving on :${LLM_PORT}"
       else
         printf '  %s→%s starting the local LLM on :%s…\n' "$BLU" "$RST" "$LLM_PORT"
@@ -1788,7 +1896,7 @@ if should_install_llm; then
         if [[ -n "$LLAMA_USER" ]]; then
           chown "$LLAMA_USER" "$LLM_LOG_DIR/llama-server.log" 2>/dev/null || true
         fi
-        if need curl && curl -fsS --connect-timeout 2 --max-time 4 "http://127.0.0.1:${LLM_PORT}/v1/models" >/dev/null 2>&1; then
+        if _http_ok "http://127.0.0.1:${LLM_PORT}/v1/models" 4; then
           _say "local LLM is LIVE on :${LLM_PORT} — your box is now a hive worker"
         else
           _warn "the server did not answer yet — check: ${APP} llm status"
@@ -1812,7 +1920,7 @@ if should_install_llm; then
   else
     printf '\n  %s💤%s no local AI — ${APP} will use the API gateway (still works great)%s\n\n' "$YLW" "$BLD" "$RST"
     printf '  %sto enable local AI later:%s\n' "$BLD" "$RST"
-    printf '    curl -sSL %s/install-%s.sh | bash -s -- --with-llm\n\n' "$HUB" "$APP"
+    printf '    %s %s/install-%s.sh | bash -s -- --with-llm\n\n' "$(_entry_fetch)" "$HUB" "$APP"
   fi
 fi
 
@@ -1866,14 +1974,8 @@ printf '  %s━━━━━━━━━━━━━━━━━━━━━━�
 
 # Check hub is reachable
 HUB_OK=0
-if need curl; then
-    if curl -fsSL --connect-timeout 3 --max-time 5 "$HUB/api/health" > /dev/null 2>&1; then
-        HUB_OK=1
-    fi
-elif need wget; then
-    if wget -q --timeout=5 -O - "$HUB/api/health" > /dev/null 2>&1; then
-        HUB_OK=1
-    fi
+if _http_ok "$HUB/api/health" 5; then
+    HUB_OK=1
 fi
 
 if [[ "$HUB_OK" -eq 1 ]]; then
@@ -1893,9 +1995,9 @@ if [[ "$HUB_OK" -eq 1 ]]; then
         printf '  %s⚡ next steps to do MORE good:%s\n' "$BLD" "$RST"
         printf '  %s1)%s go live now:   %s%s start%s\n' "$YLW" "$RST" "$CYN" "$APP" "$RST"
         printf '  %s2)%s help everyone on this machine — system-wide install:\n' "$YLW" "$RST"
-        printf '    %ssudo curl -sSL %s/install-%s.sh | bash%s\n' "$CYN" "$HUB" "$APP" "$RST"
+        printf '    %ssudo %s %s/install-%s.sh | bash%s\n' "$CYN" "$(_entry_fetch)" "$HUB" "$APP" "$RST"
         printf '  %s3)%s bring your own GPU — local open models on your hardware:\n' "$YLW" "$RST"
-        printf '    %scurl -sSL %s/install-%s.sh | bash -s -- --with-llm --yes%s\n\n' "$CYN" "$HUB" "$APP" "$RST"
+        printf '    %s%s %s/install-%s.sh | bash -s -- --with-llm --yes%s\n\n' "$CYN" "$(_entry_fetch)" "$HUB" "$APP" "$RST"
     fi
     printf '  %s🌐 see your node on the network:%s\n' "$BLD" "$RST"
     printf '    %shttps://hivv.org%s\n' "$CYN" "$RST"

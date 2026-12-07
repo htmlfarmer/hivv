@@ -30,6 +30,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import pathlib
 import re
 import stat
 import sys
@@ -844,3 +845,258 @@ def test_a_bare_url_is_an_add(cli, store, hub, monkeypatch):
         replace=False, yes=True, json_output=False)
     cli.cmd_keys(args)
     assert any(c["path"] == "/api/keys/donate" for c in calls), "a bare URL must ADD"
+
+
+# ── THE DETECTOR ───────────────────────────────────────────────────────────
+# Which provider owns a key? The SHAPE says where to look; the REQUEST
+# says which one it is.
+#
+#   D1  a prefix is a hint, never a proof
+#   D2  the probe is a completion, never /models
+#   D4  no candidate, no key
+#   D5  a no-auth pool is never a candidate
+
+
+def test_a_distinctive_prefix_names_its_provider(cli):
+    for prefix, provider in (
+        ("sk-or-v1-", "openrouter"),
+        ("sk-ant-", "anthropic"),
+        ("sk-proj-", "openai"),
+        ("sk-cp-", "minimax"),
+        ("tp-scm", "mimo"),
+        ("AIza", "google"),
+        ("gsk_", "groq"),
+    ):
+        assert cli._key_shape_hint(prefix + "x" * 20) == provider
+
+
+def test_a_generic_prefix_names_nothing(cli):
+    # sk- is shared by half the industry - it narrows nothing.
+    assert cli._key_shape_hint("sk-" + "x" * 40) == ""
+
+
+def test_the_hint_goes_first_and_the_generic_tail_follows(cli):
+    cands = cli._key_candidates("tp-scm" + "x" * 30)
+    assert cands[0] == "mimo", "the hint must be asked FIRST"
+    assert "openai" in cands[1:], "the generic tail must still be there"
+
+
+def test_a_no_auth_pool_is_never_a_candidate(cli):
+    # github_models and pollinations accept ANY key, so a probe there
+    # can never reject one and can always accept one.
+    cands = cli._key_candidates("sk-" + "x" * 40)
+    for pool in ("github_models", "pollinations"):
+        assert pool not in cands, "%s accepts any key - it can only lie" % pool
+
+
+def _cli_text(cli):
+    return pathlib.Path(cli.__file__).read_text()
+
+
+def _probe_source(cli):
+    text = _cli_text(cli)
+    i = text.index("def _key_probe_provider")
+    return text[i:text.index("def _key_detect")]
+
+
+def test_the_probe_is_a_completion_and_not_a_model_list(cli):
+    # Four providers answer /models with 200 for a BOGUS key, so
+    # /models proves nothing about the key.
+    probe = _probe_source(cli)
+    assert "_key_chat_url" in probe
+    assert "_key_models_url" not in probe, "the probe must not decide on /models"
+    # and the chat url really is the completion endpoint
+    assert cli._key_chat_url("https://x/v1", "openai").endswith("/chat/completions")
+
+
+def test_the_probe_is_one_token(cli):
+    probe = _probe_source(cli)
+    assert '"max_tokens": 1' in probe, "the probe must cost as little as possible"
+
+
+def test_a_404_is_a_dead_model_and_not_a_dead_key(cli):
+    probe = _probe_source(cli)
+    assert "status == 404" in probe, "a 404 is a dead MODEL, not a dead key"
+    assert "models[0]" in probe, "the probe must ask again with a model that exists"
+
+
+def test_a_key_that_nobody_accepts_is_never_stored(cli):
+    # D4 - the detector returns no provider, and the caller stores
+    # nothing. The refusal must be SHOUTED, not swallowed.
+    text = _cli_text(cli)
+    assert "no provider accepted this key" in text
+    assert "nothing was stored" in text
+
+
+def test_the_one_command_has_three_spellings(cli):
+    text = _cli_text(cli)
+    assert '"key":             "cmd_key_auto"' in text
+    assert "_key_looks_like_secret(action)" in text
+    assert "_key_looks_like_secret(plan)" in text
+
+
+def test_a_verb_is_never_mistaken_for_a_key(cli):
+    for verb in ("list", "status", "add", "remove", "share", "privacy",
+                 "access", "grant", "revoke", "who", "probe", "export",
+                 "wire", "rotate-hivv"):
+        assert not cli._key_looks_like_secret(verb), "%s is a verb, not a key" % verb
+
+
+def test_a_url_is_never_mistaken_for_a_key(cli):
+    assert not cli._key_looks_like_secret("https://api.minimax.io/v1")
+
+
+def test_a_key_is_never_printed_in_full(cli):
+    text = _cli_text(cli)
+    assert "_key_fingerprint(api_key)" in text
+
+
+class TestOpenAIAndAnthropic:
+    """Two more providers, two more DIALECTS - and the wiring must follow
+    the dialect, not the name.
+
+    The gap this pins: the openai-compatible package posts to
+    /chat/completions with a Bearer header. Anthropic speaks
+    /v1/messages with x-api-key. Pointed at Anthropic with the
+    openai-compatible package, a PERFECT key gets a 404 - the path does
+    not exist - which looks exactly like a bad key and is not one.
+    """
+
+    def test_anthropic_speaks_its_own_dialect(self, cli):
+        # The base carries /v1 because the OpenCode anthropic package
+        # posts to <base>/messages - proven against a local server: with
+        # a bare host it sent POST /messages, with /v1 it sent
+        # POST /v1/messages.
+        base, dialect, _model = cli._KEY_PROVIDER_DEFAULTS["anthropic"]
+        assert dialect == "anthropic"
+        assert base.endswith("/v1"), "the anthropic base must carry /v1"
+        assert cli._key_chat_url(base, dialect) == "https://api.anthropic.com/v1/messages"
+
+    def test_a_base_that_already_names_a_version_keeps_it(self, cli):
+        # No /v1/v1: a base that already names a version keeps it.
+        assert cli._key_chat_url("https://x/v1", "anthropic").endswith("/v1/messages")
+        assert not cli._key_chat_url("https://x/v1", "anthropic").endswith("/v1/v1/messages")
+        assert cli._key_models_url("https://x/v1", "anthropic").endswith("/v1/models")
+        assert not cli._key_models_url("https://x/v1", "anthropic").endswith("/v1/v1/models")
+        # and a base WITHOUT one gets it
+        assert cli._key_chat_url("https://x", "anthropic").endswith("/v1/messages")
+
+    def test_openai_keeps_the_openai_dialect(self, cli):
+        base, dialect, model = cli._KEY_PROVIDER_DEFAULTS["openai"]
+        assert dialect == "openai"
+        assert cli._key_chat_url(base, dialect) == "https://api.openai.com/v1/chat/completions"
+        assert model
+
+    def test_the_opencode_package_follows_the_dialect(self, cli):
+        assert cli._KEY_OPENCODE_PACKAGES["anthropic"] == "@opencode/ai/providers/anthropic"
+        assert cli._KEY_OPENCODE_PACKAGES["openai"] == "@opencode/ai/providers/openai-compatible"
+
+    def test_a_key_never_shadows_a_builtin_opencode_provider(self, cli):
+        # OpenCode has its own openai/anthropic/google providers. Writing
+        # one of those names would replace the built-in (and its own
+        # credential handling), so a key for one is written as
+        # "<name>-yours".
+        for reserved in ("openai", "anthropic", "google"):
+            assert reserved in cli._KEY_OPENCODE_RESERVED
+
+    def test_the_detector_knows_both_prefixes(self, cli):
+        assert cli._key_shape_hint("sk-proj-" + "x" * 20) == "openai"
+        assert cli._key_shape_hint("sk-ant-" + "x" * 20) == "anthropic"
+
+    def test_both_providers_are_probeable(self, cli):
+        # A provider that cannot be probed cannot be detected.
+        for p in ("openai", "anthropic"):
+            assert p in cli._KEY_PROVIDER_DEFAULTS
+            assert p in cli._KEY_GENERIC_TAIL or cli._key_shape_hint(
+                "sk-ant-" if p == "anthropic" else "sk-proj-") == p
+
+    def test_the_hub_knows_both_dialects(self):
+        src = (REPO / "api" / "lib" / "providers.js").read_text()
+        assert "'anthropic': {" in src
+        assert "format: 'anthropic'" in src
+        assert "x-api-key" in src, "the anthropic dialect must send x-api-key"
+        assert "anthropic-version" in src
+        # and the DB row carries it
+        assert "api_format" in src
+
+
+class TestGrokZaiAndQwen:
+    """Three more providers - and each one needed something DIFFERENT.
+
+    XAI (Grok) was absent from EVERY table, so no key could ever find it.
+    Z.AI (Zhipu) existed only as the Chinese host; the international one
+    is a different product with a different key shape. Qwen was routable
+    but its key is sk- like OpenAI's, so the detector could not tell them
+    apart without walking the whole candidate list.
+    """
+
+    def test_xai_is_in_the_hub_registry(self, cli):
+        src = (REPO / "api" / "lib" / "providers.js").read_text()
+        assert "'xai': {" in src, "xAI must be in the hub registry"
+        assert "https://api.x.ai/v1/chat/completions" in src
+
+    def test_all_three_are_donatable(self, cli):
+        # A provider the router would route to but which cannot be given
+        # a key is a provider that cannot work.
+        src = (REPO / "api" / "lib" / "key-donation.js").read_text()
+        for prov in ("xai", "z_ai", "alibaba"):
+            assert "'" + prov + "'" in src, "%s must be donatable" % prov
+
+    def test_the_migration_gives_them_rows(self):
+        mig = (REPO / "api" / "migrations" / "057_ai_providers_grok_zai_qwen.sql").read_text()
+        for prov in ("xai", "z_ai", "alibaba"):
+            assert "'" + prov + "'" in mig, "the migration must seed %s" % prov
+        # a priced provider must carry a price, or the cost factor reads
+        # it as FREE
+        assert "cost_in_per_mtok" in mig
+        assert "ON CONFLICT (name) DO NOTHING" in mig, "the migration must be idempotent"
+
+    def test_the_detector_finds_xai_by_its_prefix(self, cli):
+        # "xai-" is distinctive: Grok is asked FIRST and done in one request.
+        assert cli._key_shape_hint("xai-" + "a" * 60) == "xai"
+        assert cli._key_candidates("xai-" + "a" * 60)[0] == "xai"
+
+    def test_the_detector_finds_zai_by_the_dot_in_its_key(self, cli):
+        # Z.AI's key is <id>.<secret> - a dot in the middle, which no
+        # other provider's key has. The shape IS the signal.
+        assert cli._key_shape_hint("12345678abcd" + "." + "b" * 32) == "z_ai"
+        assert cli._key_candidates("12345678abcd" + "." + "b" * 32)[0] == "z_ai"
+
+    def test_a_dotted_key_is_not_mistaken_for_a_url(self, cli):
+        # The z.ai shape has a dot, and a dot is what a hostname looks like.
+        # The detector must still see it as a key.
+        key = "12345678abcd" + "." + "b" * 32
+        assert cli._key_looks_like_secret(key), "a z.ai key must read as a key"
+
+    def test_qwen_is_honest_about_its_shape(self, cli):
+        # Qwen's key is sk- like OpenAI's - and a 32-hex suffix is
+        # DEEPSEEK's shape too, so there is NO safe hint. It stays in the
+        # generic tail: the detector walks the list and the PROBE decides.
+        assert cli._key_shape_hint("sk-" + "d" * 48) == ""
+        assert "alibaba" in cli._KEY_GENERIC_TAIL
+        assert "qwen" in cli._KEY_GENERIC_TAIL
+
+    def test_all_three_are_probeable(self, cli):
+        for p in ("xai", "z_ai", "alibaba"):
+            assert p in cli._KEY_PROVIDER_DEFAULTS, "%s must be probeable" % p
+            base, dialect, model = cli._KEY_PROVIDER_DEFAULTS[p]
+            assert base and dialect and model
+            assert cli._key_chat_url(base, dialect)
+
+    def test_each_gets_its_own_opencode_package(self, cli):
+        # All three are openai-SHAPED on the wire, so the dialect cannot
+        # pick the package - the PROVIDER must.
+        assert cli._KEY_OPENCODE_PACKAGES["xai"] == "@opencode/ai/providers/xai"
+        assert cli._KEY_OPENCODE_PACKAGES["z_ai"] == "@opencode/ai/providers/zai"
+        assert cli._KEY_OPENCODE_PACKAGES["alibaba"] == "@opencode/ai/providers/alibaba"
+
+    def test_none_of_them_shadows_an_opencode_builtin(self, cli):
+        for prov in ("xai", "z_ai", "alibaba", "groq"):
+            assert prov in cli._KEY_OPENCODE_RESERVED, (
+                "%s is an OpenCode built-in - a key for it must not shadow it" % prov)
+
+    def test_a_url_names_the_right_provider(self, cli):
+        assert cli._key_provider_for_url("https://api.x.ai/v1") == "xai"
+        assert cli._key_provider_for_url("https://api.z.ai/api/paas/v4") == "z_ai"
+        assert cli._key_provider_for_url(
+            "https://intl.dashscope.aliyuncs.com/compatible-mode/v1") == "alibaba"

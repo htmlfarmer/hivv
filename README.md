@@ -125,6 +125,10 @@ Check it without changing anything:
 # One line — installs the CLI, sets up your node
 curl -sSL https://hivv.org/install-hivv.sh | bash
 
+# No curl? (Ubuntu Desktop and Debian ship wget instead — Ubuntu 25.10+
+# replaces wget with wcurl, which comes with curl):
+wget -qO- https://hivv.org/install-hivv.sh | bash
+
 # Or risk-free, user-local only (no sudo, nothing outside your HOME):
 curl -sSL https://hivv.org/install-hivv.sh | bash -s -- --prefix=$HOME/.local
 

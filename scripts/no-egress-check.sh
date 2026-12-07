@@ -73,7 +73,14 @@ say "  idle:     ${IDLE}s"
 # ── start the private gateway (no DB, no hive, forced join flag set to prove
 #    even a FORCED join does not dial) ──────────────────────────────────────
 cd "$REPO/api"
-env HIVV_PRIVATE=1 HIVV_MODE=local HIVV_DB_REQUIRED=0 HIVV_DATA_DIR="$TMP" \
+# A7.3: STRICT, not merely private. The network namespace already removes
+# the internet; this removes the permissive posture too, so the run proves
+# a strict gateway starts and serves with no network at all (the air-gapped
+# shape). HIVV_HIVE_JOIN=1 stays ON PURPOSE — privacy-mode reports that as a
+# contradiction in the posture while the box still serves, which is exactly
+# the accidental-override case L3 exists to catch.
+env HIVV_PRIVATE=1 HIVV_EDITION=company HIVV_PRIVACY_MODE=strict \
+    HIVV_MODE=local HIVV_DB_REQUIRED=0 HIVV_DATA_DIR="$TMP" \
     HIVV_HIVE_JOIN=1 HIVV_HIVE_URL="http://127.0.0.1:9" \
     HIVV_ADMIN_TOKEN="$TOKEN" HIVV_NODES_FILE="$TMP/nodes.json" \
     HIVV_PORT="$PORT" PORT="$PORT" NODE_ENV=production \
@@ -118,10 +125,42 @@ CODE=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 8 -X POST \
     -d '{"model":"x","messages":[]}' "http://127.0.0.1:$PORT/v1/chat/completions")
 case "$CODE" in 401|403) fail "chat with valid token -> $CODE (auth broken)";; *) pass "chat with valid token passes auth (-> $CODE)";; esac
 
-for p in /api/relay/jobs /api/keys/donate /api/nodes/register /mcp; do
+# /mcp IS KEPT on a company install — A4.7 (2026-12-06, "the Q4 decision
+# made from evidence": a local-only node needs MCP to be useful at all, and
+# it carries its OWN auth + policy.gate + a loopback default bind). This
+# list still asserted the DROPPED answer because it was written by 2ba6c01
+# (2026-12-03), three days BEFORE that decision — so the no-egress gate has
+# been red ever since on a route nobody meant to drop.
+#
+# Assert the decision instead of the stale one: a GET on a POST-only door
+# answers 405, which is the "mounted" shape. If someone re-drops MCP this
+# fails, and they change private-mode.js AND this line together — the
+# decision never moves silently in one direction.
+for p in /api/relay/jobs /api/keys/donate /api/nodes/register; do
     CODE=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 5 "http://127.0.0.1:$PORT$p")
     [ "$CODE" = "404" ] && pass "dropped $p -> 404" || fail "$p -> $CODE (want 404)"
 done
+CODE=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 5 "http://127.0.0.1:$PORT/mcp")
+case "$CODE" in
+    404) fail "/mcp -> 404: A4.7 KEEPS MCP on a company install — if that changed, change api/lib/private-mode.js too";;
+    *)   pass "/mcp kept (A4.7) -> $CODE";;
+esac
+
+# "Not 404" is necessary but not sufficient: a door that is mounted but
+# BROKEN also answers non-404. Prove it actually speaks the protocol — a real
+# initialize must come back with jsonrpc. Two sessions reached this block
+# independently (both fixing the same stale 2ba6c01 assertion); this is the
+# stronger half of the claim, and the pin in tests/test_airgap_scripts.py
+# asserts the probe exists, not the wording around it.
+MCP_BODY=$(curl -sS --max-time 5 -X POST \
+    -H 'Content-Type: application/json' \
+    -H 'Accept: application/json, text/event-stream' \
+    -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"no-egress","version":"1"}}}' \
+    "http://127.0.0.1:$PORT/mcp")
+case "$MCP_BODY" in
+    *jsonrpc*) pass "/mcp answers a real initialize (JSON-RPC)";;
+    *)         fail "/mcp did not answer initialize: ${MCP_BODY:0:160}";;
+esac
 
 # ── idle: give any async dialer time to fire ───────────────────────────────
 say "== idle ${IDLE}s (nothing may dial out) =="
@@ -146,7 +185,7 @@ CODE=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 5 "http://127.0.0.1:$P
 
 kill $GW 2>/dev/null || true
 if [ "$FAIL" = "0" ]; then
-    say "== RESULT: PASS — private gateway needs no network and seeks none =="
+    say "== RESULT: PASS — STRICT gateway needs no network and seeks none (A7.3) =="
     rm -rf "$TMP"
     exit 0
 fi

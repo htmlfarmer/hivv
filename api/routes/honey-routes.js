@@ -545,11 +545,19 @@ router.post('/log-feature', express.json(), async (req, res) => {
 });
 
 // GET /api/hive/share-card/:node_id.svg — pretty honeycomb card (#6)
-router.get('/share-card/:node_id.svg', async (req, res) => {
-  try {
-    const p = await honey.profile(req.params.node_id);
-    if (!p) return res.status(404).json({ error: 'no stats yet' });
-    const node = orchestrator?.nodes.get(req.params.node_id);
+// Share-card consent (C5): the BEE decides whether a card of it exists.
+// The flag arrives on register + every heartbeat; absent (an agent that
+// predates the flag) means allowed, so today's links keep working. An
+// opted-out bee 404s on BOTH formats — the refusal is about being rendered
+// at all, not about which bytes come back.
+function shareCardAllowed(nodeId) {
+  const n = orchestrator?.nodes?.get(nodeId);
+  return !(n && n.share_card === false);
+}
+
+// The card as a pure function of (profile, node) — extracted so the SVG
+// and PNG routes serve the SAME card and tests can pin the markup.
+function buildShareCardSvg(p, node) {
     const name = p.node_id;
     const week = Number(p.week_honey).toLocaleString('en-US');
     const total = Number(p.honey).toLocaleString('en-US');
@@ -583,12 +591,58 @@ router.get('/share-card/:node_id.svg', async (req, res) => {
   <text x="36" y="318" font-size="14" fill="#ffffff" font-family="monospace">curl -sSL https://hivv.org/install-hivv.sh | bash</text>
   <text x="604" y="344" font-size="12" fill="#a98f4e" text-anchor="end">hivv.org · open weights · open source</text>
 </svg>`;
+    return svg;
+}
+
+router.get('/share-card/:node_id.svg', async (req, res) => {
+  try {
+    if (!shareCardAllowed(req.params.node_id)) {
+      return res.status(404).json({ error: 'this bee opted out of share cards' });
+    }
+    const p = await honey.profile(req.params.node_id);
+    if (!p) return res.status(404).json({ error: 'no stats yet' });
+    const svg = buildShareCardSvg(p, orchestrator?.nodes.get(req.params.node_id));
     res.set('Cache-Control', 'public, max-age=60');
     res.type('image/svg+xml').send(svg);
   } catch (e) {
     res.status(500).json({ error: e.message });
   }
 });
+
+// PNG twin of the card (C5). Rasterized with sharp when it is installed;
+// sharp is deliberately NOT a hard dependency — a local-first clone with no
+// npm install still serves the SVG card, and this door says exactly that
+// instead of a stack trace. sharp renders SVG through librsvg: the card's
+// emoji depend on the host's fonts, which is why SVG stays the canonical
+// format and PNG is the convenience.
+router.get('/share-card/:node_id.png', async (req, res) => {
+  try {
+    if (!shareCardAllowed(req.params.node_id)) {
+      return res.status(404).json({ error: 'this bee opted out of share cards' });
+    }
+    const p = await honey.profile(req.params.node_id);
+    if (!p) return res.status(404).json({ error: 'no stats yet' });
+    const svg = buildShareCardSvg(p, orchestrator?.nodes.get(req.params.node_id));
+    let sharp = null;
+    try { sharp = require('sharp'); } catch (_e) { sharp = null; }
+    if (!sharp) {
+      return res.status(415).json({
+        error: 'PNG rendering needs the optional sharp dependency',
+        hint: 'npm install sharp in api/ — the SVG card needs nothing: '
+              + '/api/hive/share-card/' + req.params.node_id + '.svg',
+      });
+    }
+    const png = await sharp(Buffer.from(svg)).png().toBuffer();
+    res.set('Cache-Control', 'public, max-age=60');
+    res.type('image/png').send(png);
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+// Test seams (the router.inject precedent): consent + markup without a DB.
+router._buildSvg = buildShareCardSvg;
+router._shareCardAllowed = shareCardAllowed;
 
 // POST /api/hive/upgrade-reports — a bee reports a CLI upgrade outcome.
 // The bee's review (static scan + local/hive LLM vote) decided BEFORE apply:

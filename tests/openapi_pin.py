@@ -46,4 +46,5 @@ DOCUMENTED_PATHS = frozenset({
     '/bee/v2/{username}',
     '/bee/{username}',
     '/v1/chat/completions',
+    '/v1/responses',
 })

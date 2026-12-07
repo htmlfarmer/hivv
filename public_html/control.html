@@ -143,7 +143,7 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:var(--green);b
       <div class="grid-5" id="dash-stats-row"></div>
       <div class="grid-2" style="margin-top:16px">
         <div class="card">
-          <h3>Cluster Nodes <span class="badge" id="dash-node-count">0 online</span></h3>
+          <h3>Cluster Nodes <span class="badge" id="dash-node-count">0 online</span><button type="button" class="hivv-cmd-chip" data-hivv-cmd="hivv nodes" data-hivv-cmd-why="the same roster, in your terminal"></button></h3>
           <div id="dash-nodes-list"></div>
         </div>
         <div class="card">
@@ -168,7 +168,7 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:var(--green);b
       <div class="grid-4" id="node-stats-row"></div>
       <div id="node-detail-container"></div>
       <div class="card" style="margin-top:16px">
-        <h3>All Nodes</h3>
+        <h3>All Nodes<button type="button" class="hivv-cmd-chip" data-hivv-cmd="hivv nodes" data-hivv-cmd-why="the same roster, in your terminal"></button></h3>
         <div id="node-list"></div>
       </div>
     </div>
@@ -272,7 +272,7 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:var(--green);b
     <div class="tab" id="tab-models">
       <div class="grid-4" id="model-stats-row"></div>
       <div class="card" style="margin-top:16px">
-        <h3>Model Registry</h3>
+        <h3>Model Registry<button type="button" class="hivv-cmd-chip" data-hivv-cmd="hivv models" data-hivv-cmd-why="the same model catalog, in your terminal"></button></h3>
         <div id="model-registry"></div>
       </div>
     </div>
@@ -376,8 +376,8 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:var(--green);b
     <!-- ==================== SYSTEM TAB ==================== -->
     <div class="tab" id="tab-system">
       <div class="grid-3">
-        <div class="card"><h3>Gateway Process</h3><div id="sys-gateway"></div></div>
-        <div class="card"><h3>Memory Usage</h3><div id="sys-memory"></div></div>
+        <div class="card"><h3>Gateway Process<button type="button" class="hivv-cmd-chip" data-hivv-cmd="hivv health" data-hivv-cmd-why="gateway health, in your terminal"></button></h3><div id="sys-gateway"></div></div>
+        <div class="card"><h3>Memory Usage<button type="button" class="hivv-cmd-chip" data-hivv-cmd="hivv free" data-hivv-cmd-why="memory, swap and disk, in your terminal"></button></h3><div id="sys-memory"></div></div>
         <div class="card"><h3>Databases</h3><div id="sys-db"></div></div>
       </div>
     </div>
@@ -397,6 +397,7 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:var(--green);b
   </div>
 </div>
 
+<script src="/js/hivv-cmd.js"></script>
 <script>
 // ====== STATE ======
 let api = '/api';

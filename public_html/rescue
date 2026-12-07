@@ -120,10 +120,16 @@ if [ "$NEED_REPAIR" -eq 1 ]; then
     # only because a human ran the rescue. The automatic update path never
     # touches GitHub — that is the flood law.
     fetch_installer() {
-        if curl -fsSL --connect-timeout 10 --max-time 60 "$1" 2>/dev/null | bash -s -- "$2"; then
-            return 0
+        # curl OR wget. The escape hatch is what you run when things are
+        # already broken — it must not ALSO require a tool that Ubuntu
+        # Desktop and Debian do not ship.
+        if command -v curl >/dev/null 2>&1; then
+            curl -fsSL --connect-timeout 10 --max-time 60 "$1" 2>/dev/null | bash -s -- "$2"
+        elif command -v wget >/dev/null 2>&1; then
+            wget -q --connect-timeout=10 --timeout=60 -O - "$1" 2>/dev/null | bash -s -- "$2"
+        else
+            return 1
         fi
-        return 1
     }
     if [ "$SUDO_OK" -eq 1 ] && [ "$IS_ROOT" -eq 1 ]; then
         fetch_installer "$HUB/install-$APP.sh" "--mode=system" \

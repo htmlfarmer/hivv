@@ -91,12 +91,13 @@
   <!-- System Tab -->
   <div id="tab-system" class="tab-content">
     <div class="card">
-      <h2>System Status</h2>
+      <h2>System Status<button type="button" class="hivv-cmd-chip" data-hivv-cmd-for="/api/system/status" data-hivv-cmd-why="the same box health, in your terminal"></button></h2>
       <div id="systemStatus"></div>
     </div>
   </div>
 
 <script src="/js/shared.js"></script>
+<script src="/js/hivv-cmd.js"></script>
 <script>
 const $ = (s) => document.querySelector(s);
 const $$ = (s) => document.querySelectorAll(s);

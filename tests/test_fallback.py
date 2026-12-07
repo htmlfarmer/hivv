@@ -324,3 +324,40 @@ def test_the_raw_url_resolves():
                                  headers={"User-Agent": "hivv-fallback-test/1.0"})
     with urllib.request.urlopen(req, timeout=20) as r:
         assert r.status == 200
+
+
+# =============================================================================
+# PHASE 6 (HIVV_FAILOVER_PLAN) — the offline-CHAT half
+# =============================================================================
+# 'hivv fallback' must say what still ANSWERS, not only where to download
+# from. A section nobody pins is a section that vanishes (the dead-button
+# lesson) — these three pin the rungs, the data shape and the JSON door.
+class TestTheOfflineChatSection:
+    def test_the_chat_section_names_every_rung(self):
+        r = _run(["fallback"])
+        out = r.stdout
+        assert "CHAT WHILE HIVV.ORG IS DOWN" in out
+        for rung in ("1 local", "2 keys", "3 opencode", "keys probe"):
+            assert rung in out, f"the ladder must name its rung: {rung}"
+        # CI has no local LLM listening, so rung 1 honestly offers
+        # `hivv llm setup` instead of `hivv chat --local` — the pin is that
+        # rung 1 carries a COMMAND either way, never a bare word.
+        assert ("hivv chat --local" in out) or ("hivv llm setup" in out), (
+            "rung 1 is a command, not a word")
+        assert "HIVV_KEY_PASSPHRASE" in out or "locked" not in out, (
+            "a sealed key must be named with the way to open it")
+
+    def test_the_report_carries_the_chat_block(self):
+        chat = cli._fallback_report()["chat"]
+        assert chat["hub"] in ("up", "down", "probing")
+        assert isinstance(chat["keys_ready"], list)
+        assert isinstance(chat["keys_locked"], list)
+        assert isinstance(chat["local_llm_ports"], list)
+        if chat["hub"] == "down":
+            assert isinstance(chat["hub_retry_in_s"], int)
+
+    def test_the_json_path_carries_it_too(self):
+        r = _run(["fallback", "--json"])
+        doc = json.loads(r.stdout)
+        assert "chat" in doc, "the machine door reads the same facts"
+

@@ -1238,7 +1238,10 @@ Rules the setup scripts must keep (pinned by `tests/test_setup_scripts.py` +
 - PostgreSQL stays OPTIONAL — local-first mode needs no database
 - Node 18+ is the only hard requirement
 - **ASK, don't decide**: install scope (user-local vs system-wide/root),
-  local LLM install, and hive membership are all user decisions
+  **LLM scope** (your home vs one shared copy in `/var/lib/hivv`), local
+  LLM install, and hive membership are all user decisions — asked in
+  `setup.sh`, `scripts/setup-local.sh` and `scripts/setup-local.ps1`,
+  and by `hivv llm setup` itself (`--scope user|system`)
 - a prompt with no TTY takes its default silently (never hangs CI)
 - `d_ask_choice` prints its MENU to **stderr** and only the INDEX to
   stdout — otherwise `choice="$(d_ask_choice ...)"` captures the menu and
@@ -1902,9 +1905,26 @@ pm2 logs hivv-ai-gateway --lines 20 | grep -i "discover\|register"
 ## CLI Commands (hivv-cli.py)
 
 ### Node Management
-- `hivv start` — start the node agent (registers with hub, heartbeats every 60s)
-- `hivv stop` — stop the local agent
-- `hivv restart` — stop + start
+- `hivv start` — **start the node agent AND the local tool server AND set up
+  auto-start**, so the box is still up after a reboot (registers with hub,
+  heartbeats every 60s). `[--scope user|system]` answers the "all users or just
+  you?" question — asked ONCE, only while the box has never decided; a piped
+  run takes `user` silently so scripts never grow a prompt. Respects a durable
+  `hivv boot no`.
+- `hivv stop` — the inverse: agent + tool server down, auto-start OFF, so it
+  **stays off across a reboot**. Prints what the next boot will do. Transient —
+  the next `hivv start` reverses it (`hivv boot no` is the durable version).
+- `hivv restart` — restarts agent AND tool server (restart means both), keeps
+  auto-start exactly as it was, atomic within systemd.
+- `hivv on` / `hivv off` — **aliases** for `start` / `stop`: one line each that
+  calls the real command, so the pair can never drift from it.
+- `hivv boot yes|no` — the durable auto-start switch. `no` is the one setting
+  `hivv start` will not override.
+- **A routine bounce never changes policy.** `hivv update` restarting a stale
+  agent, or `hivv restart` falling back to stop/start, reaches the same
+  functions through their own namespace — `_top_level()` tells them apart, so an
+  internal restart cannot print "auto-start: off" two lines before turning it
+  back on.
 - `hivv status` — PID, uptime, last heartbeat, hub connection
 - `hivv info` — hub URL, version, install paths
 - `hivv free` — host memory + swap + disk + per-process RSS
@@ -1952,7 +1972,16 @@ pm2 logs hivv-ai-gateway --lines 20 | grep -i "discover\|register"
 - `hivv route [q] --mode=X [--json]` — dry-run routing planner (who answers & why, never executes)
 - `hivv mind [search Q | cards | show ID | similar ID | advertise --title T --abstract A | retract ID | link SRC --to DST | dedupe FILE | topics]` — HIVV-MIND: knowledge discovery across homes (advertisements only — documents never leave home; `hivv mind <words…>` searches)
 - `hivv exec '<code>' [--lang python|bash|node] [--file F] [--timeout ms]` — run code in the isolated hub sandbox (MAYBE→admin-approve→docker/bwrap jail: no net, quotas, ephemeral)
-- `hivv tools [list|status|on|off|share]` — the whole toolkit catalog (what the hive can do, what it costs, who shares what) + the local tool server
+- `hivv tools [list|status|on|off|share]` — the whole toolkit catalog (what the hive can do, what it costs, who shares what) + the local tool server.
+  **`on` survives a reboot, `off` stays off** — `on` enables the systemd unit
+  (and says whether lingering is needed), or `pm2 save`s the app, or warns that
+  this box has no service manager at all — and it prints the answer on EVERY
+  path out, including the already-running one people hit most. `off` *disables*
+  the unit and stops pm2 — stopping is not deciding: a merely-stopped unit is
+  still `enabled` and came right back at the next boot **and** within one
+  watchdog tick, because `_tools_desired()` read that `enabled` as your intent.
+  `off` writes its own `tools.disabled` flag, checked FIRST, which outranks
+  every other signal. `hivv start`/`stop` drive the same code (`tests/test_on_off.py`).
 - `hivv call <tool> [--json '{...}'] [--local|--via=node]` — invoke ANY tool in the catalog (web_search, current_time, calculator, web_fetch, http_request, code_interpreter, file_read, file_search, memory, text_parser, timezone_convert, translate). Old names still work
 - `hivv watch [status|on|off|run|reset]` — the watchdog: restart a stuck local service (tools · llama · agent) without ever looping. 2 failed probes → restart, growing backoff (120s→900s), 4 restarts → QUARANTINE (a human looks, `hivv watch reset`). The agent ticks it every heartbeat; `hivv watch on` adds a dedicated unit at 30s
 - `hivv fallback [--json]` — the escape hatch: where to get the CLI if hivv.org is down (install · rescue · update · help, all from the GitHub repo). Prints with NO network. The automatic update path never contacts GitHub — the flood law
@@ -1972,8 +2001,11 @@ pm2 logs hivv-ai-gateway --lines 20 | grep -i "discover\|register"
 
 ### Local LLM Helper
 - `hivv llm` — show subcommands
-- `hivv llm setup [--model K] [--port N] [--yes] [--fg]` — **ONE-SHOT**: build llama.cpp (if missing) → download GGUF (if missing) → serve in background → **ask "start on boot?"** → print the next commands (alias: `hivv install llm`)
-- `hivv llm boot [on|off|status]` — auto-start the LLM at login (systemd user unit `llama.service`; `off` never stops the running server)
+- `hivv llm setup [--model K] [--port N] [--yes] [--fg] [--scope user|system]` — **ONE-SHOT**: **ask where the model should live** → build llama.cpp (if missing) → download GGUF (if missing) → serve in background → **ask "start on boot?"** → print the next commands (alias: `hivv install llm`)
+- `hivv llm boot [on|off|status] [--scope user|system]` — auto-start the LLM (systemd unit `llama.service`; `off` never stops the running server). **Default scope = whichever this box already has**, so a re-run never silently changes it.
+  - **`--scope user`** (default): files in your home, systemd **user** unit, starts at YOUR login.
+  - **`--scope system`**: ONE shared copy in `/var/lib/hivv` + a systemd **system** unit running as the unprivileged `hivv` user — starts at boot with nobody logged in, and every account reaches the same `127.0.0.1:8080`. **Needs sudo** (it writes outside `$HOME`), and the option is only offered where systemd can deliver it.
+  - The scope is read from the **unit FILE** (our units carry `# hivv: scope=system`), never from a setting — so `hivv llm status` looks at the tree actually installed. A system unit somebody ELSE wrote is still `foreign` and is never touched.
 - `hivv llm detect` — find ollama, llama.cpp, lm-studio, vllm on this box
 - `hivv llm suggest` — recommend a model for this hardware (CPU/RAM/GPU)
 - `hivv llm bench` — quick CPU/RAM/disk benchmark
@@ -2021,6 +2053,7 @@ hivv explain kubernetes           # also sends to the LLM
 | Var | Default | Purpose |
 |-----|---------|---------|
 | `PORT` | 3011 | Gateway listen port |
+| `REDIS_URL` | — | Optional Redis session layer (`api/lib/redis-sessions.js`): memory → redis → PostgreSQL, fail-open. **Unset = today's behaviour, byte-identical** — set it and run a Redis to share sessions across restarts/processes |
 | `DB_HOST` | localhost | PostgreSQL host |
 | `DB_NAME` | hivv | Database name |
 | `HIVV_DB_PASSWORD` | — | Database password |
@@ -2115,14 +2148,14 @@ The **open** queue — what has not landed yet. The 53 features that
 *have* shipped now live in [`docs/SHIPPED.md`](docs/SHIPPED.md); this
 section was 100 KB of changelog and is now just the work ahead.
 
-- [ ] Audit table pruning with signed monthly snapshots (F5)
-- [ ] Delegation chain enforcement (F1)
-- [ ] Add Redis for session/scalability
-- [ ] Add integration tests
-- [ ] Add password reset flow
-- [ ] Add WebSocket for real-time dashboard updates
-- [x] Ship `hivv` binaries — **v0.3.0 tagged, 5/5 built, release published, frozen binary healthchecked** (2026-11-29; signing still open: A3 Azure Trusted Signing · A4 macOS notarization) · A5 winget / A6 homebrew-tap now unblocked (fill SHAs from the release assets)
-- [ ] Merge winget + homebrew manifests in `packaging/` (fill sha256s after first release)
+- [x] Audit table pruning with signed monthly snapshots (F5) — shipped 2026-09-28: migration 014, `_takeMonthlySnapshot`/`_pruneAuditChain`, `GET /api/policy/audit/snapshots`
+- [x] Delegation chain enforcement (F1) — shipped 2026-09-28: `_resolveDelegationChain` resolves agent→parent in `gate()` + delegation CRUD routes
+- [x] Redis for session/scalability — shipped 2026-12-05: `api/lib/redis-sessions.js`, the optional memory → redis → PostgreSQL layer, FAIL-OPEN and a byte-identical no-op with `REDIS_URL` unset (env row in the table above; `tests/test_redis_sessions.py`, 5). The DB row stays the durable truth either way
+- [x] Add integration tests — `api/tests/integration.test.js` (19 smoke tests, shipped 2026-09-28)
+- [x] Password reset flow — shipped 2026-12-05 WITHOUT an email pipe (none exists in this stack): recovery codes shown once at register, sha256 stored (migration 057), `POST /api/auth/reset-password` (rate-limited, one generic 401, rotates the code, kills every session) + `POST /api/auth/recovery-code` (rotate while signed in), forgot-password form in the governance gate, code surfaced at register on /account (`tests/test_password_reset.py`, 7)
+- [x] Real-time dashboard updates — shipped 2026-12-05 over the SSE live bus, NOT a second push protocol: `emitRefresh(topic)` (closed vocabulary in `live-bus.js`) → `/api/live/stream` → `HIVVStream.on('refresh')` → `HIVVcadence.poke()`, so a changed thing re-reads itself and polling stays the floor. Publishers: node register · grant mint/decide · relay accept/finish; command-center wired (17/17 in `live-stream.test.js`). WebSocket was evaluated and deliberately not built — dashboards only ever need server→client, SSE is already tested and proxy-tuned (`flush_interval`), and one push transport beats two
+- [x] Ship `hivv` binaries — **v0.3.0 tagged, 5/5 built, release published, frozen binary healthchecked** (2026-11-29; signing still open: A3 Azure Trusted Signing · A4 macOS notarization) · A5 winget (PR [microsoft/winget-pkgs#496373](https://github.com/microsoft/winget-pkgs/pull/496373) open, awaiting upstream) / A6 `htmlfarmer/homebrew-tap` live — SHAs verified against the release assets
+- [x] Merge winget + homebrew manifests in `packaging/` — shipped: `packaging/winget/` (3 manifests, `InstallerSha256` filled) + `packaging/homebrew/hivv.rb` (4 SHAs filled), both verified against the v0.3.0 assets
 
 ## Hive-to-Hive Bridge (open-hives/0.1)
 

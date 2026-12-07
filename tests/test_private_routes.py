@@ -149,11 +149,16 @@ def test_the_doors_a_company_never_gets_are_dropped():
         "/api/hivv",           # honey + stats
         "/api/free",           # free-pool probing (~30 vendors)
         "/api/bridge",         # hive-to-hive
-        "/api/a2a",            # agent federation
+        # "/api/a2a" is NOT here: A4.8 — kept, same call as A4.7 (MCP).
+        # Its auth is a Bearer key or the anonymous visitor tier, and every
+        # task passes policy.gate. Pinned as KEPT below.
         "/api/github",         # contributor sync
         "/api/auth",           # createSession() needs a DB; bearer-only in M1 (C3)
         "/api/visitor",        # anonymous-visitor machinery
-        "/mcp",                # MCP server — hive-shaped tools (Q4 may revisit)
+        # "/mcp" is deliberately NOT here: A4.7 decided Q4. MCP is kept —
+        # its own auth (no key = visitor tier, key with no backend = 503)
+        # plus policy.gate on every tool, on a loopback bind. See
+        # PRIVATE_KEEP's comment. It is pinned as KEPT in the test below.
         "/veil",               # Easter egg — declined by the handler too
     ):
         assert never in drop, f"{never} must be classified DROP"
@@ -170,6 +175,9 @@ def test_the_doors_a_company_needs_are_kept():
         "/api/privacy",        # session B's posture doors (installer probes them)
         "/api/company",        # session B's manifest
         "/api/private",
+        "/mcp",              # A4.7: Q4 decided — MCP works on a local-only node
+        "/api/a2a",          # A4.8: same call — agents exchange tasks without hivv.org
+        "/agent-card.json",  # discovery for the door we now keep
         "/api/memory",
         "/api/mind",
         "/api/match",
@@ -233,6 +241,18 @@ def test_auth_exemptions_are_posture_not_data():
     assert exempt == ["/api/health", "/api/privacy", "/api/company"], (
         f"AUTH_EXEMPT changed: {exempt} — only liveness/posture doors may "
         "skip bearer auth; a data door here bypasses R3 entirely"
+    )
+    # C7.3: the PREFIX is a filter, classify() is the exemption. Prefix-only
+    # matching served /api/privacy/audit (DATA - a behavioural log) tokenless,
+    # because the prefix /api/privacy covers four doors of which one is data.
+    # The check must consult plane.classify before skipping auth; without this
+    # the list above is necessary but not sufficient.
+    after = src[src.find("const AUTH_EXEMPT"):]
+    window = after[:2000]
+    assert "planeLib.classify" in window and "publicSafe" in window, (
+        "AUTH_EXEMPT no longer consults plane.classify - the prefix match "
+        "alone would exempt data-plane doors under /api/privacy and "
+        "/api/company (C7.3: the prefix is a filter, classify is the exemption)"
     )
 
 

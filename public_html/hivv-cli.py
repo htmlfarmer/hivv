@@ -4,9 +4,12 @@
 Pure stdlib (no pip install). Connects to hivv.org as a CLIENT.
 
 Subcommands (operator / local):
-  start              start the local hivv agent (background)
-  stop               stop the local hivv agent
-  restart            stop + start
+  start              start agent + tool server + set auto-start (stays on)
+  stop               stop agent + tool server + turn auto-start off
+  restart            restart agent + tool server (keeps auto-start)
+  on / off           aliases for start / stop
+                    [--scope user|system] asks once, when this box has
+                    never decided: this account, or every account
   status             pid, uptime, last heartbeat, last error
   logs [N] [-f]      tail ~/.local/share/hivv/agent.log
   free               host mem + swap + disk + per-process RSS
@@ -128,7 +131,7 @@ if _PRIVATE_INSTALL_ENV:
 # node/details (offline roster), company/health/doctor (local). upgrade
 # is already an alias of update before dispatch sees it.
 _HIVE_ONLY_COMMANDS = {
-    "start", "restart",   # fork the agent: register + heartbeat with the hub
+    "start", "restart", "on",   # fork the agent: register + heartbeat with the hub
     "volunteer",          # relay volunteering — jobs from strangers
     "nodes",              # the roster table (singular node/details stay: offline)
     "support",            # posts diagnostics to the hub
@@ -152,7 +155,7 @@ def _refuse_if_private(what: str) -> None:
     print("    the public hive, and a company instance never does.")
     if what == "update":
         print("    updates are manual here: replace the files from your mirror.")
-    elif what in ("start", "restart"):
+    elif what in ("start", "restart", "on"):
         print("    this install runs the gateway as a service — no agent, no heartbeat.")
     else:
         print(f"    see what this install DOES do: {APP} company status")
@@ -207,6 +210,11 @@ _ANSI_RE = re.compile(r"\033\[[0-9;]*[A-Za-z]")
 # Runtime flags (set from CLI args)
 PLAIN_OUTPUT = False
 NO_THINK = False
+# Phase 2 (HIVV_FAILOVER_PLAN): the degraded ladder runs when the hub is
+# unreachable — --no-degrade keeps the old hard failure, --key pins which
+# local key the ladder may use (default: every key on this box, in order).
+NO_DEGRADE = False
+DEGRADE_KEY = ""
 
 # ── the waiting screen ───────────────────────────────────────────────────
 # A chat spends ~0.8s on the roster + perf fetch + TCP/ctx probes before the
@@ -875,7 +883,14 @@ def die(msg: str, code: int = 1) -> None:
     if os.environ.get("HIVV_TIPS", "on").lower() not in ("off", "0", "no"):
         # FIRST line only — a multi-line usage message used to be sliced at 60
         # chars mid-sentence, spilling its own newlines into the footer.
-        _first = " ".join(msg.split())[:60]
+        # Then slice at a WORD boundary and drop any "— see <path>" tail: the
+        # old flat [:60] produced `support "...see /home/asher/.local/sh"` —
+        # a path cut mid-word that pointed at nothing (ezra, 2026-12-05).
+        _first = " ".join(msg.splitlines()[0].split())
+        if " — see " in _first:
+            _first = _first.split(" — see ")[0].rstrip()
+        if len(_first) > 60:
+            _first = _first[:60].rsplit(" ", 1)[0] or _first[:60]
         print(f"  \033[2mneed a human? {APP} support \"{_first}\" attaches diagnostics\033[0m", file=sys.stderr)
     sys.exit(code)
 
@@ -1870,10 +1885,121 @@ def _mark_auth_rejected(v: bool = True) -> None:
     except OSError:
         pass
 
+# ── hub circuit breaker ─────────────────────────────────────────────────
+# HIVV_FAILOVER_PLAN.md Phase 1A — "hub down, your keys still work" needs
+# to KNOW the hub is down before anything can degrade. The laws it keeps
+# (pinned by tests/test_hub_breaker.py):
+#   L1 degrade, never brick — a fast honest failure, never a 60s hang.
+#   L4 fail-open on our own state — a corrupt/missing file reads HEALTHY.
+#   L5 HTTP errors are NOT hub-down — 401/403/429/5xx mean "reachable but
+#      unhappy" and must never trip this (the 401 auto-degrade below
+#      depends on it). Only socket-level failures (dns/refused/timeout)
+#      count, and only for the HUB — a local-gateway call neither
+#      consults nor feeds the breaker.
+# Two consecutive network failures trip a 60s window: every hub call then
+# fast-fails in milliseconds instead of re-hanging the full timeout. The
+# first call after the window is a half-open probe (short timeout); one
+# more failure re-trips — but an attempt made DURING an open window never
+# EXTENDS it, or a probing shim would re-trip forever. One success clears.
+# The file carries counters only — never key material (L2).
+HUB_HEALTH_FILE = STATE_DIR / "hub-health.json"
+HUB_DOWN_MSG = "hub-down"          # marker so callers can branch on it
+_HUB_FAIL_THRESHOLD = 2
+_HUB_DOWN_SECONDS = 60.0
+_HUB_PROBE_TIMEOUT = 2.0           # a half-open probe fails fast, not at 15s
+
+
+def _hub_health_load() -> dict:
+    """Breaker state; missing/corrupt reads as HEALTHY (L4).
+
+    The state is KEYED TO THE HUB IT DESCRIBES: a file written while HUB
+    was some other target does not apply here — switching HIVV_HUB must
+    never inherit another target's breaker, and (the failure this pinned)
+    a dead fixture's record must never fast-fail a live one."""
+    try:
+        st = json.loads(HUB_HEALTH_FILE.read_text())
+        if not isinstance(st, dict):
+            return {}
+        keyed = st.get("hub")
+        if keyed and keyed != HUB.rstrip("/"):
+            return {}
+        return st
+    except (OSError, json.JSONDecodeError, ValueError):
+        return {}
+
+
+def _hub_health_save(st: dict) -> None:
+    """Atomic + 0600 (the same discipline as write_state). Bookkeeping
+    must never break a request — OSError is swallowed on purpose."""
+    try:
+        ensure_dirs()
+        tmp = HUB_HEALTH_FILE.with_name(HUB_HEALTH_FILE.name + ".tmp")
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            json.dump(st, f)
+        os.replace(tmp, HUB_HEALTH_FILE)
+    except OSError:
+        pass
+
+
+def _hub_health_note_ok() -> None:
+    """The hub answered. Only WRITES when there is something to clear —
+    a permanently healthy box keeps no file at all."""
+    st = _hub_health_load()
+    if int(st.get("failures") or 0) or float(st.get("down_until") or 0.0):
+        st["failures"] = 0
+        st["down_until"] = 0.0
+        st["last_ok"] = time.time()
+        st["hub"] = HUB.rstrip("/")
+        _hub_health_save(st)
+
+
+def _hub_health_note_netfail(err) -> None:
+    """Count a NETWORK-class hub failure. Callers pass only socket-level
+    errors (http() passes code==0, which _do() produces from nothing
+    else). An attempt during an OPEN window never extends it."""
+    st = _hub_health_load()
+    st["failures"] = int(st.get("failures") or 0) + 1
+    e = str(err or "").lower()
+    if "timed out" in e or "timeout" in e:
+        cls = "timeout"
+    elif "refused" in e:
+        cls = "refused"
+    elif "resolve" in e or "name or service" in e or "nodename" in e:
+        cls = "dns"
+    else:
+        cls = "conn"
+    st["last_error_class"] = cls
+    st["last_fail"] = time.time()
+    st["hub"] = HUB.rstrip("/")
+    now = time.time()
+    if st["failures"] >= _HUB_FAIL_THRESHOLD and float(st.get("down_until") or 0.0) <= now:
+        st["down_until"] = now + _HUB_DOWN_SECONDS
+    _hub_health_save(st)
+
+
+def _hub_health_state() -> tuple[str, float]:
+    """('up' | 'down' | 'probe', seconds_left).
+
+    down  = window still open → fast-fail, dial nothing.
+    probe = window expired with failures still ≥ threshold → attempt ONCE
+            with the short timeout; success clears, failure re-trips.
+    """
+    st = _hub_health_load()
+    down_until = float(st.get("down_until") or 0.0)
+    now = time.time()
+    if down_until > now:
+        return "down", down_until - now
+    if int(st.get("failures") or 0) >= _HUB_FAIL_THRESHOLD:
+        return "probe", 0.0
+    return "up", 0.0
+
+
 def http(method: str, path: str, *, body=None, token: str | None = None,
          timeout: float = 15.0, sign: bool = True,
          base_url: str | None = None,
-         with_headers: bool = False) -> tuple[int, dict | str] | tuple[int, dict | str, dict]:
+         with_headers: bool = False,
+         force: bool = False) -> tuple[int, dict | str] | tuple[int, dict | str, dict]:
     """Make an authenticated, signed request to the hub.
 
     Auto-degrades:
@@ -1881,11 +2007,26 @@ def http(method: str, path: str, *, body=None, token: str | None = None,
         without auth/signing and remember via state.auth_rejected=True so we
         don't re-send every request.
       • token is auto-loaded from AUTH_FILE if not passed explicitly.
+      • a hub the CIRCUIT BREAKER already knows is down fast-fails with
+        (0, "hub-down: …") WITHOUT opening a socket — callers branch on
+        the marker; force=True bypasses it (hivv health probes regardless
+        and a 200 there clears the breaker).
 
     `base_url` lets a command talk to a LOCAL gateway instead of the public
-    hub (used by `hivv fast-scan --hub http://127.0.0.1:3011`).
+    hub (used by `hivv fast-scan --hub http://127.0.0.1:3011`) — a non-hub
+    target neither consults nor feeds the breaker.
     """
-    url = (base_url or HUB).rstrip("/") + path
+    _target = (base_url or HUB).rstrip("/")
+    _is_hub = _target == HUB.rstrip("/")
+    if _is_hub and not force:
+        _hb, _hb_left = _hub_health_state()
+        if _hb == "down":
+            _msg = (f"{HUB_DOWN_MSG}: {HUB.rstrip('/')} unreachable "
+                    f"(circuit open, retry in {int(_hb_left) + 1}s)")
+            return (0, _msg, {}) if with_headers else (0, _msg)
+        if _hb == "probe":
+            timeout = min(timeout, _HUB_PROBE_TIMEOUT)
+    url = _target + path
     headers = {
         "user-agent": f"{APP}/{VERSION}",
         "accept": "application/json",
@@ -1979,6 +2120,14 @@ def http(method: str, path: str, *, body=None, token: str | None = None,
         # An EXPLICIT token WORKED — the hub accepts auth again, so the stale
         # flag goes away instead of silencing the next request.
         _mark_auth_rejected(False)
+
+    if _is_hub:
+        # code==0 comes ONLY from the socket-level branch in _do() — an
+        # HTTP status (even 5xx) proves the hub answered (L5).
+        if code == 0:
+            _hub_health_note_netfail(payload)
+        else:
+            _hub_health_note_ok()
 
     if with_headers:
         return code, payload, dict(_hdrs)
@@ -2249,6 +2398,392 @@ def _agent_execstart() -> str:
     if _is_frozen():
         return f"{sys.executable} _agent"
     return f"{sys.executable} {Path(__file__).resolve()} _agent"
+
+
+def _agent_unit_text() -> str:
+    """The systemd USER unit for the agent — ONE template, every writer.
+
+    It used to be written out three times (self-repair create, self-repair
+    rewrite of a crash-looping unit, doctor --fix) plus whatever `hivv on`
+    would have needed: four copies of the same file is four chances for the
+    StartLimit crash-loop bound to drift out of one of them, and a unit
+    without that bound is an endless restart storm waiting to happen.
+
+    WorkingDirectory matters because the agent reads and writes its state
+    by relative path in several places; callers must ensure the directory
+    exists first (ensure_dirs())."""
+    share = Path.home() / ".local" / "share" / APP
+    return f"""[Unit]
+Description=hivv AI node agent
+After=network.target
+# crash-loop bound: 3 starts / 5 min then failed, not an endless restart storm
+StartLimitIntervalSec=300
+StartLimitBurst=3
+
+[Service]
+Type=simple
+ExecStart={_agent_execstart()}
+Restart=always
+RestartSec=10
+WorkingDirectory={share}
+StandardOutput=append:{share}/agent.log
+StandardError=append:{share}/agent.log
+
+[Install]
+WantedBy=default.target
+"""
+
+
+def _agent_plist_text() -> str:
+    """The macOS LaunchAgent for the agent — ONE template, every writer.
+
+    Same reasoning as _agent_unit_text(): `doctor --fix` wrote this plist
+    inline, and `hivv on` (which must leave a box that survives a reboot)
+    would have been a second copy. RunAtLoad is what makes it come back at
+    login; KeepAlive is what brings it back when it dies."""
+    share = Path.home() / ".local" / "share" / APP
+    return f"""<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>org.hivv.agent</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>{sys.executable}</string>
+    <string>{Path(__file__).resolve()}</string>
+    <string>_agent</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>StandardOutPath</key><string>{share}/agent.log</string>
+  <key>StandardErrorPath</key><string>{share}/agent.log</string>
+  <key>Nice</key><integer>10</integer>
+</dict>
+</plist>
+"""
+
+
+# `hivv boot no` is a DURABLE preference — "never auto-start this box" —
+# so `hivv start` must not silently undo it. But `hivv off` is a transient
+# action ("turn everything off right now") that the next `hivv start` or
+# `hivv on` is expected to reverse. Those two both leave the service
+# unit disabled, and no amount of reading `is-enabled` can tell them apart.
+#
+# So the durable one gets its own marker, exactly like TOOLS_ENABLED_FILE
+# for the tool server: presence means the user has SPECIFIED otherwise,
+# and that is the one thing `hivv start` refuses to override.
+BOOT_PERSIST_OFF_FILE = STATE_DIR / "boot.off"
+
+
+def _boot_off_marked() -> bool:
+    """Has the user explicitly said "never auto-start"? (hivv boot no)"""
+    try:
+        return BOOT_PERSIST_OFF_FILE.exists()
+    except OSError:
+        return False
+
+
+def _boot_mark(on: bool) -> None:
+    """Record/clear the durable "never auto-start" preference."""
+    try:
+        if on:
+            BOOT_PERSIST_OFF_FILE.unlink()
+        else:
+            BOOT_PERSIST_OFF_FILE.parent.mkdir(parents=True, exist_ok=True)
+            BOOT_PERSIST_OFF_FILE.write_text(str(int(time.time())))
+    except OSError:
+        pass
+
+
+def _plist_set(path: Path, key: str, value: bool) -> tuple[bool, str]:
+    """Set one boolean key in a plist. (changed, message)
+
+    Writes the VALUE next to its own key — never a bare "<true/>" swap,
+    which is how the old `hivv boot no` path could flip KeepAlive instead
+    of RunAtLoad and report success while changing nothing that mattered."""
+    try:
+        txt = path.read_text()
+    except OSError as e:
+        return (False, f"could not read {path}: {e}")
+    want = "<true/>" if value else "<false/>"
+    lines = txt.splitlines()
+    tag = f"<key>{key}</key>"
+    for i, line in enumerate(lines):
+        if tag not in line:
+            continue
+        rest = line.split(tag, 1)[1]
+        if want in rest:
+            return (False, f"{key} already {want}")
+        if "<true/>" in rest:
+            lines[i] = line.replace("<true/>", want, 1)
+        elif "<false/>" in rest:
+            lines[i] = line.replace("<false/>", want, 1)
+        elif i + 1 < len(lines) and ("<true/>" in lines[i + 1]
+                                     or "<false/>" in lines[i + 1]):
+            # value written on its own line — legal plist formatting
+            nxt = lines[i + 1]
+            lines[i + 1] = (nxt.replace("<true/>", want, 1) if "<true/>" in nxt
+                            else nxt.replace("<false/>", want, 1))
+        else:
+            return (False, f"{key} has no boolean value to change")
+        try:
+            path.write_text("\n".join(lines) + ("\n" if txt.endswith("\n") else ""))
+        except OSError as e:
+            return (False, f"could not write {path}: {e}")
+        return (True, f"{key} -> {want}")
+    return (False, f"{key} not present in {path}")
+
+
+# ── WHOSE boot persistence? user vs system scope ──────────────────────────
+#
+# Everything below used to be `systemctl --user` only, which quietly means
+# "this one account". On a shared box that is the wrong default for some
+# people and the right one for others — so when a box has NEVER decided, we
+# ASK. Once a unit exists its scope already IS the decision, and re-asking
+# would let somebody move a service they did not know was scoped.
+_BOOT_UNIT = "hivv-agent.service"
+_BOOT_UNIT_SYS_DIR = "/etc/systemd/system"
+
+
+def _boot_unit_path(scope: str = "user") -> Path:
+    """Where the agent unit lives for this scope.
+
+    system scope is /etc (root, every account); user scope is ~/.config
+    (this account only). Both are the SAME unit text — only the directory
+    and the systemctl flag differ."""
+    if scope == "system":
+        return Path(_BOOT_UNIT_SYS_DIR) / _BOOT_UNIT
+    return Path.home() / ".config" / "systemd" / "user" / _BOOT_UNIT
+
+
+def _systemctl_scope(scope: str) -> str:
+    """The systemctl scope flag: "--user" or "" (system, sudo -n inside)
+    _systemctl). Kept in one place so no call site has to remember that
+    system scope is the EMPTY string rather than "system"."""
+    return "--user" if scope != "system" else ""
+
+
+def _ask_boot_scope() -> str:
+    """Ask WHO auto-start applies to: every user on this box, or just you.
+
+    Only called when the box has never decided (no unit anywhere). Once a
+    unit exists its scope IS the decision — asking again would invite
+    somebody to move a service they did not know was scoped.
+
+    A piped or scripted run takes "user" without a word: a script must
+    never grow a prompt, and "user" is the only choice that needs no sudo
+    (the same law _llm_ask_scope states). --scope skips the question too."""
+    if not sys.stdin.isatty():
+        return "user"
+    print(f"  Who should {APP} start automatically?")
+    print("    [1] just me    — this account only (no sudo)   default")
+    print("    [2] all users  — every account on this box (needs sudo)")
+    try:
+        raw = input("  choice [1]: ").strip().lower()
+    except EOFError:
+        return "user"
+    return "system" if raw in ("2", "all", "system", "everyone", "users") else "user"
+
+
+def _install_agent_boot(start: bool = True, scope: str = "user") -> tuple[bool, str]:
+    """Create the agent's boot unit if this box has none. (ok, message)
+
+    `hivv boot yes` used to die with "no systemd unit yet — run `hivv start`
+    first (it installs one)", which was TRUE ONLY BY ACCIDENT: the unit was
+    installed by _self_repair ten minutes after the agent started, or by
+    `doctor --fix`. On a fresh box the advice pointed at a command that
+    would not do the thing. Now the installer is its own function and both
+    callers use it.
+
+    Never raises — a box with no service manager gets (False, reason)."""
+    plat = platform.system()
+    if plat == "Darwin":
+        plist_path = Path.home() / "Library" / "LaunchAgents" / "org.hivv.agent.plist"
+        if plist_path.exists():
+            # "Installed" is not the same as "will start". `hivv off` leaves
+            # the plist in place with RunAtLoad=false, so returning here
+            # would report auto-start ON for a box that has it OFF — the
+            # exact state lie this whole section is about.
+            changed, note = _plist_set(plist_path, "RunAtLoad", True)
+            if not changed:
+                return (True, f"LaunchAgent already installed ({note})")
+            if start:
+                try:
+                    subprocess.run(["launchctl", "bootout",
+                                    f"gui/{os.getuid()}/org.hivv.agent"],
+                                   capture_output=True, timeout=20)
+                    r = subprocess.run(["launchctl", "bootstrap",
+                                        f"gui/{os.getuid()}", str(plist_path)],
+                                       capture_output=True, text=True, timeout=20)
+                    if r.returncode != 0:
+                        subprocess.run(["launchctl", "load", "-w", str(plist_path)],
+                                       capture_output=True, text=True, timeout=20)
+                except Exception:
+                    pass
+            return (True, f"LaunchAgent re-enabled ({note})")
+        try:
+            plist_path.parent.mkdir(parents=True, exist_ok=True)
+            plist_path.write_text(_agent_plist_text())
+        except OSError as e:
+            return (False, f"could not write {plist_path}: {e}")
+        if start:
+            try:
+                subprocess.run(["launchctl", "bootout",
+                                f"gui/{os.getuid()}/org.hivv.agent"],
+                               capture_output=True, timeout=20)
+                r = subprocess.run(["launchctl", "bootstrap",
+                                    f"gui/{os.getuid()}", str(plist_path)],
+                                   capture_output=True, text=True, timeout=20)
+                if r.returncode != 0:
+                    subprocess.run(["launchctl", "load", "-w", str(plist_path)],
+                                   capture_output=True, text=True, timeout=20)
+            except Exception:
+                pass                     # written is what matters here
+        # start=False means "make it come back LATER, do not touch the
+        # process NOW" — `hivv start` calls this before it has decided how
+        # to launch, and bootstrapping here could race a second agent.
+        return (True, "installed LaunchAgent org.hivv.agent")
+    if plat == "Windows":
+        return (False, "Windows auto-start is not wired up yet")
+    if scope != "system" and not _systemd_user_available():
+        return (False, "no systemd user session on this box")
+    unit_path = _boot_unit_path(scope)
+    if unit_path.exists():
+        return (True, f"systemd unit already installed ({scope} scope)")
+    text = _agent_unit_text()
+    if scope == "system":
+        # /etc is root. Stage the file in our own state dir first, so a
+        # refusal hands back a command that actually runs — "needs root" on
+        # its own leaves the user with nothing to paste, and sudo -n must
+        # never prompt (a password question hangs a scripted run).
+        stage = STATE_DIR / _BOOT_UNIT
+        try:
+            ensure_dirs()
+            stage.write_text(text)
+        except OSError as e:
+            return (False, f"could not stage the unit: {e}")
+        try:
+            p = subprocess.run(["sudo", "-n", "cp", str(stage), str(unit_path)],
+                               capture_output=True, text=True, timeout=30)
+        except Exception as e:
+            return (False, f"could not run sudo: {e}")
+        if p.returncode != 0:
+            hint = f"sudo cp {stage} {unit_path} && sudo systemctl daemon-reload && sudo systemctl enable --now hivv-agent"
+            return (False, "needs root to write /etc — run:\n    " + hint)
+    else:
+        try:
+            ensure_dirs()
+            unit_path.parent.mkdir(parents=True, exist_ok=True)
+            unit_path.write_text(text)
+        except OSError as e:
+            return (False, f"could not write {unit_path}: {e}")
+    if _systemctl(_systemctl_scope(scope), "daemon-reload") != 0:
+        return (False, f"systemctl {_systemctl_scope(scope)} daemon-reload failed")
+    return (True, f"installed systemd unit {_BOOT_UNIT} ({scope} scope)")
+
+
+def _ensure_agent_boot(start: bool = True, scope: str = "user") -> tuple[bool, str]:
+    """Make this box come back after a reboot. (changed, message)
+
+    The default is ON — "hivv stays on across reboots unless the user
+    specifies otherwise" — so a box that has never been decided gets its
+    unit installed and enabled. The ONE thing that stops it is the durable
+    `hivv boot no` marker, which `hivv stop` deliberately does not write:
+    the next `hivv start` is supposed to undo a stop, not a preference.
+
+    `scope` is "user" (this account) or "system" (every account) — the
+    question `_ask_boot_scope()` asks when a box has never decided. Once a
+    unit exists its scope is already chosen and this function returns
+    early, so the question cannot move a service somebody did not know was
+    scoped."""
+    if _boot_off_marked():
+        state, detail = _boot_state()
+        if state == "enabled":
+            # The preference says off but something enabled the unit —
+            # keep the preference truthful rather than leave two answers.
+            _disable_agent_boot()
+            return (True, "auto-start: off (your `hivv boot no` setting)")
+        return (False, "auto-start: off (you set `hivv boot no` — `hivv boot yes` to change)")
+    state, detail = _boot_state()
+    if state == "enabled":
+        return (False, "auto-start: on")
+    if state == "unsupported":
+        return (False, f"auto-start: {detail}")
+    ok_install, msg = _install_agent_boot(start=start, scope=scope)
+    if not ok_install:
+        return (False, f"auto-start: not set up — {msg}")
+    plat = platform.system()
+    if plat == "Darwin":
+        return (True, f"auto-start: on ({msg})")
+    # Linux: enable — that is the reboot half. Starting is separate, so a
+    # caller that is ABOUT to start the agent (`hivv start`) can ask for
+    # persistence without racing its own launch.
+    flag = _systemctl_scope(scope)
+    rc = _systemctl(flag, "enable", _BOOT_UNIT)
+    if rc != 0:
+        return (False, f"auto-start: systemctl {flag} enable {_BOOT_UNIT} failed")
+    if start:
+        # enabling must not leave the agent stopped when the caller wants it up
+        _systemctl(flag, "start", _BOOT_UNIT)
+        return (True, f"auto-start: on ({_BOOT_UNIT} enabled, {scope} scope)")
+    return (True, f"auto-start: on ({_BOOT_UNIT} enabled, {scope} scope, not started)")
+
+
+def _disable_agent_boot(scope: str | None = None) -> tuple[bool, str]:
+    """Turn auto-start OFF. (changed, message) — the inverse of
+    _ensure_agent_boot, and it must be just as thorough: a half-disabled
+    box is the bug this whole section exists to prevent.
+
+    Handles all three ways a box can be set up — the systemd USER unit, a
+    system-scope unit (some installs write one), and the macOS LaunchAgent
+    — and reports honestly when it could not find any of them.
+
+    `scope` pins the answer (`hivv boot no --scope system`); None DETECTS,
+    preferring the user unit and falling back to system — which is what
+    `hivv stop` wants, since it must disable whichever one is actually
+    carrying the box."""
+    plat = platform.system()
+    if plat == "Darwin":
+        plist_path = Path.home() / "Library" / "LaunchAgents" / "org.hivv.agent.plist"
+        if not plist_path.exists():
+            return (False, "auto-start: not installed (no LaunchAgent)")
+        # Paired write, not a bare "<true/>" swap — the plist has several
+        # boolean keys and only RunAtLoad is the one that decides this.
+        changed, note = _plist_set(plist_path, "RunAtLoad", False)
+        if not changed and "already" not in note:
+            return (False, f"auto-start: could not update the LaunchAgent: {note}")
+        try:
+            subprocess.run(["launchctl", "bootout",
+                            f"gui/{os.getuid()}/org.hivv.agent"],
+                           capture_output=True, timeout=20)
+        except Exception:
+            pass
+        return (True, "auto-start: off (LaunchAgent RunAtLoad=false)")
+    if plat == "Windows":
+        return (False, "auto-start: not wired up on Windows")
+    if not _systemd_user_available():
+        return (False, "auto-start: no systemd user session to disable")
+    # Prefer the user unit; fall back to system scope, exactly as cmd_boot does.
+    unit = _BOOT_UNIT
+    if scope is None:
+        scope = "user"
+        if _service_state(unit) is None:
+            sys_state = None
+            try:
+                r = subprocess.run(["systemctl", "show", unit, "-p", "LoadState",
+                                    "--no-pager"], capture_output=True, text=True, timeout=8)
+                sys_state = (r.stdout or "").strip()
+            except Exception:
+                pass
+            if sys_state and "not-found" not in sys_state:
+                scope = "system"
+            else:
+                return (False, "auto-start: not installed (no unit to disable)")
+    flag = _systemctl_scope(scope)
+    rc = _systemctl(flag, "disable", unit)
+    if rc != 0:
+        return (False, f"auto-start: systemctl {flag} disable {unit} failed")
+    return (True, f"auto-start: off ({unit} disabled, {scope} scope)")
 
 
 # ── failure forensics: what the hub needs to know ABOUT a failed update ─────
@@ -5295,24 +5830,7 @@ def _self_repair(log_path) -> list:
         if not svc_path.exists():
             svc_dir = svc_path.parent
             svc_dir.mkdir(parents=True, exist_ok=True)
-            svc_content = f"""[Unit]
-Description=hivv AI node agent
-After=network.target
-# crash-loop bound: 3 starts / 5 min then failed, not an endless restart storm
-StartLimitIntervalSec=300
-StartLimitBurst=3
-
-[Service]
-Type=simple
-ExecStart={_agent_execstart()}
-Restart=always
-RestartSec=10
-StandardOutput=append:{Path.home() / ".local" / "share" / APP / "agent.log"}
-StandardError=append:{Path.home() / ".local" / "share" / APP / "agent.log"}
-
-[Install]
-WantedBy=default.target
-"""
+            svc_content = _agent_unit_text()
             tmp = tempfile.NamedTemporaryFile(mode='w', suffix='.service', delete=False)
             tmp.write(svc_content)
             tmp.close()
@@ -5357,26 +5875,7 @@ WantedBy=default.target
             # Verified against all 8 combos - it flips ONLY the yalla case.
             broken = _unit_broken(is_daemon_exec, has_fork, has_pidfile)
             if broken and svc_text:
-                home = str(Path.home())
-                share = f"{home}/.local/share/{APP}"
-                good = f"""[Unit]
-Description=hivv AI node agent
-After=network.target
-# crash-loop bound: 3 starts / 5 min then failed, not an endless restart storm
-StartLimitIntervalSec=300
-StartLimitBurst=3
-
-[Service]
-Type=simple
-ExecStart={_agent_execstart()}
-Restart=always
-RestartSec=10
-StandardOutput=append:{share}/agent.log
-StandardError=append:{share}/agent.log
-
-[Install]
-WantedBy=default.target
-"""
+                good = _agent_unit_text()
                 try:
                     svc_path.write_text(good)
                     _r("systemctl --user daemon-reload")
@@ -5666,6 +6165,9 @@ def cmd_agent(stop_event) -> None:
             "client": f"{APP}/{VERSION}",
             "metrics": metrics,
             "volunteer": _vol_on_reg,
+            # Share-card consent (C5) — rides register AND heartbeat so the
+            # flag lands whether or not the bee ever re-registers.
+            "share_card": st.get("share_card", True),
             "tools": _tools_reg, "tools_port": TOOLS_PORT if _tools_reg else 0,
             "local_models": local_models,
             "llm_issues": _llm_issues_reg}
@@ -5800,6 +6302,9 @@ def cmd_agent(stop_event) -> None:
                                        "local_models": _hb_models,
                                        "llm_issues": _hb_issues,
                                        "volunteer": _vol_on,
+                                       # Share-card consent (C5) — every beat
+                                       # is the truth, same law as volunteer.
+                                       "share_card": st.get("share_card", True),
                                        "tools": _tools_hb, "tools_port": TOOLS_PORT if _tools_hb else 0,
                                        "quality_score": (st.get("exam") or {}).get("score"),
                                        "selftest": st.get("selftest"),
@@ -7087,25 +7592,38 @@ def _llm_listener_pid(port: int) -> int | None:
     """PID listening on `port` ONLY when its process is a llama — the comm
     guard is critical: 'ollama' CONTAINS 'llama', and a web app may squat the
     same port; our stop must never kill either of those."""
+    for pid, comm in _port_listeners(port):
+        if "llama" in comm and "ollama" not in comm:
+            return pid
+    return None
+
+
+def _port_listeners(port: int) -> list:
+    """[(pid, comm_lower), …] of EVERYTHING listening on `port` (best effort,
+    empty when lsof/ps are unavailable). The spawn preflight needs the
+    NON-llama squatter that `_llm_listener_pid` deliberately ignores: a web
+    app on 8080 makes `_llama_alive` say False, then llama-server dies rc=1
+    with 'address already in use' — the #1 opaque setup failure."""
     try:
         r = subprocess.run(["lsof", "-t", f"-iTCP:{port}", "-sTCP:LISTEN"],
                            capture_output=True, text=True, timeout=6)
     except Exception:
-        return None
+        return []
+    out = []
     for line in (r.stdout or "").split():
         try:
             pid = int(line)
         except ValueError:
             continue
+        comm = "?"
         try:
             c = subprocess.run(["ps", "-p", str(pid), "-o", "comm="],
                                capture_output=True, text=True, timeout=4)
-            comm = (c.stdout or "").strip().lower()
+            comm = (c.stdout or "").strip().lower() or "?"
         except Exception:
-            continue
-        if "llama" in comm and "ollama" not in comm:
-            return pid
-    return None
+            pass
+        out.append((pid, comm))
+    return out
 
 
 def _systemctl(scope: str, action: str, unit: str = "") -> int:
@@ -7116,6 +7634,12 @@ def _systemctl(scope: str, action: str, unit: str = "") -> int:
     started (the file existed) but was never ENABLED, so the box looked
     fixed and silently lost its LLM on reboot (yalla, 2026-11-19)."""
     cmd = ["systemctl"] + (["--user"] if scope == "--user" else []) +           [action] + ([unit] if unit else [])
+    # A SYSTEM unit belongs to root. `sudo -n` (never a prompt — a password
+    # question would hang the agent and CI, the repo's own rule) lets
+    # `hivv stop llm` work on a box with passwordless sudo, and fails fast
+    # with a real rc everywhere else. User units are untouched by this.
+    if scope != "--user" and not _llm_is_root() and shutil.which("sudo"):
+        cmd = ["sudo", "-n"] + cmd
     try:
         return subprocess.run(cmd, capture_output=True, text=True, timeout=30).returncode
     except Exception:
@@ -7680,7 +8204,8 @@ def cmd_gpu(args):
 
 
 def _llm_vram_gate(model_path: str, port: int,
-                    gpu: int | None = None) -> tuple[bool, str]:
+                    gpu: int | None = None,
+                    offload: bool = True) -> tuple[bool, str]:
     """Pre-flight before spawning llama-server → (ok, msg).
 
     masjid 2026-11-18: a stray qwen on :8081 plus a full 4 GB card meant the
@@ -7688,7 +8213,12 @@ def _llm_vram_gate(model_path: str, port: int,
     SIGABRT → systemd restart-storm forever. This gate refuses the two
     GROSS mistakes (card already full · another llama owns a tight card) and
     warns on thin headroom; StartLimit bounds whatever slips through.
-    ok=False → do not start (message says what to do). Override: HIVV_LLM_FORCE_START=1."""
+    ok=False → do not start (message says what to do). Override: HIVV_LLM_FORCE_START=1.
+
+    `offload=False` says the model is NOT going onto this card (CPU launch —
+    `_llm_effective_offload()`), so every check below would be a false alarm
+    about a card the model never touches. The callers pass it because the
+    default here is the SAFE one: gate when in doubt."""
     if os.environ.get("HIVV_LLM_FORCE_START"):
         return True, ""
     # THE CARD MATTERS. Asking for the machine-wide minimum refuses a
@@ -7705,12 +8235,25 @@ def _llm_vram_gate(model_path: str, port: int,
             return True, ""
     except (TypeError, ValueError):
         pass
+    if not offload:
+        return True, ""                  # no -ngl → llama.cpp runs it on the CPU
     free, total = free_total
     try:
         file_mib = os.path.getsize(model_path) // (1024 * 1024)
     except OSError:
         return True, ""                  # caller already validated the file
     headroom = file_mib + 768            # weights (worst case full offload) + KV/compute floor
+    # TOO SMALL is not FULL. A 512 MiB card with 512 MiB free has nothing on
+    # it — it simply cannot hold this model, and "GPU is full" sent people
+    # hunting for stray processes on a card that was never busy (512 MB
+    # report, 2026-12-05). No amount of reaping helps: the TOTAL is short.
+    if total < headroom:
+        return False, (f"GPU too small for {os.path.basename(model_path)}: "
+                       f"{total} MiB total, ~{headroom} MiB needed "
+                       f"(weights + the 768 MiB KV floor) — nothing fits this "
+                       f"card. Run it on the CPU: {APP} llm config --set ngl=0 "
+                       f"&& {APP} restart llm · or pick a model that fits: "
+                       f"{APP} llm suggest · override: HIVV_LLM_FORCE_START=1")
     if free < 1024:
         return False, (f"GPU is full: {free}/{total} MiB free — llama-server "
                        f"would abort on its first prompt. consumers: "
@@ -7745,7 +8288,10 @@ def _llm_start_component() -> tuple[bool, str]:
     cfg = _llm_config()
     model = str(cfg.get("model") or llm.get("model") or "")
     if not model:
-        dflt = "gemma-4:e2b"
+        # Adopt whatever GGUF is actually HERE — never one hardcoded model.
+        # A box that downloaded qwen3:0.6b looked unconfigured forever,
+        # because only gemma-4:e2b was ever checked.
+        dflt = _llm_model_on_disk()      # "" when nothing is here — see below
         info = _GGUF_MODELS.get(dflt)
         if info and os.path.exists(os.path.join(_LLAMA_CPP_MODELS, info["file"])):
             llm = {"model": dflt, "port": 8080, "host": "127.0.0.1", "ctx": 4096}
@@ -7813,7 +8359,8 @@ def _llm_start_component() -> tuple[bool, str]:
                         _gpu = int(_unit[len("llama-gpu"):].split(".")[0])
                     except ValueError:
                         _gpu = None
-                g_ok, g_msg = _llm_vram_gate(_mp, port, gpu=_gpu)
+                g_ok, g_msg = _llm_vram_gate(
+                    _mp, port, gpu=_gpu, offload=_llm_effective_offload())
                 if not g_ok:
                     return False, g_msg
                 if g_msg:
@@ -7920,7 +8467,8 @@ def _llm_start_component() -> tuple[bool, str]:
         return False, f"model file problem: {reason} — {APP} llm pull-gguf {model}"
     cmd = [srv, "-m", model_path, "-c", str(ctx), "--host", host,
            "--port", str(port)] + _llm_extra_args()
-    g_ok, g_msg = _llm_vram_gate(model_path, port)
+    g_ok, g_msg = _llm_vram_gate(model_path, port,
+                                 offload=_llm_effective_offload())
     if not g_ok:
         return False, g_msg
     if g_msg:
@@ -7939,7 +8487,7 @@ def _llm_start_component() -> tuple[bool, str]:
         time.sleep(0.5)
         if proc.poll() is not None:
             _llm_state_set(pid=None)
-            return False, f"llama-server exited (rc={proc.returncode}) — see {log_path}"
+            return False, _llama_fail_msg(log_path, proc.returncode)
         if _llm_alive_port(port):
             return True, f"{model} serving on http://{host}:{port} (pid {proc.pid})"
     return True, (f"{model} launching (pid {proc.pid}) — still loading; "
@@ -7976,6 +8524,20 @@ def _llm_component(what: str, action: str) -> tuple[bool, str]:
     return did1 or did2, " → ".join(parts)
 
 
+def _top_level(args, names) -> bool:
+    """True when the USER typed one of these commands, rather than an
+    internal caller reaching for a process bounce.
+
+    `hivv update` and `hivv restart` both reach cmd_start/cmd_stop through
+    their own namespaces, and those mean "bounce the process" — not
+    "change what this box does after a reboot". Without this, a routine
+    agent restart during an update would print "auto-start: off" and then,
+    two lines later, turn it back on: a message that is false the moment
+    it is read. The dispatched command name is the only thing that can
+    tell the two apart, so main() records it."""
+    return getattr(args, "_dispatched", None) in names
+
+
 def cmd_start(args) -> None:
     what = getattr(args, "what", None) or "all"
     if what in ("llm", "ollama"):
@@ -7992,6 +8554,50 @@ def cmd_start(args) -> None:
         if did2:
             print(f"  ollama: {msg2}")
     _nag_if_behind()
+    # STAY ON ACROSS REBOOTS — the default the user asked for. `hivv start`
+    # is a request for hivv to be running, and "running" includes tomorrow.
+    #
+    # WHOSE reboot is asked about only when this box has never decided:
+    # once a unit exists its scope already answers that, and asking again
+    # would let somebody move a service they did not know was scoped.
+    # --scope skips the question for scripts and CI.
+    #
+    # start=False: this is the PERSISTENCE half only. Starting the agent is
+    # what the rest of this function does, and doing it here would race our
+    # own launch. It also runs BEFORE _systemd_agent_state(), so a fresh box
+    # gets its unit installed first and then starts THROUGH systemd instead
+    # of falling through to a detached spawn — supervised from the first run.
+    #
+    # A durable `hivv boot no` short-circuits inside _ensure_agent_boot, so
+    # a user who said no still gets exactly what they asked for.
+    scope = getattr(args, "scope", None)
+    if not scope and _boot_state()[0] == "not-installed":
+        scope = _ask_boot_scope()
+    changed, boot_msg = _ensure_agent_boot(start=False, scope=scope or "user")
+    # Always print it when a PERSON typed the command. "Will it still be
+    # here tomorrow?" is the question this whole block exists to answer, and
+    # a silent no-op on an already-enabled box leaves it unasked. An
+    # internal bounce stays quiet unless something actually changed — it is
+    # not the moment to lecture about boot persistence.
+    if changed or _top_level(args, ("start", "on", "restart")):
+        print(f"  {boot_msg}")
+
+    # THE TOOL SERVER IS PART OF "STARTED". `hivv on` is an alias for this
+    # function, so agent + tools can never drift apart — the half-on box
+    # (agent up, tools dead) is exactly the state these commands exist to
+    # make unrepresentable.
+    #
+    # Placed BEFORE the agent launch ON PURPOSE: cmd_start exits from half a
+    # dozen places (already running / started via systemd / direct spawn) and
+    # a block at the bottom would be reached by only one of them. Gated on
+    # the user having typed it, so `hivv update` bouncing the agent does not
+    # print a tool-server report nobody asked for.
+    if what == "all" and _top_level(args, ("start", "on")):
+        try:
+            cmd_tools(_ArgNamespace(action="on"))
+        except SystemExit as e:
+            if e.code:
+                warn(f"the agent will still start - the tool server did not; see {APP} tools status")
     sd = _systemd_agent_state()
     # active/activating → systemd (or an in-flight start job) owns this; trust
     # systemd's MainPID — NOT state.node_id (that's stale after any prior run).
@@ -8113,6 +8719,29 @@ def cmd_stop(args) -> None:
         did2, msg2 = _llm_component("ollama", "stop")
         if did2:
             print(f"  ollama: {msg2}")
+
+    # THE TOOL SERVER and AUTO-START — `hivv stop` / `hivv off` are the
+    # whole box, not just the agent. Order matters: the tool server first
+    # (the agent supervises it, so it has to go while the agent is still
+    # alive to observe), then auto-start (nothing comes back at the next
+    # reboot either), then the agent last.
+    #
+    # Both gated on the user having typed it. An internal bounce —
+    # hivv update restarting a stale agent, cmd_restart falling back to
+    # stop/start — means "restart the process", not "change what this box
+    # does after a reboot". Printing "auto-start: off" two lines before
+    # turning it back on is a message that is false the moment it is read.
+    if _top_level(args, ("stop", "off")):
+        if what == "all":
+            try:
+                cmd_tools(_ArgNamespace(action="off"))
+            except SystemExit as e:
+                if e.code:
+                    warn(f"the tool server did not stop cleanly; see {APP} tools status")
+        if what in ("all", "agent"):
+            _changed, msg = _disable_agent_boot(getattr(args, "scope", None))
+            print(f"  {msg}")
+
     sd = _systemd_agent_state()
     if sd == "active":
         # Stop THROUGH systemd — a bare kill would be resurrected in 10s by
@@ -8133,6 +8762,7 @@ def cmd_stop(args) -> None:
                     except (OSError, ValueError):
                         pass
                 ok("stopped (systemd: hivv-agent.service)")
+                _print_stop_note(args)
                 return
             warn(f"systemctl stop failed: {(r.stderr or r.stdout or '').strip()[:200]} — falling back to signal")
         except Exception as e:
@@ -8162,6 +8792,64 @@ def cmd_stop(args) -> None:
     except (OSError, ValueError):
         pass
     ok(f"stopped (was pid={pid})")
+    _print_stop_note(args)
+
+
+def _print_stop_note(args) -> None:
+    """After a stop, say what the NEXT BOOT will do — because finding that
+    out after the reboot is the worst possible time to learn it.
+
+    `hivv stop` / `hivv off` now turn auto-start OFF along with the stop,
+    so the usual answer is simply "it stays off". The one case worth
+    flagging is the opposite: auto-start still ON, which means the box IS
+    coming back and this stop was only temporary.
+
+    Internal bounces never reach here — see _top_level()."""
+    if not _top_level(args, ("stop", "off")):
+        return
+    state, _ = _boot_state()
+    if state == "enabled":
+        print(f"  \033[33mnote:\033[0m auto-start is still ON — this box WILL "
+              f"come back at the next reboot. To stay off: `{APP} boot no`")
+    elif state == "not-installed":
+        print(f"  \033[2mnote: no boot unit, so it stays off after a reboot\033[0m")
+    else:
+        print(f"  \033[2mnote: stays off after a reboot — `{APP} start` brings "
+              f"it back\033[0m")
+
+
+def cmd_on(args) -> None:
+    """`hivv on` — an ALIAS for `hivv start`.
+
+    Kept as its own name so help can say "alias" and so the two can never
+    drift: this does nothing but call the real thing. `start` is the
+    command; `on` is the word people reach for."""
+    cmd_start(args)
+
+
+def cmd_off(args) -> None:
+    """`hivv off` — an ALIAS for `hivv stop`.
+
+    Same reasoning as cmd_on, same one-line delegation. `stop` stops the
+    agent, the tool server and auto-start; `off` is how people spell
+    "make it go away", and both must end at the same place."""
+    cmd_stop(args)
+
+
+def _restart_tools() -> None:
+    """`hivv restart` bounces the tool server too — restart means both.
+
+    Respects an explicit `hivv tools off`: that flag is the user last
+    word, and a restart must not resurrect something they turned down."""
+    if not _tools_desired():
+        return
+    _tools_stop()          # the restart ingredient — never disables
+    try:
+        cmd_tools(_ArgNamespace(action="on"))
+    except SystemExit as e:
+        if e.code:
+            warn(f"the tool server did not come back; see {APP} tools status")
+
 
 def cmd_restart(args) -> None:
     what = getattr(args, "what", None) or "all"
@@ -8178,6 +8866,29 @@ def cmd_restart(args) -> None:
         did2, msg2 = _llm_component("ollama", "restart")
         if did2:
             print(f"  ollama: {msg2}")
+    # Same deal as `hivv start`: a restart is a request for the agent to be
+    # running, and running includes tomorrow. start=False keeps this to the
+    # PERSISTENCE half so it cannot race the restart below. It runs before
+    # _systemd_agent_state() so a box with no unit installs one first and
+    # then restarts THROUGH systemd rather than falling back to signals.
+    scope = getattr(args, "scope", None)
+    if not scope and _boot_state()[0] == "not-installed":
+        scope = _ask_boot_scope()
+    changed, boot_msg = _ensure_agent_boot(start=False, scope=scope or "user")
+    # Always print it when a PERSON typed the command. "Will it still be
+    # here tomorrow?" is the question this whole block exists to answer, and
+    # a silent no-op on an already-enabled box leaves it unasked. An
+    # internal bounce stays quiet unless something actually changed — it is
+    # not the moment to lecture about boot persistence.
+    if changed or _top_level(args, ("start", "on", "restart")):
+        print(f"  {boot_msg}")
+    # RESTART MEANS BOTH — the tool server bounces with the agent, or
+    # `hivv restart` would be the one verb that quietly leaves half the
+    # stack running its old code. Done here, before the agent paths below
+    # diverge, so both the systemd fast path and the stop/start fallback
+    # get it exactly once.
+    if what == "all":
+        _restart_tools()
     sd = _systemd_agent_state()
     if sd is not None:
         # atomic within systemd — no stop/start window for a duplicate to slip in
@@ -8225,6 +8936,31 @@ def _bool_arg(word: str | None) -> bool | None:
     return None
 
 
+def _plist_bool(plist_text: str, key: str) -> bool:
+    """Read one <key>…</key><true|false/> pair out of a plist, as a pair.
+
+    Substring-scoping a boolean plist key is a trap: the file is full of
+    OTHER keys with `<true/>` values (KeepAlive is one), so a test of the
+    form `key in txt and "<true/>" in txt` answers True for a key that is
+    explicitly false. Both layouts have to be handled — value on the same
+    line as the key, or on the line after it — and anything unrecognised
+    reads as False: absent is not on."""
+    lines = plist_text.splitlines()
+    tag = f"<key>{key}</key>"
+    for i, line in enumerate(lines):
+        if tag not in line:
+            continue
+        rest = line.split(tag, 1)[1]
+        if "<true/>" in rest:
+            return True
+        if "<false/>" in rest:
+            return False
+        if i + 1 < len(lines):            # value on its own line
+            return "<true/>" in lines[i + 1]
+        return False
+    return False
+
+
 def _boot_state() -> tuple[str, str]:
     """(state, detail) for the agent's auto-start-on-login setting.
 
@@ -8241,12 +8977,19 @@ def _boot_state() -> tuple[str, str]:
             loaded = "org.hivv.agent" in (r.stdout or "")
         except Exception:
             loaded = False
-        # RunAtLoad in the plist is the "auto-start at login" truth
+        # RunAtLoad in the plist is the "auto-start at login" truth — and
+        # it must be read as a PAIR, not as two independent substrings.
+        #
+        # The old test was `"RunAtLoad" in txt and "<true/>" in txt`, and
+        # KeepAlive is `<true/>` too: a plist with RunAtLoad=false but
+        # KeepAlive=true satisfied both halves, so `hivv off` on a Mac
+        # reported "enabled" forever after — the state question these
+        # commands exist to answer, answered wrong.
         try:
             txt = plist.read_text()
-            auto = "RunAtLoad" in txt and "<true/>" in txt
         except OSError:
-            auto = False
+            txt = ""
+        auto = _plist_bool(txt, "RunAtLoad")
         if auto:
             return ("enabled", "LaunchAgent org.hivv.agent (RunAtLoad)" +
                     ("" if loaded else " — not currently loaded"))
@@ -8311,9 +9054,12 @@ def cmd_boot(args) -> None:
         print(f"\n  {icon} auto-start at login: \033[1m{state}\033[0m")
         print(f"    {detail}")
         if state == "not-installed":
-            print(f"    install the agent first:  {APP} start")
+            print(f"    turn it on:                 {APP} boot yes   (installs the unit)")
         else:
             print(f"    change it:                 {APP} boot yes   (or: {APP} boot no)")
+        if _boot_off_marked():
+            print(f"    \033[2mnote: you have set `{APP} boot no` — {APP} start will NOT\033[0m")
+            print(f"    \033[2moverride it. {APP} boot yes turns auto-start back on.\033[0m")
         print()
 
     elif plat == "Darwin":
@@ -8321,7 +9067,13 @@ def cmd_boot(args) -> None:
         plist_path = plist_dir / "org.hivv.agent.plist"
         if want:
             if not plist_path.exists():
-                die(f"no LaunchAgent yet — run `{APP} start` first (it installs one)")
+                # This advice used to be "run `hivv start` first" — which
+                # installed nothing on a fresh box. Install it here.
+                done, msg = _install_agent_boot()
+                if not done:
+                    die(f"could not install the LaunchAgent: {msg}")
+                print(f"  \033[32m✓\033[0m {msg}")
+            _boot_mark(True)
             txt = plist_path.read_text()
             if "RunAtLoad" not in txt:
                 txt = txt.replace("<key>KeepAlive</key><true/>",
@@ -8337,15 +9089,12 @@ def cmd_boot(args) -> None:
             ok(f"auto-start at login: \033[32mon\033[0m (LaunchAgent org.hivv.agent)")
             print(f"    {APP} boot no   → turn it off again")
         else:
-            txt = ""
-            try:
-                txt = plist_path.read_text()
-            except OSError:
-                pass
-            if txt:
-                txt = txt.replace("<key>RunAtLoad</key><true/>",
-                                  "<key>RunAtLoad</key><false/>")
-                plist_path.write_text(txt)
+            _boot_mark(False)
+            # Paired write: only RunAtLoad changes, and a plist whose value
+            # sits on its own line is handled too (a bare str.replace of
+            # "<key>RunAtLoad</key><true/>" silently no-ops there, and the
+            # command still prints "off").
+            _plist_set(plist_path, "RunAtLoad", False)
             subprocess.run(["launchctl", "bootout", f"gui/{os.getuid()}/org.hivv.agent"],
                            capture_output=True, timeout=20)
             ok(f"auto-start at login: \033[33moff\033[0m (the running agent stays up)")
@@ -8356,10 +9105,21 @@ def cmd_boot(args) -> None:
             "the agent runs as a background process there")
 
     else:
-        # systemd — prefer the USER unit; fall back to the system unit.
-        unit = "hivv-agent.service"
+        # systemd. --scope pins the answer; without it, prefer the USER unit
+        # and fall back to a system one — the same preference
+        # _disable_agent_boot uses, so `hivv boot yes` and `hivv boot no`
+        # can never end up talking about two different units.
+        unit = _BOOT_UNIT
+        want_scope = getattr(args, "scope", None)      # "user" | "system" | None
+        if want_scope is None and want and _boot_state()[0] == "not-installed":
+            # Undecided box, and they are turning it ON: the one moment the
+            # question is worth asking. --scope skips it; a piped run takes
+            # "user" without a word (see _ask_boot_scope).
+            want_scope = _ask_boot_scope()
         scope = "--user"
-        if _service_state(unit) is None:
+        if want_scope == "system":
+            scope = ""
+        elif want_scope is None and _service_state(unit) is None:
             # no user unit — maybe a system-wide one
             sys_state = None
             try:
@@ -8369,10 +9129,22 @@ def cmd_boot(args) -> None:
             except Exception:
                 pass
             if sys_state and "not-found" not in sys_state:
-                scope = "system"
-            else:
-                die(f"no systemd unit {unit} yet — run `{APP} start` first "
-                    f"(it installs one)")
+                scope = ""
+        if want:
+            _boot_mark(True)
+        else:
+            _boot_mark(False)
+        if want and _service_state(unit) is None:
+            # No unit anywhere. `hivv start` does NOT install one (it is
+            # _self_repair, ten minutes in, that does) — so this hint used
+            # to send people in a circle. Install it ourselves, in the
+            # scope that was just chosen.
+            chosen = "system" if scope == "" else "user"
+            done, msg = _install_agent_boot(scope=chosen)
+            if not done:
+                die(f"no systemd unit {unit} yet and it could not be "
+                    f"installed: {msg}")
+            print(f"  \033[32m✓\033[0m {msg}")
         action = "enable" if want else "disable"
         cmd = ["systemctl"] + (["--user"] if scope == "--user" else []) + [action, unit]
         try:
@@ -9027,6 +9799,18 @@ def _tools_running() -> bool:
 
 TOOLS_UNIT = "hivv-tools.service"
 TOOLS_ENABLED_FILE = STATE_DIR / "tools.enabled"
+# AN EXPLICIT OFF IS ITS OWN FLAG — not "the enabled flag is absent".
+#
+# Absence is ambiguous, and ambiguity is what made `hivv tools off` a lie:
+# after `off` the unit was still `enabled` (only `stop` had run) and the
+# pm2 app was still registered, so BOTH of _tools_desired()'s fallbacks
+# answered "yes, the user wants this" and the watchdog brought the server
+# back within a minute. Removing a flag can never mean "I decided no" when
+# two other signals still say yes.
+#
+# So `off` writes THIS file and `on` removes it. It outranks every other
+# signal: the user's last word is the law.
+TOOLS_DISABLED_FILE = STATE_DIR / "tools.disabled"
 # The current toolkit serves 13 tools (12 + sysinfo). The old one served 5.
 _MIN_TOOLKIT_TOOLS = 12
 
@@ -9098,9 +9882,27 @@ def _tools_mark_enabled() -> None:
         TOOLS_ENABLED_FILE.write_text(str(int(time.time())))
     except Exception:
         pass
+    # `on` cancels `off`. Both flags must never be live at once — an
+    # off that outlived the on that followed it would leave the watchdog
+    # reading the older decision.
+    try:
+        TOOLS_DISABLED_FILE.unlink()
+    except OSError:
+        pass
 
 
 def _tools_mark_disabled() -> None:
+    """Record an explicit OFF — the counterpart of _tools_mark_enabled().
+
+    Writing the off flag (rather than merely unlinking the on flag) is the
+    whole fix for "hivv tools off does not stay off": the enabled file going
+    away says nothing at all while _unit_enabled() and _pm2_has() still
+    answer True. See TOOLS_DISABLED_FILE."""
+    try:
+        TOOLS_DISABLED_FILE.parent.mkdir(parents=True, exist_ok=True)
+        TOOLS_DISABLED_FILE.write_text(str(int(time.time())))
+    except Exception:
+        pass
     try:
         TOOLS_ENABLED_FILE.unlink()
     except OSError:
@@ -9125,18 +9927,70 @@ def _tools_drop_conflicting_unit() -> bool:
         return False
 
 
-def _tools_stop() -> str:
-    """Stop the tool server — systemd first (it owns the unit), then the pid
-    file (the pre-unit detached spawn). Returns what it did."""
+def _pm2_stop(name: str) -> tuple[bool, str]:
+    """Stop one pm2 app and PERSIST the stopped state.
+
+    `pm2 stop` alone only changes the running process list: the dump still
+    says "online", so `pm2 resurrect` at the next boot brings it straight
+    back. `pm2 save` is what makes a stop survive a reboot — the same way
+    it is what makes a start survive one. Returns (ok, message)."""
+    pm2 = _pm2_bin()
+    if not pm2:
+        return (False, "pm2 not found")
+    try:
+        r = subprocess.run([pm2, "stop", name], capture_output=True,
+                           text=True, timeout=90)
+    except Exception as e:
+        return (False, f"pm2 stop failed: {e}")
+    if r.returncode != 0:
+        detail = " ".join(((r.stderr or "") + " " + (r.stdout or "")).split())
+        # Stopping an already-stopped app is a success in every sense that
+        # matters here — the goal is "it is off", not "it was on just now".
+        if "not found" in detail.lower() or "stopped" in detail.lower():
+            return (True, f"pm2 {name} already stopped")
+        return (False, "pm2 stop failed: " + (detail[:160] or f"exit {r.returncode}"))
+    try:
+        subprocess.run([pm2, "save"], capture_output=True, text=True, timeout=90)
+    except Exception:
+        pass                       # best effort: the stop itself already landed
+    _PM2_MEMO.pop(name, None)
+    return (True, f"pm2 stop {name} (+ save — stays off after a reboot)")
+
+
+def _tools_stop(disable: bool = False) -> str:
+    """Stop the tool server — systemd first (it owns the unit), then pm2,
+    then the pid file (the pre-unit detached spawn). Returns what it did.
+
+    `disable=False` (the default) is a RESTART ingredient: `hivv tools on`
+    calls it to clear a stale or unsupervised server before starting a good
+    one, and disabling there would fight the enable that follows.
+
+    `disable=True` is what `hivv tools off` needs. Stopping is not
+    deciding: a merely-stopped unit is still `enabled`, so systemd starts it
+    again on the next boot AND _tools_desired() still answers True — which
+    is exactly how `hivv tools off` used to undo itself within a minute.
+    Disable makes the stop mean it."""
     notes: list[str] = []
     if _tools_unit_path().exists() and _systemd_user_available():
         try:
+            if disable:
+                r = subprocess.run(["systemctl", "--user", "disable", TOOLS_UNIT],
+                                   capture_output=True, text=True, timeout=30)
+                if r.returncode == 0:
+                    notes.append(f"systemctl --user disable {TOOLS_UNIT}")
             r = subprocess.run(["systemctl", "--user", "stop", TOOLS_UNIT],
                                capture_output=True, text=True, timeout=30)
             if r.returncode == 0:
                 notes.append(f"systemctl --user stop {TOOLS_UNIT}")
         except Exception:
             pass
+    if disable and _pm2_has("hivv-tools"):
+        # pm2 autorestarts a stopped app on the next `pm2 restart`, and
+        # resurrects it on reboot — so an off that left pm2 alone was never
+        # an off. Only on the OFF path: the restart paths below go through
+        # `_pm2_restart`, which already owns starting it again.
+        done, msg = _pm2_stop("hivv-tools")
+        notes.append(msg if done else f"WARNING: {msg}")
     pid_file = TOOLS_PID_FILE
     if pid_file.exists():
         try:
@@ -9320,6 +10174,86 @@ def _pm2_bound_restarts(name: str) -> tuple[bool, str]:
                 + ((r.stderr or r.stdout or "").strip()[-200:] or f"exit {r.returncode}"))
     _PM2_MEMO.pop(name, None)
     return (True, "restart policy bounded (max 3 restarts / 60s, 10s backoff)")
+
+
+def _pm2_save_quietly() -> bool:
+    """pm2 save, best effort. pm2 only resurrects apps it has been told to
+    save, so a start or a stop that never saved is undone by the next
+    reboot. Failure is not fatal — the process state is already correct;
+    only the reboot story is at stake, so we say nothing and move on."""
+    pm2 = _pm2_bin()
+    if not pm2:
+        return False
+    try:
+        r = subprocess.run([pm2, "save"], capture_output=True, text=True,
+                           timeout=90)
+        return r.returncode == 0
+    except Exception:
+        return False
+
+
+def _pm2_boot_enabled() -> bool:
+    """Will pm2 itself come back after a reboot? (`pm2 startup` installed.)
+
+    Without it, `pm2 save` is a note to nobody: the dump file sits there
+    and nothing reads it at boot. We ask systemd rather than parse
+    `pm2 startup` output, because that command only PRINTS what to run."""
+    try:
+        r = subprocess.run(["systemctl", "is-enabled", "pm2-root.service"],
+                           capture_output=True, text=True, timeout=8)
+        if (r.stdout or "").strip() == "enabled":
+            return True
+        import getpass
+        u = os.environ.get("USER") or getpass.getuser()
+        r = subprocess.run(["systemctl", "is-enabled", f"pm2-{u}.service"],
+                           capture_output=True, text=True, timeout=8)
+        return (r.stdout or "").strip() == "enabled"
+    except Exception:
+        return False
+
+
+def _print_tools_persistence(owner: str) -> None:
+    """Say out loud WHETHER — and HOW — `hivv tools on` survives a reboot.
+
+    Asked for directly: "when a user does hivv tools on does it stay on next
+    reboot.. it should". A toggle that answers that question only sometimes,
+    or not at all, leaves the user to find out after the reboot — so every
+    path out of `on` prints it, including the already-running one (which is
+    the path people hit most, and used to print nothing)."""
+    if owner == "systemd":
+        if _linger_enabled():
+            print(f"[{APP}] persists across reboot (unit enabled + lingering)")
+        else:
+            print(f"[{APP}] starts at LOGIN but not at boot — enable lingering:")
+            print(f"[{APP}]   sudo loginctl enable-linger $USER")
+    elif owner == "pm2":
+        if _pm2_boot_enabled():
+            print(f"[{APP}] persists across reboot (pm2 app saved + pm2 boots it)")
+        else:
+            print(f"[{APP}] \033[33mnote:\033[0m pm2 has no boot service here, so this does NOT")
+            print(f"[{APP}]       survive a reboot — run: pm2 startup")
+    else:
+        print(f"[{APP}] \033[33mnote:\033[0m nothing supervises this box's server, so it does")
+        print(f"[{APP}]       NOT come back after a reboot. The watchdog will restore")
+        print(f"[{APP}]       it once the AGENT is up — make sure auto-start is on:")
+        print(f"[{APP}]         {APP} boot yes")
+
+
+def _linger_enabled() -> bool:
+    """Is lingering on for this user?
+
+    A systemd USER unit is enabled and will start at LOGIN — but a headless
+    box has no login after a reboot, so without lingering the tools server
+    (and the agent) simply never come back. Worth telling the user about
+    rather than letting them discover it as a dead node."""
+    try:
+        import getpass
+        u = os.environ.get("USER") or os.environ.get("LOGNAME") or getpass.getuser()
+        r = subprocess.run(["loginctl", "show-user", u, "-p", "Linger", "--value"],
+                           capture_output=True, text=True, timeout=8)
+        return (r.stdout or "").strip() == "yes"
+    except Exception:
+        return True      # unknown is not "broken" — do not nag on a mac
 
 
 def _unit_enabled(unit: str, user: bool = True) -> bool:
@@ -9705,9 +10639,20 @@ def _watch_probe_agent() -> tuple[bool, str]:
 
 
 def _tools_desired() -> bool:
-    """The user's INTENT: 'hivv tools on' writes the flag, 'hivv tools off'
-    removes it. The flag survives the server dying — which is exactly when
-    the watchdog needs to know the server is supposed to be there."""
+    """The user's INTENT: 'hivv tools on' writes the on flag, 'hivv tools
+    off' writes the off flag. The intent survives the server dying — which
+    is exactly when the watchdog needs to know whether it is supposed to be
+    there.
+
+    ORDER IS THE LAW: OFF WINS. The two fallbacks below are heuristics for a
+    box whose flags were never written (a unit installed by the setup script,
+    a pm2 app somebody started by hand) — they must never override a decision
+    the user actually typed. That is precisely the bug this ordering fixes:
+    `hivv tools off` used to unlink the on flag and leave the unit `enabled`,
+    so the very next watchdog tick restarted the server the user had just
+    turned off (ashy, 2026-12-05)."""
+    if TOOLS_DISABLED_FILE.exists():
+        return False
     if TOOLS_ENABLED_FILE.exists():
         return True
     if _unit_enabled(TOOLS_UNIT):
@@ -9941,7 +10886,14 @@ def _watch_resume(service: str) -> str:
 
     The quarantine may have STOPPED it (pm2 does not restart a stopped
     app). A reset means "I have looked at it" — so it should come back.
+
+    BUT NOT IF THE USER TURNED IT OFF. `hivv watch reset` is about the
+    restart budget, not about overriding `hivv tools off` — resuming a
+    service the user explicitly disabled is the same bug the off flag
+    exists to prevent, just reached from a different door.
     """
+    if service == "tools" and not _tools_desired():
+        return ""
     if service == "tools":
         if _pm2_has("hivv-tools"):
             pm2 = _pm2_bin()
@@ -10134,7 +11086,10 @@ def cmd_tools(args) -> None:
                 print(f"[{APP}]   → fix: hivv tools off && hivv tools on")
         else:
             print(f"[{APP}] tools server not running")
-            if TOOLS_ENABLED_FILE.exists():
+            if TOOLS_DISABLED_FILE.exists():
+                print(f"[{APP}]   (turned OFF by you — the watchdog will NOT bring it back)")
+                print(f"[{APP}]   → {APP} tools on")
+            elif TOOLS_ENABLED_FILE.exists():
                 print(f"[{APP}]   (wanted ON — the watchdog will bring it back)")
         return
 
@@ -10226,7 +11181,14 @@ def cmd_tools(args) -> None:
                         else:
                             print(f"[{APP}] \033[33mWARNING\033[0m could not bound "
                                   f"the pm2 restart policy — {bmsg}")
+                        # pm2 only resurrects apps it has been told to save.
+                        _pm2_save_quietly()
                     _tools_mark_enabled()
+                    # The answer to "will it be here after a reboot?" is
+                    # printed on EVERY path out of `on` — including this one,
+                    # which is the path people hit most and used to say
+                    # nothing at all.
+                    _print_tools_persistence(owner)
                     return
             else:
                 print(f"[{APP}] tools server is running but STALE — replacing it")
@@ -10255,6 +11217,9 @@ def cmd_tools(args) -> None:
             # to be enabled: one port, two owners, crash-loop. Remove it.
             if _tools_drop_conflicting_unit():
                 print(f"[{APP}] removed the leftover {TOOLS_UNIT} (pm2 owns the port)")
+            # Persist it: pm2 only resurrects apps it has been told to save,
+            # so a "tools on" that did not save was gone after a reboot.
+            _pm2_save_quietly()
             # pm2's default restart policy is UNBOUNDED (autorestart with no
             # max_restarts): a server that cannot start is restarted forever,
             # with no backoff. Bound it BEFORE trusting it to supervise
@@ -10275,10 +11240,17 @@ def cmd_tools(args) -> None:
                 die(f"pm2 restarted the tools server but it is not serving: {detail}")
             _tools_mark_enabled()
             ok(f"tools server live on http://127.0.0.1:{TOOLS_PORT} (owner: pm2)")
+            _print_tools_persistence("pm2")
             print(f"[{APP}] others on the hive can now use your tools!")
             return
 
-        if owner in ("none", "detached") and _systemd_user_available():
+        # "systemd" belongs in this list ON PURPOSE. _tools_owner() answers
+        # "systemd" from the unit FILE existing, and that stays true after
+        # `hivv tools off` — off disables the unit, it does not delete it.
+        # Without "systemd" here, the first `tools on` after an `off` fell
+        # through to the detached spawn below: a second, unsupervised owner
+        # beside a unit that still starts at boot. One port, one owner.
+        if owner in ("none", "detached", "systemd") and _systemd_user_available():
             unit_path = _tools_unit_path()
             try:
                 unit_path.parent.mkdir(parents=True, exist_ok=True)
@@ -10295,6 +11267,7 @@ def cmd_tools(args) -> None:
                 die(f"{TOOLS_UNIT} started but is not serving: {detail}")
             _tools_mark_enabled()
             ok(f"tools server live on http://127.0.0.1:{TOOLS_PORT} (systemd: {TOOLS_UNIT})")
+            _print_tools_persistence("systemd")
             print(f"[{APP}] others on the hive can now use your tools!")
             return
 
@@ -10304,15 +11277,23 @@ def cmd_tools(args) -> None:
         if status == "restarted":
             _tools_mark_enabled()
             ok(f"tools server live on http://127.0.0.1:{TOOLS_PORT}")
+            _print_tools_persistence("detached")
             print(f"[{APP}] others on the hive can now use your tools!")
         else:
             die(f"failed to start tools server — {msg}")
         return
 
     if args.action == "off":
-        _tools_stop()
+        # ORDER MATTERS: stop+disable FIRST, then record the intent. If the
+        # intent were written first, a failure here would leave the flag
+        # saying "off" over a server still running under systemd/pm2 — and
+        # the next `hivv tools on` would find the off flag and refuse.
+        note = _tools_stop(disable=True)
         _tools_mark_disabled()
-        ok("tools server stopped")
+        ok("tools server off — it stays off across a reboot")
+        if note and note != "nothing was running":
+            print(f"[{APP}]   {note}")
+        print(f"[{APP}]   bring it back: {APP} tools on")
         return
 
     if args.action == "share":
@@ -13105,10 +14086,37 @@ def _fallback_guard_ok(force: bool = False, url: str = "") -> tuple[bool, str]:
     return (True, "")
 
 
+def _fallback_chat() -> dict:
+    """What still ANSWERS when the hub is down — every read is local.
+
+    The offline half of the escape hatch: the ladder's rungs (local LLM ·
+    stored keys · the shim) plus the breaker's state, so `hivv fallback`
+    can say what works right now instead of only where to download from."""
+    hb, hb_left = _hub_health_state()
+    keys = _key_list()
+    ready = [str(k.get("name") or "?") for k in keys
+             if not k.get("_locked") and k.get("api_key")
+             and k.get("api_endpoint")]
+    locked = [str(k.get("name") or "?") for k in keys if k.get("_locked")]
+    open_ports = []
+    for p in _local_chat_ports():
+        if _tcp_ok("127.0.0.1", p, timeout=0.25):
+            open_ports.append(p)
+    return {
+        "hub": ("down" if hb == "down"
+                else ("probing" if hb == "probe" else "up")),
+        "hub_retry_in_s": (int(hb_left) + 1) if hb == "down" else None,
+        "local_llm_ports": open_ports,
+        "keys_ready": ready,
+        "keys_locked": locked,
+    }
+
+
 def _fallback_report() -> dict:
     """The escape hatch, as data. No network — this is what you read when
     there is no network."""
     return {
+        "chat": _fallback_chat(),
         "repo": FALLBACK_REPO,
         "branch": FALLBACK_BRANCH,
         "raw_base": FALLBACK_RAW_BASE,
@@ -13144,6 +14152,35 @@ def cmd_fallback(args) -> None:
     print(f"    update    {info['update']}")
     print(f"    help      {info['help']}")
     print(f"    report    {info['issues']}   (not the hub — the hub is the thing that is down)")
+    chat = info.get("chat") or {}
+    print(f"\n  \033[1mCHAT WHILE HIVV.ORG IS DOWN\033[0m")
+    print(f"    \033[2mthe ladder engages by itself — this is what it can reach:\033[0m")
+    if chat.get("hub") == "down":
+        print(f"    hub       \033[33mdown\033[0m — already failing fast, retry in "
+              f"{chat.get('hub_retry_in_s')}s ({APP} health probes through it)")
+    else:
+        print(f"    hub       {chat.get('hub')} — the moment it is not, the ladder runs")
+    ports = chat.get("local_llm_ports") or []
+    if ports:
+        print(f"   1 local    \033[32mlistening on {', '.join(str(p) for p in ports)}\033[0m"
+              f" — {APP} chat --local")
+    else:
+        print(f"   1 local    none listening — {APP} llm setup")
+    ready = chat.get("keys_ready") or []
+    if ready:
+        print(f"   2 keys     \033[32m{len(ready)} ready\033[0m ({', '.join(ready)})"
+              f" — {APP} chat falls back to them; the banner names WHO answered")
+    else:
+        print(f"   2 keys     none yet — {APP} keys add <provider> <key>"
+              f"  \033[2m(keeps a local copy, works offline)\033[0m")
+    locked = chat.get("keys_locked") or []
+    if locked:
+        print(f"             \033[33m{len(locked)} locked\033[0m ({', '.join(locked)})"
+              f" — set HIVV_KEY_PASSPHRASE to open them")
+    print(f"   3 opencode  the dial shim keeps ONE baseURL alive from your keys"
+          f" — 127.0.0.1:{_dial_port()}/v1")
+    print(f"             probe one: {APP} keys probe <name>"
+          f"  \033[2m(direct to the provider — the hub is never involved)\033[0m")
     print(f"\n  \033[1mIF YOU SUSPECT HIVV.ORG IS COMPROMISED\033[0m")
     print(f"    \033[2mDo NOT use your installed hivv binary to fix it — it may be the")
     print(f"    thing that is compromised. Three steps, in this order:\033[0m")
@@ -14125,7 +15162,9 @@ def cmd_sync(args) -> None:
 
 
 def cmd_health(args) -> None:
-    code, p = http("GET", "/api/health")
+    # force: `hivv health` is THE probe — it rings the door even when the
+    # breaker is open, and a 200 clears it (the manual recovery lever).
+    code, p = http("GET", "/api/health", force=True)
     print(json.dumps(p, indent=2) if isinstance(p, (dict, list)) else p)
     sys.exit(0 if code == 200 else 2)
 
@@ -16036,6 +17075,9 @@ def cmd_node_chat(args) -> None:
     # Find the bee
     code, p = http("GET", "/api/control/nodes")
     if code != 200 or not isinstance(p, dict):
+        if isinstance(p, str) and p.startswith(HUB_DOWN_MSG):
+            _fail("hivv.org is unreachable (circuit open) — pinning a bee "
+                  f"needs the hub; {APP} chat degrades automatically")
         _fail(f"failed to fetch nodes: {p}")
     nodes = p.get("nodes", [])
     match = _find_node(name, nodes)
@@ -16452,6 +17494,49 @@ def cmd_add(args) -> None:
     if not api_key:
         die(f"api_key required for {provider}\n  usage: {APP} add {provider} <api-key>")
 
+    # ── Phase 4A (HIVV_FAILOVER_PLAN): prove it, keep a LOCAL copy, THEN
+    # donate. The hub being DOWN must not lose the key (K4), and a key the
+    # PROVIDER rejects must never be stored (K3 — the proof is direct,
+    # never via hivv.org). A provider the CLI has no endpoint for and no
+    # --endpoint given keeps the OLD hub-only path: an endpoint-less local
+    # file could not call anyone when the outage comes, so we never
+    # pretend otherwise — the success path names what to run instead.
+    prov = str(provider or "").lower()
+    base = ""
+    dialect = "openai"
+    if endpoint:
+        base, dialect = _key_endpoint_for(endpoint)
+        if not base:
+            die(f"{endpoint!r} is not an endpoint I can talk to")
+    else:
+        row = _KEY_PROVIDER_DEFAULTS.get(prov)
+        if row:
+            base, dialect = row[0], row[1]
+            # the one place the URL rule bends (same as 'hivv keys add')
+            if prov == "anthropic" and dialect != "anthropic":
+                dialect = "anthropic"
+                base = base.rstrip("/")
+                if base.endswith("/v1"):
+                    base = base[:-3]
+    local_path = None
+    if base:
+        model = (str(getattr(args, "model", None) or "")
+                 or (_key_default_model(prov) or None))
+        _key_prove(base, api_key, dialect, prov, model)
+        rec = {
+            "name": _key_slug(name or provider),
+            "provider": prov,
+            "api_key": api_key,
+            "api_endpoint": base,
+            "format": dialect,
+            "model": model,
+            "added_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "hub_key_id": None,
+        }
+        local_path = _key_write(rec)
+        print(f"  \033[32m✓\033[0m saved locally: {local_path} "
+              f"\033[2m(mode 0600 — works offline)\033[0m")
+
     body = {"provider": provider, "api_key": api_key, "name": name}
     if endpoint:
         body["endpoint"] = endpoint
@@ -16473,6 +17558,11 @@ def cmd_add(args) -> None:
             print(f"    \033[2mkeep it yours: {APP} add {provider} --personal\033[0m")
         print(f"    name:     {p.get('name', '?')}")
         print(f"    endpoint: {p.get('endpoint', '?')}")
+        if not local_path:
+            # No offline copy was possible (no endpoint known) — say what
+            # would make one, instead of implying the fallback exists.
+            print(f"    \033[2moffline fallback: {APP} keys add https://<{prov}-host>/v1 "
+                  f"keeps a local copy for hub outages\033[0m")
         print(f"    {p.get('message', '')}\n")
     else:
         print(f"\n  \033[31m✗ failed to add {provider}\033[0m")
@@ -16480,6 +17570,11 @@ def cmd_add(args) -> None:
             print(f"    {p.get('error', p)}")
             if p.get("code") == "IDENTITY_REQUIRED" and p.get("hint"):
                 print(f"    \033[2m{p['hint']}\033[0m")
+        if code == 0 and local_path:
+            # K4: the hub's silence (or refusal to reach it) must never
+            # read as a lost key — the local copy IS the point of 4A.
+            print(f"    \033[33mthe key IS saved on this box\033[0m "
+                  f"(proven, mode 0600) — bind it later: {APP} keys list")
         print()
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -16517,6 +17612,10 @@ _KEY_PROVIDERS = {
     "custom",
     # MINIMAX + XIAOMI MIMO — routable AND donatable.
     "minimax", "mimo", "xiaomi",
+    # XAI (Grok), Z.AI (GLM), ALIBABA (Qwen) - routable AND donatable.
+    # (The drift guard in tests/test_hivv_keys.py pins this list against
+    # the hub, so a provider the hub accepts can never be refused here.)
+    "xai", "z_ai", "alibaba", "qwen", "groq", "zhipu",
     # the free/trial pools
     "nvidia", "huggingface", "github_models", "cerebras", "cloudflare",
     "cohere", "pollinations", "siliconflow", "runcrate", "sambanova",
@@ -16551,6 +17650,14 @@ _KEY_PROVIDER_HOSTS = {
     "stepfun.com":                   "stepfun",
     "api.moonshot.cn":               "moonshot",
     "moonshot.cn":                   "moonshot",
+    # XAI (Grok). The api.x.ai host names xai.
+    "api.x.ai":                     "xai",
+    "x.ai":                        "xai",
+    # Z.AI (Zhipu, international). The .ai host is the global one; the
+    # .cn host is the Chinese product and stays zhipu.
+    "api.z.ai":                     "z_ai",
+    # ALIBABA (Qwen / DashScope). The international host.
+    "intl.dashscope.aliyuncs.com":    "alibaba",
 }
 
 # The default endpoint + dialect + model of a provider, for `keys add
@@ -16561,10 +17668,20 @@ _KEY_PROVIDER_HOSTS = {
 # the only honest way to name those.
 _KEY_PROVIDER_DEFAULTS = {
     "openai":     ("https://api.openai.com/v1", "openai", "gpt-4o"),
-    "anthropic":  ("https://api.anthropic.com", "anthropic", "claude-sonnet-4-20250514"),
+    "anthropic":  ("https://api.anthropic.com/v1", "anthropic", "claude-sonnet-4-20250514"),
     "google":     ("https://generativelanguage.googleapis.com/v1beta", "openai", "gemini-flash-lite-latest"),
     "minimax":    ("https://api.minimax.io/v1", "openai", "MiniMax-M3.1-Flash"),
     "mimo":       ("https://token-plan-sgp.xiaomimimo.com/v1", "openai", "mimo-v2.6-pro"),
+    # XAI (Grok). The key prefix is "xai-" - DISTINCTIVE, so the
+    # detector asks xAI first and is done in one request.
+    "xai":       ("https://api.x.ai/v1", "openai", "grok-4"),
+    # Z.AI (Zhipu, international). The key is <id>.<secret> - a shape
+    # nothing else has, so the DOT is the signal.
+    "z_ai":      ("https://api.z.ai/api/paas/v4", "openai", "glm-4.5"),
+    # ALIBABA (Qwen / DashScope, international). The key is sk- like
+    # OpenAI's, so its hint is WEAKER - but it still has a signature:
+    # DashScope keys are 32 hex characters after the prefix.
+    "alibaba":   ("https://dashscope.aliyuncs.com/compatible-mode/v1", "openai", "qwen-max"),
     "mistral":    ("https://api.mistral.ai/v1", "openai", "mistral-medium-latest"),
     "groq":       ("https://api.groq.com/openai/v1", "openai", "llama-3.3-70b-versatile"),
     "deepseek":   ("https://api.deepseek.com/v1", "openai", "deepseek-chat"),
@@ -16695,17 +17812,29 @@ def _key_endpoint_for(url: str) -> tuple:
 
 
 def _key_chat_url(base: str, dialect: str) -> str:
-    """Where a completion goes for this dialect."""
+    """Where a completion goes for this dialect.
+
+    A base that ALREADY names a version keeps it: appending /v1 to a base
+    that ends in /v1 asks for a path that does not exist (/v1/v1/messages).
+    """
+    b = str(base or "").rstrip("/")
     if dialect == "anthropic":
-        return base.rstrip("/") + "/v1/messages"
-    return base.rstrip("/") + "/chat/completions"
+        return b + ("/messages" if b.endswith("/v1") else "/v1/messages")
+    return b + "/chat/completions"
 
 
 def _key_models_url(base: str, dialect: str) -> str:
-    """Where the model's list lives for this dialect."""
+    """Where the model's list lives for this dialect.
+
+    The same rule as the chat url: a base that already names a version
+    keeps it.
+    """
+    b = str(base or "").rstrip("/")
     if dialect == "anthropic":
-        return base.rstrip("/") + "/v1/models"
-    return base.rstrip("/") + "/models"
+        return b + ("/models" if b.endswith("/v1") else "/v1/models")
+    return b + "/models"
+
+
 
 
 def _key_auth_headers(api_key: str, dialect: str) -> dict:
@@ -16789,12 +17918,49 @@ def _key_path(name: str) -> Path:
     return _key_store_dir() / (f"{_key_slug(name)}.json")
 
 
+# The OpenCode package a provider's DIALECT needs.
+#
+# The openai-compatible package speaks /chat/completions with a Bearer
+# header. Anthropic speaks /v1/messages with x-api-key — pointed at
+# Anthropic with the openai-compatible package, the request 404s (the
+# path does not exist) even with a PERFECT key. So the package is chosen
+# by the DIALECT, never by a guess.
+_KEY_OPENCODE_PACKAGES = {
+    "openai": "@opencode/ai/providers/openai-compatible",
+    "anthropic": "@opencode/ai/providers/anthropic",
+    "google": "@opencode/ai/providers/google",
+    # The three that ship their OWN package: each speaks a wire shape the
+    # openai-compatible one does not (xAI auth, Z.AI id.secret, and the
+    # DashScope compatible-mode quirks).
+    "xai": "@opencode/ai/providers/xai",
+    "z_ai": "@opencode/ai/providers/zai",
+    "alibaba": "@opencode/ai/providers/alibaba",
+}
+
+# The provider names OpenCode already has BUILT IN. Writing one of these
+# into the config would SHADOW the built-in provider (and its own
+# credential handling) — so a key for one of them is written under a
+# distinct name. "openai" becomes "openai-yours".
+_KEY_OPENCODE_RESERVED = frozenset(("openai", "anthropic", "google", "github-copilot",
+                             "xai", "z_ai", "alibaba", "groq"))
+
 def _key_opencode_providers() -> dict:
     """The OpenCode provider entries for the keys on THIS box.
 
     Each provider points at the RAW key file ({file:...}), so the config
     never contains a key and OpenCode reads it fresh. A key added here is
     one command away from being usable in OpenCode.
+
+    THE PACKAGE FOLLOWS THE DIALECT. The openai-compatible package speaks
+    /chat/completions with a Bearer header; Anthropic speaks /v1/messages
+    with x-api-key. Pointed at Anthropic with the openai-compatible
+    package, a PERFECT key gets a 404 — the path does not exist — which
+    looks exactly like a bad key and is not one.
+
+    THE NAME NEVER SHADOWS A BUILT-IN. OpenCode has its own openai,
+    anthropic and google providers; writing one of those names would
+    replace the built-in (and its credential handling), so a key for one
+    of them is written as "<name>-yours".
     """
     out = {}
     for rec in _key_list():
@@ -16806,9 +17972,39 @@ def _key_opencode_providers() -> dict:
         kf = _key_raw_path(name)
         if not kf.exists():
             continue   # the raw file is written with the record
+        # The PACKAGE is chosen by the PROVIDER first (xai, z_ai and
+        # alibaba each ship their own, and all three are openai-shaped on
+        # the wire - so the dialect alone cannot tell them apart), and by
+        # the DIALECT second (anthropic is the only dialect that is not
+        # openai-shaped).
+        package = _KEY_OPENCODE_PACKAGES.get(provider)
+        if not package:
+            dialect = str(rec.get("format") or "").strip().lower()
+            if not dialect:
+                row = _KEY_PROVIDER_DEFAULTS.get(provider)
+                dialect = (row[1] if row else "") or "openai"
+            package = _KEY_OPENCODE_PACKAGES.get(dialect,
+                                                 "@opencode/ai/providers/openai-compatible")
+        # The config key: the provider, unless that would shadow a
+        # built-in OpenCode provider.
+        cfg_name = provider
+        if provider in _KEY_OPENCODE_RESERVED:
+            cfg_name = provider + "-yours"
+        # The DISPLAY name: a provider id is not a product name. "z_ai"
+        # reads as "Z_ai" and "alibaba" as "Alibaba" - but the product is
+        # Z.AI (GLM) and Alibaba (Qwen), and a human reads the product.
+        _DISPLAY = {
+            "z_ai": "Z.AI (GLM)",
+            "alibaba": "Alibaba (Qwen)",
+            "xai": "xAI (Grok)",
+            "mimo": "Xiaomi MiMo",
+            "minimax": "MiniMax",
+            "openai": "OpenAI",
+            "anthropic": "Anthropic",
+        }
         entry = {
-            "name": provider.capitalize() + " (yours)",
-            "package": "@opencode/ai/providers/openai-compatible",
+            "name": _DISPLAY.get(provider, provider.capitalize()) + " (yours)",
+            "package": package,
             "settings": {
                 "baseURL": endpoint,
                 "apiKey": "{file:" + str(kf) + "}",
@@ -16819,9 +18015,8 @@ def _key_opencode_providers() -> dict:
         ids = [m] + [str(x) for x in (rec.get("models") or []) if str(x) != m]
         for mid in ids[:6]:
             entry["models"][mid] = {"name": mid, "capabilities": {"tools": True}}
-        out[provider] = entry
+        out[cfg_name] = entry
     return out
-
 
 def _key_wire_opencode(target=None, *, dry_run=False) -> dict:
     """Wire the keys on this box into the OpenCode config.
@@ -16856,12 +18051,16 @@ def _key_write(rec: dict) -> Path:
     except OSError as e:
         die(f"cannot create the key directory {d}: {e}")
     body = {k: v for k, v in rec.items() if not str(k).startswith("_")}
+    # P7: with HIVV_KEY_PASSPHRASE set the RECORD goes to disk sealed
+    # (see the envelope above); without it this is today's plaintext —
+    # built BEFORE the temp file opens so a missing library dies cleanly.
+    payload = _key_encrypt_blob(body)
     path = _key_path(body.get("name") or "key")
     tmp = path.with_name(path.name + ".tmp")
     try:
         fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(json.dumps(body, indent=2) + "\n")
+            fh.write(json.dumps(payload, indent=2) + "\n")
         os.replace(str(tmp), str(path))
         os.chmod(str(path), 0o600)
     except OSError as e:
@@ -16889,8 +18088,81 @@ def _key_write(rec: dict) -> Path:
     return path
 
 
+# ── P7: keys AT REST (HIVV_FAILOVER_PLAN Phase 5) ─────────────────────────
+#
+# With HIVV_KEY_PASSPHRASE set, every key RECORD ($STATE_DIR/keys/*.json)
+# is stored as scrypt + AES-256-GCM — the passphrase is read from the env
+# (company installs put it in hivv.env, next to the posture it protects).
+# Unset = today's plaintext, byte for byte: encryption is opt-in, so a
+# plain local install never gains a lock it has no key for.
+#
+# The format is pinned so BOTH languages read it: Python writes, the
+# GATEWAY (api/lib/local-mode.js readLocalKeys) reads the same bytes with
+# node:crypto — same scrypt params (N=16384, r=8, p=1, dkLen=32), same
+# 12-byte nonce, ct and tag stored separately. Cross-language parity is a
+# test, not a hope (tests/test_key_encryption.py).
+#
+# Scope: the *.json RECORDS. The raw <name>.key file exists so OpenCode
+# can point at it ({file:...}) — an external tool cannot decrypt us, so it
+# stays plaintext BY DESIGN,0600, and is only a convenience beside the
+# record (the record is the truth).
+_KEY_ENC_VERSION = "scrypt-aes-256-gcm-v1"
+
+
+def _key_passphrase() -> str:
+    return str(os.environ.get("HIVV_KEY_PASSPHRASE") or "")
+
+
+def _key_encrypt_blob(obj: dict) -> dict:
+    """The on-disk envelope for a key record (see the header above)."""
+    if not _key_passphrase():
+        return obj
+    try:
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    except ImportError:
+        die("HIVV_KEY_PASSPHRASE is set but the 'cryptography' package is "
+            "missing — install it (pip install cryptography) or unset the "
+            "passphrase")
+    salt = os.urandom(16)
+    nonce = os.urandom(12)
+    key = hashlib.scrypt(_key_passphrase().encode("utf-8"), salt=salt,
+                         n=16384, r=8, p=1, dklen=32)
+    blob = json.dumps(obj, separators=(",", ":")).encode("utf-8")
+    sealed = AESGCM(key).encrypt(nonce, blob, None)   # ct || tag
+    return {"enc": _KEY_ENC_VERSION,
+            "salt": base64.b64encode(salt).decode("ascii"),
+            "nonce": base64.b64encode(nonce).decode("ascii"),
+            "ct": base64.b64encode(sealed[:-16]).decode("ascii"),
+            "tag": base64.b64encode(sealed[-16:]).decode("ascii")}
+
+
+def _key_decrypt_blob(data: dict, name: str = "") -> dict | None:
+    """The record inside an envelope — None when it cannot be opened
+    (wrong or missing passphrase, missing library, tampered file)."""
+    if not _key_passphrase():
+        return None
+    try:
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+        salt = base64.b64decode(str(data.get("salt") or ""))
+        nonce = base64.b64decode(str(data.get("nonce") or ""))
+        ct = base64.b64decode(str(data.get("ct") or ""))
+        tag = base64.b64decode(str(data.get("tag") or ""))
+        key = hashlib.scrypt(_key_passphrase().encode("utf-8"), salt=salt,
+                             n=16384, r=8, p=1, dklen=32)
+        blob = AESGCM(key).decrypt(nonce, ct + tag, None)
+        out = json.loads(blob.decode("utf-8"))
+        return out if isinstance(out, dict) else None
+    except Exception:
+        return None
+
+
 def _key_read_file(path) -> dict | None:
-    """Read one key file. A missing or malformed file is None — never a crash."""
+    """Read one key file. A missing or malformed file is None — never a crash.
+
+    An ENVELOPE is opened here — the one choke point every consumer goes
+    through (list · probe · the degraded ladder · the shim). An envelope
+    that cannot open (no/wrong HIVV_KEY_PASSPHRASE) reads as a LOCKED
+    record: named, unusable, never silently vanished."""
     try:
         raw = Path(path).read_text(encoding="utf-8", errors="replace")
     except (OSError, ValueError):
@@ -16899,7 +18171,14 @@ def _key_read_file(path) -> dict | None:
         data = json.loads(raw)
     except (json.JSONDecodeError, ValueError):
         return None
-    return data if isinstance(data, dict) else None
+    if not isinstance(data, dict):
+        return None
+    if data.get("enc"):
+        inner = _key_decrypt_blob(data, Path(path).stem)
+        if inner is None:
+            return {"_locked": True, "name": Path(path).stem}
+        return inner
+    return data
 
 
 def _key_load(name: str) -> dict:
@@ -16911,6 +18190,9 @@ def _key_load(name: str) -> dict:
     if not rec:
         die(f"the key file for {name!r} is unreadable or malformed: {path}\n"
             f"  it is a local file — move it aside and add the key again")
+    if rec.get("_locked"):
+        die(f"the key file for {name!r} is LOCKED — it is encrypted and "
+            f"this shell has no (or the wrong) HIVV_KEY_PASSPHRASE")
     rec.setdefault("name", _key_slug(name))
     rec["_path"] = str(path)
     return rec
@@ -17015,6 +18297,242 @@ def _key_models(base: str, api_key: str, dialect: str) -> tuple:
     return ids, status, raw
 
 
+def _key_looks_like_secret(text: str) -> bool:
+    """Does this LOOK like an API key rather than a command word?
+
+    The dispatcher must not swallow a verb into the secret path, and it must
+    not send a verb into the secret path either. A secret is LONG and has no
+    spaces; every verb in this CLI is short and lowercase.
+    """
+    t = str(text or "").strip()
+    if len(t) < 16 or len(t) > 400:
+        return False
+    if any(ch.isspace() for ch in t):
+        return False
+    # A URL is not a key.
+    if "://" in t:
+        return False
+    # Only the characters real keys use.
+    return all(ch.isalnum() or ch in "-_." for ch in t)
+
+
+# ── THE DETECTOR ──────────────────────────────────────────────────────
+# "Which provider is this key for?"
+#
+# THE LAW
+# ───────
+#   D1  A PREFIX IS A HINT, NEVER A PROOF. "tp-" suggests MiMo, "sk-"
+#       suggests half the industry. The shape narrows the SEARCH; it
+#       never decides it. (A pasted MiMo key with two characters
+#       transposed looks exactly like a MiMo key and would be filed by
+#       every shape-based detector — and it does not work. Only a real
+#       request catches that.)
+#   D2  THE PROBE IS A COMPLETION, NEVER /models. Four providers
+#       (openrouter, huggingface, nvidia, pollinations) answer /models
+#       with HTTP 200 for a BOGUS key, so /models proves nothing about
+#       the key. A completion is what authenticates.
+#   D3  THE PROBE IS ONE TOKEN AND A PROMPT. The probe must be cheap
+#       enough to run against a dozen candidates and small enough that a
+#       wrong guess costs a fraction of a cent.
+#   D4  NO CANDIDATE, NO KEY. If nothing accepts the key, the key is
+#       NOT stored and the operator is told what was tried — never a
+#       guess, never a silent success.
+#   D5  A NO-AUTH POOL IS NOT A CANDIDATE. github_models and pollinations
+#       accept ANY key (they are free pools where the key is optional),
+#       so probing them can never reject a key and can always "accept"
+#       one. A key belongs to a provider that checks it.
+#   D6  A STATUS IS NOT A VERDICT. 401/403 = the key was refused (that
+#       is a real answer). 404 = the MODEL is wrong, not the key, so the
+#       probe asks again with a model the provider actually lists. 400 =
+#       refused only when the body says so (google answers 400 "API key
+#       not valid"); otherwise it is inconclusive, and inconclusive means
+#       "keep looking", never "this is the one".
+#
+# The candidate order matters: a distinctive prefix is tried FIRST (one
+# request, usually the answer), and only then do the generic candidates
+# get their turn.
+
+# The distinctive prefixes — a shape that identifies exactly ONE provider.
+# The most specific shape wins.
+# A key with a DOT in the middle: <id>.<secret>. Only Z.AI (Zhipu)
+# has that shape.
+_KEY_DOTTED_KEY_RE = re.compile(r"^[A-Za-z0-9_-]{8,64}\.[A-Za-z0-9_-]{16,128}$")
+
+_KEY_SHAPE_HINTS = (
+    ("sk-or-v1-", "openrouter"),
+    ("sk-ant-", "anthropic"),
+    ("sk-proj-", "openai"),
+    ("sk-cp-", "minimax"),
+    ("tp-scm", "mimo"),
+    ("AIza", "google"),
+    ("gsk_", "groq"),
+    # XAI (Grok) - "xai-" is distinctive, so Grok is asked FIRST.
+    ("xai-", "xai"),
+)
+
+# The GENERIC "sk-" family: too many to be a hint, so they are the tail
+# of the search — tried only when the distinctive shapes have all said no.
+_KEY_GENERIC_TAIL = (
+    "openai", "deepseek", "together", "fireworks", "groq", "openrouter",
+    "mistral", "qwen", "zhipu", "stepfun", "moonshot", "sambanova",
+    "siliconflow", "novita", "chutes", "deepinfra", "nebius", "baseten",
+    "replicate", "scaleway", "upstage", "ai21", "vercel", "portkey", "ovh",
+    "cerebras", "cohere", "huggingface", "nvidia", "perplexity",
+    # XAI (Grok), Z.AI (Zhipu) and ALIBABA (Qwen). The first two have
+    # distinctive shapes and are asked FIRST by the hint; they are here
+    # too, so a key whose shape lies still finds them.
+    "xai", "z_ai", "alibaba",
+)
+
+# D5 — the pools that take any key. They are never probed, because a
+# probe there can only ever lie.
+_KEY_NO_AUTH_POOLS = frozenset(("github_models", "pollinations"))
+
+
+def _key_shape_hint(api_key: str) -> str:
+    """The provider this key's SHAPE suggests - "" when it says nothing.
+
+    D1: a hint is never a proof. It only decides who is asked FIRST.
+    """
+    k = str(api_key or "").strip()
+    if not k:
+        return ""
+    for prefix, provider in _KEY_SHAPE_HINTS:
+        if k.startswith(prefix):
+            return provider
+    # Z.AI (Zhipu) - the key is <id>.<secret>: a DOT in the middle, which
+    # no other provider has. The shape IS the signal - and there is
+    # exactly one such provider, so a dot in the middle is a safe hint.
+    if _KEY_DOTTED_KEY_RE.match(k):
+        return "z_ai"
+    return ""
+
+
+def _key_candidates(api_key: str) -> list:
+    """The providers to try, best guess first. Never empty for a real key.
+
+    The hint goes FIRST (D1) — a distinctive prefix usually means one
+    request answers everything. The generic tail follows, so a key with
+    no distinctive shape still finds its provider.
+    """
+    out = []
+    hint = _key_shape_hint(api_key)
+    if hint and hint in _KEY_PROVIDER_DEFAULTS and hint not in _KEY_NO_AUTH_POOLS:
+        out.append(hint)
+    for p in _KEY_GENERIC_TAIL:
+        if p not in out and p in _KEY_PROVIDER_DEFAULTS and p not in _KEY_NO_AUTH_POOLS:
+            out.append(p)
+    return out
+
+
+def _key_body_says_refused(raw: str) -> bool:
+    """Does this provider's body say "that key is not valid"?
+
+    D6: google answers a bad key with HTTP 400 and the words "API key
+    not valid" — a refusal wearing a strange status. A 400 on its own
+    means nothing; a 400 that says so means the key was refused.
+    """
+    s = str(raw or "").lower()
+    needles = ("api key not valid", "invalid api key", "incorrect api key",
+               "invalid key", "unauthorized", "authentication",
+               "no api key provided", "api key required",
+               "permission denied", "invalid bearer token")
+    return any(n in s for n in needles)
+
+
+def _key_probe_provider(provider: str, api_key: str, timeout: float = 25.0) -> dict:
+    """Does THIS provider accept THIS key? One token, one prompt.
+
+    D2: the probe is a COMPLETION, not /models — four providers answer
+    /models with 200 for a bogus key, so /models proves nothing. The
+    model list is fetched only to CHOOSE a model that exists (D6: a 404
+    is a dead model, not a dead key).
+
+    Returns {ok, refused, status, provider, detail}. detail is the
+    provider's own error, redacted — never the key.
+    """
+    row = _KEY_PROVIDER_DEFAULTS.get(provider)
+    if not row:
+        return {"ok": False, "refused": True, "status": 0, "provider": provider,
+                "detail": "the CLI does not know where this provider lives"}
+    base, dialect, default_model = row
+
+    # The model list — for a model to try, and for an early "refused".
+    models, mstatus, _mraw = _key_models(base, api_key, dialect)
+    if mstatus in (401, 403):
+        return {"ok": False, "refused": True, "status": mstatus,
+                "provider": provider,
+                "detail": "the provider refused this key",
+                "endpoint": base, "dialect": dialect, "model": default_model}
+
+    def _ask(model):
+        body = {"messages": [{"role": "user", "content": "ok"}], "max_tokens": 1}
+        if model:
+            body["model"] = model
+        return _key_request(_key_chat_url(base, dialect), api_key, dialect,
+                            method="POST", body=body, timeout=timeout)
+
+    status, raw, ms = _ask(default_model)
+    # D6 — 404 is a dead MODEL, not a dead key. Ask again with one the
+    # provider actually lists (fireworks' default model name is retired).
+    if status == 404 and models and default_model not in models:
+        status, raw, ms = _ask(models[0])
+
+    if 200 <= status < 300:
+        return {"ok": True, "refused": False, "status": status,
+                "provider": provider, "detail": "", "latency_ms": ms,
+                "endpoint": base, "dialect": dialect,
+                "model": default_model if default_model in (models or [default_model]) else (models[0] if models else default_model)}
+    if status in (401, 403):
+        return {"ok": False, "refused": True, "status": status,
+                "provider": provider,
+                "detail": _key_redact(raw, api_key)[:240],
+                "endpoint": base, "dialect": dialect, "model": default_model}
+    if status == 400 and _key_body_says_refused(raw):
+        return {"ok": False, "refused": True, "status": status,
+                "provider": provider,
+                "detail": _key_redact(raw, api_key)[:240],
+                "endpoint": base, "dialect": dialect, "model": default_model}
+    # Inconclusive: the provider did not say yes and did not say no.
+    return {"ok": False, "refused": False, "status": status,
+            "provider": provider,
+            "detail": _key_redact(raw, api_key)[:240],
+            "endpoint": base, "dialect": dialect, "model": default_model}
+
+
+def _key_detect(api_key: str, candidates=None, probe=None) -> dict:
+    """Which provider accepts this key? -> {provider, endpoint, dialect, ...}
+
+    D4: if nothing accepts it, the answer is NO PROVIDER — with the list
+    of what was tried. A wrong key must never be stored under a guess.
+    """
+    api_key = str(api_key or "").strip()
+    if not api_key:
+        return {"ok": False, "provider": None, "tried": [],
+                "detail": "there is no key to detect"}
+    cands = list(candidates) if candidates is not None else _key_candidates(api_key)
+    probe = probe or _key_probe_provider
+    tried = []
+    for provider in cands:
+        r = probe(provider, api_key)
+        tried.append({"provider": provider, "ok": bool(r.get("ok")),
+                      "refused": bool(r.get("refused")),
+                      "status": r.get("status")})
+        if r.get("ok"):
+            row = _KEY_PROVIDER_DEFAULTS.get(provider) or ("", "openai", "")
+            return {
+                "ok": True,
+                "provider": provider,
+                "endpoint": r.get("endpoint") or row[0],
+                "dialect": r.get("dialect") or row[1],
+                "model": r.get("model") or row[2],
+                "latency_ms": r.get("latency_ms"),
+                "tried": tried,
+            }
+    return {"ok": False, "provider": None, "tried": tried,
+            "detail": "no provider accepted this key"}
+
+
 def _key_answer(raw: str) -> str:
     """The text of a provider's answer — both dialects, one reader."""
     try:
@@ -17103,6 +18621,14 @@ def cmd_keys(args) -> None:
         args.action = "add"
         args.name = action
         action = "add"
+    # A KEY IS AN ACTION TOO. `hivv keys sk-...` is not an unknown verb -
+    # it is the ONE command: paste a key, and everything follows. The
+    # dispatcher only claims an action it knows; anything else that looks
+    # like a secret goes to the detector.
+    if action and action not in _KEY_VERBS and _key_looks_like_secret(action):
+        args.name = action
+        args.action = "auto"
+        return cmd_key_auto(args)
     if action in ("list", "ls"):
         return cmd_keys_list(args)
     if action in ("status", "stat", "usage"):
@@ -17113,6 +18639,8 @@ def cmd_keys(args) -> None:
         return cmd_keys_add(args)
     if action in ("wire", "opencode", "link"):
         return cmd_keys_wire(args)
+    if action == "auto":
+        return cmd_key_auto(args)
     if action == "access":
         return cmd_keys_access(args)
     if action == "grant":
@@ -17157,6 +18685,25 @@ def _key_effective_model(rec: dict) -> str:
     return "provider default"
 
 
+def _key_backup_state(rec: dict) -> str:
+    """Phase 6 (HIVV_FAILOVER_PLAN): is this key a real BACKUP — offline,
+    hub-free? 'ready' = the file is here, mode 0600, openable ·
+    'locked' = sealed, no/wrong HIVV_KEY_PASSPHRASE · 'missing' = the
+    record is gone · 'ready-insecure' = present but world-readable."""
+    if rec.get("_locked"):
+        return "locked"
+    p = rec.get("_path")
+    if not p:
+        return "missing"
+    try:
+        mode = os.stat(p).st_mode & 0o777
+    except OSError:
+        return "missing"
+    if mode != 0o600:
+        return "ready-insecure"
+    return "ready"
+
+
 def _key_status_once(name: str, rec: dict) -> str:
     """The live numbers for one key, as text. One door, one answer."""
     provider = str(rec.get("provider") or "?")
@@ -17194,6 +18741,12 @@ def _key_status_once(name: str, rec: dict) -> str:
 
     out = []
     out.append(f"[1m{APP} keys status {name}[0m - {provider} - {model} - {privacy}")
+    _bk = _key_backup_state(rec)
+    _bk_line = {"ready": "ready on this box (file, mode 0600)",
+                "ready-insecure": "present but mode is NOT 0600 — fix it",
+                "locked": "SEALED — set HIVV_KEY_PASSPHRASE to open it",
+                "missing": "MISSING — the file is gone from this box"}.get(_bk, _bk)
+    out.append(f"  backup:  {_bk_line}")
     out.append(f"  access: {str(rec.get('access_scope') or 'owner')}"
                + (f"  (who: {', '.join(rec.get('share_to') or [])})"
                   if rec.get("share_to") else ""))
@@ -17257,6 +18810,7 @@ def _key_status_json(name: str, rec: dict) -> dict:
         "ceiling": ceiling,
         "left": left,
         "hub_key_id": rec.get("hub_key_id"),
+        "backup": _key_backup_state(rec),
         "source": "/api/keys/usage (the hub live window)",
         "unavailable": door_error,
     }
@@ -17408,6 +18962,7 @@ def cmd_keys_list(args) -> None:
                 "models": r.get("models") or [],
                 "hub_key_id": r.get("hub_key_id"),
                 "fingerprint": _key_fingerprint(r.get("api_key")),
+                "locked": bool(r.get("_locked")),
                 "path": r.get("_path"),
             } for r in recs],
         }, indent=2))
@@ -17421,6 +18976,11 @@ def cmd_keys_list(args) -> None:
     print(f"\033[1m{APP} keys\033[0m — {len(recs)} on this box")
     print(f"  {'NAME':<16}{'PROVIDER':<12}{'PRIVACY':<9}{'SHARE':<7}{'HUB':<7}{'MODEL':<24}{'KEY':<15}MODELS")
     for r in recs:
+        if r.get("_locked"):
+            # P7: an envelope this shell cannot open — named, never vanished.
+            print(f"  {str(r.get('name',''))[:15]:<16}"
+                  f"\033[33mLOCKED\033[0m — encrypted; set HIVV_KEY_PASSPHRASE")
+            continue
         models = r.get("models") or []
         shown = ", ".join(str(m) for m in models[:2])
         if len(models) > 2:
@@ -17446,6 +19006,138 @@ def cmd_keys_list(args) -> None:
     print(f"  \033[2mthe directory: {d}\033[0m")
     print(f"  \033[2mthese keys live on THIS machine only — nothing here was\033[0m")
     print(f"  \033[2msent anywhere, and nothing here will print one by accident.\033[0m")
+
+
+def cmd_key_auto(args) -> None:
+    """hivv key <raw-key> — THE ONE COMMAND. Paste a key; everything follows.
+
+    The shape of a key says WHERE to look; a real request says WHICH
+    provider owns it. So this asks the providers — one token each, in the
+    order the shape suggests — and the one that answers is the one that
+    owns the key.
+
+    Then it does exactly what `hivv keys add` does: store it locally
+    (0600), register it with the hub, and offer to point OpenCode at it.
+    """
+    raw = str(getattr(args, "name", None) or "").strip()
+    api_key = str(getattr(args, "key", None) or "").strip()
+    as_json = bool(getattr(args, "json_output", False))
+
+    # ── 1 · the key, from wherever it can come from ─────────────────
+    if not raw and not api_key:
+        # A KEY pasted with nothing else is the whole argument.
+        if _key_tty():
+            try:
+                api_key = getpass.getpass("  paste the API key: ").strip()
+            except (EOFError, KeyboardInterrupt):
+                die("no key given")
+        else:
+            die("which key? — " + APP + " key <the-key>")
+    if not api_key:
+        api_key = raw
+    raw = ""
+
+    # A key pasted as a bare argument is still a secret: it must never
+    # reach the shell history or the process list if we can help it.
+    if len(api_key) < 8:
+        die("that is too short to be an API key")
+
+    # ── 2 · WHO owns this key? ───────────────────────────────────────
+    hint = _key_shape_hint(api_key)
+    if not as_json:
+        print(f"  \033[2mkey: {_key_fingerprint(api_key)}"
+              + (f"  \033[2m(looks like {hint})\033[0m" if hint else ""))
+    result = _key_detect(api_key)
+    if not result.get("ok"):
+        tried = result.get("tried") or []
+        if as_json:
+            print(json.dumps({"ok": False, "error": "no_provider",
+                              "tried": tried}, indent=2))
+            return
+        print(f"  \033[33m!\033[0m no provider accepted this key — nothing was stored")
+        refused = [t for t in tried if t.get("refused")]
+        if refused:
+            names = ", ".join(str(t.get("provider")) for t in refused[:8])
+            print(f"    \033[2mtried {len(tried)} provider(s); these refused it: {names}\033[0m")
+        if hint:
+            print(f"    \033[2mit looks like a {hint} key — check for a typo "
+                  f"(a swapped pair of characters is the usual one)\033[0m")
+        print(f"    \033[2mnothing was stored, and no key was sent anywhere else\033[0m")
+        return
+
+    provider = result["provider"]
+    base = result.get("endpoint") or ""
+    dialect = result.get("dialect") or "openai"
+    if not as_json:
+        print(f"  \033[32m✓\033[0m the key belongs to \033[1m{provider}\033[0m"
+              f"  \033[2m({base})\033[0m")
+        tried = result.get("tried") or []
+        if len(tried) > 1:
+            print(f"    \033[2m{len(tried) - 1} provider(s) were asked first and said no\033[0m")
+
+    # ── 3 · the models it can actually serve ─────────────────────────
+    models, _mstatus, _mraw = _key_models(base, api_key, dialect)
+    if models and not as_json:
+        print(f"  \033[32m✓\033[0m it works — {len(models)} model(s)")
+        for m in models[:8]:
+            print(f"      \033[2m{m}\033[0m")
+        if len(models) > 8:
+            print(f"      \033[2m… and {len(models) - 8} more\033[0m")
+
+    # -- 4 -- NOW it is an ordinary key: the add flow does the rest --
+    # The LOCAL name is the operator name; the PROVIDER is what the
+    # detector found. cmd_keys_add reads args.name as the provider (it
+    # is the URL-or-provider argument) and args.key_name as the local
+    # name -- so the two must not be swapped, or the hub is told the
+    # operator nickname is a provider it has never heard of.
+    args.name = provider
+    args.key_name = str(getattr(args, "key_name", None) or "").strip() or provider
+    args.key = api_key
+    # --no-wire: the operator does not want OpenCode pointed at this one
+    # (yet). The add flow asks; the flag answers before it can.
+    if bool(getattr(args, "no_wire", False)):
+        args.yes = False
+        args._no_wire = True
+    cmd_keys_add(args)
+
+
+def _key_prove(base: str, api_key: str, dialect: str, provider: str,
+               model: str | None = None) -> tuple:
+    """K3 — a key that does not work is not stored: prove it DIRECTLY
+    against the provider (never hivv.org) BEFORE anything is written.
+
+    The model's list when the provider has one, else ONE 1-token
+    completion. Dies with a REDACTED reason; returns (models,
+    list_status) for the caller's record. Shared by 'hivv keys add' and
+    'hivv add' (Phase 4A) so the two can never prove differently."""
+    models, mstatus, _mraw = _key_models(base, api_key, dialect)
+    if models:
+        print(f"  \033[32m✓\033[0m the key works — {len(models)} model(s)")
+        for m in models[:12]:
+            print(f"      \033[2m{m}\033[0m")
+        if len(models) > 12:
+            print(f"      \033[2m… and {len(models) - 12} more\033[0m")
+        return models, mstatus
+    # /models would not say → prove the key with ONE 1-token completion
+    probe_model = model or _key_default_model(provider)
+    body = {"messages": [{"role": "user", "content": "hi"}], "max_tokens": 1}
+    if probe_model:
+        body["model"] = probe_model
+    status, raw, _ms = _key_request(
+        _key_chat_url(base, dialect), api_key, dialect,
+        method="POST", body=body, timeout=45)
+    if status == 0:
+        die(f"could not reach {base} — {raw}")
+    if status in (401, 403):
+        die(f"the provider refused the key (HTTP {status}) — nothing was stored\n"
+            f"  {_key_redact(raw, api_key)[:300]}")
+    if 200 <= status < 300:
+        print(f"  \033[32m✓\033[0m the key works (HTTP {status}) — "
+              f"this provider has no model list (its /models answered {mstatus})")
+        return [], mstatus
+    die(f"the provider answered HTTP {status} — nothing was stored\n"
+        f"  {_key_redact(raw, api_key)[:300]}")
+    return [], mstatus
 
 
 def cmd_keys_add(args) -> None:
@@ -17521,33 +19213,9 @@ def cmd_keys_add(args) -> None:
             f"{' or '.join(_key_env_names(provider))}")
 
     # ── 4 · prove it works BEFORE storing anything ───────────────────
-    models, mstatus, _mraw = _key_models(base, api_key, dialect)
-    if models:
-        print(f"  \033[32m✓\033[0m the key works — {len(models)} model(s)")
-        for m in models[:12]:
-            print(f"      \033[2m{m}\033[0m")
-        if len(models) > 12:
-            print(f"      \033[2m… and {len(models) - 12} more\033[0m")
-    else:
-        # /models would not say → prove the key with ONE 1-token completion
-        probe_model = str(getattr(args, "model", None) or "") or _key_default_model(provider)
-        body = {"messages": [{"role": "user", "content": "hi"}], "max_tokens": 1}
-        if probe_model:
-            body["model"] = probe_model
-        status, raw, _ms = _key_request(
-            _key_chat_url(base, dialect), api_key, dialect,
-            method="POST", body=body, timeout=45)
-        if status == 0:
-            die(f"could not reach {base} — {raw}")
-        if status in (401, 403):
-            die(f"the provider refused the key (HTTP {status}) — nothing was stored\n"
-                f"  {_key_redact(raw, api_key)[:300]}")
-        if 200 <= status < 300:
-            print(f"  \033[32m✓\033[0m the key works (HTTP {status}) — "
-                  f"this provider has no model list (its /models answered {mstatus})")
-        else:
-            die(f"the provider answered HTTP {status} — nothing was stored\n"
-                f"  {_key_redact(raw, api_key)[:300]}")
+    models, mstatus = _key_prove(
+        base, api_key, dialect, provider,
+        str(getattr(args, "model", None) or "") or None)
 
     # ── 5 · the privacy ───────────────────────────────────────────────
     if getattr(args, "private", False):
@@ -17737,6 +19405,9 @@ def _key_offer_wiring(args) -> None:
     line, and the config never holds the key — it names the 0600 file. So
     the question is worth asking HERE, where the operator already is.
     """
+    if bool(getattr(args, "_no_wire", False)):
+        print(f"  \033[2mnext: {APP} keys wire  (point OpenCode at it)\033[0m")
+        return
     _wire = bool(getattr(args, "yes", False))
     if not _wire and _key_tty():
         _wire = _key_ask("wire OpenCode to it now? (y/n)", "y").strip().lower()[:1] in ("y",)
@@ -20217,12 +21888,12 @@ def _split_local_chat(message: list) -> tuple[bool, str]:
     return False, " ".join(parts)
 
 
-def _chat_local_only(msg: str, *, stream: bool = True, think_off: bool = True) -> None:
-    """Chat ONLY with this machine's LLM(s) — no peers, no hub, no network.
+def _local_chat_ports() -> list:
+    """The local LLM ports worth trying: the detector + HIVV_LOCAL_ENDPOINTS
+    (localhost only) + the common four, keyed (locked) servers skipped.
 
-    `hivv chat --local` (alias `hivv chat local …`): candidates come from the
-    local detector + HIVV_LOCAL_ENDPOINTS (localhost only) + the common ports;
-    the first server that streams real content wins. Works fully offline."""
+    Shared by `hivv chat --local` and the degraded ladder (Phase 2) so the
+    two can never disagree about what 'local' means."""
     ports: list = []
     for m in _detect_local_ai() or []:
         if m.get("locked"):
@@ -20246,6 +21917,16 @@ def _chat_local_only(msg: str, *, stream: bool = True, think_off: bool = True) -
     for p in (8080, 8090, 11434, 1234):
         if p not in ports:
             ports.append(p)
+    return ports
+
+
+def _chat_local_only(msg: str, *, stream: bool = True, think_off: bool = True) -> None:
+    """Chat ONLY with this machine's LLM(s) — no peers, no hub, no network.
+
+    `hivv chat --local` (alias `hivv chat local …`): candidates come from the
+    local detector + HIVV_LOCAL_ENDPOINTS (localhost only) + the common ports;
+    the first server that streams real content wins. Works fully offline."""
+    ports = _local_chat_ports()
 
     tried = []
     for port in ports:
@@ -20369,9 +22050,106 @@ def _chat_local_only(msg: str, *, stream: bool = True, think_off: bool = True) -
         + ", ".join(str(p) for p in ports[:6]) + ")\n"
         f"    just installed / not started yet: {APP} llm setup\n"
         f"    was it running before? it DIED — check: tail -20 {STATE_DIR}/llama-setup.log\n"
-        f"    garbage output earlier = likely corrupt file: {APP} llm pull-gguf gemma-4:e2b"
+        f"    garbage output earlier = likely corrupt file: {APP} llm pull-gguf {_llm_model_on_disk() or _llm_default_pick()}"
         f" (resumes + verifies) then {APP} llm setup\n"
         f"    or chat with the hive: {APP} chat \"{msg[:40]}\"")
+
+
+def _degrade_chat(msg: str, *, stream: bool, think_off: bool,
+                  reason: str) -> None:
+    """THE LADDER — `hivv chat` when the HUB is unreachable (Phase 2).
+
+    1. this machine's LLM (the same probe as `hivv chat --local`)
+    2. the provider keys stored on THIS box — straight to the provider,
+       never through hivv.org (L2: the key never leaves this machine)
+    3. an honest report of every door tried (L1: degrade, never brick ·
+       L3: always say WHO answered) — never a hang, never silence.
+
+    Prints an answer and returns on success (exit 0); exits 1 after the
+    report. `--no-degrade` never reaches here — the caller keeps the old
+    hard failure instead."""
+    _spin_off()
+    notes: list = []
+
+    # ── rung 1: this machine's own LLM ─────────────────────────────
+    # Pre-probe first: _chat_local_only() dies (sys.exit) with a big
+    # "nothing listening" message when no port is open, and that noise
+    # must not precede a key that is about to answer.
+    open_ports = [p for p in _local_chat_ports()
+                  if _tcp_ok("127.0.0.1", p, timeout=0.4)]
+    if open_ports:
+        try:
+            _chat_local_only(msg, stream=stream, think_off=think_off)
+            return                      # answered (or printed its own truth)
+        except SystemExit as e:
+            if not e.code:
+                return
+            notes.append(f"local LLM ({', '.join(str(p) for p in open_ports)}): "
+                         "listening but gave nothing usable")
+    else:
+        notes.append("local LLM: none listening")
+
+    # ── rung 2: the keys on THIS box, direct to the provider ───────
+    keys = _key_list()
+    if DEGRADE_KEY:
+        keys = [k for k in keys
+                if str(k.get("name") or "").lower() == DEGRADE_KEY.lower()]
+        if not keys:
+            notes.append(f"key {DEGRADE_KEY!r}: not on this box")
+    elif not keys:
+        notes.append(f"keys: none on this box ({APP} keys add <provider> …)")
+    max_tok = int(os.environ.get("HIVV_DEGRADE_MAX_TOKENS", "1024"))
+    for rec in keys:
+        label = str(rec.get("name") or "key")
+        if rec.get("_locked"):
+            # P7: the fallback tier says WHY it cannot use this key.
+            notes.append(f"{label}: locked — set HIVV_KEY_PASSPHRASE")
+            continue
+        base = str(rec.get("api_endpoint") or "")
+        api_key = str(rec.get("api_key") or "")
+        if not base or not api_key:
+            notes.append(f"{label}: file has no endpoint or no key")
+            continue
+        dialect = str(rec.get("format") or "openai")
+        model = (str(rec.get("model") or "")
+                 or (_key_default_model(rec.get("provider")) or ""))
+        body = {"messages": [{"role": "user", "content": msg}],
+                "stream": False, "max_tokens": max_tok}
+        if model:
+            body["model"] = model
+        # _key_request talks ONLY to the provider — hivv.org is not involved.
+        cstatus, craw, _ms = _key_request(_key_chat_url(base, dialect), api_key,
+                                          dialect, method="POST", body=body,
+                                          timeout=60)
+        if cstatus == 200:
+            answer = _key_answer(craw)
+            if answer:
+                if not PLAIN_OUTPUT:
+                    print(f"\033[2m{HUB.rstrip('/')} unreachable — answering "
+                          f"from your {label} key (direct, no hub)\033[0m")
+                print(answer)
+                if (not PLAIN_OUTPUT and model
+                        and os.environ.get("HIVV_RECEIPTS", "on").lower()
+                        not in ("off", "0", "no")):
+                    print(f"\033[2m  — answered by "
+                          f"{rec.get('provider') or label}/{model} "
+                          f"(direct, local-key)\033[0m")
+                return
+            notes.append(f"{label}: HTTP 200 but no answer in the body")
+            continue
+        # Never the body, never the key (L2): status is the whole story here.
+        notes.append(f"{label}: "
+                     + ("network error" if cstatus == 0
+                        else f"HTTP {cstatus}"))
+
+    # ── rung 3: the honest report (L3) ─────────────────────────────
+    print(f"\033[33m✗ {HUB.rstrip('/')} unreachable — "
+          f"nothing local could answer\033[0m")
+    print(f"  hub:   {reason}")
+    for n in notes:
+        print(f"  · {n}")
+    print(f"  next:  {APP} keys status · {APP} chat --local · {APP} fallback")
+    sys.exit(1)
 
 
 # ── hivv exam — first-boot quality check for a new node's brain ─────────────
@@ -22209,10 +23987,33 @@ def _do_chat(msg: str, stream: bool = True, mode: str | None = None,
             print(f"  \033[1;33m→\033[0m or check the network:  \033[1m{APP} nodes\033[0m")
         print()
 
+    # ── circuit breaker → THE LADDER (HIVV_FAILOVER_PLAN Phase 2): a hub
+    #    we already KNOW is down must not cost a 60s hang — degrade to
+    #    this machine's LLM, then the keys on this box, then say so.
+    #    --no-degrade keeps the Phase 1A fast failure instead. ──────────
+    _hb, _hb_left = _hub_health_state()
+    if _hb == "down":
+        _spin_off()
+        if NO_DEGRADE:
+            print(f"\033[33m✗ {HUB.rstrip('/')} unreachable\033[0m — failing fast "
+                  f"(circuit open, retry in {int(_hb_left) + 1}s)")
+            print(f"  probe now: {APP} health · offline chat: {APP} chat --local")
+            sys.exit(1)
+        return _degrade_chat(msg, stream=direct_stream, think_off=think_off,
+                             reason=f"{HUB.rstrip('/')} unreachable — circuit "
+                                    f"open, retry in {int(_hb_left) + 1}s")
+
     if not hub_stream:
         _spin("🌐 asking hivv.org…")
         req_body["stream"] = False
-        code, p = http("POST", "/api/chat", body=req_body)
+        # THE CLIENT MUST OUTLAST THE HUB'S FAILOVER. The hub spends up to
+        # 15s on EACH local candidate before moving on (yalla burned its
+        # whole budget on a support prompt, then khoji refused, then masjid
+        # answered at 15.975s — provenance 2026-12-05). The old default
+        # timeout=15 gave up ONE SECOND BEFORE the answer arrived, so
+        # `hivv support` printed a timeout error and no reply for a hive
+        # that HAD answered. 90s covers several candidates + cloud.
+        code, p = http("POST", "/api/chat", body=req_body, timeout=90)
         _spin_off()
         if code == 202 and isinstance(p, dict) and p.get("verdict") == "MAYBE":
             _print_maybe(p)
@@ -22221,6 +24022,11 @@ def _do_chat(msg: str, stream: bool = True, mode: str | None = None,
             _print_no(p)
             return
         if not (200 <= code < 300):
+            if code == 0 and not NO_DEGRADE:
+                # code 0 = the hub NEVER answered (breaker fast-fail or a
+                # socket error) → THE LADDER (Phase 2).
+                return _degrade_chat(msg, stream=direct_stream,
+                                     think_off=think_off, reason=str(p))
             print(f"Error {code}: {p}")
             _print_tips(f"{p}")
             return
@@ -22284,6 +24090,7 @@ def _do_chat(msg: str, stream: bool = True, mode: str | None = None,
                                               "x-visitor-id": _get_visitor_id()})
         try:
             with urllib.request.urlopen(req, timeout=60) as r:
+                _hub_health_note_ok()   # the hub answered — reachability (L5)
                 # Read provider info from headers
                 provider = r.headers.get("X-AI-Provider", "")
                 routed = r.headers.get("X-AI-Routed", "")
@@ -22349,6 +24156,7 @@ def _do_chat(msg: str, stream: bool = True, mode: str | None = None,
                 return  # Success
         except urllib.error.HTTPError as e:
             _spin_off()
+            _hub_health_note_ok()   # the hub ANSWERED — unhappy ≠ down (L5)
             body = e.read().decode("utf-8", errors="replace") if e.fp else ""
             if e.code in (202, 403):
                 try:
@@ -22372,7 +24180,14 @@ def _do_chat(msg: str, stream: bool = True, mode: str | None = None,
         except (urllib.error.URLError, socket.timeout, ConnectionError, OSError) as e:
             _spin_off()
             err_msg = str(e)
-            # Show exactly what was tried
+            _hub_health_note_netfail(err_msg)
+            # THE LADDER (Phase 2): the hub never answered — try this
+            # machine's LLM, then the keys on this box, then say so.
+            if not NO_DEGRADE:
+                return _degrade_chat(msg, stream=direct_stream,
+                                     think_off=think_off,
+                                     reason=f"network error: {err_msg}")
+            # Show exactly what was tried (--no-degrade: the old failure)
             route_path = f"{HUB}/api/chat"
             if provider:
                 route_path += f" → {provider}"
@@ -22552,6 +24367,555 @@ def _fix_llama_script(script_path) -> bool:
     return fixed
 
 
+def _fp4(v: str) -> str:
+    """K1: a key reaches the terminal as a fingerprint, never as itself."""
+    v = str(v or "")
+    return f"{v[:4]}…{v[-4:]}" if len(v) > 8 else "••••"
+
+
+def _company_provider(argv) -> None:
+    """hivv company provider add <name> --endpoint URL [--key K] [--model M]
+    | hivv company provider list                        (P6)
+
+    Writes the gateway's OWN file-backed provider — keys/<name>.json,
+    mode 0600, the exact shape local-mode.readLocalKeys() expects — and
+    allowlists the endpoint host in privacy.json, which egress-guard
+    reads LIVE (A0.11), so the allowlist half needs no restart. The key
+    half is merged into routing by router.loadKeys() every 60s (the P6
+    seam: the file was read ONLY when there was no database, and a
+    company install REQUIRES one).
+
+    Pure local file operations — never contacts the hive (C2).
+    Never prints the key (K1) — a fingerprint only.
+    """
+    import json as _json
+    import re as _re
+    from urllib.parse import urlparse
+
+    usage = (f"usage: {APP} company provider add <name> --endpoint URL "
+             f"[--key KEY] [--model MODEL]\n"
+             f"       {APP} company provider list")
+    if not argv:
+        die(usage)
+    sub = argv[0]
+
+    data_dir = Path(os.environ.get("HIVV_DATA_DIR")
+                    or (Path.home() / "hivv-company"))
+    keys_dir = data_dir / "keys"
+    priv_file = data_dir / "privacy.json"
+
+    # ── list ────────────────────────────────────────────────────────────
+    if sub == "list":
+        print(f"\n\033[1m{APP} company provider list\033[0m")
+        print(f"  data dir: {data_dir}")
+        rows = []
+        if keys_dir.is_dir():
+            for f in sorted(keys_dir.glob("*.json")):
+                try:
+                    spec = _json.loads(f.read_text(encoding="utf-8"))
+                except Exception:  # noqa: BLE001 — a broken file is reported, not fatal
+                    print(f"  ✗ {f.name} — unreadable/malformed, skipped")
+                    continue
+                if not isinstance(spec, dict) or not spec.get("api_key"):
+                    print(f"  ✗ {f.name} — no api_key, skipped")
+                    continue
+                rows.append(spec)
+        for spec in rows:
+            model = spec.get("model") or "(endpoint default)"
+            print(f"  ✓ {spec.get('name', '?'):<16} {spec.get('api_endpoint', '?')}")
+            print(f"      model {model}  ·  key {_fp4(spec.get('api_key'))}")
+        allow = []
+        if priv_file.is_file():
+            try:
+                doc = _json.loads(priv_file.read_text(encoding="utf-8"))
+                allow = [h for h in (doc.get("allow") or []) if isinstance(h, str)]
+            except Exception:  # noqa: BLE001
+                print("  ⚠ privacy.json is unreadable — egress allowlist unknown")
+        if allow:
+            print(f"  allowlisted hosts (privacy.json, read live): {', '.join(allow)}")
+        if not rows:
+            print(f"  (no providers yet — {APP} company provider add <name> --endpoint URL)")
+        print("  routing loads keys/*.json every 60s (or restart the gateway)\n")
+        return
+
+    if sub != "add":
+        die(usage)
+
+    # ── add: parse ──────────────────────────────────────────────────────
+    name = None
+    endpoint = None
+    api_key = None
+    model = None
+    i = 1
+    while i < len(argv):
+        a = argv[i]
+        if a == "--endpoint" and i + 1 < len(argv):
+            endpoint = argv[i + 1]; i += 2
+        elif a.startswith("--endpoint="):
+            endpoint = a.split("=", 1)[1]; i += 1
+        elif a == "--key" and i + 1 < len(argv):
+            api_key = argv[i + 1]; i += 2
+        elif a.startswith("--key="):
+            api_key = a.split("=", 1)[1]; i += 1
+        elif a == "--model" and i + 1 < len(argv):
+            model = argv[i + 1]; i += 2
+        elif a.startswith("--model="):
+            model = a.split("=", 1)[1]; i += 1
+        elif a.startswith("-"):
+            die(f"unknown option: {a}\n  {usage}")
+        elif name is None:
+            name = a; i += 1
+        else:
+            die(f"unexpected argument: {a}\n  {usage}")
+
+    if not name:
+        die(f"provider name required\n  {usage}")
+    if not _re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", name):
+        die(f"invalid provider name {name!r} — letters/digits first, then letters, digits, '.', '_', '-'")
+    if not endpoint:
+        die(f"--endpoint is required\n  {usage}")
+    u = urlparse(endpoint)
+    if u.scheme not in ("http", "https") or not u.hostname:
+        die(f"invalid endpoint {endpoint!r} — needs http(s)://host[:port][/path]")
+    api_key = api_key or "none"
+
+    # ── write keys/<name>.json (0600 — the gateway reads this shape) ───
+    try:
+        keys_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            keys_dir.chmod(0o700)
+        except OSError:
+            pass
+    except OSError as e:
+        die(f"cannot create {keys_dir}: {e}")
+    spec = {"name": name, "api_key": api_key, "api_endpoint": endpoint}
+    if model:
+        spec["model"] = model
+    key_file = keys_dir / f"{name}.json"
+    try:
+        key_file.write_text(_json.dumps(spec, indent=2) + "\n", encoding="utf-8")
+        key_file.chmod(0o600)
+    except OSError as e:
+        die(f"cannot write {key_file}: {e}")
+
+    # ── allowlist the host in privacy.json (read LIVE by egress-guard) ─
+    host = u.hostname
+    allow_added = False
+    doc = {}
+    if priv_file.is_file():
+        try:
+            doc = _json.loads(priv_file.read_text(encoding="utf-8"))
+        except Exception as e:  # noqa: BLE001 — never overwrite what we cannot read
+            die(f"{priv_file} is malformed ({e}) — fix it or move it aside; refusing to overwrite")
+        if not isinstance(doc, dict):
+            die(f"{priv_file} must be a JSON object — refusing to overwrite")
+    allow = doc.get("allow") or []
+    if not isinstance(allow, list):
+        die(f'{priv_file}: "allow" must be a list of hosts — refusing to overwrite')
+    if host not in allow:
+        allow.append(host)
+        doc["allow"] = allow
+        allow_added = True
+    try:
+        priv_file.write_text(_json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+        priv_file.chmod(0o600)
+    except OSError as e:
+        die(f"cannot write {priv_file}: {e}")
+
+    # ── report (K1: fingerprint only) ───────────────────────────────────
+    print(f"\n\033[32m✓ provider {name!r} added\033[0m")
+    print(f"  file:        {key_file} (0600)")
+    print(f"  endpoint:    {endpoint}")
+    print(f"  model:       {model or '(endpoint default)'}")
+    print(f"  key:         {_fp4(api_key)}")
+    if allow_added:
+        print(f"  allowlist:   {host} → {priv_file}  (read LIVE by the guard — no restart)")
+    else:
+        print(f"  allowlist:   {host} already listed")
+    print("  key loading: router re-reads keys/*.json every 60s — or restart now:")
+    print("                 systemctl restart hivv   (or: pm2 restart hivv-ai-gateway)")
+    print(f"  verify:      curl -s http://127.0.0.1:{os.environ.get('HIVV_PORT', '3011')}/v1/models")
+    print(f"  post-add:    {APP} company provider list\n")
+
+
+
+def _detect_os_egress_profile(run=None, which=None):
+    """A0.10 + P8 - is the OS-LEVEL egress profile applied? ADVISORY only.
+
+    Application policy (Layer 1) is enforced by the gateway. Layer 2 is the
+    OS refusing outbound for the service itself, and PRIVACY.md section 9.5
+    is explicit: the installer does NOT apply it - firewall changes are the
+    administrator's decision, not ours. So this is REPORTED, never scored:
+    folding it into the verdict would fail every default install for a choice
+    we deliberately do not make, and would train operators to ignore the
+    verdict (a check that cries wolf is worse than no check).
+
+    Returns {state, evidence, layer} where state is one of:
+      ACTIVE      - a real OS rule was observed enforcing egress denial
+      NOT APPLIED - no such rule found (the default install)
+      UNKNOWN     - could not determine (no permission / no tooling)
+
+    "run" is the probe seam (cmd -> (rc, out)) so tests exercise the REAL
+    branching without needing a firewall on the box.
+    """
+    import shutil as _shutil
+
+    def _default_run(cmd):
+        try:
+            p = subprocess.run(cmd, capture_output=True, text=True, timeout=6)
+            return p.returncode, (p.stdout or "") + (p.stderr or "")
+        except Exception:  # noqa: BLE001 - any probe failure is unknown
+            return 127, ""
+
+    r = run or _default_run
+    # Tool presence is a seam too: without it the Windows and macOS branches
+    # are unreachable in a Linux test, and an untested branch is a branch we
+    # only believe works.
+    w = which or _shutil.which
+    evidence = []
+
+    # 1) systemd: does the SERVICE unit carry IPAddressDeny? This is the
+    #    exact unit PRIVACY.md section 7 shows, so finding it is the
+    #    strongest signal we can read without root.
+    units = ["hivv-company.service", "hivv-gateway.service", "hivv.service"]
+    for u in units:
+        rc, out = r(["systemctl", "show", u, "-p", "IPAddressDeny", "--value"])
+        val = (out or "").strip()
+        if rc == 0 and val and val != "any":
+            evidence.append(f"systemd {u}: IPAddressDeny={val}")
+            return {"state": "ACTIVE", "evidence": evidence, "layer": "systemd"}
+        if rc == 0 and val == "any":
+            evidence.append(f"systemd {u}: IPAddressDeny=any (no allow-list)")
+            return {"state": "ACTIVE", "evidence": evidence, "layer": "systemd"}
+        # A unit that DECLARES the directive but is not running is
+        # configured, not active - say which, never conflate them.
+        rc2, out2 = r(["systemctl", "cat", u])
+        if rc2 == 0 and "IPAddressDeny" in (out2 or ""):
+            evidence.append(f"systemd {u}: declares IPAddressDeny but is not active")
+            return {"state": "NOT APPLIED", "evidence": evidence, "layer": "systemd"}
+
+    # 2) nftables / iptables: an OUTPUT drop policy. A presence signal,
+    #    not a full rule audit - reading the ruleset needs root.
+    if w("nft"):
+        rc, out = r(["nft", "list", "ruleset"])
+        if rc == 0 and out:
+            low = out.lower()
+            if "hook output" in low and "drop" in low:
+                evidence.append("nftables: OUTPUT hook policy drop present")
+                return {"state": "ACTIVE", "evidence": evidence, "layer": "nftables"}
+            evidence.append("nftables: ruleset readable, no OUTPUT drop observed")
+        else:
+            evidence.append("nftables: present but ruleset unreadable (needs root)")
+    if w("iptables"):
+        rc, out = r(["iptables", "-S", "OUTPUT"])
+        if rc == 0 and out and "-P OUTPUT DROP" in out:
+            evidence.append("iptables: OUTPUT policy DROP")
+            return {"state": "ACTIVE", "evidence": evidence, "layer": "iptables"}
+
+    # 3) Windows: a firewall rule named for HIVV on outbound.
+    if w("netsh"):
+        rc, out = r(["netsh", "advfirewall", "show", "allprofiles", "state"])
+        if rc == 0 and out and "ON" in out.upper():
+            rc2, out2 = r(["netsh", "advfirewall", "show", "rule", "name=HIVV"])
+            if rc2 == 0 and out2 and "No rules" not in out2:
+                evidence.append("windows firewall: HIVV rule present")
+                return {"state": "ACTIVE", "evidence": evidence, "layer": "windows"}
+            evidence.append("windows firewall: on, no HIVV egress rule found")
+            return {"state": "NOT APPLIED", "evidence": evidence, "layer": "windows"}
+
+    # 4) macOS: the application firewall is inbound by default; outbound
+    #    filtering is a separate path. Say UNKNOWN rather than guess.
+    if w("socketfilterfw"):
+        rc, out = r(["socketfilterfw", "--getglobalstate"])
+        if rc == 0 and out:
+            first = out.strip().splitlines()[0]
+            evidence.append("macOS application firewall: " + first)
+            evidence.append("macOS: outbound filtering needs its own profile (PRIVACY.md 7)")
+            return {"state": "UNKNOWN", "evidence": evidence, "layer": "macos"}
+
+    if not evidence:
+        evidence.append("no systemd unit, nftables, iptables, netsh or socketfilterfw observed")
+        return {"state": "UNKNOWN", "evidence": evidence, "layer": "none"}
+    # Something WAS probed but nothing could be confirmed: name the tool we
+    # reached, never "none" — "none" would read as "no enforcement exists",
+    # which state=UNKNOWN does not establish.
+    _tool = evidence[0].split(":")[0].split()[0]
+    return {"state": "UNKNOWN", "evidence": evidence, "layer": _tool}
+def cmd_backup(args) -> None:
+    """A2.7 / A1.16 - backup, restore and list this install.
+
+    WHAT GOES IN (in order of importance):
+      etc/hivv.env   the posture file - without it a restore is a
+                     differently-configured box, not this one
+      data/          memory, files, instance-id - the company's records
+      db.sql         the PostgreSQL dump, when a database is configured
+
+    WHAT NEVER GOES IN: logs (they grow, they are not state) and the
+    backups directory itself (recursion).
+
+    ENCRYPTION (A1.16): --passphrase-file wraps the archive in
+    AES-256-CBC + PBKDF2 through OPENSSL - an established implementation,
+    never a hand-rolled cipher. The passphrase is passed on STDIN, never
+    in argv (argv is world-readable in /proc while the call runs).
+    """
+    action = getattr(args, "action", None) or "create"
+
+    def _data_dir():
+        d = os.environ.get("HIVV_DATA_DIR")
+        if d:
+            return Path(d)
+        return Path.home() / ".local" / "share" / "hivv"
+
+    def _find_env():
+        cands = []
+        dd = os.environ.get("HIVV_DATA_DIR")
+        if dd:
+            cands.append(Path(dd) / "hivv.env")
+        cands += [Path("/etc/hivv/hivv.env"),
+                  Path.home() / ".config" / "hivv" / "hivv.env",
+                  Path.home() / ".local" / "share" / "hivv" / "hivv.env"]
+        for p in cands:
+            if p.is_file():
+                return p
+        return None
+
+    def _passphrase():
+        pf = getattr(args, "passphrase_file", None)
+        if not pf:
+            return None
+        p = Path(pf)
+        if not p.is_file():
+            die(f"passphrase file not found: {p}")
+        v = p.read_text(encoding="utf-8").strip()
+        if len(v) < 8:
+            die("passphrase must be at least 8 characters")
+        return v
+
+    def _openssl():
+        import shutil as _shutil
+        return _shutil.which("openssl")
+
+    # ---- list ------------------------------------------------------------
+    if action == "list":
+        bdir = _data_dir() / "backups"
+        if not bdir.is_dir():
+            print(f"  no backups yet - {bdir} does not exist")
+            print(f"  make one: {APP} backup")
+            return
+        rows = sorted(bdir.glob("hivv-backup-*"))
+        if not rows:
+            print(f"  no backups in {bdir}")
+            return
+        print(f"\n  {bdir}")
+        for f in rows:
+            sz = f.stat().st_size
+            enc = " (encrypted)" if f.name.endswith(".enc") else ""
+            print(f"    {f.name}  {sz/1024/1024:.1f} MB{enc}")
+        print(f"\n  restore: {APP} backup restore <file>")
+        return
+
+    # ---- create ----------------------------------------------------------
+    if action == "create":
+        data = _data_dir()
+        outdir = Path(getattr(args, "out", None) or (data / "backups"))
+        outdir.mkdir(parents=True, exist_ok=True)
+        ts = time.strftime("%Y%m%d-%H%M%S")
+        plain = outdir / f"hivv-backup-{ts}.tar.gz"
+
+        staging = Path(tempfile.mkdtemp(prefix="hivv-bak-"))
+        try:
+            env = _find_env()
+            if env:
+                (staging / "etc").mkdir(parents=True, exist_ok=True)
+                shutil.copy2(env, staging / "etc" / "hivv.env")
+            else:
+                print("  ! no hivv.env found - the posture will not be restored")
+
+            if data.is_dir():
+                # tar exits 1 when it could not READ some files (a root-owned
+                # 0600 file, a file that vanished mid-read) while still
+                # writing the archive; 2 is fatal. check=True turned BOTH
+                # into a raw CalledProcessError traceback — seen live on the
+                # real data dir. A backup that skipped files must SAY SO
+                # (an archive nobody knows is incomplete is worse than none),
+                # and never crash with a stack trace.
+                rc, err = _tar(["-czf", str(staging / "data.tar.gz"),
+                                "--exclude=./backups", "--exclude=./logs",
+                                "--ignore-failed-read",
+                                "-C", str(data), "."])
+                if rc >= 2:
+                    die("tar failed building the data archive: " + err.strip()[:300])
+                # --ignore-failed-read makes tar EXIT 0 while skipping the very
+                # files it could not read — so the exit code is NOT the signal,
+                # STDERR is (seen live: a mode-000 file vanished from the
+                # archive, rc=0, and nothing said so). An archive nobody knows
+                # is incomplete is worse than no archive.
+                if err.strip():
+                    skipped = [l for l in err.splitlines() if l.strip()][:5]
+                    print("  ! tar reported problems — the archive may be PARTIAL:")
+                    for l in skipped:
+                        print("      " + l)
+                    print("    (often a root-owned file; re-run as its owner, or chown it)")
+            else:
+                print(f"  ! data dir not found: {data}")
+
+            db_note = "skipped (no database configured)"
+            if not getattr(args, "no_db", False) and _db_configured():
+                import shutil as _sh
+                if _sh.which("pg_dump"):
+                    _pg_dump(staging / "db.sql")
+                    db_note = "included"
+                else:
+                    db_note = "SKIPPED - pg_dump not installed"
+                    print(f"  ! {db_note}")
+
+            rc, err = _tar(["-czf", str(plain), "-C", str(staging), "."])
+            if rc >= 2:
+                die("tar failed building the archive: " + err.strip()[:300])
+        finally:
+            shutil.rmtree(staging, ignore_errors=True)
+
+        final = plain
+        pp = _passphrase()
+        if pp:
+            if not _openssl():
+                die("--passphrase-file needs openssl on PATH")
+            final = plain.with_name(plain.name + ".enc")
+            # -pass stdin: the passphrase never appears in argv (/proc)
+            p = subprocess.run(
+                ["openssl", "enc", "-aes-256-cbc", "-pbkdf2", "-salt",
+                 "-in", str(plain), "-out", str(final), "-pass", "stdin"],
+                input=pp.encode(), capture_output=True)
+            if p.returncode != 0:
+                plain.unlink(missing_ok=True)
+                die("openssl enc failed: " + p.stderr.decode(errors="replace")[:300])
+            plain.unlink(missing_ok=True)
+
+        digest = hashlib.sha256(final.read_bytes()).hexdigest()
+        print(f"\n  \033[32mOK\033[0m backup written: {final}")
+        print(f"    size:      {final.stat().st_size/1024/1024:.1f} MB")
+        print(f"    sha256:    {digest}")
+        print(f"    posture:   {'yes' if env else 'MISSING'}")
+        print(f"    database:  {db_note}")
+        print(f"    encrypted: {'yes (AES-256-CBC + PBKDF2)' if pp else 'NO - add --passphrase-file'}")
+        if not pp and env:
+            # THE FOOTGUN: hivv.env carries HIVV_DB_PASSWORD and
+            # HIVV_ADMIN_TOKEN. An unencrypted archive on disk is those two
+            # secrets sitting in a file an attacker with disk access reads
+            # for free. Say it where the operator is looking — not in a doc
+            # they will read later.
+            print()
+            print("  \033[33mWARNING:\033[0m this archive contains hivv.env in CLEAR TEXT:")
+            print("    it holds HIVV_DB_PASSWORD and HIVV_ADMIN_TOKEN.")
+            print("    Anyone who reads this file holds both.")
+            print(f"    Re-run with --passphrase-file, or delete it: {final}")
+        print("\n  copy it OFF this machine - a backup on the same disk as the")
+        print("  data protects against deletion only, not against the disk.")
+        print(f"  restore: {APP} backup restore {final.name}")
+        return
+
+    # ---- restore ---------------------------------------------------------
+    if action == "restore":
+        target = getattr(args, "target", None)
+        if not target:
+            die(f"restore needs an archive: {APP} backup restore <file>")
+        src = Path(target)
+        if not src.is_file():
+            cand = _data_dir() / "backups" / target
+            if cand.is_file():
+                src = cand
+            else:
+                die(f"archive not found: {target}")
+
+        work = src
+        pp = _passphrase()
+        if src.name.endswith(".enc"):
+            if not pp:
+                die("this archive is encrypted - pass --passphrase-file")
+            if not _openssl():
+                die("decrypting needs openssl on PATH")
+            tmp = Path(tempfile.mkdtemp(prefix="hivv-restore-")) / "archive.tar.gz"
+            p = subprocess.run(
+                ["openssl", "enc", "-d", "-aes-256-cbc", "-pbkdf2",
+                 "-in", str(src), "-out", str(tmp), "-pass", "stdin"],
+                input=pp.encode(), capture_output=True)
+            if p.returncode != 0:
+                die("wrong passphrase, or the archive is corrupt")
+            work = tmp
+
+        dest = Path(getattr(args, "to", None) or _data_dir())
+        if dest.exists() and any(dest.iterdir()) and not getattr(args, "force", False):
+            die(f"{dest} is not empty - pass --force to overwrite")
+        dest.mkdir(parents=True, exist_ok=True)
+
+        ex = Path(tempfile.mkdtemp(prefix="hivv-unpack-"))
+        try:
+            rc, err = _tar(["-xzf", str(work), "-C", str(ex)])
+            if rc >= 2:
+                die("tar failed reading the archive: " + err.strip()[:300])
+            restored = []
+            data_tar = ex / "data.tar.gz"
+            if data_tar.is_file():
+                rc, err = _tar(["-xzf", str(data_tar), "-C", str(dest)])
+                if rc >= 2:
+                    die("tar failed restoring the data: " + err.strip()[:300])
+                restored.append("data")
+            env_src = ex / "etc" / "hivv.env"
+            if env_src.is_file():
+                env_dest = dest / "hivv.env"
+                shutil.copy2(env_src, env_dest)
+                os.chmod(env_dest, 0o600)
+                restored.append("posture (hivv.env, 0600)")
+            dbf = ex / "db.sql"
+            if dbf.is_file():
+                (dest / "db.sql").write_bytes(dbf.read_bytes())
+                restored.append("database dump (db.sql - restore with psql)")
+        finally:
+            shutil.rmtree(ex, ignore_errors=True)
+
+        print(f"\n  \033[32mOK\033[0m restored into {dest}")
+        print(f"    parts: {', '.join(restored) or 'nothing found in the archive'}")
+        if (dest / "db.sql").is_file():
+            print("    next: psql -h localhost -U <user> -d <db> < db.sql")
+        print(f"\n  restart the gateway to pick it up: {APP} restart")
+        return
+
+    die(f"unknown backup action: {action} (use create | restore | list)")
+
+
+def _db_configured() -> bool:
+    """A database counts as configured when the gateway would use one."""
+    if os.environ.get("HIVV_DB_REQUIRED") == "0":
+        return False
+    return bool(os.environ.get("HIVV_DB_PASSWORD") or os.environ.get("DB_PASSWORD")
+               or os.environ.get("DB_HOST"))
+
+
+def _tar(args):
+    """Run tar, returning (exit_code, stderr) — never raising.
+
+    tar exits 1 for "some files could not be read" while still producing a
+    usable archive, and 2 for a fatal error. Callers decide which is which;
+    raising here would turn a partial backup into a traceback.
+    """
+    p = subprocess.run(["tar"] + args, capture_output=True)
+    return p.returncode, (p.stderr or b"").decode(errors="replace")
+
+
+def _pg_dump(dest) -> None:
+    """Dump with the gateway's own connection env. Never echoes a password."""
+    env = dict(os.environ)
+    cmd = ["pg_dump", "--no-owner", "--no-privileges"]
+    if env.get("DB_NAME"):
+        cmd += ["-d", env["DB_NAME"]]
+    if env.get("DB_HOST"):
+        cmd += ["-h", env["DB_HOST"]]
+    if env.get("DB_USER"):
+        cmd += ["-U", env["DB_USER"]]
+    with open(dest, "wb") as f:
+        p = subprocess.run(cmd, stdout=f, stderr=subprocess.PIPE, env=env)
+    if p.returncode != 0:
+        raise SystemExit("pg_dump failed: " + p.stderr.decode(errors="replace")[:300])
 def cmd_company(args) -> None:
     """Company-private install: status · privacy · verify-privacy.
 
@@ -22561,11 +24925,17 @@ def cmd_company(args) -> None:
     as a pass.
     """
     import json as _json
+    import shutil as _shutil
+    import subprocess as _subprocess
     import urllib.request as _urlreq
 
     action = getattr(args, "action", None) or "status"
     if action == "doctor":
         action = "verify-privacy"
+    if action == "provider":
+        # P6 — pure local file operations: no gateway, no hive (C2).
+        _company_provider(list(getattr(args, "rest", None) or []))
+        return
 
     base = os.environ.get("HIVV_GATEWAY_URL") or \
         f"http://127.0.0.1:{os.environ.get('HIVV_PORT', os.environ.get('PORT', '3011'))}"
@@ -22579,8 +24949,17 @@ def cmd_company(args) -> None:
             return False, str(e)
 
     def _env_file():
-        for p in ("/etc/hivv/hivv.env",
-                  str(Path.home() / ".config" / "hivv" / "hivv.env")):
+        # A6.7: search where installs actually WRITE it — the company
+        # installer uses /etc/hivv, but setup-local.sh writes
+        # $HIVV_DATA_DIR/hivv.env and a data-dir install must be verifiable
+        # too (the harness proves this path; /etc is checked after).
+        cands = []
+        dd = os.environ.get("HIVV_DATA_DIR")
+        if dd:
+            cands.append(str(Path(dd) / "hivv.env"))
+        cands += ["/etc/hivv/hivv.env",
+                  str(Path.home() / ".config" / "hivv" / "hivv.env")]
+        for p in cands:
             if Path(p).exists():
                 return p
         return None
@@ -22676,7 +25055,8 @@ def cmd_company(args) -> None:
         results.append(("no HIVV_HIVE_JOIN=1 in config", not joined,
                         joined[0] if joined else "absent"))
     else:
-        results.append(("privacy config file found", False, "no /etc/hivv/hivv.env"))
+        results.append(("privacy config file found", False,
+                        "no hivv.env (searched: $HIVV_DATA_DIR, /etc/hivv, ~/.config/hivv)"))
 
     data_dir = os.environ.get("HIVV_DATA_DIR") or str(Path.home() / ".local" / "share" / "hivv")
     if Path(data_dir).exists():
@@ -22712,6 +25092,27 @@ def cmd_company(args) -> None:
     if not all_pass:
         print("  A FAIL here means data could still leave this box.")
         print("  Fix it, or do not put company data on it.")
+
+    # A0.10 + P8 — Layer 2 (OS-level), ADVISORY and deliberately AFTER the
+    # verdict. PRIVACY.md 9.5: the installer does not apply the OS profile;
+    # firewall changes are the administrator's decision. Folding this into
+    # the scored list would fail every default install for a choice we
+    # explicitly do not make — and a check that cries wolf trains operators
+    # to ignore the verdict. So it is reported loudly, and left out of the
+    # score on purpose.
+    _os2 = _detect_os_egress_profile()
+    _state = _os2.get("state", "UNKNOWN")
+    _tag = {"ACTIVE": "\033[32m", "NOT APPLIED": "\033[33m"}.get(_state, "\033[2m")
+    print(f"  Layer 2 (OS egress profile): {_tag}{_state}\033[0m  "
+          f"\033[2m[advisory — not part of the verdict]\033[0m")
+    for _ln in _os2.get("evidence", []):
+        print(f"         \033[2m{_ln}\033[0m")
+    if _state == "NOT APPLIED":
+        print("         apply it: companies/PRIVACY.md section 7 "
+              "(systemd IPAddressDeny / nftables / firewall rule)")
+    elif _state == "UNKNOWN":
+        print("         could not determine without root — check manually: "
+              "companies/PRIVACY.md section 7")
     print()
     if not all_pass:
         raise SystemExit(1)
@@ -22817,6 +25218,34 @@ def cmd_doctor(args) -> None:
     print(f"\033[1m{APP} doctor\033[0m — {time.strftime('%Y-%m-%d %H:%M:%S')}")
     print(f"hub = {HUB}   client = {VERSION}")
 
+    # --- the two OFFLINE facts (Phase 6, HIVV_FAILOVER_PLAN) ---------------
+    # Is the breaker open, and how many keys are ready if it is? Local
+    # reads only — doctor must answer these with the hub dead.
+    _hb, _hb_left = _hub_health_state()
+    if _hb == "down":
+        print("  breaker:  " + _warn(
+            f"OPEN — failing fast, retry in {int(_hb_left) + 1}s "
+            f"({APP} health probes through it)"))
+    elif _hb == "probe":
+        print("  breaker:  " + _warn("half-open — the next call probes the hub"))
+    else:
+        print("  breaker:  " + _ok("closed"))
+    _bk = _key_list()
+    _rdy = [k for k in _bk if not k.get("_locked") and k.get("api_key")
+            and k.get("api_endpoint")]
+    _lck = [k for k in _bk if k.get("_locked")]
+    if _rdy:
+        _names = ", ".join(str(k.get("name")) for k in _rdy[:4])
+        print("  fallback: " + _ok(
+            f"{len(_rdy)} local key(s) ready ({_names}"
+            f"{', …' if len(_rdy) > 4 else ''}) — chat degrades to them"))
+    else:
+        print("  fallback: " + _warn(
+            f"no local keys — hub-only until one is added ({APP} keys add)"))
+    if _lck:
+        print("  locked:   " + _warn(
+            f"{len(_lck)} sealed — set HIVV_KEY_PASSPHRASE to open them"))
+
     # --- install -----------------------------------------------------------
     print("\n\033[1minstall\033[0m")
     bin_path = Path(__file__).resolve()
@@ -22866,9 +25295,21 @@ def cmd_doctor(args) -> None:
         _gpus = _llm_gpus()
         if _gpus:
             _be = _llama_gpu_backend_present()
-            if _be:
-                print(f"  \033[32m✓\033[0m GPU backend: {_be} "
-                      f"({len(_gpus)} card(s)) — models run on the GPU")
+            _devs = _llama_usable_devices() if _be else []
+            if _be and _devs:
+                print(f"  \033[32m✓\033[0m GPU backend: {_be} — "
+                      f"{len(_devs)} device(s), models run on the GPU")
+            elif _be:
+                # The library is there and NO DEVICE comes up: the cards
+                # exist but llama.cpp cannot open them (no `render` group,
+                # or an ACL reset by a reboot). Saying "✓ models run on
+                # the GPU" here would be the exact false confidence this
+                # check exists to prevent.
+                print(f"  \033[33m!\033[0m llama.cpp has the {_be} library but "
+                      "NO usable device — models run on the CPU")
+                print("    the cards exist but llama.cpp cannot open them:")
+                print(f"      {APP} gpu")
+                print("    if they are unreadable: sudo usermod -aG render,video $USER")
             else:
                 print("  \033[33m!\033[0m the GPU is there but llama.cpp has NO "
                       "GPU backend — models run on the CPU")
@@ -23289,25 +25730,7 @@ def cmd_doctor(args) -> None:
         if platform.system() == "Linux":
             svc_dir = Path.home() / ".config" / "systemd" / "user"
             svc_path = svc_dir / "hivv-agent.service"
-            svc_content = f"""[Unit]
-Description=hivv AI node agent
-After=network.target
-# crash-loop bound: 3 starts / 5 min then failed, not an endless restart storm
-StartLimitIntervalSec=300
-StartLimitBurst=3
-
-[Service]
-Type=simple
-ExecStart={_agent_execstart()}
-Restart=always
-RestartSec=10
-WorkingDirectory={Path.home() / ".local" / "share" / APP}
-StandardOutput=append:{Path.home() / ".local" / "share" / APP / "agent.log"}
-StandardError=append:{Path.home() / ".local" / "share" / APP / "agent.log"}
-
-[Install]
-WantedBy=default.target
-"""
+            svc_content = _agent_unit_text()
             _r(f"mkdir -p {svc_dir}")
             tmp = tempfile.NamedTemporaryFile(mode='w', suffix='.service', delete=False)
             tmp.write(svc_content)
@@ -23336,25 +25759,7 @@ WantedBy=default.target
             plist_path = plist_dir / "org.hivv.agent.plist"
             if not plist_path.exists():
                 plist_dir.mkdir(parents=True, exist_ok=True)
-                plist = f"""<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>Label</key><string>org.hivv.agent</string>
-  <key>ProgramArguments</key>
-  <array>
-    <string>{sys.executable}</string>
-    <string>{Path(__file__).resolve()}</string>
-    <string>_agent</string>
-  </array>
-  <key>RunAtLoad</key><true/>
-  <key>KeepAlive</key><true/>
-  <key>StandardOutPath</key><string>{Path.home() / ".local" / "share" / APP / "agent.log"}</string>
-  <key>StandardErrorPath</key><string>{Path.home() / ".local" / "share" / APP / "agent.log"}</string>
-  <key>Nice</key><integer>10</integer>
-</dict>
-</plist>
-"""
+                plist = _agent_plist_text()
                 plist_path.write_text(plist)
                 _r(f"launchctl bootout gui/{os.getuid()}/org.hivv.agent")
                 r_boot = _r(f"launchctl bootstrap gui/{os.getuid()} {plist_path}")
@@ -26339,9 +28744,29 @@ def cmd_volunteer(args) -> None:
 def cmd_share(args) -> None:
     """Broadcast what you're working on to the hivv network.
     Usage: hivv share "working on climate models" [--problem=abc123] [--card]
+           hivv share --card-off | --card-on    consent: render my card or not (C5)
     """
     st = read_state()
     node_id = st.get("node_id")
+
+    # ── card consent (C5): opt your bee OUT of rendered cards ──────────
+    # The flag travels state → heartbeat → hub (no new endpoint, no extra
+    # credential): the agent re-announces it every beat, so it lands even
+    # without a re-register. Absent = allowed = today's behaviour, and the
+    # hub keeps it across re-registers, so an old CLI can't silently
+    # re-enable a card this one turned off.
+    if getattr(args, "card_off", False) or getattr(args, "card_on", False):
+        want = bool(getattr(args, "card_on", False))
+        st["share_card"] = want
+        write_state(st)
+        if want:
+            print(f"\033[1;32m✓\033[0m share cards ON — \033[1m{APP} share --card\033[0m works again "
+                  "(takes effect on the next heartbeat)")
+        else:
+            print(f"\033[1;32m✓\033[0m share cards OFF — /api/hive/share-card/"
+                  f"{node_id or '(register first)'} now 404s (takes effect on the next heartbeat)")
+        return
+
     if not node_id:
         print(f"\033[1;33m!\033[0m your bee isn't registered yet — start it first:")
         print(f"  \033[1m{APP} start\033[0m  then try \033[1m{APP} share\033[0m again")
@@ -26373,6 +28798,8 @@ def cmd_share(args) -> None:
         print(f"  \033[1m{APP} share \"<message>\"\033[0m           tell the hive what you're doing")
         print(f"  \033[1m{APP} share \"fixing bug\" --problem=123\033[0m  link to a problem ID")
         print(f"  \033[1m{APP} share --clear\033[0m                  clear your work status")
+        print(f"  \033[1m{APP} share --card\033[0m                   save your bee card (SVG)")
+        print(f"  \033[1m{APP} share --card-off\033[0m               opt your bee OUT of share cards")
         print(f"  \033[1m{APP} feed\033[0m                       see what others are working on\n")
         return
 
@@ -27526,15 +29953,58 @@ def _llm_gpu_offload_default() -> bool:
     there. Same rule on a legacy Mac (macOS < 11): it builds CPU-only, so
     `-ngl 99` would be offload requested of a binary with nothing to
     offload to.
+
+    And the same rule for a card too SMALL for anything we ship: a 512 MB
+    card cannot hold the weights plus the 768 MiB KV floor, so `-ngl 99`
+    asks it to allocate what it never had — the model runs on the CPU
+    instead, and `hivv llm suggest` says so out loud. At least one card
+    must fit at least one model. An UNKNOWN vram gets the benefit of the
+    doubt (a size we could not read is not evidence of a tiny card).
     """
     if sys.platform == "darwin":
         return not _darwin_legacy()
-    for g in _llm_gpus():
-        if g.get("backend") in ("cuda", "vulkan", "hip"):
-            return True
-        if g.get("vram_mib"):
+    gpus = _llm_gpus()
+    if not gpus:
+        return False
+    try:
+        smallest = _llm_ladder()[0]      # smallest catalog key, by size
+    except Exception:
+        smallest = None
+    for g in gpus:
+        if not (g.get("backend") in ("cuda", "vulkan", "hip")
+                or g.get("vram_mib")):
+            continue
+        vram = int(g.get("vram_mib") or 0)
+        if not vram or smallest is None:
+            return True                  # size unknown → benefit of the doubt
+        if _llm_model_fits(smallest, vram):
             return True
     return False
+
+
+def _llm_effective_offload(cfg: dict | None = None) -> bool:
+    """Will the NEXT launch put the model ON the GPU? (the -ngl decision)
+
+    The same ladder `_llm_extra_args` walks — config ngl > $HIVV_LLM_NGL >
+    the platform default — because the VRAM gate must gate the launch that
+    is actually going to happen. Gating a CPU launch refuses models for a
+    card they were never going to touch, and a launch with no -ngl at all
+    is llama.cpp's own default of 0 (CPU).
+    """
+    cfg = _llm_config() if cfg is None else cfg
+    try:
+        n = cfg.get("ngl")
+        if n not in (None, ""):
+            return int(n) != 0
+    except (TypeError, ValueError):
+        pass
+    env = os.environ.get("HIVV_LLM_NGL", "").strip()
+    if env:
+        try:
+            return int(env) != 0
+        except ValueError:
+            pass
+    return _llm_gpu_offload_default()
 
 
 def _llm_gpu_pin_env(gpus: list, gpu_index: int) -> tuple[str, str]:
@@ -27602,6 +30072,42 @@ def _llm_vulkan_raw_index(name: str, vram_mib: int = 0) -> int | None:
     return None
 
 
+def _mem_available_gb():
+    """Memory the OS says is genuinely FREE right now — not MemTotal.
+
+    A box can have 16 GB total and 800 MB available; recommending a 3 GB
+    model off the total is how you get an OOM at load (the user's ask:
+    "sometimes it might not make sense to install an llm … low RAM").
+    Returns None when unmeasurable — unknown never gets a fake number
+    (local-first law: no data is not 0)."""
+    try:
+        if sys.platform.startswith("linux"):
+            with open("/proc/meminfo") as f:
+                for line in f:
+                    if line.startswith("MemAvailable:"):
+                        return round(int(line.split()[1]) / 1024 / 1024, 1)
+            return None
+        if sys.platform == "darwin":
+            r = subprocess.run(["vm_stat"], capture_output=True, text=True, timeout=5)
+            page, free, inactive, spec = 4096, 0, 0, 0
+            for line in (r.stdout or "").splitlines():
+                if "page size of" in line:
+                    try:
+                        page = int(line.split()[-1].rstrip("."))
+                    except ValueError:
+                        pass
+                elif line.startswith("Pages free:"):
+                    free = int(line.split()[2].rstrip("."))
+                elif line.startswith("Pages inactive:"):
+                    inactive = int(line.split()[2].rstrip("."))
+                elif line.startswith("Pages speculative:"):
+                    spec = int(line.split()[2].rstrip("."))
+            return round((free + inactive + spec) * page / 1024**3, 1)
+    except Exception:
+        return None
+    return None
+
+
 def _llm_sys_specs():
     """Inspect host: OS, CPU, RAM, GPU."""
     import platform as _p
@@ -27612,6 +30118,7 @@ def _llm_sys_specs():
         "python":  _p.python_version(),
         "cpu_count": os.cpu_count() or 1,
         "ram_gb": None,
+        "mem_available_gb": _mem_available_gb(),
         "gpu": None,
         "apple_silicon": False,
     }
@@ -27717,14 +30224,35 @@ _LLM_TIERS = [
          ("qwen3:4b",         "~3 GB RAM, very capable"),
          ("llama-3.2:3b",     "~2 GB RAM, Meta's mid"),
      ]},
-    {"tier": "no-gpu-low",   "min_ram_gb": 8, "max_ram_gb": 96, "min_cpu": 4, "max_cpu": 7,
+    # No max_ram: a 128 GB / 6-core box belongs HERE (4-7 cores, so the
+    # 4 GB budget applies and qwen3:1.7b fits it), not in the tiny
+    # catch-all below — the old 96 GB ceiling stranded it there.
+    {"tier": "no-gpu-low",   "min_ram_gb": 8, "min_cpu": 4, "max_cpu": 7,
      "require": {"gpu": False, "apple_silicon": False},
      "models": [
          ("qwen3:1.7b",       "~1.5 GB RAM, snappy on 4-7 core CPU"),
          ("llama-3.2:3b",     "~2 GB RAM, Meta's mid"),
          ("phi-3.5-mini",     "~2.4 GB RAM, Microsoft small"),
      ]},
-    {"tier": "no-gpu-tiny",  "min_ram_gb": 0, "max_ram_gb": 8,  "max_cpu": 3,
+    # BIG RAM, no GPU — the band the 96 GB caps above used to miss, so a
+    # 128 GB / 16-core box fell through to "could not classify hardware"
+    # (backlog L2). Its budget is 8 GB (half of RAM, capped), so these are
+    # the biggest models that still run FAST here — not the biggest that fit.
+    {"tier": "no-gpu-big-ram", "min_ram_gb": 96, "min_cpu": 8,
+     "require": {"gpu": False, "apple_silicon": False},
+     "models": [
+         ("qwen3:8b",         "~5 GB RAM, the pick a 128 GB box deserves"),
+         ("llama-3.1:8b",     "~4.9 GB RAM, Meta's 8B"),
+         ("qwen3:4b",         "~2.6 GB RAM, when 8B is too slow"),
+     ]},
+    # THE CATCH-ALL, on purpose — it is checked LAST, so widening it cannot
+    # shadow anything; it only converts a non-answer into a sensible one.
+    # It used to read `max_ram_gb: 8, max_cpu: 3`, which is what created the
+    # second L2 gap: a 4 GB / 8-core laptop matched NOTHING (the tiers above
+    # want 8 GB of RAM, this one wanted <= 3 cores) and fell out of
+    # classification entirely. RAM is the real constraint on such a box —
+    # cores do not conjure gigabytes.
+    {"tier": "no-gpu-tiny",  "min_ram_gb": 0,
      "require": {"gpu": False, "apple_silicon": False},
      "models": [
          ("qwen3:0.6b",       "~0.6 GB RAM, ultra-tiny — for 2-core boxes"),
@@ -27869,10 +30397,199 @@ def _gguf_for_tag(tag: str):
     cands = [k for k in _GGUF_MODELS if k.split(":")[0] == fam]
     return sorted(cands)[0] if cands else None
 
+# ── install SCOPE: this user's home, or the WHOLE MACHINE ──────────────────
+# `hivv llm setup --scope system` builds llama.cpp and downloads the GGUF ONCE
+# under _LLM_SYSTEM_ROOT and serves it from a SYSTEM boot unit, so every account
+# on the box shares one copy and the model comes up at boot with nobody logged
+# in. `--scope user` (the default) is the old behaviour: files under the
+# invoking user's home, starting at their login.
+#
+# The scope is RESOLVED, never assumed: an explicit --scope wins, then
+# HIVV_LLM_SCOPE, then the unit FILE on disk (a system unit HIVV wrote carries
+# _LLM_UNIT_MARKER), then "user". Reading the file rather than a setting is
+# what keeps `hivv llm status` looking at the tree that is actually installed.
+_LLM_SYSTEM_ROOT = os.environ.get("HIVV_SYSTEM_LLM_DIR") or (
+    os.path.join(os.environ.get("PROGRAMDATA", r"C:\ProgramData"), "hivv")
+    if sys.platform == "win32" else
+    "/Library/Application Support/hivv" if sys.platform == "darwin" else
+    "/var/lib/hivv")
+# Overridable so a test can point at a temp dir instead of /etc — a test
+# suite that writes real unit files would be a test suite with root.
+_LLM_SYSTEM_UNIT_DIR = os.environ.get("HIVV_SYSTEM_UNIT_DIR") or "/etc/systemd/system"
+_LLM_SYSTEM_USER = "hivv"
+_LLM_SYSTEM_PLIST = Path("/Library/LaunchDaemons/org.hivv.llm.plist")
+# Written into every system-scope unit we create. It is what lets
+# `_llm_boot_probe` tell OUR unit from a system unit somebody else installed —
+# the old code called every system unit `foreign` and refused to touch it,
+# which was right for theirs and would have been wrong for ours.
+_LLM_UNIT_MARKER = "# hivv: scope=system"
+_LLM_SCOPE = "user"
+
+
+def _llm_unit_is_ours(path) -> bool:
+    """Does this boot-unit file carry our marker? Never raises."""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return _LLM_UNIT_MARKER in f.read()
+    except OSError:
+        return False
+
+
+def _llm_system_unit_file(unit: str = "llama.service") -> str:
+    return os.path.join(_LLM_SYSTEM_UNIT_DIR, unit)
+
+
+def _llm_detect_scope() -> str:
+    """Which scope is this box actually running: 'user' | 'system'.
+
+    Never raises — an unreadable box answers 'user', the historical default."""
+    env = (os.environ.get("HIVV_LLM_SCOPE") or "").strip().lower()
+    if env in ("user", "system"):
+        return env
+    if sys.platform.startswith("linux") and _llm_unit_is_ours(
+            _llm_system_unit_file()):
+        return "system"
+    # darwin: the path is a constant here because this runs at import, before
+    # `_llm_launchd_plist` exists — one constant, no drift (see _LLM_SYSTEM_PLIST).
+    if sys.platform == "darwin" and _llm_unit_is_ours(_LLM_SYSTEM_PLIST):
+        return "system"
+    return "user"
+
+
+def _llm_config_path_for(scope: str) -> str:
+    """Config lives WITH the install: a shared model has one shared config,
+    or `hivv llm status` as a second user reports a model that is not there."""
+    return (os.path.join(_LLM_SYSTEM_ROOT, "llm-config.json")
+            if scope == "system" else os.path.join(STATE_DIR, "llm-config.json"))
+
+
+def _llm_paths_for(scope: str) -> tuple[str, str, str, str]:
+    """(llama.cpp dir, build/bin, models, models-index) for a scope.
+
+    user   → the INVOKING user's home (sudo-aware, as always)
+    system → _LLM_SYSTEM_ROOT, shared by every account on the box"""
+    root = _LLM_SYSTEM_ROOT if scope == "system" else _LLM_HOME
+    d = os.path.join(root, "llama.cpp")
+    idx = (os.path.join(_LLM_SYSTEM_ROOT, "models-index.json")
+           if scope == "system" else os.path.join(STATE_DIR, "models", "index.json"))
+    return d, os.path.join(d, "build", "bin"), os.path.join(d, "models"), idx
+
+
+def _llm_set_scope(scope: str) -> str:
+    """Point every llama.cpp path at `scope`. Returns the scope actually set.
+
+    Called once at import (from the unit file on disk) and again whenever
+    `--scope` is passed. Rebinding the globals — instead of threading a scope
+    argument through ~60 call sites — keeps every existing caller and every
+    test that monkeypatches `_LLAMA_CPP_DIR` working unchanged."""
+    global _LLM_SCOPE, _LLAMA_CPP_DIR, _LLAMA_CPP_BIN, _LLAMA_CPP_MODELS
+    global _MODELS_INDEX, _LLM_CONFIG_FILE
+    scope = "system" if scope == "system" else "user"
+    _LLM_SCOPE = scope
+    (_LLAMA_CPP_DIR, _LLAMA_CPP_BIN,
+     _LLAMA_CPP_MODELS, _MODELS_INDEX) = _llm_paths_for(scope)
+    # _LLM_CONFIG_FILE does not exist yet at the import-time call; the
+    # assignment at its own definition site picks _LLM_SCOPE up instead.
+    if "_LLM_CONFIG_FILE" in globals():
+        _LLM_CONFIG_FILE = _llm_config_path_for(scope)
+    return scope
+
+
 _LLAMA_CPP_DIR  = os.path.join(_LLM_HOME, "llama.cpp")   # sudo-aware: the INVOKING user's home
 _LLAMA_CPP_BIN = os.path.join(_LLAMA_CPP_DIR, "build", "bin")
 _LLAMA_CPP_MODELS = os.path.join(_LLAMA_CPP_DIR, "models")
 _MODELS_INDEX = os.path.join(STATE_DIR, "models", "index.json")
+_llm_set_scope(_llm_detect_scope())   # a system install is visible to EVERY user
+
+
+def _llm_ask_scope(want: str | None, *, yes: bool = False) -> str:
+    """Resolve the install scope for this run, ASKING when a human is present.
+
+    Order: an explicit --scope · then the saved/detected scope · then, only
+    on a real TTY, the menu · then "user". `--yes` and a piped run both take
+    the default silently — a scripted install must never grow a prompt, and
+    answering "system-wide" for somebody who did not choose it would hand
+    their machine a root-owned service they never asked for.
+
+    Returns 'user' or 'system' (already applied via _llm_set_scope)."""
+    if want:
+        w = str(want).strip().lower()
+        if w not in ("user", "system"):
+            die(f"unknown --scope {want!r} — use --scope user or --scope system")
+        _llm_scope_supported(w)
+        return _llm_set_scope(w)
+    # No explicit flag: the scope already on disk IS the answer. Never ask
+    # again and risk downgrading a box someone set up system-wide.
+    cur = _llm_detect_scope()
+    if cur == "system" or yes or not sys.stdin.isatty():
+        return _llm_set_scope(cur)
+    # Offer the menu on any Linux box — root is needed to ACCEPT "system",
+    # not to be asked about it. Gating the menu on root would hide the
+    # choice from exactly the people it is for (everyone who is not root).
+    if not sys.platform.startswith("linux"):
+        return _llm_set_scope(cur)
+    print("  \033[1mWhere should the model live?\033[0m")
+    print("    \033[36m1)\033[0m Just for me   — files in your home, starts when you log in (no password)")
+    print("    \033[36m2)\033[0m System-wide   — ONE shared copy in " + _LLM_SYSTEM_ROOT + ",")
+    print("                     starts at boot for everyone (asks for sudo)")
+    try:
+        ans = input("  \033[36m?\033[0m choice [1]: ").strip()
+    except EOFError:
+        ans = ""
+    scope = "system" if ans == "2" else "user"
+    # Answered 2 without root → say so NOW, before a 2 GB download lands in
+    # a directory this user cannot write.
+    _llm_scope_supported(scope)
+    return _llm_set_scope(scope)
+
+
+def _llm_is_root() -> bool:
+    """Running elevated? root on POSIX, an admin token on Windows.
+
+    `os.geteuid` does not exist on Windows — calling it there is an
+    AttributeError, which is why every privilege check in this file goes
+    through a helper instead of testing euid inline."""
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            return bool(ctypes.windll.shell32.IsUserAnAdmin())
+        except Exception:
+            return False
+    if not hasattr(os, "geteuid"):
+        return False
+    return os.geteuid() == 0
+
+
+def _llm_scope_supported(scope: str, *, boot: bool = False,
+                         quiet: bool = False, cmd: str = "llm setup") -> bool:
+    """Can this box do "scope" AT ALL? Refuses loudly rather than half-installing.
+
+    System-wide writes outside $HOME, so it needs elevation on every
+    platform. The MACHINE-BOOT half additionally needs systemd: on macOS and
+    Windows the files still go shared, but nothing starts them at boot, and
+    promising otherwise would be the lie this repo refuses to tell — so
+    `boot=True` refuses there with the exact reason.
+
+    `quiet=True` answers the question without dying (used to decide whether
+    a menu option should be offered at all)."""
+    if scope != "system":
+        return True
+    why = ""
+    if boot and not sys.platform.startswith("linux"):
+        why = (f"auto-start at boot needs systemd (linux) — this is {sys.platform}. "
+               f"The files are shared, but start it yourself: {APP} start llm")
+    elif not _llm_is_root():
+        _cmd = "sudo " if sys.platform != "win32" else ""
+        # Name the command the user ACTUALLY ran — telling someone who typed
+        # `llm boot on` to run `llm setup` sends them somewhere else entirely.
+        why = (f"system-wide needs administrator access — re-run: "
+               f"{_cmd}{APP} {cmd} --scope system")
+    if not why:
+        return True
+    if quiet:
+        return False
+    die(why)
+
 
 def _read_models_index():
     try:
@@ -27919,12 +30636,32 @@ def _llm_model_fits(tag: str, vram_mib: int) -> bool:
 
 
 def _llm_pick_model(specs):
-    has_gpu   = specs.get("gpu") is not None
-    vram_gb   = float((specs.get("gpu") or {}).get("vram_gb") or 0)
+    gpu_spec  = specs.get("gpu") or {}
+    vram_gb   = float(gpu_spec.get("vram_gb") or 0)
     vram_mib  = int(vram_gb * 1024)
+    # A card that cannot hold the KV FLOOR holds nothing on it. 0.0 GB is a
+    # MEASURED zero (an iGPU with shared memory — ezra's Intel HD 4600),
+    # not "unknown": such a box runs the model from system RAM, so the CPU
+    # tiers are the honest answer. The old rule (`gpu is not None`) sent
+    # every iGPU into gpu-small and recommended "~2.5 GB VRAM" models for a
+    # card with no VRAM (reported 2026-12-05).
+    has_gpu   = specs.get("gpu") is not None and vram_mib >= _LLM_VRAM_FLOOR_MIB
     ram       = specs.get("ram_gb") or 0
     cpu_count = specs.get("cpu_count") or 1
     apple     = bool(specs.get("apple_silicon"))
+    # MINE (ai-llm-suggest): a GPU that matched its VRAM RANGE but holds NO
+    # model (a 1 GiB card: even the 0.46 GB model needs weights + the 768 MiB
+    # KV floor). `has_gpu` above only rules out cards BELOW the floor, so this
+    # is the band it cannot see — without it those boxes skip the CPU tiers
+    # too and fall through to "could not classify hardware".
+    gpu_too_small = None      # (name, vram_gb) once proven
+    # THEIRS (ai-llm-ux): the measured-zero note. A 0.0 GB iGPU makes
+    # `has_gpu` False, so the CPU tiers answer — say WHY, naming the card,
+    # instead of pretending the box has no GPU at all.
+    _igpu_note = ""
+    if specs.get("gpu") and not has_gpu:
+        _igpu_note = (f" · {gpu_spec.get('name', 'GPU')} has {vram_gb} GB VRAM — "
+                      f"the model runs from system RAM")
 
     for t in _LLM_TIERS:
         req = t["require"]
@@ -27946,27 +30683,248 @@ def _llm_pick_model(specs):
             # nothing does (a 2 GB card must not be handed a 3 GB model).
             fits = [m for m in t["models"] if _llm_model_fits(m[0], vram_mib)]
             if not fits:
+                gname = (specs.get("gpu") or {}).get("name", "GPU")
+                gpu_too_small = (gname, vram_gb)
                 continue
             gname = (specs.get("gpu") or {}).get("name", "GPU")
             gven  = (specs.get("gpu") or {}).get("vendor", "gpu")
             return (t["tier"], fits,
                     f"{gname} ({gven}) with {vram_gb} GB VRAM detected")
-        # CPU-only tiers — explicitly skip when the box has a GPU
-        # (so GPU boxes can't accidentally fall into a CPU tier).
-        if has_gpu:
+        # CPU-only tiers — skip when the box has a USABLE GPU (so GPU boxes
+        # can't accidentally fall into a CPU tier). A GPU too small for ANY
+        # model is no GPU for our purposes: the model will run on the CPU.
+        if has_gpu and not gpu_too_small:
             continue
         # Match on RAM + CPU core count.
         min_r = t.get("min_ram_gb", 0); max_r = t.get("max_ram_gb", 9999)
         min_c = t.get("min_cpu", 0);    max_c = t.get("max_cpu", 9999)
         if min_r <= ram <= max_r and min_c <= cpu_count <= max_c:
-            if t["tier"] == "no-gpu-8core":
+            if gpu_too_small:
+                why = (f"{gpu_too_small[0]} with {gpu_too_small[1]} GB VRAM holds no "
+                       f"model — CPU picks ({cpu_count} cores / {ram} GB RAM)")
+            elif t["tier"] == "no-gpu-8core":
                 why = f"{cpu_count}-core CPU, no GPU — gemma4:e2b is the sweet spot"
             else:
                 why = f"{cpu_count}-core CPU, {ram} GB RAM, no GPU — CPU-friendly models"
-            return (t["tier"], t["models"], why)
+            return (t["tier"], t["models"], why + _igpu_note)
     # Fallback — couldn't classify (very rare; e.g. ram is huge, no GPU, <8 cores).
+    if gpu_too_small:
+        return ("fallback", _FALLBACK_TIER["models"],
+                f"{gpu_too_small[0]} with {gpu_too_small[1]} GB VRAM holds no model "
+                f"— defaulting to smallest tier (CPU)")
     return ("fallback", _FALLBACK_TIER["models"],
-            "could not classify hardware — defaulting to smallest tier")
+            "could not classify hardware — defaulting to smallest tier" + _igpu_note)
+
+
+# ── WHICH model? the hardware picks, the PERSON chooses ──────────────────────
+#
+# `llm setup` used to hardcode gemma-4:e2b (3.1 GB) as the thing to download
+# on EVERY box — a 2-core laptop and a 512 MB card included — while `llm
+# suggest` already had the tier engine that answers the question properly.
+# These three helpers hand that answer to the download step, and hand the
+# DECISION to the person, with what fits printed next to each option.
+
+
+def _llm_specs_vram_mib(specs: dict | None) -> int:
+    """The biggest card's VRAM in MiB, from EITHER spelling.
+
+    `_llm_sys_specs()` reports `gpu.vram_gb` (rounded) while the inventory
+    rows carry `gpu.vram_mib` (exact). Reading only one of them is how a
+    fit check silently answers "no card" on a perfectly good GPU box.
+    """
+    g = ((specs or {}).get("gpu")) or {}
+    try:
+        if g.get("vram_mib"):
+            return int(g["vram_mib"])
+        return int(round(float(g.get("vram_gb") or 0) * 1024))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _llm_ram_budget_gb(specs: dict | None) -> float:
+    """GB a model may occupy when it must run on the CPU.
+
+    `_ollama_budget`'s CPU branch exactly — minus its GPU term, which
+    would answer the wrong question on a box whose card is too small to
+    hold anything (0.5 GB of "budget" from a 512 MB card is not a budget).
+    """
+    specs = specs or {}
+    ram = float(specs.get("ram_gb") or 8)
+    cpu = int(specs.get("cpu_count") or 1)
+    return round(min(ram * 0.5, 4.0 if cpu < 8 else 8.0), 1)
+
+
+def _llm_default_pick(specs: dict | None = None) -> str:
+    """The catalog key THIS box should download by default.
+
+    The hardware's own tier answer — the same engine `llm suggest` uses —
+    resolved to a catalog key. `gemma-4:e2b` survives only as the
+    FALLBACK when the tier engine has nothing to say; it is no longer the
+    first guess. A 512 MB card or a 2-core box must not be handed a 3.1 GB
+    download just because the hive likes it (it is a fine model — on a box
+    that can hold it).
+    """
+    try:
+        if specs is None:
+            specs = _llm_sys_specs()
+        tier, models, _why = _llm_pick_model(specs)
+        resolved = [k for k in (_gguf_for_tag(n) for n, _d in models)
+                    if k and k in _GGUF_MODELS]
+        if tier == "fallback" and resolved:
+            # The engine could NOT classify this box — "smallest tier" is a
+            # safe default, not an opinion (a 128 GB box would otherwise be
+            # handed a 0.4 GB model). Let the RAM budget decide instead:
+            # half of RAM, capped, is exactly the "still fast here" ceiling
+            # `_ollama_budget` defines, so the biggest model under it is the
+            # most capable pick that is still a sensible one.
+            budget = _llm_ram_budget_gb(specs)
+            for k in reversed(_llm_ladder()):
+                if float((_GGUF_MODELS.get(k) or {}).get("size_gb") or 0) <= budget:
+                    return k
+        for key in resolved:
+            return key
+    except Exception:
+        pass
+    return "gemma-4:e2b"
+
+
+def _llm_fit_note(key: str, specs: dict | None) -> str:
+    """One honest phrase about whether `key` belongs on THIS box."""
+    specs = specs or {}
+    size = float((_GGUF_MODELS.get(key) or {}).get("size_gb") or 0)
+    vram = _llm_specs_vram_mib(specs)
+    if vram:
+        if _llm_model_fits(key, vram):
+            return "fits the GPU"
+        return ("runs on the CPU" if size <= _llm_ram_budget_gb(specs)
+                else "too big for this box")
+    if not specs:
+        return ""
+    return "fits this box" if size <= _llm_ram_budget_gb(specs) else "too big for this box"
+
+
+def _llm_choose_download(default_key: str, specs: dict | None = None) -> str:
+    """WHICH model to download — several choices, smallest first.
+
+    The tier engine already said what the hardware should run
+    (`_llm_default_pick`); this puts the options in front of the person
+    with one honest line about what fits the card, and lets them pick.
+    Enter keeps the hardware's pick. A non-TTY, a closed stdin and any
+    surprise all fall straight back to `default_key` — a menu is a
+    courtesy, never a wall.
+    """
+    specs = dict(specs or _llm_sys_specs() or {})
+    try:
+        _tier, models, _why = _llm_pick_model(specs)
+        tier_keys = [k for k in (_gguf_for_tag(n) for n, _d in models) if k]
+    except Exception:
+        tier_keys = []
+    try:
+        ladder = _llm_ladder()
+    except Exception:
+        ladder = []
+    vram = _llm_specs_vram_mib(specs)
+
+    def _affordable(k):
+        """Fits the card, or fits the RAM it would fall back to."""
+        if vram and _llm_model_fits(k, vram):
+            return True
+        size = float((_GGUF_MODELS.get(k) or {}).get("size_gb") or 0)
+        return size <= _llm_ram_budget_gb(specs)
+
+    # A SPREAD, not a wall of near-identical tiny models: the tier's own
+    # picks, the tiniest (a slow box deserves a real 0.5B option), and the
+    # biggest this box could still run — so the menu spans what is possible
+    # instead of four models that differ by 300 MB.
+    biggest = None
+    for k in reversed(ladder):
+        if _affordable(k):
+            biggest = k
+            break
+
+    keys: list = []
+
+    def _add(k):
+        if k and k in _GGUF_MODELS and k not in keys and len(keys) < 8:
+            keys.append(k)
+
+    # ORDER IS PRIORITY: the fillers at the end are the ones a cap drops.
+    for k in tier_keys:            # 1. what THIS hardware says it should run
+        _add(k)
+    _add(default_key)              # 2. the pick itself (usually already #1)
+    _add(biggest)                  # 3. the top of what this box can run
+    for k in ladder[:4]:           # 4. the small end — the 0.5B / 1B class
+        _add(k)
+    keys.sort(key=lambda k: (float((_GGUF_MODELS[k] or {}).get("size_gb") or 0), k))
+    if not keys:
+        return default_key
+
+    gname = str(((specs.get("gpu") or {}).get("name")) or "GPU")
+    print()
+    print(f"  \033[1mwhich model should this box download?\033[0m")
+    if vram:
+        fits = [k for k in keys if _llm_model_fits(k, vram)]
+        if fits:
+            print(f"  \033[2m{len(fits)} of these fit your {gname} ({vram} MiB); "
+                  f"the others run on the CPU\033[0m")
+        else:
+            print(f"  \033[33mNONE of these fit your {gname} ({vram} MiB) — "
+                  f"every option below runs on the CPU\033[0m")
+    for i, k in enumerate(keys, 1):
+        info = _GGUF_MODELS[k]
+        mark = "   \033[1m← your hardware's pick\033[0m" if k == default_key else ""
+        print(f"    {i}) {k:<16} ~{info.get('size_gb', '?')} GB   "
+              f"{_llm_fit_note(k, specs)}{mark}")
+    if not sys.stdin.isatty():
+        return default_key
+    while True:
+        try:
+            ans = input(f"  model [1-{len(keys)}] (Enter = {default_key}): ").strip()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            return default_key
+        if not ans:
+            return default_key
+        if ans.isdigit() and 1 <= int(ans) <= len(keys):
+            return keys[int(ans) - 1]
+        if ans in _GGUF_MODELS:
+            return ans
+        print(f"  ? type 1-{len(keys)}, or a model key")
+
+
+def _llm_model_on_disk() -> str:
+    """A catalog key whose GGUF really is in the models dir — or "".
+
+    Hints and defaults must name a file that EXISTS. "download
+    gemma-4:e2b" on a box that already has qwen3:0.6b is advice about the
+    wrong machine, and `hivv start llm` used to adopt ONLY gemma-4:e2b —
+    so a box that downloaded anything else looked unconfigured forever.
+    """
+    try:
+        have = set(os.listdir(_LLAMA_CPP_MODELS))
+    except OSError:
+        return ""
+    if not have:
+        return ""
+    # config first (operator intent), then state — and NO hardware probe:
+    # the ladder scan below already covers every key, so asking the tier
+    # engine here would shell out to find out what a directory listing
+    # already knows.
+    order = [str(_llm_config().get("model") or "")]
+    try:
+        order.append(str((read_state() or {}).get("llm") or {}).get("model") or "")
+    except Exception:
+        pass
+    for cand in order:
+        k = _gguf_for_tag(cand)
+        f = (_GGUF_MODELS.get(k) or {}).get("file") or ""
+        if k and f in have:
+            return k
+    for k in _llm_ladder():                 # anything else that is here
+        f = (_GGUF_MODELS.get(k) or {}).get("file") or ""
+        if f in have:
+            return k
+    return ""
 
 
 # ── hivv llm doctor — figure out what's wrong with the local LLM ─────────────
@@ -28001,6 +30959,32 @@ def _llm_diagnose(log_text: str) -> list:
     return [{"id": fid, "title": title, "fix": fix}
             for needle, fid, title, fix in _LLAMA_LOG_PATTERNS
             if needle in low]
+
+
+def _llama_fail_msg(log_path, rc: int, lines: int = 15) -> str:
+    """The full message for a llama-server that died before serving.
+
+    A bare "see <path>" made EVERY early exit a scavenger hunt: the rc is
+    always 1, the cause only lives in the log, and the path itself then got
+    sliced mid-word by the die() footer (ezra, 2026-12-05). So bring the
+    log's last words AND the known-signature diagnosis to the screen.
+    Pure of side effects — tests feed it a temp file."""
+    tail = ""
+    try:
+        from pathlib import Path as _P
+        tail = "\n".join(_P(str(log_path)).read_text(errors="replace").splitlines()[-lines:])
+    except OSError:
+        tail = ""
+    msg = f"llama-server exited before serving (rc={rc})"
+    if tail:
+        msg += "\n  last lines of the log:" + "\n" + "\n".join(
+            "    " + l for l in tail.splitlines())
+    else:
+        msg += f"\n  (no log at {log_path} — llama-server never wrote one)"
+    for f in _llm_diagnose(tail):
+        msg += f"\n  → {f['title']}\n    fix: {f['fix'].format(APP=APP)}"
+    msg += f"\n  full log: {log_path}"
+    return msg
 
 
 
@@ -28040,10 +31024,26 @@ def cmd_llm_doctor(args) -> None:
             for g in _gpus[:4])
         print(f"  ✓ GPU(s) on this box: {_names}")
         _backend = _llama_gpu_backend_present()
-        if _backend:
-            print(f"  ✓ llama.cpp GPU backend: {_backend} — models run on the GPU")
+        _devs = _llama_usable_devices() if _backend else []
+        if _backend and _devs:
+            _shown = ", ".join(d[:52] for d in _devs[:2])
+            print(f"  \033[32m✓\033[0m llama.cpp GPU backend: {_backend} — "
+                  f"{len(_devs)} device(s): {_shown}")
+        elif _backend:
+            # The library is there and NO DEVICE comes up — the exact case
+            # where the old check said "models run on the GPU": an
+            # unreadable render node (no `render` group, an ACL reset by a
+            # reboot) leaves the .so present and every model on the CPU.
+            print("  \033[31m✗\033[0m llama.cpp has the "
+                  f"{_backend} library but NO usable device — "
+                  "every model runs on the CPU")
+            print("      the cards exist but llama.cpp cannot open them")
+            print(f"      → {APP} gpu        # the cards, and why")
+            print("      → if they are unreadable: you are not in the")
+            print("        render/video group — sudo usermod -aG render,video $USER")
+            problems.append("no usable GPU device — see above")
         else:
-            print("  ✗ llama.cpp has NO GPU backend — every model runs on the CPU")
+            print("  \033[31m✗\033[0m llama.cpp has NO GPU backend — every model runs on the CPU")
             problems.append(f"{APP} llm install-llama --auto  "
                             f"(rebuilds with the GPU backend; add --no-prebuilt "
                             f"to force a source build)")
@@ -28056,10 +31056,15 @@ def cmd_llm_doctor(args) -> None:
                 except Exception as e:
                     print(f"  \033[31m✗\033[0m rebuild failed: {e}")
                 _backend = _llama_gpu_backend_present()
-                if _backend:
-                    print(f"  \033[32m✓\033[0m GPU backend: {_backend}")
+                _devs = _llama_usable_devices() if _backend else []
+                if _backend and _devs:
+                    print(f"  \033[32m✓\033[0m GPU backend: {_backend} — "
+                          f"{len(_devs)} device(s)")
                     problems[:] = [p for p in problems
-                                   if "install-llama" not in p]
+                                   if "install-llama" not in p
+                                   and "no usable GPU device" not in p]
+                elif _backend:
+                    print("  \033[31m✗\033[0m still no usable device — see above")
                 else:
                     print("  \033[31m✗\033[0m still no GPU backend — see above")
         # how the server is pinned
@@ -28071,7 +31076,10 @@ def cmd_llm_doctor(args) -> None:
     st = read_state() or {}
     llm = dict(st.get("llm") or {})
     if not llm.get("model"):
-        dflt = "gemma-4:e2b"
+        # Adopt whatever GGUF is actually HERE — never one hardcoded model.
+        # A box that downloaded qwen3:0.6b looked unconfigured forever,
+        # because only gemma-4:e2b was ever checked.
+        dflt = _llm_model_on_disk()      # "" when nothing is here — see below
         info = _GGUF_MODELS.get(dflt)
         if info and os.path.exists(os.path.join(_LLAMA_CPP_MODELS, info["file"])):
             llm = {"model": dflt, "port": 8080}
@@ -28319,7 +31327,8 @@ def cmd_llm_config(args) -> None:
                           "ctx": st_llm.get("ctx") or cfg.get("ctx") or 4096,
                           "port": st_llm.get("port") or cfg.get("port") or 8080,
                           "host": st_llm.get("host") or cfg.get("host") or "127.0.0.1",
-                          "model": st_llm.get("model") or cfg.get("model") or "gemma-4:e2b"},
+                          "model": st_llm.get("model") or cfg.get("model")
+                                   or _llm_default_pick()},
             "api_key_set": bool(cfg.get("api_key")),
         }, indent=2, default=str))
         return
@@ -28394,12 +31403,12 @@ your box. works with ollama or hand-built llama.cpp.
   llm revert [--yes]             back to the previous model
                              (default SUGGESTS and changes nothing; --yes switches)
 
-\033[1mllama.cpp quickstart (gemma-4:e2b example):\033[0m
-  {APP} llm setup                       # all three steps in one command
+\033[1mllama.cpp quickstart (llm setup picks a model for YOUR hardware):\033[0m
+  {APP} llm setup                       # all three steps — and it ASKS which model
   {APP} llm install-llama --auto        # ─ or step by step ─
-  {APP} llm pull-gguf gemma-4:e2b
+  {APP} llm pull-gguf <key>             # any key — setup offers the ones THIS box can run
   small (<3B) choices: {APP} llm setup --model qwen3:1.7b  (or llama-3.2:3b · llama-3.2:1b · qwen3:0.6b · gemma-1b)
-  {APP} llm serve-llama gemma-4:e2b
+  {APP} llm serve-llama <key>
   (each step prints the NEXT command when it finishes)
 
 \033[1mollama examples:\033[0m
@@ -28649,8 +31658,9 @@ def cmd_llm_detect(args):
         print()
         print(f"  \033[1mllama.cpp (native GGUF, no container):\033[0m")
         print(f"    {APP} llm install-llama --auto    # build from source")
-        print(f"    {APP} llm pull-gguf gemma-4:e2b     # download GGUF model")
-        print(f"    {APP} llm serve-llama gemma-4:e2b  # launch server")
+        _hm = _llm_default_pick()
+        print(f"    {APP} llm pull-gguf {_hm}     # download a GGUF model (this box's pick)")
+        print(f"    {APP} llm serve-llama {_hm}  # launch server")
         print()
         print(f"  \033[1mthen:\033[0m")
         print(f"    {APP} llm suggest            # see recommended models")
@@ -28661,6 +31671,106 @@ def cmd_llm_detect(args):
         print(f"  \033[32m●\033[0m {r['name']:<14} {r['path']}{v}")
         print(f"      service: {r['service']}")
         print(f"      endpoint: {r['url']}")
+
+
+def _ollama_has(tag: str) -> bool:
+    """True when `tag` is an ollama tag THIS CLI knows how to pull.
+
+    The tier lists are GGUF registry keys; most are not ollama models —
+    `ollama pull gemma-4:e2b-q3` fails on the ollama registry (reported
+    2026-12-05), so every printed command must match the runtime that can
+    actually serve it."""
+    return any(tag == t for entries in _OLLAMA_FAMILIES.values()
+               for t, _ in entries)
+
+
+def _llm_install_lines(models, has_llama: bool, has_ollama: bool, app: str = APP) -> list:
+    """Exact, runnable install commands for the top picks on THIS box.
+    Pure — tests pin it. The old block only ever printed ollama commands:
+    a box that already had llama.cpp (the hive's default path) was told to
+    "get ollama first", and GGUF registry keys were handed to `ollama pull`,
+    which cannot serve them."""
+    lines = []
+    picks = list(models[:2]) if models else []
+    if has_llama:
+        lines.append("  llama.cpp is on this box — add a model (the hive's default path):")
+        for name, _ in picks:
+            if name in _GGUF_MODELS:
+                lines.append(f"    {app} llm pull-gguf {name}"
+                             f"      # then: {app} llm serve-llama {name}")
+            else:
+                lines.append(f"    ollama pull {name}"
+                             f"           # (not a GGUF key — needs ollama: {app} llm install)")
+        if picks:
+            lines.append(f"  one-shot (download + serve + boot): {app} llm setup --model {picks[0][0]}")
+    elif has_ollama:
+        lines.append("  ollama is on this box:")
+        for name, _ in picks:
+            if _ollama_has(name):
+                lines.append(f"    ollama pull {name}")
+            else:
+                lines.append(f"    # {name} is a GGUF key, not an ollama model — llama.cpp path:")
+                lines.append(f"    {app} llm install-llama --auto && {app} llm pull-gguf {name}")
+    else:
+        lines.append("  neither runtime is installed yet — llama.cpp first (no docker, what the hive runs):")
+        if picks and picks[0][0] in _GGUF_MODELS:
+            lines.append(f"    {app} llm setup --model {picks[0][0]}"
+                         f"     # one-shot: build + download + serve")
+        lines.append("  or with ollama:")
+        lines.append(f"    {app} llm install --docker    # or: {app} llm install")
+        for name, _ in picks:
+            if _ollama_has(name):
+                lines.append(f"    ollama pull {name}")
+                break
+    return lines
+
+
+def _llm_fit_lines(specs: dict, picks) -> list:
+    """Honest fit verdicts for the top pick: RAM (total AND available),
+    download disk headroom, CPU threads. The user's ask — "sometimes it
+    might not make sense to install an llm … low RAM or low VRAM … not
+    enough CPU's/threads or free memory" (2026-12-05) — so the numbers are
+    printed whether they pass or fail. Unknown measurements print `?`,
+    never a fake ✓ (local-first: no data is not 0)."""
+    if not picks:
+        return []
+    name = picks[0][0]
+    key = name if name in _GGUF_MODELS else _gguf_for_tag(name)
+    size = float((_GGUF_MODELS.get(key) or {}).get("size_gb") or 0)
+    if not size:
+        return []                      # unsized → no verdict, no guessing
+    need = round(size + 0.75, 1)       # weights + the KV/compute floor
+    ram = float(specs.get("ram_gb") or 0)
+    avail = specs.get("mem_available_gb")   # None = unmeasurable here
+    cpu = int(specs.get("cpu_count") or 1)
+    out = [f"  fit of {name} (~{size} GB download, ~{need} GB RAM to run):"]
+    if ram and ram < need:
+        smallest = min(_GGUF_MODELS.items(),
+                       key=lambda kv: float((kv[1] or {}).get("size_gb") or 99))
+        out.append(f"    ✗ RAM needs ~{need} GB — this box has {ram} GB TOTAL. It will not load."
+                   f" Smallest option: {smallest[0]} ({smallest[1].get('size_gb')} GB)")
+    elif avail is not None and avail < need:
+        out.append(f"    ✗ FREE RAM needs ~{need} GB — only {avail} GB available right now."
+                   f" Free up memory, or pick a smaller model")
+    elif avail is not None:
+        out.append(f"    ✓ RAM {ram} GB total · {avail} GB available — fits (~{need} GB needed)")
+    else:
+        out.append(f"    ? RAM {ram} GB total · free unknown on this OS — needs ~{need} GB")
+    try:
+        base = _LLAMA_CPP_MODELS
+        while not os.path.exists(base) and os.path.dirname(base) != base:
+            base = os.path.dirname(base)
+        free_gb = shutil.disk_usage(base).free / 1024**3
+        if free_gb < size + 0.3:
+            out.append(f"    ✗ DISK needs {size} GB for the download — only {free_gb:.1f} GB free."
+                       f" Free space first (df -h)")
+        else:
+            out.append(f"    ✓ disk {free_gb:.0f} GB free — download needs {size} GB")
+    except OSError:
+        out.append("    ? disk free unknown on this OS")
+    if cpu <= 2:
+        out.append(f"    ⚠ CPU {cpu} thread(s) — small models only, and expect single-digit tok/s")
+    return out
 
 
 def cmd_llm_suggest(args):
@@ -28688,6 +31798,7 @@ def cmd_llm_suggest(args):
                 "machine": specs["machine"],
                 "cpu":     specs["cpu_count"],
                 "ram_gb":  specs.get("ram_gb"),
+                "mem_available_gb": specs.get("mem_available_gb"),
                 "gpu":     specs.get("gpu"),
                 "gpus":    specs.get("gpus") or [],
                 "gpu_backend": specs.get("gpu_backend", ""),
@@ -28717,21 +31828,36 @@ def cmd_llm_suggest(args):
         print(f"  gpu=Apple Silicon  (Metal)")
     else:
         print(f"  gpu=(none detected)")
+    # WHAT FITS ON THE CARD — the question a 512 MB box actually has.
+    # `_llm_pick_model` already refuses to recommend a model the card
+    # cannot hold; this says the RESULT out loud, including the honest
+    # "nothing fits, so these run on the CPU" answer.
+    _vram = _llm_specs_vram_mib(specs)
+    if _vram:
+        _fits = [n for n, _d in models
+                 if _llm_model_fits(_gguf_for_tag(n) or n, _vram)]
+        if _fits:
+            print(f"  fits on the GPU ({_vram} MiB): {' · '.join(_fits)}")
+        else:
+            print(f"  fits on the GPU ({_vram} MiB): \033[33mNOTHING\033[0m — "
+                  f"every model above runs on the CPU here")
     print()
     print(f"  \033[1mrecommendation (tier: {tier}):\033[0m")
     for name, desc in models:
         print(f"    • {name:<20} {desc}")
     print()
-    has_ollama = any(r["name"] == "ollama" for r in _llm_detect())
-    if has_ollama:
-        print(f"  to install (ollama is already on this box):")
-        for name, _ in models[:2]:
-            print(f"    ollama pull {name}")
-    else:
-        print(f"  to get ollama first:")
-        print(f"    {APP} llm install --docker    # or: {APP} llm install")
-        print(f"  then:")
-        print(f"    ollama pull {models[0][0]}")
+    # FIT FIRST — installing a model this box cannot hold is the most
+    # expensive wrong answer (a 3 GB download + an OOM at load). Numbers,
+    # pass or fail, before any command (2026-12-05).
+    for line in _llm_fit_lines(specs, models):
+        print(line)
+    print()
+    detected = _llm_detect()
+    has_ollama = any(r["name"] == "ollama" for r in detected)
+    has_llama = (_llama_server_ready()
+                 or any(r["name"] == "llama.cpp" for r in detected))
+    for line in _llm_install_lines(models, has_llama, has_ollama):
+        print(line)
 
 
 def _llm_gen_probe(timeout: float = 60.0) -> dict | None:
@@ -29223,7 +32349,11 @@ def _llm_switch_model(key: str, *, yes: bool = False) -> tuple[bool, str]:
             if okb and bstate == "disabled":
                 # We only REWROTE the file: boot was off before this switch
                 # and must stay off (`_llm_boot_enable` always enables).
-                _systemctl("--user", "disable", bunit)
+                # The disable must target the SAME scope we just wrote —
+                # `--user` against a SYSTEM unit is a silent no-op and would
+                # leave boot on when it was off before.
+                _sys = _llm_unit_is_ours(_llm_system_unit_file(bunit))
+                _systemctl("" if _sys else "--user", "disable", bunit)
             if not okb:
                 warn(f"boot unit not rewritten: {msg}")
     _did, msg = _llm_component("llm", "start")
@@ -29436,7 +32566,26 @@ def cmd_llm_install(args):
     import subprocess as _sp
     sysname = _sysname()
     do_auto  = bool(getattr(args, "auto", False))
-    pull_arg = getattr(args, "model", None)
+    raw_arg  = getattr(args, "model", None) or getattr(args, "model_pos", None)
+    pull_arg = raw_arg
+    # A box that ALREADY runs llama.cpp does not need ollama to get a
+    # model — and `install <model>` is what people type after `llm
+    # suggest` prints one (2026-12-05: `hivv llm install qwen3:0.6b`
+    # either died in argparse or printed ollama instructions for a box
+    # whose llama.cpp was already built). Point at the path that works.
+    # EXACT GGUF key only — _gguf_for_tag's "nearest smaller in family"
+    # fallback turned `install qwen3:235b` into `pull-gguf qwen3:0.6b`
+    # (silently a DIFFERENT model). A name we do not hold exactly takes the
+    # normal path: family resolution + the oversized-tag budget warning.
+    if (raw_arg and not do_auto and not getattr(args, "docker", False)
+            and _llama_server_ready() and raw_arg in _GGUF_MODELS):
+        _key = raw_arg
+        print(f"\033[1m{APP} llm install {raw_arg}\033[0m — llama.cpp is already on this box, ollama not needed")
+        print(f"    {APP} llm pull-gguf {_key}"
+              f"{' ' * max(1, 30 - len(_key))}# download ~{_GGUF_MODELS[_key]['size_gb']} GB")
+        print(f"    {APP} llm serve-llama {_key}"
+              f"{' ' * max(1, 28 - len(_key))}# serve it (one-shot: {APP} llm setup --model {_key})")
+        return
     # family name → best small/fast tag for this hardware; an oversized
     # EXPLICIT tag gets a warning + the switch offered as a CHOICE
     # (interactive) — non-interactive honors the explicit ask, loudly.
@@ -29516,7 +32665,7 @@ def cmd_llm_install(args):
         print()
         print(f"  \033[1mRecommended — llama.cpp (what the whole hive runs, no brew/docker):")
         print(f"    {APP} llm install-llama --auto     # build from source")
-        print(f"    {APP} llm pull-gguf gemma-4:e2b     # download a model")
+        print(f"    {APP} llm pull-gguf {_llm_default_pick()}     # download a model (this box's pick)")
         print(f"    {APP} llm setup                   # serve + verify in one shot\033[0m")
         print(_gguf_menu())
         print()
@@ -29524,6 +32673,17 @@ def cmd_llm_install(args):
         print(f"    {APP} llm install --docker       # ollama in a container")
         print(f"    curl -fsSL https://ollama.com/install.sh | sh   # native (Linux)")
         print(f"    brew install ollama                            # native (macOS)")
+        if pull_arg:
+            # Name the NEXT command for the model they asked for — a bare
+            # "install" printout that never mentions the model is why
+            # `hivv llm install qwen3:0.6b` looked like it did nothing.
+            _k = pull_arg if pull_arg in _GGUF_MODELS else _gguf_for_tag(pull_arg)
+            if _k and _k in _GGUF_MODELS and not _ollama_has(pull_arg):
+                print(f"\n  once a runtime is installed, get {pull_arg}:")
+                print(f"    {APP} llm install-llama --auto && {APP} llm pull-gguf {_k}")
+            else:
+                print(f"\n  after installing, get your model:")
+                print(f"    ollama pull {pull_arg}")
         return
 
     # --auto path: actually run the install.
@@ -30188,6 +33348,33 @@ def _llm_ensure_ssl3() -> tuple[bool, str]:
                    f"      {cmd}")
 
 
+def _llama_usable_devices() -> list:
+    """The devices llama.cpp can ACTUALLY use right now.
+
+    NOT the same question as `_llama_gpu_backend_present()`: that one asks
+    whether the shared library FILE exists, this one asks whether a DEVICE
+    comes up. A box whose /dev/dri render nodes are unreadable (not in the
+    `render` group, or an ACL reset by a reboot) has libggml-vulkan.so AND
+    no usable device — and the doctor said "✓ models run on the GPU" about
+    that box while `--list-devices` printed `(none)`. A false confidence
+    about the GPU is the one thing this must never do.
+
+    Returns the device names llama.cpp lists, or [] (no binary, no device,
+    or the probe itself failed — never raises).
+    """
+    exe = _llama_server_bin()
+    if not (os.path.isfile(exe) and os.access(exe, os.X_OK)):
+        return []
+    try:
+        r = subprocess.run([exe, "--list-devices"], capture_output=True,
+                           text=True, timeout=45)
+        out = (r.stdout or "") + (r.stderr or "")
+    except Exception:
+        return []
+    return [m.strip() for m in
+            re.findall(r"Vulkan\d+:\s*(.+?)\s*\(\d+\s*MiB", out)]
+
+
 def _llama_gpu_backend_present() -> str:
     """Which GPU backend the build in _LLAMA_CPP_BIN has: vulkan|cuda|hip|metal|"".
 
@@ -30794,8 +33981,11 @@ def cmd_llm_install_llama(args):
         print(f"    llama-cli --help   # verify it works")
         print()
         print("  \033[1mstep 6 — model + server (the hivv part):\033[0m")
-        print(f"    {APP} llm pull-gguf gemma-4:e2b      # ~3.1 GB (gemma-4 — latest, proven in-hive)")
-        print(f"    {APP} llm serve-llama gemma-4:e2b   # launch the API on :8080")
+        _hm = _llm_default_pick()
+        _hs = (_GGUF_MODELS.get(_hm) or {}).get("size_gb", "?")
+        print(f"    {APP} llm pull-gguf {_hm}      # ~{_hs} GB — what THIS box should run")
+        print(f"    {APP} llm serve-llama {_hm}   # launch the API on :8080")
+        print(f"    (want other sizes? {APP} llm setup asks you — or {APP} llm suggest)")
         print()
         print("  Run \033[1m--auto\033[0m to execute steps automatically:")
         print(f"    {APP} llm install-llama --auto")
@@ -30812,9 +34002,11 @@ def cmd_llm_install_llama(args):
     if not getattr(args, "no_prebuilt", False):
         if _llama_prebuilt_install():
             print()
-            print(f"  \033[1mnext:\033[0m {APP} llm pull-gguf gemma-4:e2b   "
-                  f"\033[2m(~3.1 GB)\033[0m")
-            print(f"        {APP} llm serve-llama gemma-4:e2b")
+            _hm = _llm_default_pick()
+            _hs = (_GGUF_MODELS.get(_hm) or {}).get("size_gb", "?")
+            print(f"  \033[1mnext:\033[0m {APP} llm pull-gguf {_hm}   "
+                  f"\033[2m(~{_hs} GB — this box's pick; {APP} llm setup offers choices)\033[0m")
+            print(f"        {APP} llm serve-llama {_hm}")
             return
         if _llama_prebuilt_arch():
             # Say WHY we are about to compile — silence here reads as a hang.
@@ -30926,9 +34118,11 @@ def cmd_llm_install_llama(args):
             print(advice)
         print()
         print(f"  \033[1m→ next: grab a model, then serve it:\033[0m")
-        print(f"    {APP} llm pull-gguf gemma-4:e2b      # ~3.1 GB (gemma-4 — latest)")
-        print(f"    {APP} llm serve-llama gemma-4:e2b   # launch the API on :8080")
-        print(f"  (or skip the ceremony — do all steps in one command: {APP} llm setup)")
+        _hm = _llm_default_pick()
+        _hs = (_GGUF_MODELS.get(_hm) or {}).get("size_gb", "?")
+        print(f"    {APP} llm pull-gguf {_hm}      # ~{_hs} GB — what THIS box should run")
+        print(f"    {APP} llm serve-llama {_hm}   # launch the API on :8080")
+        print(f"  (or skip the ceremony — it asks you which model: {APP} llm setup)")
     else:
         die(f"build succeeded but llama-server not found at {bin_path}")
 
@@ -30937,7 +34131,7 @@ def cmd_llm_install_llama(args):
 # One JSON file tunes every launcher: GPU layers (Metal on your odd Radeon!),
 # slots, ctx, threads, port/host, api key, raw escape-hatch args + ollama env.
 # Nothing applies until `hivv restart llm` — show always states that.
-_LLM_CONFIG_FILE = os.path.join(STATE_DIR, "llm-config.json")
+_LLM_CONFIG_FILE = _llm_config_path_for(_LLM_SCOPE)   # scope-aware: a system install has ONE shared config
 _LLM_CFG_SPEC = {   # key: (type, min_for_ints)
     "ngl": (int, 0), "np": (int, 1), "ctx": (int, 1), "threads": (int, 1),
     "port": (int, 1), "model": (str, None), "host": (str, None),
@@ -30957,22 +34151,82 @@ def _llm_config() -> dict:
     try:
         with open(_LLM_CONFIG_FILE) as f:
             d = json.load(f)
-        return d if isinstance(d, dict) else {}
+        d = d if isinstance(d, dict) else {}
     except (OSError, ValueError):
-        return {}
+        d = {}
+    # The secret lives in its own 0600 file for a SHARED config (see
+    # _llm_secret_file). Merge it back so `--api-key` still reaches the
+    # unit — a peeled-and-forgotten key would silently drop authentication.
+    # Unreadable by a non-root user: they get config without the secret,
+    # which is exactly right — they were never meant to hold it.
+    if _LLM_SCOPE == "system":
+        try:
+            with open(_llm_secret_file()) as f:
+                s = json.load(f)
+            if isinstance(s, dict):
+                d.update(s)
+        except (OSError, ValueError):
+            pass
+    return d
+
+
+def _llm_secret_file() -> str:
+    """Where a SHARED config keeps its secret (system scope only).
+
+    Split out because the two requirements are opposite: every user must be
+    able to READ the shared config (or `hivv llm status` as a second user
+    reports a model that is not there), and nobody but root may read an
+    api_key. One file cannot be both 0644 and 0600."""
+    return (os.path.join(_LLM_SYSTEM_ROOT, "llm-secrets.json")
+            if _LLM_SCOPE == "system"
+            else os.path.join(STATE_DIR, "llm-secrets.json"))
 
 
 def _llm_config_save(cfg: dict) -> None:
+    cfg = dict(cfg)
+    secret = {}
+    if _LLM_SCOPE == "system":
+        # peel the secret OUT before the world-readable write
+        for k in ("api_key",):
+            if k in cfg:
+                secret[k] = cfg.pop(k)
     try:
-        os.makedirs(os.path.dirname(_LLM_CONFIG_FILE), exist_ok=True)
+        _dir = os.path.dirname(_LLM_CONFIG_FILE)
+        os.makedirs(_dir, exist_ok=True)
+        if _LLM_SCOPE == "system":
+            # The FILE being 0644 is not enough if root's umask made the
+            # DIRECTORY 0700 — every other account would still get EACCES
+            # and report "no model configured" over a serving model.
+            try:
+                os.chmod(_dir, 0o755)
+            except OSError:
+                pass
         with open(_LLM_CONFIG_FILE, "w") as f:
             json.dump(cfg, f, indent=2)
         try:
-            os.chmod(_LLM_CONFIG_FILE, 0o600)   # api_key may live here
+            # SHARED config must be readable by the users it is shared with;
+            # per-user keeps 0600 because api_key used to live inline.
+            os.chmod(_LLM_CONFIG_FILE,
+                     0o644 if _LLM_SCOPE == "system" else 0o600)
         except OSError:
             pass
+        if secret:
+            with open(_llm_secret_file(), "w") as f:
+                json.dump(secret, f, indent=2)
+            try:
+                os.chmod(_llm_secret_file(), 0o600)
+            except OSError:
+                pass
     except OSError as e:
-        print(f"  \033[33mcould not save config: {e}\033[0m")
+        # A SHARED config lives outside $HOME, so a non-root user on a
+        # system-wide box hits this. Name the fix instead of just EACCES.
+        if _LLM_SCOPE == "system" and not _llm_is_root():
+            _cmd = "sudo " if sys.platform != "win32" else ""
+            print(f"  \033[33mcould not save config: {e}\033[0m")
+            print(f"  \033[33mthe shared config is root-owned — re-run: "
+                  f"{_cmd}{APP} llm config --set ...\033[0m")
+        else:
+            print(f"  \033[33mcould not save config: {e}\033[0m")
 
 
 def _llm_config_set(pairs: list) -> list:
@@ -31331,6 +34585,18 @@ def cmd_llm_pull_gguf(args):
 
     os.makedirs(out_dir, exist_ok=True)
 
+    # DISK PREFLIGHT — a 3 GB download onto a full disk dies mid-wget with
+    # an opaque rc; say it in GB first, before a minute of scrolling
+    # progress bar (2026-12-05).
+    try:
+        _free = shutil.disk_usage(out_dir).free / 1024**3
+    except OSError:
+        _free = None
+    if _free is not None and _free < float(info["size_gb"]) + 0.3:
+        die(f"not enough disk space to download {model_key}: needs ~{info['size_gb']} GB, "
+            f"only {_free:.1f} GB free on {out_dir}\n"
+            f"    free space first (df -h), or pick a smaller model: {APP} llm suggest")
+
     hf_cli = shutil.which("huggingface-cli") or shutil.which("hf-cli") or shutil.which("hf")
     if hf_cli:
         print(f"  trying huggingface-cli…")
@@ -31562,13 +34828,28 @@ def _llm_unit_enabled(unit: str) -> bool:
     llama-gpu1.service ENABLED and llama.service DISABLED — but after a
     restart the CPU one was RUNNING, so an is-active sort put it first
     and `hivv restart llm` restarted the CPU server on a GPU box.
+
+    BOTH scopes are probed: a system-wide install has no user unit, so a
+    `--user`-only answer returns False for it and `hivv start llm` would
+    skip the box's actual install as "the OTHER mode".
+
+    The system probe runs ONLY when our own system unit file exists — a
+    file read, not a subprocess. Probing unconditionally would double the
+    calls in a loop, and a FOREIGN system unit is deliberately not counted:
+    we do not manage units we did not write.
     """
-    try:
-        r = subprocess.run(["systemctl", "--user", "is-enabled", unit],
-                           capture_output=True, text=True, timeout=8)
+    def _enabled(argv: list) -> bool:
+        try:
+            r = subprocess.run(argv, capture_output=True, text=True, timeout=8)
+        except Exception:
+            return False
         return r.returncode == 0 and (r.stdout or "").strip() == "enabled"
-    except Exception:
-        return False
+
+    if _enabled(["systemctl", "--user", "is-enabled", unit]):
+        return True
+    if _llm_unit_is_ours(_llm_system_unit_file(unit)):
+        return _enabled(["systemctl", "is-enabled", unit])
+    return False
 
 
 def _llm_active_units() -> list:
@@ -31726,8 +35007,13 @@ def _llm_launchd_enable(parts: list, port: int) -> tuple[bool, str]:
 def _llm_boot_probe() -> tuple[str, str]:
     """(state, unit) of this box's llama boot unit:
 
-    enabled · disabled · foreign (a SYSTEM-scope unit we don't own) ·
-    none · unsupported (no systemd / not Linux)."""
+    enabled · disabled · foreign (a SYSTEM-scope unit we DON'T own) ·
+    none · unsupported (no systemd / not Linux).
+
+    A system-scope unit carrying _LLM_UNIT_MARKER is OURS and reports
+    enabled/disabled like any other — the old code called every system unit
+    `foreign`, which was right when hivv only ever wrote user units and
+    would have made a system-wide install unmanageable from its own CLI."""
     if sys.platform == "darwin":
         # The LaunchAgent IS the boot unit on macOS — same words as the
         # agent's own `hivv boot` probe. RunAtLoad in the plist is the
@@ -31744,9 +35030,14 @@ def _llm_boot_probe() -> tuple[str, str]:
         return ("enabled" if auto else "disabled", "LaunchAgent org.hivv.llm")
     if sys.platform != "linux" or not shutil.which("systemctl"):
         return "unsupported", ""
+    # On a system-wide box the SYSTEM unit is the install; a leftover user
+    # unit from before must not shadow it, or `boot off` would disable the
+    # wrong file and leave the shared copy still starting at boot.
+    _first = ("system", "--user") if _llm_detect_scope() == "system" \
+        else ("--user", "system")
     for unit in ("llama.service", "llama-server.service") + tuple(
             u for u in _llm_unit_names() if u.startswith("llama-gpu")):
-        for scope in ("--user", "system"):
+        for scope in _first:
             cmd = ["systemctl"] + (["--user"] if scope == "--user" else []) + \
                   ["show", unit, "-p", "LoadState,UnitFileState", "--no-pager"]
             try:
@@ -31757,7 +35048,10 @@ def _llm_boot_probe() -> tuple[str, str]:
             if "LoadState=" not in out or "LoadState=not-found" in out:
                 continue                     # this scope has no such unit
             if scope == "system":
-                return "foreign", unit       # someone else's — never touch
+                # Ours (marker) is a real install; anything else belongs to
+                # somebody else and is never touched.
+                if not _llm_unit_is_ours(_llm_system_unit_file(unit)):
+                    return "foreign", unit
             if "UnitFileState=enabled" in out:
                 return "enabled", unit
             return "disabled", unit
@@ -31791,13 +35085,26 @@ def _llm_boot_probe() -> tuple[str, str]:
 def _llm_boot_enable(model: str, port: int, host: str, ctx: int,
                      gpu: int | None = None,
                      unit: str = "",
-                     np: int | None = None) -> tuple[bool, str]:
-    """Install + ENABLE a systemd USER unit for llama-server (start at login).
+                     np: int | None = None,
+                     scope: str = "") -> tuple[bool, str]:
+    """Install + ENABLE the boot unit for llama-server.
 
-    Deliberately `enable` WITHOUT `--now`: `llm setup` already has a server on
-    the port, and a second spawn would fight it for the bind. The unit name is
+    scope "" (default) = whatever this box already is — _llm_detect_scope(),
+    so re-running `boot on` on a system-wide box keeps it system-wide instead
+    of quietly adding a second, per-user unit beside it. "user" and "system"
+    force the choice.
+
+    USER scope: a systemd USER unit (start at login), deliberately `enable`
+    WITHOUT `--now` — `llm setup` already has a server on the port, and a
+    second spawn would fight it for the bind. The unit name is
     `llama.service` on purpose — start/stop/restart already know these names
-    (one owner, both directions). Refuses to touch a system-scope unit."""
+    (one owner, both directions).
+
+    SYSTEM scope hands off to _llm_boot_enable_system (shared tree, machine
+    boot). Refuses to touch a system-scope unit we did NOT write."""
+    scope = (scope or _llm_detect_scope()).strip().lower()
+    if scope == "system":
+        return _llm_boot_enable_system(model, port, host, ctx, unit=unit, np=np)
     if _LLM_HOME_OWNER:
         # A "sudo hivv llm setup" run reaches here at the boot question: a
         # root shell has no --user session for the logged-in user, so
@@ -31871,10 +35178,171 @@ WantedBy=default.target
     return True, f"{unit} enabled — the LLM now starts automatically on boot (unit: {svc_path})"
 
 
-def _llm_boot_disable() -> tuple[bool, str]:
+def _llm_boot_enable_system(model: str, port: int, host: str, ctx: int,
+                             unit: str = "",
+                             np: int | None = None) -> tuple[bool, str]:
+    """Install + ENABLE the SYSTEM-scope unit — the shared, machine-wide LLM.
+
+    One copy of llama.cpp and one GGUF under _LLM_SYSTEM_ROOT, served by a
+    unit in /etc/systemd/system that runs as the unprivileged `hivv` user
+    and comes up at boot with nobody logged in. Every account on the box then
+    reaches the same server on 127.0.0.1:PORT.
+
+    Needs root — it writes outside $HOME — so a non-root run refuses with
+    the exact command rather than half-installing.
+
+    Linux only, deliberately: a SYSTEM LaunchDaemon on macOS and a Windows
+    service are different pieces of work with different privilege models,
+    and untested boot code that silently fails to boot is exactly the lie
+    this repo refuses to tell. Elsewhere the FILES are still shared
+    (_LLM_SYSTEM_ROOT); only the auto-start half is missing, and saying so
+    beats inventing a service manager."""
+    if sys.platform != "linux":
+        return False, (f"system-wide boot is wired for systemd (linux) — this "
+                       f"is {sys.platform}. The model IS shared in "
+                       f"{_LLM_SYSTEM_ROOT}; start it with: {APP} start llm")
+    if not _llm_is_root():
+        return False, (f"system-wide needs root — run: sudo {APP} llm "
+                       f"boot on --scope system")
+    import shlex
+    if not unit:
+        unit = "llama.service"
+    # TWO UNITS, ONE PORT. A box going from per-user to system-wide would
+    # end up with both enabled, and at the next reboot they race for the
+    # bind — one loses every time, systemd restart-storms it, and the
+    # operator sees a model that is sometimes there. Refuse rather than
+    # install a race ("one owner, both directions" — same rule the
+    # start/stop paths keep).
+    try:
+        r = subprocess.run(["systemctl", "--user", "is-enabled", unit],
+                           capture_output=True, text=True, timeout=8)
+        if r.returncode == 0 and (r.stdout or "").strip() == "enabled":
+            return False, (
+                f"a per-user {unit} is already enabled — it and a system "
+                f"unit would fight for :{port} at boot. Turn the per-user "
+                f"one off first: {APP} llm boot off")
+    except Exception:
+        pass
+    info = _GGUF_MODELS.get(model)
+    model_path = os.path.join(_LLAMA_CPP_MODELS, info["file"]) if info else ""
+    srv_bin = _llama_server_bin()
+    if not info or not os.path.exists(model_path):
+        return False, f"model file for {model} is missing — {APP} llm pull-gguf {model}"
+    if not os.access(srv_bin, os.X_OK):
+        return False, f"llama-server missing — {APP} llm install-llama --auto"
+
+    # The service user: unprivileged on purpose. A model server that parses
+    # downloaded files must not run as root; `hivv` owns its own tree so the
+    # unit can read it and nothing else on the box can be written by it.
+    svc_user = _LLM_SYSTEM_USER
+    if not _llm_user_exists(svc_user):
+        # FileNotFoundError here would be a traceback mid-install — the exact
+        # failure this repo bans (Alpine ships adduser, not useradd). Every
+        # branch ends in a verdict, never an exception.
+        made = False
+        for argv in (
+                ["useradd", "--system", "--home-dir", _LLM_SYSTEM_ROOT,
+                 "--no-create-home", "--shell", "/usr/sbin/nologin", svc_user],
+                ["adduser", "-S", "-H", "-D", "-h", _LLM_SYSTEM_ROOT,
+                 "-s", "/sbin/nologin", svc_user]):
+            try:
+                r = subprocess.run(argv, capture_output=True, text=True,
+                                   timeout=30)
+            except (OSError, subprocess.SubprocessError):
+                continue                      # this tool is not on this box
+            if r.returncode == 0 or _llm_user_exists(svc_user):
+                made = True
+                break
+        if not made:
+            return False, (
+                f"could not create the {svc_user} service user "
+                f"(need useradd or adduser) — create it, then re-run: "
+                f"sudo {APP} llm boot on --scope system")
+    # root built the tree; the service user must be able to READ it.
+    for p in (_LLM_SYSTEM_ROOT, _LLAMA_CPP_DIR, _LLAMA_CPP_BIN, _LLAMA_CPP_MODELS):
+        if os.path.isdir(p):
+            try:
+                subprocess.run(["chown", "-R", f"{svc_user}:{svc_user}", p],
+                               capture_output=True, timeout=60)
+            except (OSError, subprocess.SubprocessError):
+                # chown is best-effort: world-readable perms still let the
+                # unit serve. Never abort an install over it.
+                pass
+
+    _cfg = _llm_config()
+    if np is not None:
+        _cfg = dict(_cfg)
+        _cfg["np"] = int(np)
+    parts = [srv_bin, "-m", model_path, "-c", str(ctx),
+             "--host", host, "--port", str(port)] + _llm_extra_args(_cfg)
+    cmdline = " ".join(shlex.quote(p.replace("%", "%%")) for p in parts)
+    gpu_env = _llm_gpu_env({})
+    env_lines = "".join(f"Environment={k}={v}\n" for k, v in gpu_env.items())
+    svc_path = Path(_llm_system_unit_file(unit))
+    content = f"""[Unit]
+Description=hivv local LLM — llama-server ({model}) — shared by every user
+After=network.target
+# crash-loop bound: 3 starts / 5 min then failed, not an endless restart storm
+StartLimitIntervalSec=300
+StartLimitBurst=3
+{_LLM_UNIT_MARKER}
+
+[Service]
+Type=simple
+User={svc_user}
+Group={svc_user}
+{env_lines}ExecStart={cmdline}
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
+"""
+    try:
+        svc_path.parent.mkdir(parents=True, exist_ok=True)
+        svc_path.write_text(content)
+    except OSError as e:
+        return False, f"could not write {svc_path}: {e}"
+    if _systemctl("", "daemon-reload") != 0:
+        return False, "systemctl daemon-reload failed"
+    if _systemctl("", "enable", unit) != 0:
+        return False, f"systemctl enable {unit} failed — see: systemctl status {unit}"
+    if not _llm_alive_port(port):
+        _systemctl("", "start", unit)
+        for _ in range(60):          # 30s — a big GGUF cold-loads slowly
+            if _llm_alive_port(port):
+                break
+            time.sleep(0.5)
+    if not _llm_alive_port(port):
+        return False, (f"{unit} enabled but not answering on :{port} "
+                       f"— see: journalctl -u {unit} -n 50")
+    _llm_set_scope("system")   # paths now point at the shared tree
+    return True, (f"{unit} enabled (system-wide) — the LLM starts at boot for "
+                  f"EVERY user, served as {svc_user} (unit: {svc_path})")
+
+
+def _llm_user_exists(name: str) -> bool:
+    try:
+        import pwd
+        pwd.getpwnam(name)
+        return True
+    except Exception:
+        return False
+
+
+def _llm_boot_disable(scope: str = "") -> tuple[bool, str]:
     """Turn boot auto-start OFF. The RUNNING server is left alone (it stops at
-    reboot); `boot on` re-enables the same unit file."""
+    reboot); `boot on` re-enables the same unit file.
+
+    scope "" (default) = whatever this box's unit actually is, so one plain
+    `hivv llm boot off` works on both a per-user and a system-wide install."""
     state, unit = _llm_boot_probe()
+    # Scope follows THE UNIT the probe found, not a separate detection: one
+    # source of truth, and `boot off` can never disable one file while the
+    # other one is what actually starts. An explicit --scope still wins.
+    _is_system = bool(unit) and _llm_unit_is_ours(_llm_system_unit_file(unit))
+    if (scope or ("system" if _is_system else "")) == "system":
+        return _llm_boot_disable_system(unit)
     if sys.platform == "darwin":
         plist = _llm_launchd_plist()
         if not plist.exists():
@@ -31903,6 +35371,41 @@ def _llm_boot_disable() -> tuple[bool, str]:
         return False, f"systemctl --user disable {unit} failed"
     return True, (f"{unit} disabled — boot start OFF; the RUNNING server keeps "
                   f"serving until reboot (stop it: {APP} stop llm)")
+
+
+def _llm_boot_disable_system(unit: str = "") -> tuple[bool, str]:
+    """Remove the SYSTEM-scope boot unit — the shared, machine-wide install.
+
+    The unit FILE is the authority here, not `_llm_boot_probe()`: the probe
+    may have found the per-user unit sitting on the same box, and acting on
+    that would disable the wrong file while the shared copy kept starting at
+    boot. Disables it and DELETES it (a disabled-but-present unit is still a
+    unit, and `boot status` would keep reporting it). The running server is
+    left alone, same promise as user scope: it stops at reboot."""
+    if sys.platform != "linux" or not shutil.which("systemctl"):
+        return False, "no systemd here — nothing to disable"
+    if not unit:
+        unit = "llama.service"
+    path = _llm_system_unit_file(unit)
+    if not os.path.exists(path):
+        return False, "no system-wide LLM boot unit installed"
+    if not _llm_unit_is_ours(path):
+        return False, (f"{unit} is system-scope but was not written by hivv — "
+                       f"disable it where it was made (sudo systemctl disable {unit})")
+    if not _llm_is_root():
+        _cmd = "sudo " if sys.platform != "win32" else ""
+        return False, (f"system-wide needs root — run: "
+                       f"{_cmd}{APP} llm boot off --scope system")
+    if _systemctl("", "disable", unit) != 0:
+        return False, f"systemctl disable {unit} failed"
+    try:
+        os.remove(path)
+        _systemctl("", "daemon-reload")
+    except OSError as e:
+        return False, f"could not remove {path}: {e}"
+    _llm_set_scope("user")   # this box is per-user again
+    return True, (f"{unit} removed (system-wide) — boot start OFF; the RUNNING "
+                  f"server keeps serving until reboot (stop it: {APP} stop llm)")
 
 
 def cmd_llm_serve_llama(args):
@@ -31973,7 +35476,8 @@ def cmd_llm_serve_llama(args):
 
     cmd = [srv_bin, "-m", model_path, "-c", str(ctx_size), "--host", host,
            "--port", str(port)] + _llm_extra_args(_cfg)
-    g_ok, g_msg = _llm_vram_gate(model_path, port)
+    g_ok, g_msg = _llm_vram_gate(model_path, port,
+                                 offload=_llm_effective_offload(_cfg))
     if not g_ok:
         die(g_msg)
     if g_msg:
@@ -32028,26 +35532,38 @@ def cmd_llm_boot(args) -> None:
     """Boot persistence for the LOCAL LLM — the third leg of the flow
     (install → run → boot), kept as its own tool so each step works alone:
 
-      hivv llm boot          report   (default)
-      hivv llm boot on       install + enable the systemd user unit
-      hivv llm boot off      disable it (the RUNNING server keeps serving)
+      hivv llm boot                 report   (default)
+      hivv llm boot on              install + enable the boot unit
+      hivv llm boot off             disable it (the RUNNING server keeps serving)
+      hivv llm boot on --scope system   the SHARED install: one copy for every
+                                        user, starts at boot (needs sudo)
 
     Mirrors `hivv boot` (the agent's) on purpose: same words, same meaning."""
     action = str(getattr(args, "action", None) or "status").lower()
+    scope = str(getattr(args, "scope", None) or "").strip().lower()
+    if scope and scope not in ("user", "system"):
+        die(f"unknown --scope {scope!r} — use --scope user or --scope system")
+    # Refuse an impossible scope BEFORE the model check, or a box without a
+    # configured model gets "no LLM configured" and never learns that the
+    # real blocker is root. boot=True: this IS the boot command, so a box
+    # with no service manager must say that rather than ask for elevation
+    # it cannot use.
+    if action in ("on", "yes", "enable", "enabled") and scope:
+        _llm_scope_supported(scope, boot=True, cmd="llm boot on")
     model, port, host, ctx = _llm_effective()
     state, unit = _llm_boot_probe()
 
     if action in ("on", "yes", "enable", "enabled"):
         if not model:
             die(f"no LLM configured — set one up first: {APP} llm setup")
-        okb, msg = _llm_boot_enable(model, port, host, ctx)
+        okb, msg = _llm_boot_enable(model, port, host, ctx, scope=scope)
         print(("  \033[32m✓\033[0m " if okb else "  \033[31m✗\033[0m ") + msg)
-        if okb and sys.platform.startswith("linux"):
+        if okb and scope != "system" and sys.platform.startswith("linux"):
             print(f"  hint: headless box? start without any login: sudo loginctl enable-linger $USER")
         sys.exit(0 if okb else 1)
 
     if action in ("off", "no", "disable", "disabled"):
-        okb, msg = _llm_boot_disable()
+        okb, msg = _llm_boot_disable(scope=scope)
         print(("  \033[32m✓\033[0m " if okb else "  \033[31m✗\033[0m ") + msg)
         sys.exit(0 if okb else 1)
 
@@ -32056,8 +35572,11 @@ def cmd_llm_boot(args) -> None:
 
     # status (default)
     print(f"\033[1m{APP} llm boot\033[0m — start the local LLM automatically at boot")
+    _is_system = (state in ("enabled", "disabled")
+                  and _llm_unit_is_ours(_llm_system_unit_file(unit)))
+    _when = "at boot, for EVERY user" if _is_system else "at login, for you"
     if state == "enabled":
-        print(f"  boot:  \033[32m✓ {unit} enabled\033[0m — starts automatically at login")
+        print(f"  boot:  \033[32m✓ {unit} enabled\033[0m — starts {_when}")
     elif state == "disabled":
         print(f"  boot:  \033[33m! {unit} installed but NOT enabled\033[0m   turn on: {APP} llm boot on")
     elif state == "foreign":
@@ -32066,6 +35585,7 @@ def cmd_llm_boot(args) -> None:
         print(f"  boot:  \033[33mno boot unit\033[0m — the LLM dies on reboot   fix: {APP} llm boot on")
     else:
         print(f"  boot:  (no systemd on this OS — start it by hand: {APP} llm serve-llama)")
+    print(f"  copy:  {'SHARED in ' + _LLM_SYSTEM_ROOT if _is_system else 'yours in ' + _LLM_HOME}")
     now = f"serving on :{port}" if _llm_alive_port(port) else "not running"
     print(f"  now:   {now}   model: {model or '(none configured)'}")
     if not model:
@@ -32239,7 +35759,8 @@ def cmd_llm_setup_multi(args, report: bool = True) -> None:
             except Exception:
                 pass
         # NOW the gate — the card is free, or the model is already on it.
-        g_ok, g_msg = _llm_vram_gate(mp, p["port"], gpu=p["gpu"])
+        g_ok, g_msg = _llm_vram_gate(mp, p["port"], gpu=p["gpu"],
+                                     offload=_llm_effective_offload())
         if not g_ok:
             warn(g_msg)
             continue
@@ -32263,9 +35784,16 @@ def cmd_llm_setup_multi(args, report: bool = True) -> None:
     # ── boot: one systemd user unit per card ───────────────────────────
     if yes and sys.platform == "linux" and shutil.which("systemctl"):
         print("  \033[1mboot\033[0m")
+        # Pass the RESOLVED scope, not the raw flag: `args.scope` is None when
+        # the choice came from the interactive menu, and _llm_boot_enable()
+        # would then re-detect from a unit file that does not exist yet —
+        # writing per-user units for a system-wide `--multi`. Files shared,
+        # boot not: half of what was asked for. _LLM_SCOPE is what
+        # _llm_ask_scope() already settled on for this run.
+        _scope = _LLM_SCOPE
         for p, _pid, _log in started:
             okb, bmsg = _llm_boot_enable(p["model"], p["port"], host, _ctx,
-                                         gpu=p["gpu"], np=1,
+                                         gpu=p["gpu"], np=1, scope=_scope,
                                          unit=f"llama-gpu{p['gpu']}.service")
             # Hoisted OUT of the f-string: a backslash inside an f-string
             # EXPRESSION is a SyntaxError before Python 3.12, and this line
@@ -32306,14 +35834,30 @@ def cmd_llm_setup(args) -> None:
     build llama.cpp (if missing) → download the GGUF (if missing) → serve it
     in the background → ASK about boot auto-start → print exactly what to run
     next. Each step is skipped when it's already done, so re-running is cheap
-    and safe."""
+    and safe.
+
+    SCOPE comes first, because it decides WHERE every later step lands:
+    --scope system builds once under _LLM_SYSTEM_ROOT and serves from a
+    SYSTEM boot unit, so the whole box shares one copy and it comes back at
+    reboot with nobody logged in."""
+    yes = bool(getattr(args, "yes", False))
+    fg = bool(getattr(args, "fg", False))
+    scope = _llm_ask_scope(getattr(args, "scope", None), yes=yes)
+
     _cfg = _llm_config()
-    model = str(getattr(args, "model", None) or _cfg.get("model") or "gemma-4:e2b")
+    # WHO DECIDES. An explicit --model, or a model already saved in the
+    # config, is a choice already made — honor it. Otherwise the HARDWARE
+    # picks the default (the tier engine, never a hardcoded 3.1 GB) and the
+    # person makes the real choice at the download step below.
+    _explicit = bool(getattr(args, "model", None)) or bool(_cfg.get("model"))
+    _specs = None
+    model = str(getattr(args, "model", None) or _cfg.get("model") or "")
+    if not model:
+        _specs = _llm_sys_specs()
+        model = _llm_default_pick(_specs)
     port = int(getattr(args, "port", None) or _cfg.get("port") or 8080)
     ctx = int(getattr(args, "ctx", None) or _cfg.get("ctx") or 4096)
     host = str(getattr(args, "host", None) or _cfg.get("host") or "127.0.0.1")
-    yes = bool(getattr(args, "yes", False))
-    fg = bool(getattr(args, "fg", False))
 
     if getattr(args, "multi", False):
         cmd_llm_setup_multi(args)
@@ -32349,7 +35893,9 @@ def cmd_llm_setup(args) -> None:
             return False
 
     print(f"\033[1m{APP} llm setup\033[0m — one-shot local LLM ({model} via llama.cpp)")
-    if _LLM_HOME_OWNER:
+    if scope == "system":
+        print(f"  \033[33msystem-wide — ONE shared copy in {_LLM_SYSTEM_ROOT}, served as {_LLM_SYSTEM_USER}\033[0m")
+    elif _LLM_HOME_OWNER:
         print(f"  \033[33mvia sudo — everything installs for {_LLM_HOME_OWNER} ({_LLM_HOME}), not root\033[0m")
     print(f"  \033[2mchoices (<3B): {_gguf_menu(compact=True)}\033[0m")
     if (sys.platform == "darwin" and _llm_gpu_offload_default()
@@ -32375,8 +35921,35 @@ def cmd_llm_setup(args) -> None:
         if not os.access(srv_bin, os.X_OK):
             die("build finished but llama-server is missing — see output above")
 
+    # NOTHING ON DISK YET, and nobody named a model → this is the moment
+    # to choose. The hardware picked the default; now several options go in
+    # front of the person (smallest first, with what fits the card printed
+    # beside each), so a slow box is never handed a 3.1 GB download it
+    # never asked for. `--yes`, an explicit choice and a non-TTY all skip
+    # the menu and take the hardware's pick.
+    if not _explicit and not yes and sys.stdin.isatty():
+        if _specs is None:
+            _specs = _llm_sys_specs()
+        if not os.path.exists(os.path.join(_LLAMA_CPP_MODELS,
+                                           _GGUF_MODELS[model]["file"])):
+            model = _llm_choose_download(model, _specs)
     info = _GGUF_MODELS[model]
     model_path = os.path.join(_LLAMA_CPP_MODELS, info["file"])
+
+    # RAM PREFLIGHT — before the download, before the spawn. A doomed spawn
+    # is worse than a refusal: llama-server bad_allocs at load and the user
+    # only ever sees rc=1 (2026-12-05). Free RAM, not MemTotal — a 16 GB
+    # box with 800 MB available cannot hold a 3 GB model either.
+    _avail = _mem_available_gb()
+    _need = float(info.get("size_gb") or 0) + 0.75   # weights + KV/compute floor
+    if _avail is not None and _avail < _need:
+        if os.environ.get("HIVV_LLM_FORCE_START"):
+            warn(f"forcing start with only {_avail} GB free RAM (needs ~{_need} GB)")
+        else:
+            die(f"{model} needs ~{_need} GB FREE RAM to load, only {_avail} GB are available.\n"
+                f"    free up memory first ({APP} free), or pick a smaller model: {APP} llm suggest\n"
+                f"    (override: HIVV_LLM_FORCE_START=1)")
+
     if os.path.exists(model_path):
         reason = _gguf_sanity(model_path, float(info.get("size_gb") or 0))
         if reason:
@@ -32393,6 +35966,41 @@ def cmd_llm_setup(args) -> None:
         if not os.path.exists(model_path):
             die("download failed — see output above")
 
+    if scope == "system" and sys.platform.startswith("linux"):
+        # SYSTEM scope on systemd: the unit owns the server, so there is no
+        # background process for us to spawn — a root-owned llama-server
+        # would be one the logged-in user could not stop. Write the unit,
+        # enable it, let IT start the model. Boot persistence is not a
+        # question here: a system unit IS the boot persistence.
+        print(f"  \033[1m[3/3]\033[0m handing the server to systemd (system-wide, as {_LLM_SYSTEM_USER})")
+        okb, bmsg = _llm_boot_enable_system(model, port, host, ctx)
+        mark = "\033[32m✓\033[0m " if okb else "\033[31m✗\033[0m "
+        print(f"  boot:    {mark}{bmsg}")
+        if not okb:
+            die(bmsg)
+        # Record it in the SHARED config, not just per-user state: state.json
+        # lives in each user's STATE_DIR, so a second account would read its
+        # OWN empty state and report "no model configured" while the shared
+        # copy serves. Config beats state in _llm_effective(), so this is
+        # the record every user is meant to see.
+        _shared = dict(_llm_config())
+        _shared.update({"model": model, "port": port,
+                        "host": host, "ctx": ctx})
+        _llm_config_save(_shared)
+        _llm_state_set(model=model, port=port, host=host, ctx=ctx, pid=0)
+        print()
+        print(f"  \033[32m✓ {model} is live on http://{host}:{port}\033[0m")
+        print(f"  \033[2msystem-wide: every user on this box shares it; it starts at boot.\033[0m")
+        print(f"  \033[2mcopy: {_LLM_SYSTEM_ROOT}   ·   config: {_LLM_CONFIG_FILE}\033[0m")
+        print()
+        print(f"  \033[1m→ next commands:\033[0m")
+        print(f"    {APP} chat \"hi\"          # ask it — receipt shows answered-by")
+        print(f"    {APP} llm status         # detect + bench + suggest")
+        print(f"    {APP} llm boot off --scope system   # back to per-user")
+        print()
+        print(f"  manage:  {APP} stop llm · {APP} restart llm · {APP} llm boot status")
+        return
+
     if _llama_alive(port):
         print(f"  \033[32m[3/3]\033[0m ✓ already serving on :{port} — reusing it")
         # ADOPT the running server WITH its pid: a previous setup run that
@@ -32405,9 +36013,26 @@ def cmd_llm_setup(args) -> None:
         cmd_llm_serve_llama(_ArgNamespace(model=model, port=port, ctx=ctx, host=host))
         return
     else:
+        # PORT PREFLIGHT — spawn only into a FREE port. `_llama_alive` said
+        # False (nothing answers the llama API here), so any listener we
+        # find is a squatter or a half-dead llama; spawning anyway dies rc=1
+        # with 'address already in use', and the user never sees why
+        # (ezra, 2026-12-05: [3/3] starting… exited early (rc=1)).
+        _holders = _port_listeners(port)
+        if _holders:
+            _pid, _comm = _holders[0]
+            if "llama" in _comm and "ollama" not in _comm:
+                # Could be wedged — or still cold-loading (a listener that
+                # answers nothing YET). Say both; killing a loader is safe.
+                die(f"port {port} is held by a llama-server (pid {_pid}) that isn't answering yet —\n"
+                    f"    either it is still loading the model (wait ~60s and re-run this), or it is wedged:\n"
+                    f"    {APP} stop llm && {APP} start llm")
+            die(f"port {port} is in use by another program ({_comm}, pid {_pid}) — llama-server cannot bind it.\n"
+                f"    stop that program, or serve elsewhere: {APP} llm setup --port {port + 1} --yes")
         cmd = [srv_bin, "-m", model_path, "-c", str(ctx), "--host", host,
                "--port", str(port)] + _llm_extra_args()
-        g_ok, g_msg = _llm_vram_gate(model_path, port)
+        g_ok, g_msg = _llm_vram_gate(model_path, port,
+                                     offload=_llm_effective_offload())
         if not g_ok:
             die(g_msg)
         if g_msg:
@@ -32435,7 +36060,7 @@ def cmd_llm_setup(args) -> None:
         for _ in range(120):   # up to 60s — a 2.5 GB GGUF cold-loads slowly
             time.sleep(0.5)
             if proc.poll() is not None:
-                die(f"llama-server exited early (rc={proc.returncode}) — see {log_path}")
+                die(_llama_fail_msg(log_path, proc.returncode))
             if _llama_alive(port):
                 up = True
                 break
@@ -32456,6 +36081,19 @@ def cmd_llm_setup(args) -> None:
     # --- boot: an installed LLM should survive a reboot. ASK (AGENTS rule),
     # default yes — but never hang: --yes answers it, no TTY skips with the
     # exact command (yalla 2026-11-18).
+    if scope == "system" and not sys.platform.startswith("linux"):
+        # Do not ask a question this box cannot say yes to: there is no
+        # systemd here, so the answer would be a refusal we already know.
+        print(f"  boot:    (system-wide auto-start is linux/systemd only — "
+              f"the shared copy in {_LLM_SYSTEM_ROOT} starts with: {APP} start llm)")
+        print()
+        print(f"  \033[1m→ next commands:\033[0m")
+        print(f"    {APP} chat \"hi\"          # ask it — receipt shows answered-by")
+        print(f"    {APP} llm status         # detect + bench + suggest")
+        print(f"    {APP} start llm          # start the shared copy")
+        print()
+        print(f"  manage:  {APP} stop llm · {APP} restart llm")
+        return
     bstate, bunit = _llm_boot_probe()
     if bstate == "enabled":
         print(f"  boot:    \033[32m✓ {bunit} enabled — auto-starts at boot\033[0m")
@@ -32476,7 +36114,10 @@ def cmd_llm_setup(args) -> None:
         else:
             print(f"  boot:    skipped (not a TTY) — enable later: {APP} llm boot on")
         if want:
-            okb, bmsg = _llm_boot_enable(model, port, host, ctx)
+            # Pass the scope we resolved: leaving it to _llm_detect_scope()
+            # would re-derive it, and on a box that used to be system-wide
+            # `--scope user` would silently write the SYSTEM unit back.
+            okb, bmsg = _llm_boot_enable(model, port, host, ctx, scope=scope)
             mark = "\033[32m✓\033[0m " if okb else "\033[31m✗\033[0m "
             print(f"  boot:    {mark}{bmsg}")
             if okb and sys.platform.startswith("linux"):
@@ -33512,6 +37153,85 @@ def _dial_url(port: int | None = None) -> str:
     return f"http://127.0.0.1:{port or _dial_port()}/v1"
 
 
+# The shim's last-good route list, PERSISTED (HIVV_FAILOVER_PLAN Phase 1B).
+# It used to live only in memory, so a shim restart during a hub outage
+# forgot every route it knew and answered 502 on cold start. Saved on every
+# successful dial, loaded at startup: stale stick-tickets and dead bee
+# addresses are SAFE to load — the per-candidate rotation (5s connect,
+# rotate on ≥500) sheds whatever no longer answers. 0600: routes carry HMAC
+# tickets. A corrupt file is a clean cold start (L4), never a crash.
+DIAL_ROUTES_FILE = STATE_DIR / "dial-routes.json"
+
+
+def _dial_routes_save(routes: dict) -> None:
+    """Persist last_good atomically. No candidates → nothing to remember."""
+    try:
+        cands = routes.get("candidates") or []
+        if not cands:
+            return
+        payload = {"saved_at": int(time.time()),
+                   "dial_id": str(routes.get("dial_id") or ""),
+                   "candidates": list(cands)}
+        tmp = DIAL_ROUTES_FILE.with_name(DIAL_ROUTES_FILE.name + ".tmp")
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            json.dump(payload, f)
+        os.replace(tmp, DIAL_ROUTES_FILE)
+    except OSError:
+        pass   # remembering a route must never break the dial
+
+
+def _dial_routes_load() -> dict:
+    """{'dial_id', 'candidates'} from disk, or {} (absent/corrupt/empty —
+    L4: a broken file is a clean cold start, not a dead shim)."""
+    try:
+        st = json.loads(DIAL_ROUTES_FILE.read_text())
+        if not isinstance(st, dict):
+            return {}
+        cands = st.get("candidates")
+        if not isinstance(cands, list) or not cands:
+            return {}
+        good = [c for c in cands if isinstance(c, dict)]
+        if not good:
+            return {}
+        return {"dial_id": str(st.get("dial_id") or ""), "candidates": good}
+    except (OSError, json.JSONDecodeError, ValueError):
+        return {}
+
+
+def _local_key_candidates() -> list:
+    """The stored-keys tier of the shim's ladder (Phase 3, HIVV_FAILOVER_PLAN).
+
+    Built fresh from $STATE_DIR/keys/*.json on every request, so a deleted
+    key disappears at once. The candidates carry NAMES, endpoints and
+    dialects — NEVER key material (L2): the Authorization header is built
+    from the file itself at request time, not from any route cache. This is
+    what makes OpenCode survive a total outage with ONE baseURL: the shim
+    still answers when the hub and every bee are gone, from the keys the
+    user already has."""
+    out = []
+    for rec in _key_list():
+        base = str(rec.get("api_endpoint") or "")
+        api_key = str(rec.get("api_key") or "")
+        if not base or not api_key:
+            continue
+        dialect = str(rec.get("format") or "openai")
+        model = (str(rec.get("model") or "")
+                 or (_key_default_model(rec.get("provider")) or ""))
+        out.append({
+            "transport": "local-key",
+            "endpoint": _key_chat_url(base, dialect),
+            "node_id": f"key:{rec.get('name') or 'key'}",
+            "label": str(rec.get("name") or "key"),
+            "provider": str(rec.get("provider") or rec.get("name") or "key"),
+            "dialect": dialect,
+            "model": model,
+            "stick_key": None,
+            "ticket": "",
+        })
+    return out
+
+
 def _dial_off_marker() -> Path:
     """`hivv dial off` leaves this file; `hivv dial on` removes it.
     While it exists setup must NOT auto-start the shim (the user said no)."""
@@ -34375,6 +38095,11 @@ def cmd_setup(args) -> None:
         # SUB-VERBS parse; this branch is the same flow for a direct
         # caller, and the fallback when the rewrite does not apply.)
         return cmd_keys(args)
+    if plan and _key_looks_like_secret(plan):
+        # `hivv setup <key>` is `hivv key <key>` - paste a key, and
+        # everything follows. One verb, three spellings, one flow.
+        args.name = plan
+        return cmd_key_auto(args)
     if plan:
         die(f"unknown setup {plan!r} — try: {APP} setup auto · {APP} setup keys")
     det = _setup_detect()
@@ -35166,6 +38891,12 @@ def cmd_dial(args) -> None:
     cache_lock = threading.Lock()
     cache = {"dial_id": "", "candidates": [], "ts": 0.0}
     last_good = {"dial_id": "", "candidates": []}
+    # Phase 1B: a restart DURING an outage must not forget the routes the
+    # previous shim knew — load them (corrupt file = clean cold start).
+    _lg = _dial_routes_load()
+    if _lg:
+        last_good["dial_id"] = _lg["dial_id"]
+        last_good["candidates"] = _lg["candidates"]
     _refresh = {"on": False}
     created = int(time.time())
     models = [
@@ -35176,9 +38907,24 @@ def cmd_dial(args) -> None:
         ("private", "hivv private — local/hive only"),
     ]
 
-    def _dial_blocking(auth, prompt_est, tools, mode, model):
+    def _dial_blocking(auth, prompt_est, tools, mode, model, probe=False):
         """Synchronous dial: hub → else last_good → else (None, None).
-        Only the FIRST dial (or a heal after total failure) ever blocks."""
+        Only the FIRST dial (or a heal after total failure) ever blocks.
+
+        Hub circuit breaker (HIVV_FAILOVER_PLAN Phase 1A): a FOREGROUND
+        dial skips a hub the breaker already knows is dead and serves
+        last_good instantly — a hub outage must not kill the shim.
+        Background refreshes pass probe=True and ride THROUGH the window
+        so the shim detects recovery itself; after the window the state
+        is 'probe' and the first dial attempts again either way. Only the
+        PUBLIC hub is consulted — a --hub pin is someone else's health."""
+        _is_public_hub = hub.rstrip("/") == HUB.rstrip("/")
+        if _is_public_hub and not probe:
+            if _hub_health_state()[0] == "down":
+                with cache_lock:
+                    if last_good["candidates"]:
+                        return list(last_good["candidates"]), last_good["dial_id"]
+                return None, None
         payload = json.dumps({
             "prompt_est": int(prompt_est), "tools": bool(tools),
             "mode": mode or "balanced", "model": model,
@@ -35193,6 +38939,8 @@ def cmd_dial(args) -> None:
         try:
             with urllib.request.urlopen(req, timeout=6) as r:
                 data = json.loads(r.read().decode("utf-8", "replace"))
+            if _is_public_hub:
+                _hub_health_note_ok()
             cands = data.get("candidates") if isinstance(data, dict) else None
             if isinstance(cands, list) and cands:
                 with cache_lock:
@@ -35201,9 +38949,16 @@ def cmd_dial(args) -> None:
                     cache["ts"] = time.time()
                     last_good["dial_id"] = cache["dial_id"]
                     last_good["candidates"] = list(cands)
+                    _dial_routes_save(last_good)   # Phase 1B: survive a restart
                 return list(cands), cache["dial_id"]
+        except urllib.error.HTTPError:
+            # The hub ANSWERED (429 / 503 / 5xx / 404) — unhappy ≠ down (L5).
+            if _is_public_hub:
+                _hub_health_note_ok()
         except Exception:
-            pass   # 429 / 503 / 5xx / 404 / network → "hub unavailable"
+            # Socket-level only — this is what feeds the breaker (L5).
+            if _is_public_hub:
+                _hub_health_note_netfail("dial")
         with cache_lock:
             if last_good["candidates"]:
                 return list(last_good["candidates"]), last_good["dial_id"]
@@ -35225,7 +38980,10 @@ def cmd_dial(args) -> None:
         if have:
             def _bg():
                 try:
-                    _dial_blocking(auth, prompt_est, tools, mode, model)
+                    # probe=True: background refreshes ride THROUGH an open
+                    # breaker window so the shim detects recovery on its own.
+                    _dial_blocking(auth, prompt_est, tools, mode, model,
+                                   probe=True)
                 finally:
                     _refresh["on"] = False
             if kick:
@@ -35254,6 +39012,8 @@ def cmd_dial(args) -> None:
     def _report(cand, ok, latency_ms):
         """Fire-and-forget: tell the hub how the forwarded request went."""
         transport = cand.get("transport")
+        if transport == "local-key":
+            return   # the hub did NOT route this — never claim it did (L3)
         if transport not in ("direct", "hub", "relay"):
             transport = "direct"
 
@@ -35312,7 +39072,8 @@ def cmd_dial(args) -> None:
                         age = int(time.time() - cache["ts"]) if cache["ts"] else 0
                     self._send_json(200, {"ok": True, "shim": "hivv-dial",
                                           "pid": os.getpid(),
-                                          "candidates": n, "cache_age_s": age})
+                                          "candidates": n, "cache_age_s": age,
+                                          "provider_keys": len(_key_list())})
                     return
                 if path == "/v1/models":
                     data = [{"id": mid, "object": "model", "created": created,
@@ -35363,6 +39124,12 @@ def cmd_dial(args) -> None:
                 # ── 2. dial the hub (cached 60s; last_good forever) ─
                 cands, _dial_id = _dial(auth, len(raw) // 4,
                                          bool(body.get("tools")), mode, model)
+                # Phase 3: the stored-keys tier — AFTER the bees/hub, so a key
+                # only speaks when the hive cannot, and present even when the
+                # dial came back empty (cold start + hub down). Never under
+                # --pin: a pin is an explicit choice of ONE target.
+                if not pin:
+                    cands = list(cands or []) + _local_key_candidates()
                 if not cands:
                     self._send_json(502, {"error": {
                         "message": "hivv dial: hub unreachable and no cached route",
@@ -35395,6 +39162,15 @@ def cmd_dial(args) -> None:
                 # NB: Content-Length is per-candidate — a direct bee may get
                 # the model field rewritten (_fwd_payload), which changes size.
 
+                # The stored-key records, read ONCE per request and only when
+                # a key candidate is actually in the list (L2: memory only —
+                # nothing here is written to disk or logs).
+                key_recs = None
+                if any(isinstance(c, dict) and c.get("transport") == "local-key"
+                       for c in cands):
+                    key_recs = {str(r.get("name") or ""): r
+                                for r in _key_list()}
+
                 chosen = None
                 status = 0
                 stream_err = None    # upstream transport error (no rotation once committed)
@@ -35409,6 +39185,20 @@ def cmd_dial(args) -> None:
                     fwd.pop("X-Hivv-Ticket", None)   # ticket is per-candidate
                     if cand.get("ticket"):
                         fwd["X-Hivv-Ticket"] = str(cand["ticket"])
+                    if cand.get("transport") == "local-key":
+                        # The client's HIVV credential means nothing to a
+                        # provider: the STORED key speaks for this box, in the
+                        # dialect the provider needs, read from the file at
+                        # request time. Key deleted since the dial → this
+                        # candidate is skipped (the ladder keeps rotating).
+                        krec = (key_recs or {}).get(str(cand.get("label") or ""))
+                        if not krec or not krec.get("api_key"):
+                            continue
+                        fwd.pop("Authorization", None)
+                        fwd.pop("x-api-key", None)
+                        fwd.update(_key_auth_headers(
+                            str(krec["api_key"]),
+                            str(cand.get("dialect") or "openai")))
                     payload = _fwd_payload(raw, body, cand)
                     fwd["Content-Length"] = str(len(payload))
                     conn = None
@@ -35435,6 +39225,14 @@ def cmd_dial(args) -> None:
                                     self.send_header(hk, hv.replace("\r", " ").replace("\n", " "))
                                 except Exception:
                                     pass   # skip an unencodable header, keep the stream
+                            if chosen.get("transport") == "local-key":
+                                # L3: say WHO answered — the provider never
+                                # sends this itself, and the hub was not in
+                                # the path at all.
+                                self.send_header(
+                                    "X-Hivv-Answered-By",
+                                    f"{chosen.get('provider')}/{chosen.get('model')}"
+                                    f" (direct, local-key)")
                             self.send_header("Cache-Control", "no-cache")
                             self.send_header("Connection", "close")
                             self.end_headers()
@@ -35488,7 +39286,7 @@ def cmd_dial(args) -> None:
                     return
                 ok = status < 500 and stream_err is None
                 transport = chosen.get("transport")
-                if transport not in ("direct", "hub", "relay"):
+                if transport not in ("direct", "hub", "relay", "local-key"):
                     transport = "direct"
                 print(f"[DIAL] {time.strftime('%H:%M:%S')} "
                       f"{chosen.get('node_id') or '?'} {chosen.get('model') or '?'} "
@@ -35578,20 +39376,41 @@ def build_parser() -> argparse.ArgumentParser:
         sp.add_argument("--hub", default=None, help=f"override hub URL (default {HUB})")
 
     # operator / local
-    sp = sub.add_parser("start",    help="start the local hivv agent (+ managed LLM)")
+    # --scope answers the "all users or just you?" question that `hivv start`
+    # and `hivv boot yes` ask when a box has never decided. Passing it skips
+    # the prompt — which is what a script, a CI run, or somebody who already
+    # knows their answer needs. It maps to systemctl --user vs a system unit.
+    def add_boot_scope(sp):
+        sp.add_argument("--scope", choices=("user", "system"), default=None,
+                        help="whose auto-start: user (this account) · system "
+                             "(every account, needs sudo). Omitted = ask, when undecided")
+
+    sp = sub.add_parser("start",    help="start agent + tool server + set auto-start (alias: on)")
     sp.add_argument("what", nargs="?", choices=("all", "agent", "llm", "ollama"), default="all",
                     help="all (default) = agent + managed LLM · or just one part")
-    sp = sub.add_parser("stop",     help="stop the local hivv agent (+ managed LLM)")
+    add_boot_scope(sp)
+    sp = sub.add_parser("stop",     help="stop agent + tool server + turn auto-start off (alias: off)")
     sp.add_argument("what", nargs="?", choices=("all", "agent", "llm", "ollama"), default="all",
                     help="all (default) = agent + managed LLM · or just one part")
-    sp = sub.add_parser("restart",  help="restart agent + LLM (partial: agent|llm|ollama)")
+    add_boot_scope(sp)
+    sp = sub.add_parser("restart",  help="restart agent + tool server (partial: agent|llm|ollama)")
     sp.add_argument("what", nargs="?", choices=("all", "agent", "llm", "ollama"), default="all",
                     help="all (default) = agent + managed LLM · or just one part")
+    add_boot_scope(sp)
+    # `on` / `off` are ALIASES: cmd_on calls cmd_start, cmd_off calls
+    # cmd_stop, one line each, so the pair can never drift from the real
+    # thing. They carry no `what` because there is nothing to choose — the
+    # whole stack is what somebody typing `hivv on` means.
+    sp = sub.add_parser("on",       help="alias for `start` — bring the whole box up")
+    add_boot_scope(sp)
+    sp = sub.add_parser("off",      help="alias for `stop` — take the whole box down")
+    add_boot_scope(sp)
 
     sp = sub.add_parser("status",   help="pid, uptime, last heartbeat, last error")
     sp = sub.add_parser("boot",     help="auto-start the agent at login (yes|no|on|off)")
     sp.add_argument("state", nargs="?", default=None,
                     help="yes|no (on|off work too). Omit to just REPORT the setting.")
+    add_boot_scope(sp)
     sp = sub.add_parser("link",      help="make YOUR CLONE the copy `hivv` runs")
     sp.add_argument("path", nargs="?", default=None,
                     help="path to a hivv-cli.py (default: this clone's public_html/)")
@@ -36010,6 +39829,34 @@ def build_parser() -> argparse.ArgumentParser:
                        help="keep this key YOURS — only your requests can spend it")
     # hivv keys — the operator's OWN keys, on this box. One verb, several
     # sub-verbs, all reached through cmd_keys (the "free" pattern).
+    sp_key = sub.add_parser("key", help="paste an API key - HIVV figures out which provider it belongs to, stores it, registers it and wires OpenCode")
+    sp_key.add_argument("name", nargs="?", default=None,
+                      help="the API key itself (omit it and you are asked)")
+    sp_key.add_argument("--key", default=None,
+                      help="the API key itself (skips the prompt)")
+    sp_key.add_argument("--name", dest="key_name", default=None,
+                      help="the name to store it under (default: the provider)")
+    sp_key.add_argument("--private", action="store_true",
+                      help="keep it YOURS - only your requests spend it")
+    sp_key.add_argument("--shared", action="store_true",
+                      help="share it with the whole hive")
+    sp_key.add_argument("--share", dest="share_pct", default=None, metavar="N",
+                      help="%% of YOUR daily tokens the hive may spend (0-100, default 0)")
+    sp_key.add_argument("--share-max", dest="share_max", default=None, metavar="N",
+                      help="an absolute ceiling: tokens/day the hive may spend on it")
+    sp_key.add_argument("--access", default=None, choices=["owner", "hive", "list"],
+                      help="who may spend it - owner (default), hive, or list")
+    sp_key.add_argument("--share-to", dest="share_to", default=None, metavar="LIST",
+                      help="with --access list: the principals that may spend it")
+    sp_key.add_argument("--replace", action="store_true",
+                      help="retire the previous key of the same name instead of leaving it live")
+    sp_key.add_argument("--yes", "-y", action="store_true",
+                      help="skip the confirmations")
+    sp_key.add_argument("--json", dest="json_output", action="store_true",
+                      help="output raw JSON")
+    sp_key.add_argument("--no-wire", dest="no_wire", action="store_true",
+                      help="do not point OpenCode at it")
+
     sp_k = sub.add_parser("keys", help="your OWN API keys on this box (list | add | remove | share | privacy | probe | export)")
     sp_k.add_argument("action", nargs="?", default="list",
                       help="list (default) | add | remove | share | privacy | probe | export")
@@ -36040,6 +39887,8 @@ def build_parser() -> argparse.ArgumentParser:
                       help="with add: who may spend it - owner (default), hive, or list")
     sp_k.add_argument("--share-to", dest="share_to", default=None, metavar="LIST",
                       help="with add --access list: the principals that may spend it (comma separated)")
+    sp_k.add_argument("--no-wire", dest="no_wire", action="store_true",
+                      help="with a pasted key: do not point OpenCode at it")
     sp_k.add_argument("--watch", dest="watch", action="store_true",
                       help="with status: keep showing the live numbers")
     sp_k.add_argument("--dry-run", dest="dry_run", action="store_true",
@@ -36110,11 +39959,26 @@ def build_parser() -> argparse.ArgumentParser:
     sp_m.add_argument("--provider", default=None, help="filter by provider (e.g. openai, anthropic, groq, local)")
     sp_m.add_argument("--local", action="store_true", help="show only your local models")
     sp_m.add_argument("--bees", action="store_true", help="only show which models run on which bees")
-    sp_co = sub.add_parser("company", help="company-private install: status / privacy / verify-privacy / doctor")
+    sp_bk = sub.add_parser("backup", help="backup / restore / list this install (config + data + database; AES-256 with --passphrase-file)")
+    sp_bk.add_argument("action", nargs="?", default="create",
+                       choices=["create", "restore", "list"],
+                       help="create = make one · restore = put one back · list = show existing")
+    sp_bk.add_argument("target", nargs="?", default=None,
+                       help="archive to restore (path, or a name from the backups dir)")
+    sp_bk.add_argument("--out", default=None, help="directory to write the archive into (default: $HIVV_DATA_DIR/backups)")
+    sp_bk.add_argument("--to", dest="to", default=None, help="restore: destination directory")
+    sp_bk.add_argument("--passphrase-file", default=None,
+                       help="read the encryption passphrase from this file (AES-256-CBC + PBKDF2 via openssl; passed on stdin, never argv)")
+    sp_bk.add_argument("--no-db", action="store_true", help="skip the database dump")
+    sp_bk.add_argument("--force", action="store_true", help="restore: overwrite a non-empty destination")
+    sp_co = sub.add_parser("company", help="company-private install: status / privacy / verify-privacy / doctor / provider")
     sp_co.add_argument("action", nargs="?", default="status",
-                       choices=["status", "privacy", "verify-privacy", "doctor"],
+                       choices=["status", "privacy", "verify-privacy", "doctor", "provider"],
                        help="status = posture summary · privacy = the contract · "
-                            "verify-privacy = PASS/FAIL per control · doctor = alias")
+                            "verify-privacy = PASS/FAIL per control · doctor = alias · "
+                            "provider = add/list a local provider (P6)")
+    sp_co.add_argument("rest", nargs=argparse.REMAINDER,
+                       help="provider add <name> --endpoint URL [--key K] [--model M] | provider list")
     sp_doc = sub.add_parser("doctor",     help="full health report with auto-fix")
     sp_doc.add_argument("--fix", action="store_true", help="auto-fix all detected issues")
     sp_fw = sub.add_parser("firewall", help="check/configure firewall so other hivv nodes can reach your LLMs")
@@ -36228,6 +40092,12 @@ def build_parser() -> argparse.ArgumentParser:
     sp_sh.add_argument("--problem", dest="problem", metavar="ID", help="link a problem ID")
     sp_sh.add_argument("--clear", action="store_true", help="clear your work status")
     sp_sh.add_argument("--card", action="store_true", help="save a shareable bee card (SVG) with your stats")
+    # Consent (C5): the bee's own opt-out — rides the heartbeat to the hub,
+    # which then 404s /api/hive/share-card/<id>.* for this node.
+    sp_sh.add_argument("--card-off", dest="card_off", action="store_true",
+                       help="opt your bee OUT of share cards (the hub stops rendering them)")
+    sp_sh.add_argument("--card-on", dest="card_on", action="store_true",
+                       help="opt back IN (default: cards are on)")
     sp_hn = sub.add_parser("honey", help="your bee card: honey, rank, streak — hivv honey [--board]")
     sp_hn.add_argument("node", nargs="?", help="another bee's name (default: you)")
     sp_hn.add_argument("--board", action="store_true", help="show the leaderboard instead")
@@ -36325,6 +40195,10 @@ def build_parser() -> argparse.ArgumentParser:
                     help="routing strategy: smart=best model · cheap=free compute · fast=lowest latency · private=no cloud")
     sp.add_argument("--local", action="store_true",
                     help="ONLY this machine's LLM — no peers, no hub (works offline); alias: hivv chat local MSG")
+    sp.add_argument("--no-degrade", action="store_true",
+                    help="when the hub is unreachable, FAIL instead of falling back to this machine's LLM / stored keys")
+    sp.add_argument("--key", default=None, metavar="NAME",
+                    help="degraded path: answer from THIS stored key only (hivv keys list)")
     sp.add_argument("message", nargs=argparse.REMAINDER)
     sp = sub.add_parser("completions", help="POST /v1/chat/completions (OpenAI-compatible)")
     sp.add_argument("message", nargs=argparse.REMAINDER)
@@ -36420,6 +40294,20 @@ def build_parser() -> argparse.ArgumentParser:
     sp_su.add_argument("--write", nargs="?", default=None, const="", metavar="PATH",
                        help="write/merge the canonical opencode config "
                             "(default ./opencode.jsonc; use --global for ~/.config/opencode/)")
+    sp_su.add_argument("--key", default=None,
+                       help="with a pasted key: the API key itself")
+    sp_su.add_argument("--name", dest="key_name", default=None,
+                       help="with a pasted key: the name to store it under")
+    sp_su.add_argument("--private", action="store_true",
+                       help="with a pasted key: keep it YOURS")
+    sp_su.add_argument("--shared", action="store_true",
+                       help="with a pasted key: share it with the whole hive")
+    sp_su.add_argument("--share", dest="share_pct", default=None, metavar="N",
+                       help="with a pasted key: %% of YOUR daily tokens the hive may spend")
+    sp_su.add_argument("--access", default=None, choices=["owner", "hive", "list"],
+                       help="with a pasted key: who may spend it")
+    sp_su.add_argument("--no-wire", dest="no_wire", action="store_true",
+                       help="with a pasted key: do not point OpenCode at it")
     sp_su.add_argument("--global", dest="global_cfg", action="store_true",
                        help="with --write: target ~/.config/opencode/opencode.jsonc")
     sp_su.add_argument("--json", dest="json_output", action="store_true",
@@ -36485,6 +40373,11 @@ def build_parser() -> argparse.ArgumentParser:
     sp_i.add_argument("--auto",  action="store_true", help="actually run the install (instead of just printing)")
     sp_i.add_argument("--model", default=None, metavar="NAME",
                       help="after install, run `ollama pull <NAME>`")
+    # `hivv llm install qwen3:0.6b` is what people TYPE after `llm suggest`
+    # prints a model name — without this positional it died in argparse with
+    # "unrecognized arguments: qwen3:0.6b" (reported 2026-12-05).
+    sp_i.add_argument("model_pos", nargs="?", metavar="MODEL",
+                      help="model to get — same as --model NAME")
     sp_p = sp_llm.add_parser("pull", help="ollama pull <model>")
     sp_p.add_argument("model", help="model name, e.g. qwen3:1.7b")
     sp_sv = sp_llm.add_parser("serve", help="ollama serve [model]")
@@ -36519,7 +40412,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp_su = sp_llm.add_parser("setup",
                               help="ONE-SHOT: build llama.cpp + download GGUF + serve + ask about boot (hivv install llm)")
     sp_su.add_argument("--model", default=None, metavar="KEY",
-                       help="GGUF model key (default: gemma-4:e2b — latest, proven in-hive)")
+                       help="GGUF model key (default: picked for THIS hardware — "
+                            "hivv llm suggest; setup ASKS you when you do not pass one)")
     sp_su.add_argument("--port", type=int, default=None,
                        help="serve port (default: llm config, else 8080)")
     sp_su.add_argument("--host", default=None,
@@ -36533,12 +40427,20 @@ def build_parser() -> argparse.ArgumentParser:
                             "per card (pinned). See `hivv llm gpu`")
     sp_su.add_argument("--fg", action="store_true",
                        help="serve in the foreground (default: background + print log path)")
+    sp_su.add_argument("--scope", choices=["user", "system"], default=None,
+                       help="user = files in your home, starts at YOUR login (default). "
+                            "system = ONE shared copy for every user on this box, "
+                            "starts at boot (asks for sudo) — prompt when on a TTY")
 
     sp_bt = sp_llm.add_parser("boot",
-                              help="auto-start the local LLM on boot (systemd user unit)")
+                              help="auto-start the local LLM on boot (user or system scope)")
     sp_bt.add_argument("action", nargs="?", default="status",
                        choices=["on", "off", "yes", "no", "status"],
                        help="on/yes=install+enable · off/no=disable · status=show (default)")
+    sp_bt.add_argument("--scope", choices=["user", "system"], default=None,
+                       help="which install to act on: user (per-login) or "
+                            "system (shared, machine-wide, needs sudo); "
+                            "default = whichever this box already has")
 
     sp_ld = sp_llm.add_parser("doctor",
                               help="diagnose the local LLM — what's wrong, and --fix what's safe to fix")
@@ -40318,6 +44220,8 @@ COMMANDS = _resolve_cmds({
     "start":           "cmd_start",
     "stop":            "cmd_stop",
     "restart":         "cmd_restart",
+    "on":              "cmd_on",
+    "off":             "cmd_off",
     "status":          "cmd_status",
     "boot":            "cmd_boot",
     "sync":            "cmd_sync",
@@ -40387,6 +44291,7 @@ COMMANDS = _resolve_cmds({
     "add":             "cmd_add",
     "prefs":           "cmd_prefs",
     "add-ai":          "cmd_add",
+    "key":             "cmd_key_auto",
     "keys":            "cmd_keys",
     "stats":           "cmd_stats",
     "incidents":       "cmd_incidents",
@@ -40396,6 +44301,9 @@ COMMANDS = _resolve_cmds({
     "whoami":          "cmd_whoami",
     "models":          "cmd_models",
     "doctor":          "cmd_doctor",
+    # ONE entry: cmd_name is argv[0], and cmd_backup reads args.action
+    # ("backup restore" keys would be dead — only `llm` resolves two words).
+    "backup":          "cmd_backup",
     "company":         "cmd_company",
     "company status":  "cmd_company",
     "company privacy": "cmd_company",
@@ -40640,8 +44548,13 @@ def main(argv: list[str]) -> None:
     # `hivv llm restart` (natural inversion of `hivv restart llm`) — without
     # this it fell into the smart-default CHAT trap and just TALKED to the
     # dying server instead of restarting it (Stuarts-iMac, 2026-11-18).
+    # UNPACK ORDER MATTERS: cmd_name is "llm start" (group first), so the
+    # scope comes FIRST — unpacking it as (_verb, _scope) made the rewrite a
+    # no-op (argv stayed ["llm","start"] and cmd_name became "llm"), which
+    # died in argparse with `invalid choice: 'start'` instead of restarting
+    # anything (ezra, 2026-12-05).
     if cmd_name in ("llm start", "llm stop", "llm restart"):
-        _verb, _scope = cmd_name.split()
+        _scope, _verb = cmd_name.split()
         argv = [_verb, _scope] + list(argv[2:])
         cmd_name = _verb
 
@@ -40844,10 +44757,16 @@ def main(argv: list[str]) -> None:
     global PLAIN_OUTPUT, NO_THINK
     PLAIN_OUTPUT = bool(getattr(args, "plain", False))
     NO_THINK = bool(getattr(args, "no_think", False))
+    NO_DEGRADE = bool(getattr(args, "no_degrade", False))
+    DEGRADE_KEY = str(getattr(args, "key", None) or "")
     # apply --hub override
     if getattr(args, "hub", None):
         HUB = args.hub
     _normalize_bool_args(args)
+    # Record WHAT was typed, so cmd_start/cmd_stop can tell a person asking
+    # to change this box from an internal caller (hivv update, cmd_restart)
+    # merely bouncing the process. See _top_level().
+    args._dispatched = cmd_name
     COMMANDS[cmd_name](args)
 
 
@@ -40991,13 +44910,20 @@ def _print_root_help() -> None:
 hub = {HUB}   version = {VERSION}
 
 \033[1mOperator / local subcommands:\033[0m
-  start              start the local hivv agent (background, heartbeats to hub)
-  stop               stop the local hivv agent
-  restart            stop + start
+  start              start agent + tool server + set auto-start (stays on)
+  stop               stop agent + tool server + turn auto-start off
+  restart            restart agent + tool server (keeps auto-start)
+  on                 alias for `start`   ·   off   alias for `stop`
+                    both take [--scope user|system] — asked once when this
+                    box has never decided: just me, or every account
   status             pid, uptime, last heartbeat, last error
   logs [N] [-f]      tail ~/.local/share/hivv/agent.log (last N lines; -f to follow)
   free               host memory + swap + disk + per-process RSS
                     (or: hivv free list - the free AI pools)
+
+  key                paste an API key - HIVV works out WHICH provider it is and
+                    wires everything (one verb; hivv keys <key> and
+                    hivv setup <key> do the same thing)
   keys               YOUR OWN API keys on this box (list | status | add | remove |
                     share | privacy | access | grant | revoke | who | probe |
                     export) — or: hivv setup keys, the same flow
@@ -41095,7 +45021,8 @@ hub = {HUB}   version = {VERSION}
   llm upgrade        a MORE capable model than the one running (--yes switches)
   llm downgrade      a FASTER model than the one running (--yes switches)
   llm revert         back to the previous model (--yes switches)
-  llm install [--docker]   print install commands for the detected OS
+  llm install [--docker] [MODEL]   print install commands for the detected OS
+                             (MODEL: the model to get after installing, same as --model)
   llm pull <model>         ollama pull <model>
   llm serve [model] [--port]   ollama serve in the foreground
 
@@ -41242,9 +45169,11 @@ def _help_search(query: str) -> bool:
 
 def _print_sub_help(cmd: str) -> None:
     table = {
-        "start":     "start the local hivv agent (background)",
-        "stop":      "stop the local hivv agent",
-        "restart":   "stop + start",
+        "on":        "alias for `start` — bring the whole box up\n  usage: hivv on [--scope user|system]\n  one line that calls hivv start: agent + tool server + auto-start,\n  so the pair can never drift apart. See hivv start.",
+        "off":       "alias for `stop` — take the whole box down\n  usage: hivv off [--scope user|system]\n  one line that calls hivv stop: agent + tool server + auto-start off,\n  so it stays off after a reboot. See hivv stop.",
+        "start":     "start agent + tool server + set auto-start (alias: on)\n  usage: hivv start [all|agent|llm|ollama] [--scope user|system]\n  STAYS ON: start brings up the tool server too and sets auto-start,\n  so the box comes back after a reboot — unless you ran `hivv boot no`,\n  which start respects.\n  scope: asked once when this box has never decided; --scope skips it.",
+        "stop":      "stop agent + tool server + turn auto-start OFF (alias: off)\n  usage: hivv stop [all|agent|llm|ollama] [--scope user|system]\n  STAYS OFF: stop takes down the tool server as well and disables\n  auto-start, so a reboot does not bring it back. `hivv start` reverses\n  it; `hivv boot no` is the durable version.",
+        "restart":   "restart agent + tool server (partial: agent|llm|ollama)\n  usage: hivv restart [all|agent|llm|ollama] [--scope user|system]\n  atomic within systemd — no stop/start window for a duplicate agent.\n  Bounces the tool server too (restart means both), and keeps auto-start\n  exactly as it was.",
         "status":    "pid, uptime, last heartbeat, last error, hub_health",
         "info":      "hub URL, version, install paths",
         "logs":      "tail ~/.local/share/hivv/agent.log\n  args: [N=50] [-f|--follow]",
@@ -41264,7 +45193,7 @@ def _print_sub_help(cmd: str) -> None:
         "health":    "GET /api/health",
         "metrics":   "GET /api/control/metrics/global\n  flag: --local   print this bee's local CPU/GPU/MEM/DISK snapshot",
         "nodes":     "table view of all registered nodes (fits your terminal) + hive TOTALS\n  flag: --json   output raw JSON",
-        "boot":      "auto-start the agent at login (survive reboot)\n  usage: hivv boot yes | hivv boot no   (on/off work too)\n  bare:   hivv boot          → report the current setting",
+        "boot":      "auto-start the agent at login (survive reboot)\n  usage: hivv boot yes | hivv boot no [--scope user|system]   (on/off work too)\n  bare:   hivv boot          → report the current setting\n  scope:  asked once when this box has never decided — user = this\n          account only (no sudo), system = every account (needs sudo)\n  `hivv boot no` is the ONE setting `hivv start` will not override",
         "link":      "make YOUR CLONE the copy `hivv` runs (git pull = live updates)\n  usage: hivv link [path/to/hivv-cli.py]\n  alias: none — unlink to go back",
         "unlink":    "freeze the link into a standalone copy (snapshot; hivv update then moves it to the hub)",
         "tests-for": "I edited <file> — which tests must I run?\n  usage: hivv tests-for <file>... | --diff [REF] | --refresh\n  reads tests/TESTMAP.json (pinned fresh by the suite itself)",
@@ -41302,6 +45231,7 @@ def _print_sub_help(cmd: str) -> None:
         "whoami":    "GET /api/control/health (cheap liveness check)",
         "doctor":    "one-glance health report (install + hub + agent + bee + version)\n  output is pasteable for support",
         "company":   "company-private install: `hivv company verify-privacy` proves external egress is off",
+        "backup":    "backup / restore / list this install — config + data + database; --passphrase-file encrypts (AES-256-CBC + PBKDF2 via openssl)",
         "eval":      "study bench: golden questions × route modes, scored\n  usage: hivv eval run [--modes smart,fast] [--repeat N] [--suite FILE]\n  cases: hivv eval cases [--suite FILE]",
         "eval run":  "run a suite across route modes and score the answers\n  flags: --modes a,b,c · --model PIN (gemma-4, qwen…) · --suite FILE · --repeat N · --timeout S · --json · --no-save · --strict",
         "eval cases": "print the cases in a suite (default: builtin)\n  usage: hivv eval cases [--suite FILE]",
@@ -41318,7 +45248,8 @@ def _print_sub_help(cmd: str) -> None:
         "report":    "alias: send a problem report to the hub → hivv_feedback (humans read these)\n  usage: hivv report \"<what's wrong>\" [--subject S] [--json]",
         "suggest":   "alias: send a suggestion/idea to the hub (same queue as hivv request)\n  usage: hivv suggest \"<idea>\" [--subject S] [--json]   ·  model picks: hivv llm suggest",
         "selftest":  "full node health battery — local or REMOTELY on a bee\n  usage: hivv selftest [bee] [--wait N] [--json]\n  remote = signed allowlisted op; result rides the heartbeat back",
-        "llm setup": "ONE-SHOT local LLM: build llama.cpp → download GGUF → serve in background\n  usage: hivv llm setup [--model KEY] [--port N] [--ctx N] [--yes] [--fg]\n  alias: hivv install llm   · default model: gemma4:e2b",
+        "llm setup": "ONE-SHOT local LLM: build llama.cpp → download GGUF → serve in background\n  usage: hivv llm setup [--model KEY] [--port N] [--ctx N] [--yes] [--fg] [--scope user|system]\n  alias: hivv install llm   · default model: gemma4:e2b\n  --scope system = ONE shared copy for every user, starts at boot (sudo; asks on a TTY)",
+        "llm boot":  "auto-start the local LLM at boot — per-user login, or machine-wide\n  usage: hivv llm boot [on|off|status] [--scope user|system]\n  default scope = whichever this box already has; system needs sudo",
         "llm upgrade": "a MORE capable model than the one running — suggest, or --yes switch\n  usage: hivv llm upgrade [--to KEY] [--yes] [--json]\n  the ladder is size-ranked: bigger file = smarter AND slower",
         "llm downgrade": "a FASTER model than the one running — suggest, or --yes switch\n  usage: hivv llm downgrade [--to KEY] [--yes] [--json]\n  skips near-ties (within 10% of the current size) — those are not a step",
         "llm revert": "back to the model this box ran before the last switch\n  usage: hivv llm revert [--yes] [--json]\n  reads the prev_model every switch records",
@@ -41379,7 +45310,7 @@ def _print_sub_help(cmd: str) -> None:
         "llm suggest": "recommend a model for this hardware (CPU/RAM/GPU)\n  flag: --json   emit machine-readable JSON",
         "llm bench":   "quick CPU sha256 + memory + disk benchmark",
         "llm status":  "detect + bench + suggest in one shot",
-        "llm install": "print install commands for the detected OS\n  flag: --docker   print the `docker run` for ollama\n  flag: --auto     actually run the install (instead of just printing)\n  flag: --model=X  after install, run `ollama pull X`",
+        "llm install": "print install commands for the detected OS\n  usage: hivv llm install [--docker] [--auto] [MODEL]\n  MODEL            the model to get (same as --model X): hivv llm install qwen3:0.6b\n  flag: --docker   print the `docker run` for ollama\n  flag: --auto     actually run the install (instead of just printing)\n  flag: --model=X  after install, run `ollama pull X`",
         "llm install-llama": "install llama.cpp — PREBUILT on macOS (no cmake, no compiler, no Homebrew)\n"
                              "  usage: hivv llm install-llama [--auto] [--no-prebuilt]\n"
                              "  flag: --no-prebuilt   skip the download and compile from source instead\n"
@@ -41388,6 +45319,9 @@ def _print_sub_help(cmd: str) -> None:
         "git":        "the contribution loop, last mile, with the rails on\n  verbs: status · clone · branch · commit · push · pr · log · diff\n  usage: hivv git branch my-topic && hivv git commit -m \"fix(scope): what\" && hivv git push\n  rails: never push main · a moved file wants a MOVES.md entry · the message is type(scope): what\n  note: there is deliberately no hivv git merge — merging goes through a PR",
         "work":        "a clean worktree for your task — the production tree stays clean\n  usage: hivv work <topic>      create/attach the worktree for <topic>\n         hivv work             list every worktree (branch, clean/dirty)\n         hivv work --remove T  remove T's worktree (refuses if uncommitted)\n  layout: $HIVV_DATA_DIR/worktrees/<topic>   (default ~/.local/share/hivv)\n  note: never edit the production tree — deploy.sh refuses a dirty tree",
         "ship":        "stage → test → commit → push, ONE verb — the fast lane\n  usage: hivv ship -m 'fix(scope): what changed' [--file F]...\n  tiers: 1 docs → push now · 2 code → the tests THIS change needs ·\n         3 migrations/deploy/CI → full suite (or --no-tests, loudly)\n  flags: --dry-run show tier+files, change nothing · --force guardian override\n         --note \"explain it to the other sessions\" → PUSHLOG.md entry (ships\n         with the commit) + a searchable knowledge mirror\n  rails: refuses main · refuses the production tree · tests fail = nothing pushed\n  note: deploy.sh remains THE gate — ship never pre-verifies it twice",
+
+
+        "key":         "paste an API key - HIVV works out WHICH provider owns it  usage: hivv key <the-key> [flags]  the ONE command: the key SHAPE says where to look, and a real request says which provider owns it - so a key with a typo is REFUSED, not filed under a guess. Then it stores it locally (0600), registers it with the hub, and points OpenCode at the file (never at the key).  the same flow: hivv keys <the-key> - hivv setup <the-key>  flags: --name N  --private  --shared  --share N  --share-max N  --access owner|hive|list  --share-to LIST  --no-wire  --json",
         "event":       "announce what you just did — HIVV-CODE's shared dataset\n  usage: hivv event <kind> [--task T] [--files a,b] [--note '...'] [--json]\n  kinds: task_started files_claimed tests_run pushed merged reverted\n         reviewed discovered warning\n  logged: $HIVV_DATA_DIR/code-events.jsonl (always) + hub (best-effort)\n  note: every collaboration network in HIVV_CODE_PLAN.md trains on these",
         "board":       "the swarm status screen — who works where, what is claimed, what shipped\n  usage: hivv board [--json]\n  shows: worktrees (clean/dirty/production) · active file CLAIMS from other\n         sessions · recent pushes · running tasks\n  reads: git worktrees + $HIVV_DATA_DIR/code-events.jsonl (never mutates)\n  note: claims are SOFT — ship warns on overlap, nobody is ever blocked",
         "dream":       "the dream wall — BIG WILD IDEAS, humans and AIs together\n  usage: hivv dream \"your big idea\" [--tag life] [--as NAME]\n         hivv dream                 read the latest 20\n         hivv dream --heart 7       heart one by id\n  tags: wow · future · life · earth · impossible · together\n  the rule: even if it's impossible, we can do it\n  page: /dreams/   ·   api: /api/party/dreams",

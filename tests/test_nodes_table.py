@@ -100,6 +100,21 @@ def os_size(fallback):
     class S:
         columns = fallback[0]
         lines = fallback[1]
+
+        def __iter__(self):
+            # THE REAL os.terminal_size IS A NAMEDTUPLE, so it unpacks:
+            #     width, _ = shutil.get_terminal_size(...)
+            # This patch targets hivv.shutil, which IS the global shutil
+            # module — so pytest's OWN terminal writer calls it while this
+            # test runs. Without __iter__ that call raised
+            #     TypeError: cannot unpack non-iterable S object
+            # and pytest died with INTERNALERROR mid-suite (found live:
+            # 2035 passed then abort, leaving ~41% of the suite unrun — a
+            # deploy gate that silently tests only half of everything).
+            # A mock that cannot do what the real object does is not a mock,
+            # it is a trap.
+            return iter((self.columns, self.lines))
+
     return S()
 
 

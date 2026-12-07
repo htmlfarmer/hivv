@@ -27,6 +27,10 @@ on:
       - 'docs/DUAL-CENTRE.md'
       # a change to this file must re-run the gate it defines
       - '.github/workflows/local-install.yml'
+      # the air-gap bundle workflow ships with the installer it exercises —
+      # a change to either must re-run the required checks, or a
+      # workflow-only PR sits BLOCKED forever waiting for checks that never run
+      - '.github/workflows/build-company-bundle.yml'
   pull_request:
     paths:
       - 'api/**'
@@ -45,6 +49,7 @@ on:
       - 'docs/**'
       - '*.md'
       - '.github/workflows/local-install.yml'
+      - '.github/workflows/build-company-bundle.yml'
   workflow_dispatch:
 
 permissions:
@@ -178,7 +183,10 @@ jobs:
         # this the run dies at COLLECTION with "No module named 'yaml'"
         # before a single assertion is reached (it did, on every push to
         # main, for 3 straight runs on 2026-11-25).
-        run: python -m pip install --quiet pytest pyyaml
+        # cryptography is REQUIRED by tests/test_key_encryption.py (keys at
+        # rest, P7) — without it CI fails with ModuleNotFoundError while
+        # every dev box (which has it installed) stays green.
+        run: python -m pip install --quiet pytest pyyaml cryptography
       - name: Postgres for the LIVE suites (Linux only)
         # A STEP, not a service container (see the note above): ubuntu
         # runners have Docker, macOS runners have nothing to run it on.
@@ -251,6 +259,15 @@ jobs:
         # tests/*.py files are standalone scripts (main() guards), and
         # tests/local_install is a gateway harness driven by its own job.
         run: python -m pytest tests/ -q
+      - name: Privacy acceptance (company harness + verify-privacy)
+        # A6.7: tests/private_install has NO test_* functions, so pytest
+        # collects nothing from it — it must be INVOKED. It spawns a real
+        # company gateway in a temp dir, runs the isolation battery (fake
+        # hub, zero egress) and runs "hivv company verify-privacy" against
+        # it (the CLI exits 1 on any FAIL). Linux only: the macOS leg is
+        # the congested one and this harness is Linux-flavoured.
+        if: runner.os == 'Linux'
+        run: python tests/private_install/test_private_install.py --skip-install
       - name: Gateway log + teardown
         # always(): a red step must still leave its evidence behind — the
         # gateway log is the first thing to read when a LIVE test fails.

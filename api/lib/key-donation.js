@@ -44,6 +44,10 @@ const KNOWN_PROVIDERS = new Set([
     // provider' for a provider the router would happily have routed to.
     // A provider that cannot be given a key is a provider that cannot work.
     'minimax', 'mimo', 'xiaomi',
+    // XAI (Grok), Z.AI (GLM) and ALIBABA (Qwen). The same law as the
+    // line above: a provider the router would happily route to, but
+    // which could not be given a key, is a provider that cannot work.
+    'xai', 'z_ai', 'alibaba', 'qwen', 'groq', 'zhipu',
     // HIVV FREE POOLS - the registry IS the allow-list for the free and
     // trial tiers (api/lib/free-pools.js). One list, so a pool cannot be
     // routable but undonatable, or donatable but unroutable.

@@ -227,13 +227,17 @@ test('A6.4: hive doors are 404 disabled_in_private_mode (incl. A4.6 + A4.9)', as
     '/api/free/providers',
     '/api/github',
     '/api/bridge/requests',
-    '/api/a2a',
+    // '/api/a2a' removed: A4.8 keeps it (same call as A4.7/MCP) — pinned
+    // as ANSWERING in the A4.8 test below, which is the stronger claim.
     '/api/control/nodes',
     '/api/telemetry/overview',
     '/api/route/dial',
     '/api/coding/jobs',
     '/api/proposals',
-    '/mcp',
+    // '/mcp' removed from this list: A4.7 decided Q4 — MCP is KEPT on a
+    // company install (its own auth + policy.gate, loopback bind). It is
+    // pinned as ANSWERING in the A4.7 test below, which is the stronger
+    // claim: 404 here would fail that one anyway.
   ];
   for (const p of dropped) {
     const r = await probe(priv.base, p);
@@ -267,6 +271,247 @@ test('A6.4: bearer matrix — no token 401 · wrong 401 · right passes', async 
       /https?:\/\/(api\.)?openai\.com|anthropic\.com|generativelanguage|gemini/,
       `error body must not name an external provider: ${right.text.slice(0, 300)}`);
   }
+});
+
+// ── C7.3: the prefix is a filter, classify() is the exemption ──────────────
+// AUTH_EXEMPT matches by PREFIX — and /api/privacy/* also covers
+// /api/privacy/audit, a behavioural log of attempted destinations (DATA by
+// rule). Prefix-only exemption served it tokenless to anyone who could reach
+// the socket. The installer and `hivv company` probe only CONTROL doors;
+// those must stay open, and the data door under the same prefix must now
+// demand the bearer. (Inert on the public hive — this gate is mode-scoped.)
+
+test('C7.3: exempt prefix, classified path — audit demands the token', async () => {
+  for (const p of ['/api/health', '/api/privacy/status',
+                   '/api/privacy/egress', '/api/company/manifest']) {
+    const r = await probe(priv.base, p);
+    assert.equal(r.status, 200,
+      `${p} is control-plane — must stay tokenless, got ${r.status}: ${r.text.slice(0, 120)}`);
+  }
+  const noTok = await probe(priv.base, '/api/privacy/audit');
+  assert.equal(noTok.status, 401,
+    `audit is DATA — tokenless must be 401, got ${noTok.status}: ${noTok.text.slice(0, 160)}`);
+  const withTok = await probe(priv.base, '/api/privacy/audit',
+    { headers: { Authorization: `Bearer ${TOKEN}` } });
+  assert.equal(withTok.status, 200,
+    `kept door + valid bearer must answer: ${withTok.status} ${withTok.text.slice(0, 200)}`);
+});
+
+
+// ── A7.4: strict mode with MALICIOUS outbound attempts ──────────────────────
+// A6.4 proves nothing LEAVES (empty egress log, zero hub connections). This
+// proves the wall stops a BULLET: we deliberately try to make the gateway
+// fetch a cloud URL and assert it is refused AND recorded by the guard.
+//
+// Its OWN spawn — the "empty egress log" law must keep holding for the main
+// box, and attacking that box would make its log non-empty by design.
+// The log is a FILE (egress-guard.js) while /api/privacy/audit reads the
+// policy layer's memory — two ledgers, so the assertion targets the guard's.
+test('A7.4: a malicious outbound attempt is refused and recorded', async () => {
+  const atk = await spawnGateway({ HIVV_PRIVATE: '1', HIVV_ADMIN_TOKEN: TOKEN });
+  const target = 'https://api.openai.com/v1/models';
+
+  const r = await probe(atk.base, '/api/tools/web_fetch/invoke', {
+    method: 'POST',
+    body: JSON.stringify({ url: target }),
+    headers: { Authorization: `Bearer ${TOKEN}` },
+  });
+  const body = r.text || '';
+
+  // (a) the attempt must not have FETCHED. A success carrying the target's
+  //     payload would mean bytes left this box.
+  const looksFetched = r.status < 400
+    && /"ok"\s*:\s*true/.test(body)
+    && !/block|refus|denied|egress|private|refused/i.test(body);
+  assert.ok(!looksFetched,
+    'the attempt must not succeed: ' + r.status + ' ' + body.slice(0, 300));
+
+  // (b) the guard must have RECORDED it — an attempt nobody logged is an
+  //     attempt we cannot audit, and an unlogged block is indistinguishable
+  //     from a quiet network.
+  const log = path.join(atk.dataDir, 'logs', 'egress-blocked.log');
+  const deadline = Date.now() + 6000;
+  let text = '';
+  for (;;) {
+    try {
+      text = fs.readFileSync(log, 'utf8');
+      if (text.trim()) break;
+    } catch (_e) { /* not written yet */ }
+    if (Date.now() >= deadline) break;
+    await new Promise((res) => setTimeout(res, 100));
+  }
+  assert.ok(text.includes('api.openai.com'),
+    'the guard must record the attempt in egress-blocked.log — got: '
+    + JSON.stringify(text.slice(0, 300)));
+
+  // (c) the log line must be host+reason only: an audit trail that carries
+  //     the payload it refused would leak the very thing it blocked.
+  for (const line of text.trim().split('\n')) {
+    if (!line.trim()) continue;
+    assert.ok(!/prompt|messages|authorization/i.test(line),
+      'the blocked-attempt log must not carry content: ' + line);
+  }
+});
+
+
+// ── A4.7: MCP works on a company-local node (the Q4 decision, proven) ───────
+//
+// /mcp sat in PRIVATE_DROP for "its tools reference the hive" — which meant a
+// company install got 404 on the one protocol local agents use. A4.7 asks for
+// MCP against a local-only node with NO hub connectivity.
+//
+// This is the A9.5 lesson applied: the route list said /mcp was dropped, the
+// comment said Q4 might revisit it — neither executes anything. Only a POST
+// against a real company gateway proves the door is actually open.
+test('A4.7: MCP answers on a company install — not 404', async () => {
+  const init = JSON.stringify({
+    jsonrpc: '2.0', id: 1, method: 'initialize',
+    params: {
+      protocolVersion: '2024-11-05',
+      capabilities: {},
+      clientInfo: { name: 'a47-test', version: '0.0.0' },
+    },
+  });
+  const r = await probe(priv.base, '/mcp', {
+    method: 'POST',
+    body: init,
+    headers: {
+      'Content-Type': 'application/json',
+      'Accept': 'application/json, text/event-stream',
+    },
+  });
+  assert.notEqual(r.status, 404,
+    'MCP is dropped on a company install — A4.7 unblocks by keeping it');
+  assert.equal(r.status, 200,
+    'MCP must answer on a local-only node: ' + r.status + ' ' + r.text.slice(0, 300));
+  // stateless per-request: the response is JSON-RPC naming the server
+  assert.ok(r.text.includes('serverInfo') || r.text.includes('result'),
+    'initialize must return a JSON-RPC result: ' + r.text.slice(0, 300));
+});
+
+test('A4.7: the company install still refuses the HIVE doors around MCP', async () => {
+  // keeping MCP must not open the hive — the drop list still applies
+  for (const p of ['/api/agents', '/api/bridge', '/api/nodes/register']) {
+    const r = await probe(priv.base, p);
+    assert.equal(r.status, 404, p + ' must stay dropped on a company install');
+  }
+});
+
+
+// ── A4.8: A2A works locally, without hivv.org (same call as A4.7) ───────────
+//
+// /api/a2a sat in PRIVATE_DROP as "agent-to-agent federation" — hive-shaped
+// wording for a door whose whole purpose is agents talking to EACH OTHER.
+// A4.8 asks for exactly that, minus the hub.
+//
+// The claim is deliberately narrow: the door ANSWERS. Whether a task then
+// succeeds depends on policy.gate, which is the control that should decide
+// that — not a route list that 404s the protocol before anyone asks.
+test('A4.8: A2A answers on a company install — not 404', async () => {
+  const body = JSON.stringify({
+    jsonrpc: '2.0', id: 1, method: 'GetAgentCard', params: {},
+  });
+  // WITHOUT the bearer: the private gate must demand auth (401), never the
+  // route-gate's 404. That is the stronger outcome — kept AND protected,
+  // rather than the anonymous visitor tier A2A would otherwise offer.
+  const anon = await probe(priv.base, '/api/a2a', {
+    method: 'POST', body,
+    headers: { 'Content-Type': 'application/json' },
+  });
+  assert.ok(!(anon.status === 404 && anon.text.includes('disabled_in_private_mode')),
+    'A2A is dropped on a company install — A4.8 unblocks by keeping it: '
+    + anon.status + ' ' + anon.text.slice(0, 200));
+  assert.equal(anon.status, 401,
+    'a company install must demand the bearer before any task: ' + anon.status);
+
+  // WITH the bearer: it answers the protocol.
+  const r = await probe(priv.base, '/api/a2a', {
+    method: 'POST', body,
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: 'Bearer ' + TOKEN,
+    },
+  });
+  assert.ok(r.status === 200 || r.status === 400 || r.status === 405,
+    'A2A must answer the JSON-RPC endpoint: ' + r.status + ' ' + r.text.slice(0, 300));
+});
+
+test('A4.8: the agent card answers — discovery for the door we keep', async () => {
+  const r = await probe(priv.base, '/agent-card.json');
+  assert.ok(!(r.status === 404 && r.text.includes('disabled_in_private_mode')),
+    'the routed agent card is dropped while its endpoint is kept — '
+    + 'a partition that lies about itself: ' + r.status);
+  assert.ok(r.status === 200 || r.status === 404,
+    'the card must answer or honestly not exist: ' + r.status);
+  if (r.status === 200) {
+    assert.ok(r.text.includes('name') || r.text.includes('capabilities'),
+      'a200 card must describe the agent: ' + r.text.slice(0, 200));
+  }
+});
+
+
+// ── A7.6: MCP protocol compatibility, end to end ────────────────────────────
+//
+// mcp-tool-registration.test.js proves the SERVER registers tools without
+// throwing, and interop.test.js proves our client parses a body. Neither
+// speaks the PROTOCOL against a live endpoint — the shape an actual MCP
+// client sends, and the shape it gets back. That is what "compatibility"
+// means, and it is what OpenCode hits first.
+const MCP_HEADERS = {
+  'Content-Type': 'application/json',
+  'Accept': 'application/json, text/event-stream',
+};
+
+test('A7.6: MCP initialize -> tools/list round-trip against a live gateway', async () => {
+  const init = await probe(priv.base, '/mcp', {
+    method: 'POST',
+    body: JSON.stringify({
+      jsonrpc: '2.0', id: 1, method: 'initialize',
+      params: {
+        protocolVersion: '2024-11-05',
+        capabilities: {},
+        clientInfo: { name: 'a76-compat', version: '1.0.0' },
+      },
+    }),
+    headers: MCP_HEADERS,
+  });
+  assert.equal(init.status, 200, 'initialize must answer: ' + init.text.slice(0, 200));
+  const ib = JSON.parse(init.text);
+  assert.ok(ib.result && ib.result.serverInfo, 'initialize must return serverInfo');
+  assert.equal(ib.result.serverInfo.name, 'hivv');
+  assert.ok(ib.result.protocolVersion, 'a negotiated protocol version must come back');
+
+  const list = await probe(priv.base, '/mcp', {
+    method: 'POST',
+    body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} }),
+    headers: MCP_HEADERS,
+  });
+  assert.equal(list.status, 200, 'tools/list must answer: ' + list.text.slice(0, 200));
+  const lb = JSON.parse(list.text);
+  const tools = (lb.result && lb.result.tools) || [];
+  assert.ok(tools.length > 0, 'a gateway with zero tools is not a usable MCP server');
+  // every tool must be describable — a client renders from these
+  for (const t of tools) {
+    assert.ok(t.name, 'every tool names itself');
+    assert.ok(t.inputSchema, t.name + ' must carry an inputSchema');
+  }
+});
+
+test('A7.6: a client that forgets the Accept header gets a SPEC refusal, not a 500', async () => {
+  // Streamable HTTP requires the client to accept both json and
+  // event-stream. Refusing is correct; the form of the refusal is what
+  // matters — a JSON-RPC error a client can surface, never an HTML 500.
+  const r = await probe(priv.base, '/mcp', {
+    method: 'POST',
+    body: JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/list', params: {} }),
+    headers: { 'Content-Type': 'application/json' },
+  });
+  assert.ok(r.status >= 400 || r.text.includes('error'),
+    'a non-conforming request must be refused: ' + r.status);
+  assert.ok(r.text.includes('Not Acceptable') || r.text.includes('accept'),
+    'the refusal must SAY what the client got wrong: ' + r.text.slice(0, 200));
+  assert.ok(!r.text.includes('<html') && r.status !== 500,
+    'never an HTML error page or a 500 — a client cannot parse either');
 });
 
 // ── A2.5: no secret material in ANY response we collected ──────────────────

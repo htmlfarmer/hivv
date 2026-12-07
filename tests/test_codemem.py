@@ -204,7 +204,12 @@ class TestSharedRecall:
 
 
 def _run(args, data_dir, hub_url=None):
-    env = dict(os.environ, HIVV_DATA_DIR=str(data_dir))
+    # STATE_DIR rides along with DATA_DIR: without it the subprocess reads
+    # the REAL ~/.local/share/hivv, so another test's dead-hub evidence
+    # became this one's fast-fail ("http 0" against a LIVE fixture hub,
+    # 2026-12-05). One tmp dir per test = one hub's health per test.
+    env = dict(os.environ, HIVV_DATA_DIR=str(data_dir),
+               HIVV_STATE_DIR=str(data_dir))
     if hub_url:
         env["HIVV_HUB"] = hub_url
     return subprocess.run(

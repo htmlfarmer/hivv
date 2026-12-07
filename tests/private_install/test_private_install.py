@@ -246,10 +246,21 @@ def main() -> int:
         print("\n== 6. hive doors 404 (fail-closed partition) ==")
         for path in ("/api/relay/jobs", "/api/hive/leaderboard", "/api/keys/donate",
                      "/api/nodes/register", "/api/ip-info", "/api/free/providers",
-                     "/mcp", "/veil/space-hook", "/api/agents"):
+                     "/veil/space-hook", "/api/agents"):
             code, body = http_status(base + path)
             ok = code == 404 and "disabled_in_private_mode" in body
             check(f"404 {path}", ok, f"got {code}: {body[:80]}")
+        # /mcp is KEPT by decision (A4.7, PRIVATE_KEEP) — MCP and A2A stay
+        # mounted in private mode. Listing it as dropped while keeping the
+        # door would be "a partition that lies about itself", which is the
+        # exact wording of the comment in private-mode.js. Assert the
+        # DECISION instead: a GET reaches the transport, which answers 405
+        # (GET not allowed) — a mounted door refusing a method, not a
+        # dropped one.
+        code, body = http_status(base + "/mcp")
+        check("kept: /mcp answers instead of 404 (A4.7)",
+              code != 404 and "disabled_in_private_mode" not in body,
+              f"got {code}: {body[:80]}")
 
         print("\n== 7. kept doors still work ==")
         code, _ = http_status(f"{base}/")
@@ -307,6 +318,58 @@ fetch('http://203.0.113.7/')
         check("admin token never appears in the server log", token not in log_text)
         check("server log has no [AUTH] warning spam", "[AUTH]" not in log_text,
               "\n".join(l for l in log_text.splitlines() if "[AUTH]" in l)[:300])
+
+        # A6.7 — the CLI's own acceptance command. It exits 1 on any FAIL
+        # (SystemExit in cmd_company), so the return code IS the verdict.
+        # WITHOUT this the command existed and nothing in CI ever ran it.
+        #
+        # The gateway above carries HIVV_HIVE_JOIN=1 ON PURPOSE (the forced-
+        # join refusal) — its posture is therefore FAILED, and verify-privacy
+        # would RIGHTFULLY report that. The acceptance run gets its own CLEAN
+        # company spawn: same env minus the forced join, its own port and
+        # data dir WITH an env file (the file check reads
+        # $HIVV_DATA_DIR/hivv.env — the path setup-local.sh writes).
+        print("\n== 11b. verify-privacy (the CLI acceptance command) ==")
+        port2 = free_port()
+        data_dir2 = pathlib.Path(tempfile.mkdtemp(prefix="hivv-verify-"))
+        env_file2 = data_dir2 / "hivv.env"
+        env_file2.write_text(
+            "HIVV_EDITION=company\nHIVV_PRIVACY_MODE=strict\nHIVV_MODE=local\n"
+            "HIVV_DB_REQUIRED=0\nHIVV_BIND_HOST=127.0.0.1\n")
+        os.chmod(env_file2, 0o600)
+        env2 = dict(env)                      # the company spawn's env…
+        env2.pop("HIVV_HIVE_JOIN", None)       # …minus the forced join
+        env2["HIVV_DATA_DIR"] = str(data_dir2)
+        env2["HIVV_PORT"] = str(port2)
+        log2_f = open(data_dir2 / "server.log", "wb")
+        proc2 = subprocess.Popen(["node", "server.js"], cwd=API_DIR, env=env2,
+                                 stdout=log2_f, stderr=subprocess.STDOUT)
+        try:
+            healthy2, detail2 = wait_health(port2, proc2)
+            if check("clean company gateway (for the CLI) became healthy",
+                     healthy2, detail2):
+                venv = dict(os.environ)
+                venv["HIVV_GATEWAY_URL"] = f"http://127.0.0.1:{port2}"
+                venv["HIVV_DATA_DIR"] = str(data_dir2)
+                v = subprocess.run(
+                    [sys.executable, str(ROOT / "public_html" / "hivv-cli.py"),
+                     "company", "verify-privacy"],
+                    capture_output=True, text=True, timeout=180, env=venv)
+                check("hivv company verify-privacy PASSes against a clean company gateway",
+                      v.returncode == 0,
+                      f"rc={v.returncode}\n" + (v.stdout + v.stderr)[-1500:])
+                # P8/A0.10: the Layer-2 OS line must be REPORTED (advisory —
+                # present or absent, it never changes the verdict above).
+                check("verify-privacy reports the Layer 2 OS egress line",
+                      "Layer 2 (OS egress profile)" in (v.stdout + v.stderr),
+                      (v.stdout + v.stderr)[-800:])
+        finally:
+            proc2.terminate()
+            try:
+                proc2.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                proc2.kill()
+            log2_f.close()
 
         print("\n== 12. idle: hub still untouched ==")
         time.sleep(2)

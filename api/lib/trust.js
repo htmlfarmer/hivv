@@ -187,6 +187,14 @@ function _baseRouterTrustScore(node, honeyRankScore) {
 // being absent or broken must never break routing (fail-open to base).
 function _guardModulate(nodeId, base) {
   if (!nodeId || !Number.isFinite(base)) return base;
+  // C6 — the operator's ALLOW list overrides GUARD's demotion, nothing else.
+  // "I vouch for this bee" means observed signals do not penalise it; it
+  // grants no authority whatsoever (T1: trust only, never authorization —
+  // policy.gate never reads trust.json, and this line cannot change that).
+  // Fail-open to the normal path if the file is unreadable.
+  try {
+    if (require('./trust-list').isAllowed(nodeId)) return base;
+  } catch (_e) { /* fall through to the observed path */ }
   let g = null;
   try { g = require('./guard').trustOf(nodeId); } catch (_e) { return base; }
   if (!g || g.trust == null) return base;            // unproven → neutral
@@ -200,6 +208,14 @@ function _guardModulate(nodeId, base) {
 // must never fail the read.
 async function persist(pool, nodeId, result) {
   if (!pool || !nodeId || !result || result.overall == null) return;
+  // hivv_trust_scores.agent_id is `UUID NOT NULL REFERENCES hivv_agents(id)`.
+  // A bee NAME ("masjid") can never be written there — the upsert failed on
+  // EVERY call and logged "invalid input syntax for type uuid", which is an
+  // error nobody reading the log can act on. Reading trust is public
+  // (/track/, and now the node drawer), so that line fired for every bee
+  // anybody looked at. Attempting the impossible is not persistence.
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+      .test(String(nodeId))) return;
   const dims = result.dimensions;
   const rows = Object.entries(dims).filter(([, v]) => v != null);
   for (const [dimension, score] of rows) {

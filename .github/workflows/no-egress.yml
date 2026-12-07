@@ -22,11 +22,13 @@ on:
     paths:
       - 'api/**'
       - 'scripts/no-egress-check.sh'
+      - 'scripts/airgap-e2e.sh'
       - '.github/workflows/no-egress.yml'
   pull_request:
     paths:
       - 'api/**'
       - 'scripts/no-egress-check.sh'
+      - 'scripts/airgap-e2e.sh'
       - '.github/workflows/no-egress.yml'
 
 jobs:
@@ -46,3 +48,14 @@ jobs:
 
       - name: Private gateway under a network namespace (no egress allowed)
         run: bash scripts/no-egress-check.sh 90
+
+      # V1 / A8.5 — the LIFECYCLE, not just the boot: write a memory, back it
+      # up cold, restore into a clean dir, boot the restored install and read
+      # the memory back — all inside the namespace. no-egress-check.sh proves
+      # the gateway never dials; this proves your DATA survives the cycle and
+      # that nothing in the cycle dials either (the archive listing check looks
+      # at the INNER data.tar.gz — the outer layer only carries etc/hivv.env).
+      - name: Air-gap E2E — memory survives backup/restore with no network
+        env:
+          AIRGAP_E2E_IDLE: '30'
+        run: bash scripts/airgap-e2e.sh

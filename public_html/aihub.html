@@ -337,7 +337,7 @@
 
     <div class="card" data-capability="1">
       <div class="card-header">
-        <h2 title="source: /api/free/providers (public registry) + /api/free/status (live headroom)"><span class="icon">🧺</span> Free-pool connections <span class="oh-cap">capability 1/10 · enable · disable · register key</span></h2>
+        <h2 title="source: /api/free/providers (public registry) + /api/free/status (live headroom)"><span class="icon">🧺</span> Free-pool connections <span class="oh-cap">capability 1/10 · enable · disable · register key</span><button type="button" class="hivv-cmd-chip" data-hivv-cmd="hivv pools" data-hivv-cmd-why="the same pool registry, in your terminal"></button></h2>
         <button class="btn btn-sm btn-secondary" data-action="pools-reload">🔄 Reload</button>
       </div>
       <div id="pools-out"><div class="oh-empty">loading the pool registry…</div></div>
@@ -437,7 +437,7 @@
 
     <div class="card" data-capability="4">
       <div class="card-header">
-        <h2 title="source: GET /api/control/models (bees' advertised models) + GET /api/free/models (registry)"><span class="icon">🗂️</span> Model discovery <span class="oh-cap">capability 4/10 · what each source serves</span></h2>
+        <h2 title="source: GET /api/control/models (bees' advertised models) + GET /api/free/models (registry)"><span class="icon">🗂️</span> Model discovery <span class="oh-cap">capability 4/10 · what each source serves</span><button type="button" class="hivv-cmd-chip" data-hivv-cmd="hivv models" data-hivv-cmd-why="the same model catalog, in your terminal"></button></h2>
         <div class="oh-actions" style="margin-top:0">
           <button class="btn btn-sm btn-secondary" data-action="models-reload">🔄 Reload</button>
           <button class="btn btn-sm btn-primary" data-action="discover">Run registry discovery</button>
@@ -482,7 +482,7 @@
   <div id="tab-stats" class="tab-content" style="display: none;">
     <div class="card" data-capability="8">
       <div class="card-header">
-        <h2 title="source: /api/observatory/measure (errors, in-process since boot) + GET /api/provenance/stats?view=public (durable window)"><span class="icon">⚠️</span> Failures &amp; timeouts <span class="oh-cap">capability 8/10 · counts and rates over a window</span></h2>
+        <h2 title="source: /api/observatory/measure (errors, in-process since boot) + GET /api/provenance/stats?view=public (durable window)"><span class="icon">⚠️</span> Failures &amp; timeouts <span class="oh-cap">capability 8/10 · counts and rates over a window</span><button type="button" class="hivv-cmd-chip" data-hivv-cmd="hivv bug" data-hivv-cmd-why="the live failure log, in your terminal"></button></h2>
         <button class="btn btn-sm btn-secondary" data-action="measure-reload">🔄 Reload</button>
       </div>
       <div id="errors-out"><div class="oh-empty">loading failure statistics…</div></div>
@@ -491,7 +491,7 @@
 
     <div class="card" data-capability="10">
       <div class="card-header">
-        <h2 title="source: /api/observatory/measure (tokens/cost window) + GET /api/control/costs/summary (today, per provider/model) + provenance by node"><span class="icon">💰</span> Usage &amp; costs <span class="oh-cap">capability 10/10 · per provider · over time</span></h2>
+        <h2 title="source: /api/observatory/measure (tokens/cost window) + GET /api/control/costs/summary (today, per provider/model) + provenance by node"><span class="icon">💰</span> Usage &amp; costs <span class="oh-cap">capability 10/10 · per provider · over time</span><button type="button" class="hivv-cmd-chip" data-hivv-cmd="hivv cost" data-hivv-cmd-why="the same spend, from the ledger"></button></h2>
         <button class="btn btn-sm btn-secondary" data-action="measure-reload">🔄 Reload</button>
       </div>
       <div id="costs-out"><div class="oh-empty">loading usage…</div></div>
@@ -680,5 +680,6 @@
 <script src="/js/hivv-live.js"></script>
 <script src="/js/aihub.js"></script>
 <script src="/js/hivv-nav.js"></script>
+<script src="/js/hivv-cmd.js"></script>
 </body>
 </html>

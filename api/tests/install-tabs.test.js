@@ -155,3 +155,36 @@ test('cli.html switches a Windows visitor to its PowerShell tab', () => {
   assert.equal(cmds[0].style.display, 'none', 'the bash line must be hidden');
   assert.equal(cmds[1].style.display, 'block', 'the PowerShell line must show');
 });
+
+// ── the wget fallback: Ubuntu Desktop and Debian ship wget, not curl ──────
+// It is a SHELL alternative, so it must never sit under the PowerShell
+// command — but it must be there for everyone else.
+const WGET_CMD = 'wget -qO- https://hivv.org/install-hivv.sh | bash';
+
+test('the landing page offers a wget fallback next to the curl line', () => {
+  const html = read('index.html');
+  assert.ok(html.includes(WGET_CMD),
+    'an Ubuntu Desktop visitor has no curl — the page must show the wget form');
+  assert.ok(html.includes('hivv-install-fallback'),
+    'the fallback element is missing from the markup');
+  assert.ok(html.includes(UNIX_CMD),
+    'the fallback is ADDITIVE — curl stays the lead (tests/test_windows_install.py pins it)');
+});
+
+test('the fallback shows for shell tabs and hides for Windows', () => {
+  const mac = makeBanner('MacIntel');
+  assert.equal(mac.els['hivv-install-fallback'].style.display, '',
+    'a Mac visitor needs the wget alternative');
+  const win = makeBanner('Windows');
+  assert.equal(win.els['hivv-install-fallback'].style.display, 'none',
+    'a Windows visitor must never see a bash line under PowerShell');
+});
+
+test('clicking the Windows tab hides the fallback too', () => {
+  const { els, tabs } = makeBanner('MacIntel');
+  assert.equal(els['hivv-install-fallback'].style.display, '');
+  const winBtn = tabs.children.find((b) => b.getAttribute('data-os') === 'win');
+  tabs._handlers.click({ target: { closest: () => winBtn } });
+  assert.equal(els['hivv-install-fallback'].style.display, 'none',
+    'switching tabs must re-evaluate the fallback');
+});

@@ -46,6 +46,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.request
 from pathlib import Path
 
 import pytest
@@ -365,11 +366,17 @@ class TestEnsureStop:
         monkeypatch.setattr(cli, "_service_state", lambda *a, **k: None)
         monkeypatch.setattr(cli, "_dial_install_service",
                             lambda *a, **k: None)
-        # The 8s budget _dial_ensure gives _dial_wait is about a COLD START
-        # on a loaded box. This test is not about that, but the wait must
-        # still POLL -- a shim that is 1s from answering is not a dead shim.
-        def _fast_wait(port=None, seconds=4.0):
-            deadline = time.time() + min(seconds, 4.0)
+        # The 8s budget _dial_ensure gives _dial_wait IS about a COLD START
+        # on a loaded box — and this test needs it: a cold `hivv-cli.py dial`
+        # is 0.4s on an idle box and over 4s mid-suite, so a faster budget
+        # fails on load rather than on the --pin behaviour under test.
+        def _fast_wait(port=None, seconds=8.0):
+            # HONOUR the caller's budget. The old `min(seconds, 4.0)` threw
+            # away _dial_ensure's 8s cold-start allowance, and that is what
+            # made this flake: the shim measures 0.4s idle but exceeds 4s
+            # while the full suite is running — so the test failed on LOAD,
+            # never on the --pin behaviour it exists to check.
+            deadline = time.time() + seconds
             while time.time() < deadline:
                 if cli._dial_health(port, timeout=0.5):
                     return True
@@ -395,8 +402,13 @@ class TestEnsureStop:
         monkeypatch.setattr(cli, "_dial_install_service",
                             lambda *a, **k: None)
 
-        def _fast_wait(port=None, seconds=4.0):
-            deadline = time.time() + min(seconds, 4.0)
+        def _fast_wait(port=None, seconds=8.0):
+            # HONOUR the caller's budget. The old `min(seconds, 4.0)` threw
+            # away _dial_ensure's 8s cold-start allowance, and that is what
+            # made this flake: the shim measures 0.4s idle but exceeds 4s
+            # while the full suite is running — so the test failed on LOAD,
+            # never on the --pin behaviour it exists to check.
+            deadline = time.time() + seconds
             while time.time() < deadline:
                 if cli._dial_health(port, timeout=0.5):
                     return True
@@ -768,3 +780,298 @@ class TestSpawnWaitIsHumanSized:
         st = cli._dial_ensure(port=_free_port(), install=True)
         assert st["running"] is False and st["how"] == "failed", st
         assert st["error"], "a dead shim must say why it gave up"
+
+
+# ── Phase 1B (HIVV_FAILOVER_PLAN): last_good survives a restart ─────────
+# The route list used to be memory-only, so a shim restart DURING a hub
+# outage forgot every route it knew and answered 502 on cold start. Now it
+# is persisted (0600) and reloaded at startup; a corrupt file is a clean
+# cold start (L4), never a crash.
+class TestLastGoodPersistence:
+    def test_roundtrip_and_0600(self, tmp_path, monkeypatch):
+        f = tmp_path / "dial-routes.json"
+        monkeypatch.setattr(cli, "DIAL_ROUTES_FILE", f)
+        routes = {"dial_id": "d1", "candidates": [
+            {"transport": "direct", "node_id": "bee1", "model": "m1",
+             "endpoint": "http://10.0.0.5:8080/v1/chat/completions"}]}
+        cli._dial_routes_save(routes)
+        assert f.exists()
+        assert oct(f.stat().st_mode & 0o777) == "0o600", (
+            "routes carry HMAC tickets — never group/world readable")
+        assert cli._dial_routes_load() == routes
+
+    def test_no_candidates_writes_nothing(self, tmp_path, monkeypatch):
+        f = tmp_path / "dial-routes.json"
+        monkeypatch.setattr(cli, "DIAL_ROUTES_FILE", f)
+        cli._dial_routes_save({"dial_id": "", "candidates": []})
+        assert not f.exists(), "an empty list is nothing to remember"
+
+    def test_corrupt_file_is_a_clean_cold_start(self, tmp_path, monkeypatch):
+        f = tmp_path / "dial-routes.json"
+        f.write_text("{torn write", encoding="utf-8")
+        monkeypatch.setattr(cli, "DIAL_ROUTES_FILE", f)
+        assert cli._dial_routes_load() == {}
+
+    def test_missing_file_is_a_clean_cold_start(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(cli, "DIAL_ROUTES_FILE", tmp_path / "absent.json")
+        assert cli._dial_routes_load() == {}
+
+    def test_non_dict_candidates_are_dropped(self, tmp_path, monkeypatch):
+        f = tmp_path / "dial-routes.json"
+        monkeypatch.setattr(cli, "DIAL_ROUTES_FILE", f)
+        f.write_text(json.dumps({
+            "dial_id": "d", "candidates": [
+                "junk", None, {"transport": "direct",
+                               "endpoint": "http://10.0.0.5/v1/x"}]}),
+            encoding="utf-8")
+        loaded = cli._dial_routes_load()
+        assert loaded["candidates"] == [
+            {"transport": "direct", "endpoint": "http://10.0.0.5/v1/x"}]
+
+
+class TestShimRestartDuringOutage:
+    """A REAL shim, spawned cold with a DEAD hub and a seeded routes file.
+
+    This is the whole point of Phase 1B: the previous shim session
+    remembered a living route, the hub is gone, the new process must still
+    serve the request from disk instead of answering 502.
+    """
+
+    def test_persisted_last_good_serves_when_the_hub_is_dead(self, tmp_path):
+        # the "bee": answers chat completions with a marked string
+        marked = "from-persisted-route"
+
+        class Bee(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                body = json.dumps({
+                    "id": "x", "choices": [{"message": {
+                        "role": "assistant", "content": marked}}]}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *a):
+                pass
+
+        bee_port = _free_port()
+        bee = http.server.HTTPServer(("127.0.0.1", bee_port), Bee)
+        threading.Thread(target=bee.serve_forever, daemon=True).start()
+
+        # a dedicated STATE_DIR: the shim's breaker + routes files must not
+        # bleed into the shared module temp dir other tests read.
+        state = tmp_path / "state"
+        state.mkdir()
+        (state / "dial-routes.json").write_text(json.dumps({
+            "saved_at": int(time.time()), "dial_id": "seeded",
+            "candidates": [{"transport": "direct", "node_id": "bee-fake",
+                            "model": "fake-1", "stick_key": None,
+                            "endpoint": f"http://127.0.0.1:{bee_port}"
+                                        f"/v1/chat/completions"}]}),
+            encoding="utf-8")
+
+        dead_hub = _free_port()          # closed → ECONNREFUSED, instantly
+        shim_port = _free_port()
+        log = tmp_path / "shim.log"
+        env = dict(os.environ)
+        env["PYTHONUNBUFFERED"] = "1"
+        env["HIVV_STATE_DIR"] = str(state)
+        env["HIVV_HUB"] = f"http://127.0.0.1:{dead_hub}"
+
+        def _tail():
+            try:
+                return log.read_text(encoding="utf-8",
+                                     errors="replace")[-1200:]
+            except OSError:
+                return "(no shim output captured)"
+
+        with open(log, "wb") as fh:
+            proc = subprocess.Popen(
+                [sys.executable, str(CLI), "dial", "--port", str(shim_port)],
+                stdout=fh, stderr=subprocess.STDOUT, env=env)
+        try:
+            deadline = time.time() + 10
+            while time.time() < deadline:
+                if cli._dial_health(shim_port, timeout=0.5):
+                    break
+                if proc.poll() is not None:
+                    pytest.fail(f"shim exited early rc={proc.returncode}\n"
+                                f"--- shim output ---\n{_tail()}")
+                time.sleep(0.2)
+            else:
+                pytest.fail("shim never became healthy\n"
+                            f"--- shim output ---\n{_tail()}")
+
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{shim_port}/v1/chat/completions",
+                data=json.dumps({"model": "auto", "stream": False,
+                                 "messages": [{"role": "user",
+                                               "content": "ping"}]}).encode(),
+                headers={"Content-Type": "application/json"},
+                method="POST")
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                assert resp.status == 200
+                out = json.loads(resp.read().decode("utf-8", "replace"))
+            content = out["choices"][0]["message"]["content"]
+            assert content == marked, (
+                "the request must be served from the PERSISTED route — "
+                "a dead hub cannot take the shim's memory with it")
+        finally:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+            bee.shutdown()
+            bee.server_close()
+
+
+# ── Phase 3 (HIVV_FAILOVER_PLAN): the stored-keys tier ────────────────────
+#
+# OpenCode keeps ONE baseURL (the shim). This tier is what makes that URL
+# survive a TOTAL outage: hub dead AND every bee dead → the shim still
+# answers from the keys on this box, straight to the provider. The law it
+# keeps (L2): candidates carry NAMES and endpoints — key material is read
+# from the file at request time and never written to a route cache, a log
+# line or healthz.
+
+class TestLocalKeyTier:
+    def test_candidates_carry_no_key_material(self, tmp_path, monkeypatch):
+        keys_dir = tmp_path / "keys"
+        keys_dir.mkdir()
+        (keys_dir / "mykey.json").write_text(json.dumps({
+            "api_key": "zz9", "api_endpoint": "http://10.0.0.9/v1",
+            "format": "openai", "model": "real-model", "provider": "mimo",
+        }), encoding="utf-8")
+        monkeypatch.setattr(cli, "_key_store_dir", lambda: keys_dir)
+        cands = cli._local_key_candidates()
+        assert len(cands) == 1
+        c = cands[0]
+        assert c["transport"] == "local-key"
+        assert c["node_id"] == "key:mykey"
+        assert c["endpoint"] == "http://10.0.0.9/v1/chat/completions"
+        assert c["model"] == "real-model"
+        assert c["dialect"] == "openai"
+        dumped = json.dumps(cands)
+        assert "zz9" not in dumped, "L2: a route candidate must never carry the key"
+
+    def test_keyless_files_are_skipped(self, tmp_path, monkeypatch):
+        keys_dir = tmp_path / "keys"
+        keys_dir.mkdir()
+        (keys_dir / "broken.json").write_text(json.dumps(
+            {"api_endpoint": "http://10.0.0.9/v1"}), encoding="utf-8")
+        monkeypatch.setattr(cli, "_key_store_dir", lambda: keys_dir)
+        assert cli._local_key_candidates() == []
+
+    def test_totally_dead_hub_serves_from_the_key_tier(self, tmp_path):
+        """Dead hub + dead bee + one stored key → the shim STILL answers."""
+        served = {"headers": {}, "body": None}
+
+        class Provider(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                n = int(self.headers.get("content-length") or 0)
+                served["body"] = json.loads(self.rfile.read(n) or b"{}")
+                served["headers"] = dict(self.headers)
+                out = json.dumps({
+                    "choices": [{"message": {"role": "assistant",
+                                             "content": "from-the-key-tier"}}]
+                }).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(out)))
+                self.end_headers()
+                self.wfile.write(out)
+
+            def log_message(self, *a):
+                pass
+
+        prov = http.server.HTTPServer(("127.0.0.1", 0), Provider)
+        prov_port = prov.server_address[1]
+        threading.Thread(target=prov.serve_forever, daemon=True).start()
+
+        state = tmp_path / "state"
+        (state / "keys").mkdir(parents=True)
+        (state / "keys" / "mykey.json").write_text(json.dumps({
+            "api_key": "zz9",
+            "api_endpoint": f"http://127.0.0.1:{prov_port}/v1",
+            "format": "openai", "model": "real-model", "provider": "mimo",
+        }), encoding="utf-8")
+        # a PRIOR session's routes: a bee that is now dead — the key tier
+        # must be tried AFTER it and still win (rotation order).
+        dead = _free_port()
+        (state / "dial-routes.json").write_text(json.dumps({
+            "saved_at": int(time.time()), "dial_id": "stale",
+            "candidates": [{"transport": "direct", "node_id": "deadbee",
+                            "model": "m", "stick_key": None,
+                            "endpoint": f"http://127.0.0.1:{dead}/v1/x"}],
+        }), encoding="utf-8")
+
+        dead_hub = _free_port()
+        shim_port = _free_port()
+        log = tmp_path / "shim.log"
+        env = dict(os.environ, PYTHONUNBUFFERED="1",
+                   HIVV_STATE_DIR=str(state),
+                   HIVV_HUB=f"http://127.0.0.1:{dead_hub}")
+
+        def _tail():
+            try:
+                return log.read_text(encoding="utf-8", errors="replace")[-1500:]
+            except OSError:
+                return "(no shim output captured)"
+
+        with open(log, "wb") as fh:
+            proc = subprocess.Popen(
+                [sys.executable, str(CLI), "dial", "--port", str(shim_port)],
+                stdout=fh, stderr=subprocess.STDOUT, env=env)
+        try:
+            deadline = time.time() + 10
+            while time.time() < deadline:
+                if cli._dial_health(shim_port, timeout=0.5):
+                    break
+                if proc.poll() is not None:
+                    pytest.fail(f"shim exited early rc={proc.returncode}\n"
+                                f"--- shim output ---\n{_tail()}")
+                time.sleep(0.2)
+            else:
+                pytest.fail("shim never became healthy\n"
+                            f"--- shim output ---\n{_tail()}")
+
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{shim_port}/v1/chat/completions",
+                data=json.dumps({"model": "auto", "stream": False,
+                                 "messages": [{"role": "user",
+                                               "content": "ping"}]}).encode(),
+                headers={"Content-Type": "application/json",
+                         "Authorization": "Bearer client-hivv-junk"},
+                method="POST")
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                assert resp.status == 200
+                answered_by = resp.headers.get("X-Hivv-Answered-By", "")
+                out = json.loads(resp.read().decode("utf-8", "replace"))
+            assert out["choices"][0]["message"]["content"] == "from-the-key-tier"
+            assert answered_by == "mimo/real-model (direct, local-key)", (
+                "L3: the receipt must name the provider and the path")
+
+            # the request that reached the provider: OUR key, OUR dialect,
+            # the REAL model — never the client's HIVV credential, never 'auto'
+            assert served["headers"].get("Authorization") == "Bearer zz9"
+            assert served["body"]["model"] == "real-model"
+            assert served["body"]["messages"][0]["content"] == "ping"
+
+            # healthz counts the tier (labels only) ...
+            with urllib.request.urlopen(
+                    f"http://127.0.0.1:{shim_port}/healthz", timeout=5) as h:
+                hz = json.loads(h.read().decode())
+            assert hz.get("provider_keys") == 1
+
+            # ... and the key value never appears in the log (L2)
+            assert "zz9" not in _tail(), "L2: the key must never reach the log"
+        finally:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+            prov.shutdown()
+            prov.server_close()
