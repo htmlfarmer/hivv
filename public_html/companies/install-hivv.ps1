@@ -1,4 +1,4 @@
-# install-hivv.ps1 — install a PRIVATE, COMPANY-OWNED HIVV on Windows.
+﻿# install-hivv.ps1 — install a PRIVATE, COMPANY-OWNED HIVV on Windows.
 #
 #   iwr -useb https://hivv.org/companies/install-hivv.ps1 | iex
 #

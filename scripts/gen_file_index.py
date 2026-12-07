@@ -346,7 +346,14 @@ def describe(path: str) -> str:
         m = re.search(r'aria-label="([^"]+)"', (ROOT / path).read_text(encoding="utf-8", errors="replace")) if (ROOT / path).is_file() else None
         return f"SVG vector art — {m.group(1)}" if m else f"SVG vector art — {name}"
     try:
-        text = (ROOT / path).read_text(encoding="utf-8")
+        # utf-8-sig, not utf-8: PowerShell scripts ship with a UTF-8 BOM
+        # (PS 5.1 reads BOM-less .ps1 as ANSI and mangles every em-dash into
+        # mojibake that it then treats as a quote). With a bare utf-8 read the
+        # BOM stays glued to the first `#`, _leading_comment misses it, and
+        # the index falls through to a worse line — "Usage (from any
+        # PowerShell):" instead of the script's own summary. utf-8-sig strips
+        # the BOM when present and behaves exactly like utf-8 when not.
+        text = (ROOT / path).read_text(encoding="utf-8-sig")
     except (UnicodeDecodeError, OSError):
         return "binary file"
     first = None
