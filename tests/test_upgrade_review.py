@@ -2317,21 +2317,25 @@ class TestModelChoiceAndSwap:
         wired = src.count("offload=_llm_effective_offload")
         assert wired >= 5, f"only {wired} of the spawn sites pass offload"
 
-    def test_a_small_card_gets_no_offload_request(self):
+    def test_a_small_card_gets_no_offload_request(self, monkeypatch):
         """`-ngl 99` on a card that cannot hold the smallest model we ship
         is offload requested of nothing — llama.cpp aborts at load."""
-        real = hivv._llm_gpus
-        try:
-            hivv._llm_gpus = lambda: [{"index": 0, "vendor": "amd",
-                                       "name": "tiny", "vram_mib": 512,
-                                       "backend": "vulkan"}]
-            assert hivv._llm_gpu_offload_default() is False
-            hivv._llm_gpus = lambda: [{"index": 0, "vendor": "amd",
-                                       "name": "ok", "vram_mib": 4096,
-                                       "backend": "vulkan"}]
-            assert hivv._llm_gpu_offload_default() is True
-        finally:
-            hivv._llm_gpus = real
+        # `_llm_gpu_offload_default()` short-circuits on darwin
+        # (`return not _darwin_legacy()`) BEFORE it reads the cache, so this
+        # pins the NON-darwin branch. Without forcing the platform it held
+        # only on linux and failed the mac CI leg — the same one-platform
+        # assumption as the keyring suite (L3a). monkeypatch restores both.
+        monkeypatch.setattr(hivv.sys, "platform", "linux")
+        monkeypatch.setattr(hivv, "_llm_gpus",
+                            lambda: [{"index": 0, "vendor": "amd",
+                                      "name": "tiny", "vram_mib": 512,
+                                      "backend": "vulkan"}])
+        assert hivv._llm_gpu_offload_default() is False
+        monkeypatch.setattr(hivv, "_llm_gpus",
+                            lambda: [{"index": 0, "vendor": "amd",
+                                      "name": "ok", "vram_mib": 4096,
+                                      "backend": "vulkan"}])
+        assert hivv._llm_gpu_offload_default() is True
 
     def test_pull_surfaces_the_menu(self):
         src = CLI_PATH.read_text()
