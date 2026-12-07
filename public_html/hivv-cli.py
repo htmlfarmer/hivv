@@ -42107,7 +42107,15 @@ def _ship_run_tests(staged: list, tier: int, root: str) -> int:
     full = [sys.executable, "-m", "pytest", "tests/", "-q", "--tb=line"]
     if tier == 3:
         print("  full suite (tier 3: migrations/deploy/CI) …")
-        return subprocess.run(full, cwd=root, timeout=1800).returncode
+        # 3600, not 1800. MEASURED 2026-12-06: the full suite runs 1904s on
+        # an idle box and 2156s under load, so a 1800s ceiling timed out every
+        # single tier-3 ship at exactly 1799.99s — twice, on a green tree —
+        # and looked like a load problem when it was an arithmetic one. The
+        # deploy gate (scripts/deploy.sh) runs the same suite and does NOT
+        # impose this ceiling, which is why the deploys kept succeeding while
+        # the ships kept dying. Generous, but bounded: an hour still fails a
+        # genuinely hung suite instead of waiting forever.
+        return subprocess.run(full, cwd=root, timeout=3600).returncode
 
     run_py = [p for p in staged if p.startswith("tests/") and p.endswith(".py")]
     run_js = [p for p in staged if p.endswith(".test.js")]
@@ -43405,7 +43413,10 @@ def _cmd_fleet_deploy(args) -> None:
 
     # ── 5. do it ────────────────────────────────────────────────────────
     print("\n  \033[1mdeploying\033[0m")
-    rc, out = _fleet_ssh(host, f"cd {tree} && bash scripts/deploy.sh", timeout=1800)
+    # 3600: scripts/deploy.sh runs the FULL suite inside itself and measured
+    # 1904s idle / 2156s loaded, so a 1800s SSH ceiling killed the wrapper
+    # while the deploy it was waiting on was still healthy and green.
+    rc, out = _fleet_ssh(host, f"cd {tree} && bash scripts/deploy.sh", timeout=3600)
     print(out)
     if rc != 0:
         die(f"the deploy failed on {host} (exit {rc}) — see above. "
