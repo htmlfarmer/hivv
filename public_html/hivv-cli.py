@@ -24739,12 +24739,30 @@ def cmd_backup(args) -> None:
                 # real data dir. A backup that skipped files must SAY SO
                 # (an archive nobody knows is incomplete is worse than none),
                 # and never crash with a stack trace.
-                rc, err = _tar(["-czf", str(staging / "data.tar.gz"),
-                                "--exclude=./backups", "--exclude=./logs",
-                                "--ignore-failed-read",
-                                "-C", str(data), "."])
+                _data_args = ["-czf", str(staging / "data.tar.gz"),
+                              "--exclude=./backups", "--exclude=./logs",
+                              "-C", str(data), "."]
+                # `--ignore-failed-read` is GNU-ONLY. BSD tar — the tar macOS
+                # ships — treats an unknown option as a USAGE ERROR and
+                # writes NOTHING, so the archive came out with no data.tar.gz:
+                # the round trip died at `restored/memory/note.json`, and the
+                # PARTIAL warning below printed tar's own usage error instead
+                # of the file it could not read (macOS CI, 2026-12-07).
+                # Probe the flag ITSELF — `--help` text drifts between tars.
+                if _tar_supports("--ignore-failed-read"):
+                    _data_args.insert(4, "--ignore-failed-read")
+                rc, err = _tar(_data_args)
+                if rc >= 2 or not Path(_data_args[1]).is_file():
+                    # Belt and braces: if the GNU flag is what broke it (or the
+                    # probe guessed wrong), retry WITHOUT it rather than ship a
+                    # backup that looks fine and restores nothing.
+                    if "--ignore-failed-read" in _data_args:
+                        rc, err = _tar([a for a in _data_args
+                                        if a != "--ignore-failed-read"])
                 if rc >= 2:
                     die("tar failed building the data archive: " + err.strip()[:300])
+                if not Path(_data_args[1]).is_file():
+                    die("tar wrote no data archive - the backup would restore nothing; tar said: " + err.strip()[:300])
                 # --ignore-failed-read makes tar EXIT 0 while skipping the very
                 # files it could not read — so the exit code is NOT the signal,
                 # STDERR is (seen live: a mode-000 file vanished from the
@@ -24900,6 +24918,34 @@ def _tar(args):
     """
     p = subprocess.run(["tar"] + args, capture_output=True)
     return p.returncode, (p.stderr or b"").decode(errors="replace")
+
+
+_TAR_FLAG_CACHE: dict = {}
+
+
+def _tar_supports(flag: str) -> bool:
+    """Does THIS tar accept `flag`? Probed once, cached for the process.
+
+    `--ignore-failed-read` is GNU-only, and BSD tar (the tar macOS ships)
+    treats an unknown option as a usage error and writes NOTHING — which is
+    how the macOS CI leg got a backup with no data.tar.gz in it and a
+    restore that found nothing (2026-12-07). The probe passes the flag
+    ITSELF: `--help` wording drifts between tar implementations, and a
+    wrong "supported" here means a silently empty backup.
+
+    Failing closed is safe: an unreadable file then makes tar exit 1, not
+    >= 2, so the caller still proceeds and still reads the stderr that says
+    WHICH file it skipped — the exact signal `--ignore-failed-read` exists
+    to preserve.
+    """
+    if flag not in _TAR_FLAG_CACHE:
+        try:
+            p = subprocess.run(["tar", flag, "--version"], capture_output=True,
+                               timeout=10)
+            _TAR_FLAG_CACHE[flag] = (p.returncode == 0)
+        except Exception:
+            _TAR_FLAG_CACHE[flag] = False
+    return _TAR_FLAG_CACHE[flag]
 
 
 def _pg_dump(dest) -> None:
