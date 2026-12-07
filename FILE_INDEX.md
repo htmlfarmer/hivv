@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**897 files** · **858 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**896 files** · **857 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -45,7 +45,6 @@ _repository root — guides, plans, entry scripts_
 - `.gitignore` — HIVV — a distributed AI network (at home and around the world)
 - `.secret-guard-ignore` — .secret-guard-ignore — known false positives for scripts/scan_secrets.py
 - `.secret-guard-suppress` — .secret-guard-suppress — regex SUPPRESSIONS for the machine-wide guard hook
-- `056.sql` — 056_ai_key_access.sql — WHO may spend a key.
 - `AGENTS.md` — AGENTS.md — AI Guide for HIVV
 - `CONTRIBUTING.md` — Contributing to HIVV
 - `Dockerfile` — Dockerfile — HIVV Company Private edition
@@ -802,7 +801,7 @@ _the advanced chat UI — shell, theme, app logic (3 files on purpose)_
 - `public_html/companies/backup-hivv.sh` — backup-hivv.sh — automatic, configurable backups for a company install (A2.7)
 - `public_html/companies/checksums.txt` — 35a4b83e0849bccd25f37d6ccce7d938cd1e0488491b9daedc7c4461650fc877 AGENTS.md
 - `public_html/companies/index.html` — Private Company HIVV — 100% Local, 100% Private
-- `public_html/companies/install-hivv.ps1` — install-hivv.ps1 — install a PRIVATE, COMPANY-OWNED HIVV on Windows.
+- `public_html/companies/install-hivv.ps1` — iwr -useb https://hivv.org/companies/install-hivv.ps1 | iex
 - `public_html/companies/install-hivv.sh` — companies/install-hivv.sh — install a PRIVATE, COMPANY-OWNED HIVV.
 - `public_html/companies/manifest.json` — A 100% local, 100% private HIVV instance owned and operated by one company. Company data never leaves company-controlled infrastructure.
 - `public_html/companies/quickstart.json` — Install the company edition
