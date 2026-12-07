@@ -950,6 +950,9 @@
   "scripts": [
    "tests/test_repo_scripts.py"
   ],
+  "scripts/airgap-e2e.sh": [
+   "tests/test_airgap_scripts.py"
+  ],
   "scripts/audit.py": [
    "tests/test_location_independence.py"
   ],
@@ -1000,6 +1003,9 @@
   ],
   "scripts/nn-bench/bench.py": [
    "tests/test_nn_bench.py"
+  ],
+  "scripts/no-egress-check.sh": [
+   "tests/test_airgap_scripts.py"
   ],
   "scripts/portability/centre-parity.sh": [
    "tests/test_portability.py"
@@ -1440,6 +1446,10 @@
    "README.md",
    "public_html/companies/install-hivv.sh",
    "setup.sh"
+  ],
+  "tests/test_airgap_scripts.py": [
+   "scripts/airgap-e2e.sh",
+   "scripts/no-egress-check.sh"
   ],
   "tests/test_api_contract.py": [
    "api/server.js",

@@ -222,6 +222,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `public_html/rescue` | `tests/test_fallback.py`, `tests/test_rescue.py` |
 | `public_html/system.html` | `tests/test_system_activity.py` |
 | `scripts` | `tests/test_repo_scripts.py` |
+| `scripts/airgap-e2e.sh` | `tests/test_airgap_scripts.py` |
 | `scripts/audit.py` | `tests/test_location_independence.py` |
 | `scripts/bridge-bench.sh` | `tests/test_location_independence.py` |
 | `scripts/bridge-canary.py` | `tests/test_location_independence.py` |
@@ -235,6 +236,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `scripts/health-watchdog.sh` | `tests/test_location_independence.py`, `tests/test_nodes_offline.py`, `tests/test_watchdog.py` |
 | `scripts/lib/deps.sh` | `tests/test_cli_install.py`, `tests/test_cli_link.py`, `tests/test_dev_tools.py`, `tests/test_install_handoff.py`, `tests/test_install_scope.py`, `tests/test_llm_build_tools.py`, `tests/test_setup_prompts.py`, `tests/test_setup_scripts.py`, `tests/test_testmap.py` |
 | `scripts/nn-bench/bench.py` | `tests/test_nn_bench.py` |
+| `scripts/no-egress-check.sh` | `tests/test_airgap_scripts.py` |
 | `scripts/portability/centre-parity.sh` | `tests/test_portability.py` |
 | `scripts/portability/node-state.sh` | `tests/test_portability.py` |
 | `scripts/pulse/duration.py` | `tests/test_pulse_duration.py` |
@@ -366,6 +368,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/tests/work-dispatch.test.js` | `api/lib/attest.js`, `api/lib/crypto/job-envelope.js`, `api/lib/privacy-mode.js`, `api/lib/work/job-manager.js`, `api/lib/work/task-dispatcher.js` |
 | `tests/test_add_personal.py` | `public_html/hivv-cli.py` |
 | `tests/test_airgap_bundle.py` | `AGENTS.md`, `README.md`, `public_html/companies/install-hivv.sh`, `setup.sh` |
+| `tests/test_airgap_scripts.py` | `scripts/airgap-e2e.sh`, `scripts/no-egress-check.sh` |
 | `tests/test_api_contract.py` | `api/server.js`, `public_html/api.html`, `public_html/openapi.yaml` |
 | `tests/test_api_url_guard.py` | `public_html/api.html` |
 | `tests/test_ask_flags.py` | `public_html/hivv-cli.py` |
@@ -632,7 +635,6 @@ Editing one of these has no dedicated test — the full suite is your gate.
 - `scripts/kokoro-tts-server.py`
 - `scripts/loadtest.py`
 - `scripts/nn-bench/probe_ollama.py`
-- `scripts/no-egress-check.sh`
 - `scripts/refresh-generated.sh`
 - `scripts/test-attribution.py`
 - `scripts/update-ip.py`

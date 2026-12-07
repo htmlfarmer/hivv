@@ -191,13 +191,33 @@ untested claim and pin it.
 Three items I judge essential because they are the *acceptance* for
 everything else. Everything else in the master file is parked below.
 
-- [ ] **V1 · A8.5 air-gap end-to-end.** The master file itself marks this
-      *needs an end-to-end air-gap run* — it has never been run. Install on
-      a machine with networking blocked at the OS, boot the gateway, chat,
-      write a memory, back it up, restore it, all with **zero egress**
-      (the egress log must be empty, not merely small). This single run
-      validates A0.10, A6.4, C4, C5-M1 and the installer at once — it is
-      the highest-leverage test in this file.
+- [x] **V1 · A8.5 air-gap end-to-end — SHIPPED 2026-12-06.**
+      `scripts/airgap-e2e.sh`, **19/19 PASS with zero egress**, in CI beside
+      `no-egress-check.sh`. The run the master file had been asking for since
+      the start: boot inside `unshare -rn` (the kernel refuses outbound
+      connections, asserted before anything starts) → write a memory → stop →
+      backup **cold** → restore into a clean dir → boot the restored install →
+      read that memory back **byte-for-byte** → idle → assert the egress log
+      was empty in *both* phases. Validates A0.10, A6.4, C4, C5-M1 and the
+      installer in one go, exactly as intended.
+
+      **It found two real bugs on its first run** — which is the whole
+      argument for running it rather than trusting the components:
+      1. `no-egress-check.sh` still listed `/mcp` as a door that must 404,
+         but **Q4 moved it to PRIVATE_KEEP**. A kept door answering `405` to a
+         GET is correct; the script was calling correct behaviour a failure.
+      2. The archive check grepped the **outer wrapper** for
+         `hivv-mem/store.json`, which only exists in the inner `data.tar.gz` —
+         so it reported *"the memory would be lost"* while the restore was
+         quietly succeeding. **A test that fails while the thing under test
+         works is worse than no test.**
+
+      Both fixed, both pinned in `tests/test_airgap_scripts.py` (5), **both
+      canary-proven red-and-green** — and the canary caught that the *first*
+      version of the archive pin could not fail at all, because it looked for
+      `store.json` on the same line while the bug had them on adjacent ones.
+      Read the pre-flight notes below before touching it: several were
+      written *by* running it.
 
       **V1 PRE-FLIGHT NOTES (scouted 2026-12-06 — read before starting):**
 
@@ -279,8 +299,10 @@ Each item stays fully described in
 
 ## Execution order (my recommendation)
 
-1. **V1 air-gap run** — highest leverage; it will *find* real bugs in
-   everything built so far, before we build more on top.
+1. ~~**V1 air-gap run**~~ ✅ **done 2026-12-06** — and it earned its
+   place at the front: it found two real bugs on the first run (a kept door
+   asserted as dropped, and an archive check that failed while the restore
+   worked). Everything below is now built on a proven base.
 2. **C10.6 log scan + C10.2 unauthorized worker** — the two biggest holes
    in the matrix, both cheap.
 3. **M1 (floor)** — pin no-egress, then vector index, then isolation tests.

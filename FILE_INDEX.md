@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**894 files** · **855 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**896 files** · **857 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -1000,6 +1000,7 @@ _the live bee map pages_
 
 _ops — deploy, sync-mirrors, secret scan, setup, generators, canaries_
 
+- `scripts/airgap-e2e.sh` — scripts/airgap-e2e.sh — V1: the full air-gap LIFECYCLE (A8.5 / focus V1).
 - `scripts/audit.py` — HIVV + BLNQ engineering audit — scores from evidence, not opinion.
 - `scripts/bridge-bench.sh` — bridge-bench.sh — latency benchmark across the bridge (KwaaiNet -> HIVV direction
 - `scripts/bridge-canary.py` — bridge-canary.py — the standing health check for the kwaai <-> hivv.org bridge.
@@ -1089,6 +1090,7 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/pty_drive.py` — Drive an interactive script through a pty and answer its prompts.
 - `tests/test_add_personal.py` — Tests for `hivv add --personal` + the honest donation messaging (K2).
 - `tests/test_airgap_bundle.py` — tests/test_airgap_bundle.py — I3/A1.14: the air-gap bundle installs
+- `tests/test_airgap_scripts.py` — Static pins for the two air-gap scripts.
 - `tests/test_api_contract.py` — openapi.yaml PROMISES these endpoints — this proves they exist.
 - `tests/test_api_url_guard.py` — api_url is an SSRF door — close it without breaking the documented local use.
 - `tests/test_ask_flags.py` — Tests for the `hivv ask` output modes: --json · --quiet · --details.

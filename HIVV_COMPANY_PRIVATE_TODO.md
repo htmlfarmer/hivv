@@ -595,7 +595,23 @@ Wave 1 starts immediately after this commit.
       A6.4 proves zero hub connections). **Still open because** "all" includes
       backups and logs, and no test has walked every data path to confirm none
       writes off-box — that walk is **C10.6** in the focus file.
-- [ ] **A8.5** 🚧 Local AI models work without internet — *needs an end-to-end air-gap run*
+- [x] **A8.5** ✅ Local AI models work without internet — **THE AIR-GAP RUN
+      HAPPENED 2026-12-06.** New `scripts/airgap-e2e.sh` does the full
+      LIFECYCLE inside `unshare -rn` (kernel refuses outbound connections,
+      asserted before anything starts): boot → **write a memory** → stop →
+      **backup cold** → **restore into a clean dir** → boot the restored
+      install → **read that memory back byte-for-byte** → idle → assert the
+      egress log was empty in BOTH phases. **19/19 PASS, zero egress.**
+      Wired into `.github/workflows/no-egress.yml` beside the boot check.
+      **It found two real bugs on its first run**: (1) `no-egress-check.sh`
+      still listed `/mcp` as a door that must 404, but Q4 moved it to
+      PRIVATE_KEEP — a kept door answering 405 to a GET is correct, and the
+      script was calling correct behaviour a failure; (2) the archive check
+      grepped the OUTER wrapper for `hivv-mem/store.json`, which only exists
+      in the inner `data.tar.gz` — so it reported "the memory would be lost"
+      while the restore was quietly succeeding. Both fixed, both pinned by
+      `tests/test_airgap_scripts.py` (5), **both canary-proven red-and-green**
+      — the first version of that pin could not fail, which the canary caught.
 - [ ] **A8.6** 🚧 AI conversations and memory remain local — *needs A3.9–A3.13*
 - [ ] **A8.7** ⬜ Company users authenticate and collaborate — *A2.9–A2.13*
 - [ ] **A8.8** ⬜ Company projects and tasks work — *A3.14*

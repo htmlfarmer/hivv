@@ -107,8 +107,10 @@ def test_bundle_installs_with_zero_network(tmp_path: Path):
         # backgrounded a chain that inherited stdout, and node's argv is
         # just "node server.js" — a pkill -f never matched it, the chain
         # lived on, and Python waited for a pipe EOF that never came
-        # (found live: install green, test timed out). cwd == prefix/api
-        # is precise: other gateways on this box run from other cwds.
+        # (found live: install green, test timed out). cwd is precise because
+        # other gateways on this box run from other cwds — BUT the layout is
+        # prefix/app/api, not prefix/api, so the match must be by suffix
+        # (see below): asserting equality here is what made this a no-op.
         # REPEAT: one pass races the START line's backgrounded chain — the
         # installer returns, we kill what exists, and node execs a moment
         # later and lives on (found live: 38 orphaned gateways holding 2.2 GB
@@ -120,8 +122,17 @@ def test_bundle_installs_with_zero_network(tmp_path: Path):
         'for i in 1 2 3 4 5 6; do '
         'n=0; '
         'for p in /proc/[0-9]*; do '
-        '[ "$(readlink "$p/cwd" 2>/dev/null)" = "$2/api" ] '
-        '&& { kill "${p##*/}" 2>/dev/null; n=1; }; done; '
+        # MATCH BY SUFFIX, NOT EQUALITY. The old test compared cwd against
+        # "$2/api", but the installer lays the app out at "$2/app/api" - so
+        # the comparison never matched, the loop was a NO-OP, and every run
+        # leaked a full gateway plus the installer waiting on it (found live:
+        # 102 orphaned gateways, 95 hung installers, and a suite that timed
+        # out, because this cleanup only ever ran AFTER an installer that
+        # never exited). "$2"/*/api also matches a deeper layout, so
+        # re-prefixing the installer cannot silently re-break it.
+        'cwd="$(readlink "$p/cwd" 2>/dev/null)"; '
+        'case "$cwd" in "$2"/api|"$2"/*/api) '
+        'kill "${p##*/}" 2>/dev/null; n=1;; esac; done; '
         '[ "$n" = 0 ] && break; '
         'sleep 0.5; done; '
         "exit $rc"
