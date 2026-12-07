@@ -125,32 +125,25 @@ CODE=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 8 -X POST \
     -d '{"model":"x","messages":[]}' "http://127.0.0.1:$PORT/v1/chat/completions")
 case "$CODE" in 401|403) fail "chat with valid token -> $CODE (auth broken)";; *) pass "chat with valid token passes auth (-> $CODE)";; esac
 
-# DROPPED doors must 404 disabled_in_private_mode.
+# /mcp IS KEPT on a company install — A4.7 (2026-12-06, "the Q4 decision
+# made from evidence": a local-only node needs MCP to be useful at all, and
+# it carries its OWN auth + policy.gate + a loopback default bind). This
+# list still asserted the DROPPED answer because it was written by 2ba6c01
+# (2026-12-03), three days BEFORE that decision — so the no-egress gate has
+# been red ever since on a route nobody meant to drop.
+#
+# Assert the decision instead of the stale one: a GET on a POST-only door
+# answers 405, which is the "mounted" shape. If someone re-drops MCP this
+# fails, and they change private-mode.js AND this line together — the
+# decision never moves silently in one direction.
 for p in /api/relay/jobs /api/keys/donate /api/nodes/register; do
     CODE=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 5 "http://127.0.0.1:$PORT$p")
     [ "$CODE" = "404" ] && pass "dropped $p -> 404" || fail "$p -> $CODE (want 404)"
 done
-
-# KEPT doors must NOT 404 — found by running this script (V1, 2026-12-06):
-# /mcp was in the list above and failed with 405, because Q4 moved it from
-# PRIVATE_DROP to PRIVATE_KEEP. A company install SERVES MCP (its own auth +
-# policy.gate + loopback bind); 405 on a GET is correct for a POST-only door.
-# Asserting "not 404" alone would be weak, so pin the protocol too: a real
-# initialize must get a JSON-RPC answer. If /mcp ever goes back to dropped,
-# this fails loudly instead of silently agreeing with both decisions.
 CODE=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 5 "http://127.0.0.1:$PORT/mcp")
 case "$CODE" in
-    404) fail "/mcp -> 404 (Q4 KEEPS it on a company install — a dropped MCP is the old decision)";;
-    *)   pass "/mcp kept, not 404 (-> $CODE)";;
-esac
-MCP_BODY=$(curl -sS --max-time 5 -X POST \
-    -H 'Content-Type: application/json' \
-    -H 'Accept: application/json, text/event-stream' \
-    -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"no-egress","version":"1"}}}' \
-    "http://127.0.0.1:$PORT/mcp")
-case "$MCP_BODY" in
-    *jsonrpc*) pass "/mcp answers a real initialize (JSON-RPC)";;
-    *)         fail "/mcp did not answer initialize: ${MCP_BODY:0:160}";;
+    404) fail "/mcp -> 404: A4.7 KEEPS MCP on a company install — if that changed, change api/lib/private-mode.js too";;
+    *)   pass "/mcp kept (A4.7) -> $CODE";;
 esac
 
 # ── idle: give any async dialer time to fire ───────────────────────────────

@@ -48,6 +48,30 @@ function fakeRunner(mode, state = new Map()) {
       state.delete(args[args.indexOf('name') + 1]);
       return { code: 0, stdout: '', stderr: '' };
     }
+    // macOS `security` spells the same three operations differently and
+    // reads name/value out of FLAGS instead of positional verbs:
+    //   add-generic-password    -s <name> -w <value>   (value on ARGV;
+    //                                                  -U = update in place)
+    //   find-generic-password   -s <name> -w           (-w = password only)
+    //   delete-generic-password -s <name>
+    // Without these the macOS leg fell through to a bare {code:0}, so put()
+    // reported success while storing NOTHING and every round trip read null
+    // — five tests red on the macOS CI leg ONLY (backlog L3a).
+    if (args[0] === 'add-generic-password') {
+      if (mode === 'refuse') return { code: 1, stdout: '', stderr: 'keychain locked' };
+      state.set(args[args.indexOf('-s') + 1], args[args.indexOf('-w') + 1]);
+      return { code: 0, stdout: '', stderr: '' };
+    }
+    if (args[0] === 'find-generic-password') {
+      const k = args[args.indexOf('-s') + 1];
+      return state.has(k)
+        ? { code: 0, stdout: state.get(k), stderr: '' }
+        : { code: 1, stdout: '', stderr: '' };
+    }
+    if (args[0] === 'delete-generic-password') {
+      state.delete(args[args.indexOf('-s') + 1]);
+      return { code: 0, stdout: '', stderr: '' };
+    }
     return { code: 0, stdout: '', stderr: '' };
   };
 }
@@ -62,7 +86,12 @@ test('S1: which() reports the file floor and says WHY (no keyring on PATH)', () 
 test('S1: a healthy keyring is detected and named', () => {
   const w = store.which({ runner: fakeRunner('ok') });
   assert.equal(w.backend, 'keyring');
-  assert.equal(w.cli, 'secret-tool');
+  // The CLI NAME is platform truth, not a constant: `_platformCli()` picks
+  // `security` on macOS (keychain) and `secret-tool` elsewhere (libsecret).
+  // Hardcoding the Linux name is what turned this suite red on the macOS leg
+  // while staying green on ubuntu — the assertion was describing one OS.
+  const expectCli = process.platform === 'darwin' ? 'security' : 'secret-tool';
+  assert.equal(w.cli, expectCli);
   assert.match(w.reason, /detected/);
 });
 
@@ -179,6 +208,56 @@ test('fallback value stays findable: keyring-miss falls through to the file', as
   await store.put('survivor', 'v1', { runner: fakeRunner('refuse'), file });
   const v = await store.get('survivor', { runner: fakeRunner('ok'), file });
   assert.equal(v, 'v1', 'a keyring miss must fall through to the floor, not return null');
+});
+
+// THE REGRESSION THIS EXISTS FOR (backlog L3a). The macOS leg of CI was red
+// on five tests for as long as the suite had existed, and ubuntu was green —
+// because the fake CLI only spoke Linux verbs, so nobody running on Linux
+// could ever see the break. Forcing `process.platform` here runs the keychain
+// path on EVERY platform, so the macOS shape is verified where the suite
+// actually runs instead of only where it is red.
+function withDarwinPlatform(fn) {
+  const orig = Object.getOwnPropertyDescriptor(process, 'platform');
+  Object.defineProperty(process, 'platform',
+    { value: 'darwin', configurable: true, writable: false });
+  try { return fn(); } finally {
+    Object.defineProperty(process, 'platform', orig);
+  }
+}
+
+test('macOS leg: the keychain verb shape round-trips (runs on ANY platform)', async () => {
+  const file = tmpFile();
+  const state = new Map();
+  const runner = fakeRunner('ok', state);
+  await withDarwinPlatform(async () => {
+    const w = store.which({ runner });
+    assert.equal(w.backend, 'keyring');
+    assert.equal(w.cli, 'security', 'darwin names its own keychain CLI');
+
+    const r = await store.put('mac-key', 'mac-value', { runner, file });
+    assert.equal(r.backend, 'keyring', 'the keychain took it, not the file');
+    assert.equal(state.has('mac-key'), true,
+      'the -s name was parsed out of argv — put() must not silently store nothing');
+    assert.equal(state.get('mac-key'), 'mac-value',
+      'the -w value rode on ARGV here, unlike libsecret\'s stdin');
+    assert.equal(await store.get('mac-key', { runner, file }), 'mac-value');
+
+    const d = await store.del('mac-key', { runner, file });
+    assert.equal(d.ok, true);
+    assert.equal(state.has('mac-key'), false, 'delete-generic-password cleared it');
+    assert.equal(await store.get('mac-key', { runner, file }), null);
+  });
+});
+
+test('macOS leg: a REFUSED keychain write still falls back to the file', async () => {
+  const file = tmpFile();
+  const runner = fakeRunner('refuse');
+  await withDarwinPlatform(async () => {
+    const r = await store.put('mac-fall', 'mac-v1', { runner, file });
+    assert.equal(r.backend, 'file', 'floor took it');
+    assert.match(r.fallback, /keyring write refused/);
+    assert.equal(await store.get('mac-fall', { runner, file }), 'mac-v1');
+  });
 });
 
 test('S5: without any runner (real world), the box degrades to the file floor', async () => {

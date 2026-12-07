@@ -2512,6 +2512,48 @@ class TestModelChoiceAtDownloadTime:
         assert "holds no model" in why, why
         assert mod._llm_default_pick(self.SPECS_1GIB) == "qwen3:1.7b"
 
+    def test_every_band_classifies_and_nothing_regressed(self):
+        """Backlog L2: the tier table had TWO holes — `ram > 96 GB` (any
+        core count) and `ram < 8 GB` with `>= 4` cores — that fell through
+        to `fallback` and printed "could not classify hardware" at perfectly
+        real hardware. Widening `no-gpu-tiny` (checked LAST, so it cannot
+        shadow anything) plus the new `no-gpu-big-ram` closes both.
+
+        The SECOND half of this test is the point: every band that
+        classified before must classify the SAME way now. A fix that
+        reclassifies a working band is a regression wearing a fix's clothes."""
+        mod = _load_cli()
+        expected = {
+            (4, 8):   "no-gpu-tiny",       # gap #2 — low RAM, plenty of cores
+            (4, 6):   "no-gpu-tiny",       # gap #2, fewer cores
+            (128, 16): "no-gpu-big-ram",   # gap #1 — big RAM, big cores
+            (128, 6): "no-gpu-low",        # gap #1, few cores -> mid tier
+            (128, 2): "no-gpu-tiny",       # 2 cores is 2 cores, whatever the RAM
+            (96, 16): "no-gpu-8core",      # the old boundary — unchanged
+            (16, 8):  "no-gpu-8core",      # regression guard
+            (8, 6):   "no-gpu-low",        # regression guard
+            (4, 2):   "no-gpu-tiny",       # regression guard
+        }
+        for (ram, cpu), want in expected.items():
+            s = {"system": "Linux", "machine": "x86_64", "cpu_count": cpu,
+                 "ram_gb": float(ram), "apple_silicon": False,
+                 "gpu": None, "gpus": []}
+            tier, _models, why = mod._llm_pick_model(s)
+            assert tier == want, f"{ram} GB / {cpu}c -> {tier}, want {want}"
+            assert tier != "fallback", why          # classified, not a non-answer
+            assert mod._llm_default_pick(s) in mod._GGUF_MODELS
+
+    def test_the_big_ram_tier_does_not_hand_a_small_box_a_big_model(self):
+        """`no-gpu-big-ram` must not swallow the bands above it: 96 GB is
+        the old ceiling and still belongs to `no-gpu-8core`, and the tier
+        needs >= 8 cores so a 128 GB / 2-core box never gets a 5 GB model."""
+        mod = _load_cli()
+        big = [t for t in mod._LLM_TIERS if t["tier"] == "no-gpu-big-ram"]
+        assert len(big) == 1, "exactly one big-RAM tier"
+        t = big[0]
+        assert t["min_ram_gb"] == 96 and t.get("min_cpu") == 8, t
+        assert "nvidia" not in t["tier"]              # the vendor-neutral law
+
     def test_the_menu_is_printed_and_answers_what_fits(self):
         """Several choices, and the 512 MB question answered out loud."""
         mod = _load_cli()
@@ -2605,26 +2647,40 @@ class TestOffloadIsOnlyRequestedWhenItCanWork:
         mod._GPU_CACHE = [{"index": 0, "vendor": "amd", "name": "tiny",
                            "vram_mib": mib, "backend": backend}]
 
+    # `_llm_gpu_offload_default()` short-circuits on darwin
+    # (`return not _darwin_legacy()`) BEFORE it ever reads the GPU cache,
+    # so every assertion below about the cache is a statement about the
+    # NON-darwin branch. Running them as-is passed on linux and failed on
+    # the mac CI leg — the same one-platform assumption as the keyring
+    # suite (L3a). Forcing the platform makes them mean what they say on
+    # every runner; monkeypatch restores it after each test.
+    def _not_darwin(self, mod, monkeypatch):
+        monkeypatch.setattr(mod.sys, "platform", "linux")
+
     def test_a_card_too_small_for_anything_gets_no_offload(self, monkeypatch):
         mod = _load_cli()
+        self._not_darwin(mod, monkeypatch)
         self._gpus(mod, 512)
         assert mod._llm_gpu_offload_default() is False, (
             "a 512 MB card was handed -ngl 99 and aborted at load")
 
-    def test_a_card_that_fits_the_smallest_model_still_offloads(self):
+    def test_a_card_that_fits_the_smallest_model_still_offloads(self, monkeypatch):
         mod = _load_cli()
+        self._not_darwin(mod, monkeypatch)
         self._gpus(mod, 4096)
         assert mod._llm_gpu_offload_default() is True
 
-    def test_unknown_vram_gets_the_benefit_of_the_doubt(self):
+    def test_unknown_vram_gets_the_benefit_of_the_doubt(self, monkeypatch):
         """A size we could not read is not evidence of a tiny card."""
         mod = _load_cli()
+        self._not_darwin(mod, monkeypatch)
         mod._GPU_CACHE = [{"index": 0, "vendor": "amd", "name": "odd",
                            "vram_mib": 0, "backend": "cuda"}]
         assert mod._llm_gpu_offload_default() is True
 
-    def test_no_gpu_at_all_gets_no_offload(self):
+    def test_no_gpu_at_all_gets_no_offload(self, monkeypatch):
         mod = _load_cli()
+        self._not_darwin(mod, monkeypatch)
         mod._GPU_CACHE = []
         assert mod._llm_gpu_offload_default() is False
 
