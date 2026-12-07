@@ -54,9 +54,22 @@ def test_mcp_is_asserted_as_KEPT_not_dropped():
         "/mcp is back in a must-404 loop — Q4 KEEPS it on a company install. "
         f"offending line: {dropped[0].strip()}"
     )
-    assert "Q4" in src, "the kept-door assertion should say why /mcp is kept"
-    assert "/mcp kept, not 404" in src, "the kept-door assertion is gone"
-    assert "jsonrpc" in src, "the script must prove /mcp actually answers, not merely is not 404"
+    # Assert BEHAVIOUR, not wording. This pin originally demanded my own
+    # literal string ("/mcp kept, not 404") and went RED the moment another
+    # session independently fixed the same block with better prose — a pin
+    # that couples to phrasing fails on a rewording while missing a real
+    # regression. What matters: the probe exists and it is a REAL protocol
+    # exchange, because "not 404" alone also matches a mounted-but-broken door.
+    # Pin the PAYLOAD, not a keyword. The first attempt asserted the word
+    # "jsonrpc" and passed under a canary that had deleted the whole probe —
+    # because my own explanatory COMMENT above it still contained the word. A
+    # pin satisfied by prose about the code is not a pin. The quoted payload
+    # form appears only in the request actually sent.
+    assert '"jsonrpc":"2.0"' in src, (
+        "the script no longer SENDS a JSON-RPC initialize — 'not 404' also "
+        "matches a door that is mounted but broken"
+    )
+    assert "MCP_BODY=" in src, "the probe no longer captures the reply"
 
 
 def test_the_archive_check_looks_at_the_INNER_layer():

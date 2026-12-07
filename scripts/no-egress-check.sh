@@ -146,6 +146,22 @@ case "$CODE" in
     *)   pass "/mcp kept (A4.7) -> $CODE";;
 esac
 
+# "Not 404" is necessary but not sufficient: a door that is mounted but
+# BROKEN also answers non-404. Prove it actually speaks the protocol — a real
+# initialize must come back with jsonrpc. Two sessions reached this block
+# independently (both fixing the same stale 2ba6c01 assertion); this is the
+# stronger half of the claim, and the pin in tests/test_airgap_scripts.py
+# asserts the probe exists, not the wording around it.
+MCP_BODY=$(curl -sS --max-time 5 -X POST \
+    -H 'Content-Type: application/json' \
+    -H 'Accept: application/json, text/event-stream' \
+    -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"no-egress","version":"1"}}}' \
+    "http://127.0.0.1:$PORT/mcp")
+case "$MCP_BODY" in
+    *jsonrpc*) pass "/mcp answers a real initialize (JSON-RPC)";;
+    *)         fail "/mcp did not answer initialize: ${MCP_BODY:0:160}";;
+esac
+
 # ── idle: give any async dialer time to fire ───────────────────────────────
 say "== idle ${IDLE}s (nothing may dial out) =="
 sleep "$IDLE"
