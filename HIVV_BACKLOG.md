@@ -499,3 +499,27 @@ depth behind enforcement that already ships and is CI-proven.
 rule this session proved twice: **`git log HEAD..origin/main` before blaming
 your diff** — `origin/main` moved four times mid-session and both of my red
 gates turned out to be someone else's push landing inside my run.
+
+---
+
+## M. What section L EXPOSED — the complex work, still open (2026-12-07)
+
+> **L is done.** L2 · L3 · L3a · L4 · L5 · L6 all shipped (PRs #159–#165)
+> plus the Windows BOM fix (#168). This section is the harder layer those
+> fixes uncovered — the reason they were red in the first place.
+
+| # | Thing | Why it is actually hard | Pri | Est |
+|---|-------|------------------------|-----|-----|
+| **M1** | **DEPLOY (still L1).** Nothing in L2–L6 reaches a bee until `scripts/deploy.sh` runs. | The production tree is another session's (`ai-ci-quickwins` held it with uncommitted work, including a staged `056.sql` deletion), and deploy refuses a dirty tree — correctly. Needs an ownership handshake, not a script change: whoever owns `/var/www/vhosts/hivv.org` runs it, and the gate runs the full suite **on that same box** (see M2). | 🔴 | 10m + coordination |
+| **M2** | **The gate measures the box, not the code.** | `deploy.sh` runs `pytest tests/` on a machine running a **live production gateway** and **~109 stray `node server.js` processes**. A gate sharing a machine with the thing it gates can fail for reasons unrelated to the diff. Evidence: 22 tests fail in a full run here and **pass standalone**, while `main`'s ubuntu CI passes the same commit. Options: gate in CI only, or box hygiene — but nobody can tell a live test's gateway from a corpse (ai-hub-failover's PUSHLOG, explicitly declined to reap them). | 🔴 | 1–2h decision + follow-through |
+| **M3** | **Full-suite isolation.** The 22: `test_eval_routes` ×13, `test_policy_bypass` ×5, `test_redis_sessions` ×2, `test_codemem`, `test_airgap_bundle`, `test_isolation_fixes`. | All green alone, red together — classic cross-test env pollution, a class this repo has already been bitten by (`HIVV_CONFIG_DIR` leaking between modules; `test_setup_prompts` leaking a gateway onto port 3099). Needs per-test env capture/restore, port hygiene, and a rule that a module's `os.environ` writes must be fixture-scoped. | 🟠 | 3–4h |
+| **M4** | **Red stopped meaning anything.** | For days the macOS *and* Windows legs were red on **every** commit, so every merge was an admin-merge — and a red nobody can fix trains everyone to ignore red. This session made macOS green (15 → 0) and found the Windows cause, but the *policy* question is open: should a leg block? Who owns a red that is nobody's diff? I twice had to prove a failure byte-identical on `main` before being willing to ship. | 🟠 | a decision, not code |
+| **M5** | **Test both PowerShell shells.** | The **public** installer passes only because its job runs under `pwsh` (7, UTF-8 default); the **company** one failed because its job runs `powershell` (5.1, ANSI). Both claim "PowerShell 5.1+". A script that supports 5.1 must be *tested* on 5.1, or PS5.1-only breakage ships silently — which is exactly what the BOM bug did (#168). Add a second job matrix entry per installer. | 🟡 | 30m |
+| **M6** | **A cross-platform test law.** | This whole session was *tests that only ever ran on Linux*: a fake CLI spoke only `secret-tool` verbs (macOS `security` never ran), a fixture assumed GNU tar, tests asserted `systemctl` wording Darwin never emits, and three offload tests asserted a value only reachable off-mac. Each was invisible because **the platform that could fail it never ran it.** Worth a law in AGENTS: *every fake must speak every dialect the real code can call, and every platform-conditional branch needs a test that FORCES the other platform* (the `withDarwinPlatform` pattern now in `secret-store.test.js`). | 🟡 | 1h to write + apply |
+| **M7** | **Scope `scan_history()` for real (the un-done half of L6).** | L6 documented the trap and made the failure self-diagnosing — deliberately *not* scoping it, because narrowing `git rev-list --objects --all` risks missing foreign blobs a merge brings INTO your push. The principled fix is scope-to-pushed-refs at the **pre-push hook** (which knows the range) while keeping the gate's full walk. Security-sensitive; needs its own review. | 🟡 | 1–2h |
+
+**The one-line version for whoever picks this up:** the easy reds are gone;
+what is left is *infrastructure honesty* — a gate that runs on a congested
+shared box (M2/M3), a CI policy that survived weeks of red (M4), and a test
+suite that had never once been run on two of the three platforms it claims
+to support (M5/M6).
