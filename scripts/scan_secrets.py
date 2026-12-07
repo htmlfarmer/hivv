@@ -10,6 +10,24 @@ scanned, because they leak in two different ways:
      deleted in 2025 is still fully public once the repo is pushed, and no
      .gitignore rule can reach it.
 
+  ── A NOTE ON B's SCOPE, READ THIS BEFORE YOU BLAME YOUR DIFF ──────────────
+  `scan_history()` walks `git rev-list --objects --all`. In a clone whose
+  `.git` is SHARED with other worktrees — as the production clone is — `--all`
+  sees every session's fetched refs (~300 of them), so a blob somebody ELSE
+  pushed can turn this scanner red on a tree you never changed. Observed
+  2026-12-05: the same test passed, then failed, on a byte-identical tree,
+  because upstream pushed `6c1cb9c` in the middle of a 37-minute run — and
+  the next session hit it again the same way.
+
+  It is NOT a false positive to suppress: that blob is real, in a real ref,
+  and would ship if pushed. Diagnose ownership FIRST —
+      git diff --name-only origin/main...HEAD   # did YOU touch that file?
+      git log HEAD..origin/main                 # did main move under you?
+  A finding in a file you never changed belongs to whoever owns that ref.
+  Scoping the walk would weaken the scan (a merge brings foreign blobs INTO
+  your push), so the deliberate answer is this note plus a diagnosis in the
+  failing assertion — never a wider ignore entry.
+
 Findings are reported as file:line + the PATTERN that matched, never the value —
 printing a live credential into a report (or a chat log) is itself a leak.
 
