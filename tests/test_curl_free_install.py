@@ -368,7 +368,14 @@ class TestAWgetOnlyBoxStillInstalls:
                 s = re.sub(r"\s*\(\d[\d.e]*s\)", "", s)
                 if "available" in s:
                     continue          # curl vs wget — expected
-                keep.append(s)
+                # ...and drop COLUMN ALIGNMENT. The "! port N already in use"
+                # line embeds ss(8) output, whose padding is the width of the
+                # widest value in THAT snapshot — so two runs of the same
+                # check can differ by one space and nothing else. Comparing
+                # raw strings made this test red under full-suite load while
+                # it passed 27/27 in isolation: a verdict test that fails on
+                # whitespace is measuring the terminal, not the installer.
+                keep.append(re.sub(r"\s+", " ", s).strip())
             return keep
 
         with_curl = _run_experiment(hub_stub, dict(
