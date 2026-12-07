@@ -27,6 +27,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 REPO = Path(__file__).resolve().parents[1]
 INSTALLER = REPO / "public_html" / "install-hivv.sh"
 WRAPPER = REPO / "public_html" / "hivv"
@@ -316,25 +318,54 @@ class TestBashWrapperGatesPython:
 
     @staticmethod
     def _env_without_python(tmp_path):
-        """A PATH holding exactly what the wrapper needs BEFORE it can even
-        ASK about python — dirname (the SELF_DIR line) — and no interpreter
-        anywhere. PATH=/nonexistent looked hermetic but killed the wrapper
-        at the dirname line on macOS CI (the assertion then saw only
-        'dirname: command not found'): the python message never printed, so
-        the test could not see what it was testing."""
+        """Full system PATH minus every python* — and nothing else.
+
+        PATH=/nonexistent killed the wrapper before the message this test
+        exists to see (macOS CI walked the casualty list: line 21 dirname,
+        then line 149 grep inside cli_is_healthy) — cherry-picking
+        utilities is a losing game. So: symlink every standard utility
+        EXCEPT python-prefixed binaries. The wrapper keeps its full
+        toolkit, gets no interpreter from PATH, and the assertion sees
+        exactly what it is testing."""
         bindir = tmp_path / "bin"
         bindir.mkdir(exist_ok=True)
-        dirname = shutil.which("dirname")
-        assert dirname, "the test host must provide dirname"
-        (bindir / "dirname").symlink_to(dirname)
+        seen = set()
+        for d in ("/usr/bin", "/bin", "/usr/sbin", "/sbin"):
+            p = Path(d)
+            if not p.is_dir():
+                continue
+            for f in p.iterdir():
+                if f.name.startswith("python") or f.name in seen:
+                    continue
+                seen.add(f.name)
+                try:
+                    (bindir / f.name).symlink_to(f)
+                except OSError:
+                    pass
+        # the hermetic promise, checked on the helper itself
+        assert shutil.which("python3", path=str(bindir)) is None
+        assert shutil.which("python", path=str(bindir)) is None
         return {"PATH": str(bindir), "HOME": "/tmp"}
+
+    # The wrapper DELIBERATELY finds python OUTSIDE PATH (the eden fix):
+    # hardcoded probes at /usr/local/bin, Homebrew, the python.org
+    # framework and MacPorts. On a host that HAS one of those, "missing
+    # python" is not a state the machine can be in — skip with that reason
+    # rather than assert a falsehood (macOS runners often carry
+    # /usr/local/bin/python3; Linux CI runs the test for real).
+    _ABSOLUTE_PYTHON_PROBES = (
+        "/usr/local/bin/python3",
+        "/opt/homebrew/bin/python3",
+        "/Library/Frameworks/Python.framework/Versions/Current/bin/python3",
+        "/opt/local/bin/python3",
+    )
 
     def test_missing_python3_fails_loudly_with_the_commands(self, tmp_path):
         # hermetic: hide every interpreter from the wrapper — it must fail
         # BEFORE touching the network, with the fix commands on stderr.
         #
-        # CANNOT BE STAGED ON macOS. The wrapper searches four absolute
-        # locations for python3 before giving up (a real fix: macOS puts it
+        # CANNOT BE STAGED WHERE THE WRAPPER CAN FIND PYTHON. It searches
+        # absolute locations before giving up (a real fix: macOS puts it
         # outside the default PATH — python.org and Homebrew land in
         # /usr/local/bin, and an SSH non-login shell never adds them, so
         # eden reported "python3 not found" with a working 3.12 RIGHT THERE).
@@ -344,12 +375,9 @@ class TestBashWrapperGatesPython:
         # reason. The sibling `test_old_python3...` (a python3 that is present
         # but too old) still exercises the gate on every platform, including
         # macOS, so this is a lost duplicate rather than a lost guarantee.
-        if sys.platform == "darwin" and any(
-                Path(p).is_file() for p in (
-                    "/usr/local/bin/python3", "/opt/homebrew/bin/python3",
-                    "/Library/Frameworks/Python.framework/Versions/Current/bin/python3",
-                    "/opt/local/bin/python3")):
-            pytest.skip("the wrapper's macOS python3 fallback makes python3 un-hideable — precondition cannot be staged")
+        if any(Path(p).exists() for p in self._ABSOLUTE_PYTHON_PROBES):
+            pytest.skip("host has a python the wrapper's absolute probe "
+                        "finds — the missing state cannot be simulated here")
         r = subprocess.run([_bash(), str(WRAPPER), "--version"],
                            capture_output=True, text=True,
                            env=self._env_without_python(tmp_path))
