@@ -2647,26 +2647,40 @@ class TestOffloadIsOnlyRequestedWhenItCanWork:
         mod._GPU_CACHE = [{"index": 0, "vendor": "amd", "name": "tiny",
                            "vram_mib": mib, "backend": backend}]
 
+    # `_llm_gpu_offload_default()` short-circuits on darwin
+    # (`return not _darwin_legacy()`) BEFORE it ever reads the GPU cache,
+    # so every assertion below about the cache is a statement about the
+    # NON-darwin branch. Running them as-is passed on linux and failed on
+    # the mac CI leg — the same one-platform assumption as the keyring
+    # suite (L3a). Forcing the platform makes them mean what they say on
+    # every runner; monkeypatch restores it after each test.
+    def _not_darwin(self, mod, monkeypatch):
+        monkeypatch.setattr(mod.sys, "platform", "linux")
+
     def test_a_card_too_small_for_anything_gets_no_offload(self, monkeypatch):
         mod = _load_cli()
+        self._not_darwin(mod, monkeypatch)
         self._gpus(mod, 512)
         assert mod._llm_gpu_offload_default() is False, (
             "a 512 MB card was handed -ngl 99 and aborted at load")
 
-    def test_a_card_that_fits_the_smallest_model_still_offloads(self):
+    def test_a_card_that_fits_the_smallest_model_still_offloads(self, monkeypatch):
         mod = _load_cli()
+        self._not_darwin(mod, monkeypatch)
         self._gpus(mod, 4096)
         assert mod._llm_gpu_offload_default() is True
 
-    def test_unknown_vram_gets_the_benefit_of_the_doubt(self):
+    def test_unknown_vram_gets_the_benefit_of_the_doubt(self, monkeypatch):
         """A size we could not read is not evidence of a tiny card."""
         mod = _load_cli()
+        self._not_darwin(mod, monkeypatch)
         mod._GPU_CACHE = [{"index": 0, "vendor": "amd", "name": "odd",
                            "vram_mib": 0, "backend": "cuda"}]
         assert mod._llm_gpu_offload_default() is True
 
-    def test_no_gpu_at_all_gets_no_offload(self):
+    def test_no_gpu_at_all_gets_no_offload(self, monkeypatch):
         mod = _load_cli()
+        self._not_darwin(mod, monkeypatch)
         mod._GPU_CACHE = []
         assert mod._llm_gpu_offload_default() is False
 
