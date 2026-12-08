@@ -17227,7 +17227,13 @@ def cmd_node_chat(args) -> None:
         # Offer the toolkit. Without it the model cannot answer a question
         # about the date, the maths or a timezone at all — it just says it
         # has no access to real-time information.
-        _ask_tools = _tool_schemas()
+        # PROFILE: this direct path used to ship the FULL catalog (16 tools,
+        # ~5,035 tokens) while the hub path honoured profile=fast (4 tools,
+        # ~1,067). Prefill on a 4-core CPU box runs ~53 tok/s, so 5,035 tokens
+        # = ~95s against the 30s read timeout -> every `hivv ask` died with
+        # "port 8080 failed: timed out" (ezra, 2026-12-08). The env override
+        # keeps the old behaviour one command away: HIVV_TOOL_PROFILE=all.
+        _ask_tools = _tool_schemas(os.environ.get("HIVV_TOOL_PROFILE") or "fast")
         if _ask_tools and port not in _bare_retry:
             # CONTEXT PRE-FLIGHT — the same rule `hivv chat` already applies.
             # llama-server REFUSES an oversized prompt with HTTP 400
@@ -22150,7 +22156,8 @@ def _chat_local_only(msg: str, *, stream: bool = True, think_off: bool = True) -
         # parser) run on THIS box; the rest are proxied to the hub when one
         # is reachable. Offline, the static fallback list keeps the model
         # useful for maths and the date.
-        _local_tools = _tool_schemas()
+        # same profile rule as cmd_node_chat — see the note there
+        _local_tools = _tool_schemas(os.environ.get("HIVV_TOOL_PROFILE") or "fast")
         if _local_tools:
             body["tools"] = _local_tools
         try:
