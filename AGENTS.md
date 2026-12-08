@@ -1428,6 +1428,20 @@ requests and routing decisions **as they happen**, not on the next poll.
   the four decision sites (direct · relay · local · cloud), and
   `request-provenance.record()` **before** the pool gate (result — so a
   local-first gateway with no database still broadcasts).
+- **`emitThinking` (2026-12-08)** — a bee reasoning, as `phase: 'start' |
+  'done'` (closed vocabulary, same law as `REFRESH_TOPICS`). **Numbers
+  only: `node · model · via · mode`, plus `ms · tokens` once done. The
+  reasoning TEXT never rides the bus** — it is prompt-derived and belongs to
+  the requester, who sees it dim in their own terminal/chat pane. Two
+  laws pin it: the router counts reasoning frames **BEFORE** the
+  STRIP-REASONING block (so a client that never asked for thinking cannot
+  silence the feed), and the phase closes on content **and** at stream end
+  (a reasoning-only answer would otherwise show a bee thinking forever).
+  Direct CLI chats never touch the router, so they report through
+  **`POST /api/hive/perf-report`** — a thinking-only report carries no tps
+  and is *not* 400'd, identity still checked first. Shipped with thinking
+  **OFF by default** (measured: yalla 2.2s to a greeting with it off,
+  23–25s with it on).
 - **`GET /api/live/stream`** (`api/routes/live-routes.js`) — SSE:
   replays the ring first (a fresh page opens onto recent life), `: hb`
   heartbeat every 15s, 64-stream cap, **public by construction** (the

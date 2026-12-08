@@ -12,7 +12,7 @@
  *
  * Usage:
  *   <script src="/js/hivv-live-stream.js"></script>
- *   HIVVStream.on('routing', function (ev) { ... });   // 'request' | 'routing' | 'result' | '*'
+ *   HIVVStream.on('routing', function (ev) { ... });   // 'request' | 'routing' | 'result' | 'thinking' | '*'
  *   HIVVStream.start();
  *
  * Without start(), on() still works — the first listener opens the feed.
@@ -20,7 +20,9 @@
 (function (global) {
   'use strict';
 
-  var KINDS = ['request', 'routing', 'result', 'refresh'];
+  // 'thinking' rides the same feed: a bee reasoning is an event like any
+  // other, carrying metrics only (live-bus.js never ships the text).
+  var KINDS = ['request', 'routing', 'result', 'thinking', 'refresh'];
   var listeners = {};        // kind -> [fn]   ('*' listens to everything)
   var es = null;
   var reconnectTimer = null;

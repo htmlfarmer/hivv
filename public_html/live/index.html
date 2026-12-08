@@ -317,6 +317,11 @@ function openEvent(ev){
     ev.ok===false ? 'bad' : 'ok']);
   if(ev.ms!=null) fields.push(['Total', ev.ms + ' ms']);
   if(ev.ttft!=null) fields.push(['First token', ev.ttft + ' ms']);
+  if(ev.kind==='thinking'){
+    put('Phase', ev.phase==='start' ? 'thinking now' : 'finished thinking');
+    if(ev.phase==='done' && ev.ms!=null) fields.push(['Thinking', ev.ms + ' ms']);
+    if(ev.phase==='done' && ev.tokens!=null) fields.push(['Reasoning tokens', String(ev.tokens)]);
+  }
   put('Error class', ev.error_class);
 
   const sections = [
@@ -332,7 +337,9 @@ function openEvent(ev){
     kicker: 'LIVE EVENT',
     title: ev.kind==='result'
       ? ((ev.ok===false ? '\u2717 ' : '\u2713 ') + (ev.endpoint || 'request'))
-      : (ev.kind==='routing' ? '\u21e2 routed' : '\u2192 request'),
+      : (ev.kind==='routing' ? '\u21e2 routed'
+      : (ev.kind==='thinking' ? (ev.phase==='start' ? '\u25cc thinking' : '\u25c9 thought')
+      : '\u2192 request')),
     sub: [ev.kind, ev.node || null, T.stampAgo(ts)].filter(Boolean).join('  ·  '),
     command: ev.node ? 'hivv node ' + ev.node
       : (ev.kind==='request' ? 'hivv route' : 'hivv feed'),
@@ -377,6 +384,14 @@ HIVVcadence.register({ name: 'live-clock', mechanism: 'poll', intervalMs: 1000, 
       txt = '→ request' + (ev.capability ? ' · ' + ev.capability : '') + (ev.mode ? ' · ' + ev.mode : '');
     } else if (ev.kind === 'routing') {
       txt = '⇢ ' + (ev.via || '?') + ' → ' + (ev.node || '?') + (ev.model ? ' · ' + ev.model : '');
+    } else if (ev.kind === 'thinking') {
+      // Metrics only, by law: how long and how much — never a word of the
+      // reasoning itself (that streams dim in the requester's own terminal).
+      txt = (ev.phase === 'start' ? '◌ thinking' : '◉ thought')
+        + (ev.node ? ' · ' + ev.node : '')
+        + (ev.model ? ' · ' + ev.model : '')
+        + (ev.phase === 'done' && ev.ms != null ? ' · ' + ev.ms + 'ms' : '')
+        + (ev.phase === 'done' && ev.tokens != null ? ' · ' + ev.tokens + ' tok' : '');
     } else {
       txt = (ev.ok === false ? '✗ ' : '✓ ') + (ev.endpoint || 'request')
         + (ev.node ? ' · ' + ev.node : '')

@@ -8,6 +8,7 @@ const crypto = require('crypto');
 
 const honey = require('../lib/honey');
 const perf = require('../lib/perf');
+const liveBus = require('../lib/live-bus');
 const { buildBrainBoard } = require('../lib/brainboard');
 const leaderboard = require('../lib/leaderboard');
 const modelBoard = require('../lib/model-board');
@@ -418,22 +419,58 @@ router.get('/perf', async (req, res) => {
 // Closes the data loop: direct chats bypass the hub, so without this the hub
 // only ever sees relay numbers (which include queue wait and would understate
 // a bee's real speed). Records under the reported via ('direct' default).
+//
+// It ALSO carries the thinking metrics for those same direct chats: a CLI
+// talking straight to a bee never touches the router, so this door is the
+// only way /live/ can show that a node was reasoning. Numbers only — the
+// reasoning TEXT stays in the requester's terminal (live-bus law), and a
+// thinking report needs no tps (there is no throughput to record while the
+// bee is still thinking).
 router.post('/perf-report', express.json(), (req, res) => {
   try {
     const b = req.body || {};
     const node = orchestrator?.nodes.get(b.node_id);
     if (!node) return res.status(404).json({ error: 'unknown node_id' });
     if (node.status === 'offline') return res.status(409).json({ error: 'node offline' });
+    const model = String(b.model || '').slice(0, 60);
+    const label = node.name || node.node_id;
+
+    // Thinking phase report — clamped exactly like the perf numbers beside
+    // it, so a forged report can carry counts, never text.
+    let thinking = null;
+    if (b.thinking && typeof b.thinking === 'object') {
+      const phase = b.thinking.phase === 'done' ? 'done' : 'start';
+      // ABSENT STAYS ABSENT. Coercing a missing ms to 0 would publish
+      // "thought for 0ms" when the truth is "duration not measured" — the
+      // null-vs-zero law. A non-streaming reply cannot isolate thinking
+      // time from prompt processing, so it reports a count and no duration.
+      thinking = { phase };
+      if (b.thinking.ms !== undefined && b.thinking.ms !== null) {
+        thinking.ms = Math.max(0, Math.min(parseInt(b.thinking.ms) || 0, 600000));
+      }
+      if (b.thinking.tokens !== undefined && b.thinking.tokens !== null) {
+        thinking.tokens = Math.max(0, Math.min(parseInt(b.thinking.tokens) || 0, 1000000));
+      }
+      liveBus.emitThinking({
+        phase, node: label, model, via: 'direct',
+        ms: thinking.ms, tokens: thinking.tokens,
+      });
+    }
+
     const tps = Math.max(0, Math.min(parseFloat(b.tps) || 0, 10000));
     const lat = Math.max(0, Math.min(parseInt(b.latency_ms) || 0, 600000));
-    const model = String(b.model || '').slice(0, 60);
-    if (!tps || !model) return res.status(400).json({ error: 'model + tps required' });
+    if (!tps || !model) {
+      // A thinking-only report is complete on its own — nothing to record
+      // beyond the event already emitted above.
+      if (thinking) return res.json({ ok: true, node: label, thinking: thinking.phase });
+      return res.status(400).json({ error: 'model + tps required' });
+    }
     // ttfb_ms is optional (older agents do not send it) — when present it is
     // the number the routing latency factor prefers over total latency.
     const ttfb = Math.max(0, Math.min(parseInt(b.ttfb_ms) || 0, 600000));
-    perf.record({ node: node.name || node.node_id, model, tps, latencyMs: lat, ttfbMs: ttfb, ok: true,
+    perf.record({ node: label, model, tps, latencyMs: lat, ttfbMs: ttfb, ok: true,
                   via: b.via === 'relay' ? 'relay' : 'direct' });
-    res.json({ ok: true, node: node.name || node.node_id, model, tps: Math.round(tps) });
+    res.json({ ok: true, node: label, model, tps: Math.round(tps) });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 

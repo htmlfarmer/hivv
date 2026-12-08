@@ -22051,6 +22051,32 @@ def _report_perf(node_id, name, model, tps, latency_ms):
     t = threading.Thread(target=_post, daemon=False)
     t.start()
 
+def _report_think(node_id, name, model, phase, ms=None, tokens=None):
+    """Tell the hub THIS bee is thinking (or has finished) — metrics only.
+
+    A direct chat never touches the hub's router, so without this /live/
+    cannot show reasoning that happens on a direct leg. The reasoning TEXT
+    never travels: only phase + duration + token count, which is exactly
+    what the bus is allowed to carry. Fire-and-forget, same rules as
+    _report_perf (non-daemon so a short-lived CLI still lands the POST)."""
+    import threading
+    def _post():
+        try:
+            th = {"phase": phase}
+            if ms is not None:
+                th["ms"] = int(ms)
+            if tokens is not None:
+                th["tokens"] = int(tokens)
+            http("POST", "/api/hive/perf-report",
+                 body={"node_id": node_id or name, "model": model or "local",
+                       "thinking": th},
+                 timeout=5, sign=False)
+        except Exception:
+            pass
+    t = threading.Thread(target=_post, daemon=False)
+    t.start()
+
+
 def _split_local_chat(message: list) -> tuple[bool, str]:
     """`hivv chat local …` → (local_only, message) — first-token alias.
 
@@ -23975,12 +24001,29 @@ def _do_chat(msg: str, stream: bool = True, mode: str | None = None,
                                 _t0 = time.time()
                                 accum = ""
                                 tool_deltas: list = []
+                                # THINKING METRICS — direct chats never touch the
+                                # hub's router, so the CLI reports the phase itself
+                                # (numbers only; the text streams dim right here).
+                                _think_t0 = None
+                                _think_toks = 0
+                                _think_reported = False
                                 def _banner():
                                     nonlocal banner_shown
                                     _spin_off()   # first token — the wait is over
                                     if not banner_shown and not PLAIN_OUTPUT:
                                         print(f"\033[2m(direct → {name}:{port})\033[0m")
                                         banner_shown = True
+                                def _think_done():
+                                    # Close the phase exactly once: content began,
+                                    # or the stream ended without content.
+                                    nonlocal _think_reported
+                                    if _think_t0 is None or _think_reported:
+                                        return
+                                    _think_reported = True
+                                    _report_think(node.get("id"), name,
+                                                  _seen_model or m.get("model") or "local",
+                                                  "done", ms=int((time.time() - _think_t0) * 1000),
+                                                  tokens=_think_toks)
                                 _rp = _ReasoningPrinter(show_reasoning)
                                 for line in resp:
                                     line = line.decode("utf-8", errors="replace").strip()
@@ -23997,11 +24040,20 @@ def _do_chat(msg: str, stream: bool = True, mode: str | None = None,
                                         _rc = delta.get("reasoning_content")
                                         if _rc:
                                             _banner()   # first token — kill the spinner
+                                            if _think_t0 is None:
+                                                # The bee has started reasoning —
+                                                # say so NOW, not after the reply.
+                                                _think_t0 = time.time()
+                                                _report_think(node.get("id"), name,
+                                                              m.get("model") or m.get("name") or "local",
+                                                              "start")
+                                            _think_toks += 1
                                             _rp.feed(_rc)
                                         content = delta.get("content", "")
                                         if content:
                                             _banner()
                                             _rp.handoff()
+                                            _think_done()   # answer began → thinking over
                                             got_content = True
                                             _toks += 1
                                             _seen_model = _seen_model or evt.get("model")
@@ -24010,6 +24062,7 @@ def _do_chat(msg: str, stream: bool = True, mode: str | None = None,
                                     except (json.JSONDecodeError, IndexError, KeyError):
                                         pass
                                 _rp.handoff()   # end of stream: close the dim block
+                                _think_done()   # reasoning-only stream: close too
                                 if tool_deltas:
                                     # The model asked for a tool. Its content
                                     # is normally empty — a tool call REPLACES
@@ -24083,10 +24136,21 @@ def _do_chat(msg: str, stream: bool = True, mode: str | None = None,
                                 _msg = data.get("choices", [{}])[0].get("message", {}) or {}
                                 content = _msg.get("content", "")
                                 _rc1 = _msg.get("reasoning_content") or ""
+                                # Captured BEFORE the swap below, which consumes _rc1.
+                                # Non-streaming has no observable "start" — the whole
+                                # reply arrives at once — so this reports ONE done event,
+                                # and tokens only: the round trip cannot isolate thinking
+                                # time from prompt processing, and a duration I did not
+                                # measure must stay absent rather than read as 0.
+                                _rc1_chars = len(_rc1)
                                 if not content and _rc1:
                                     # reasoning-only GGUF reply: it IS the answer
                                     # (same quirk as _local_ask / the relay job)
                                     content, _rc1 = _rc1, ""
+                                if _rc1_chars:
+                                    _report_think(node.get("id"), name,
+                                                  data.get("model") or m.get("model") or "local",
+                                                  "done", tokens=max(1, _rc1_chars // 4))
                                 _ns_banner = False
                                 if show_reasoning and _rc1:
                                     _spin_off()
