@@ -4176,10 +4176,15 @@ app.post(['/api/chat', '/v1/chat/stream'], async (req, res) => {
 
 // POST /api/chat/continue — CLI sends local tool results, hub continues conversation
 app.post('/api/chat/continue', async (req, res) => {
-    const { messages, tool_results, assistant_message, model, provider, tools } = req.body || {};
+    const { messages, tool_results, assistant_message, model, provider, tools, thinking } = req.body || {};
     if (!messages || !tool_results) {
         return res.status(400).json({ error: 'messages and tool_results required' });
     }
+    // `thinking` rides the continue hop the same way it rides /api/chat:
+    // the follow-up round after a tool result must keep reasoning enabled or
+    // the Gemma 4 template emits no turn opener and the bee replies EMPTY.
+    const continueGen = {};
+    if (thinking != null) continueGen.thinking = thinking === true || thinking === 'true' || thinking === '1';
 
     // Tools on THIS endpoint only ever come from an explicit signal (a body
     // `tools` array or an X-Hivv-Tools header) — continue is a continuation of a
@@ -4204,7 +4209,7 @@ app.post('/api/chat/continue', async (req, res) => {
 
     try {
         const data = await router.chatCompletion(msgList, {
-            model, provider, stream: false, tools: effectiveTools,
+            model, provider, stream: false, tools: effectiveTools, gen: continueGen,
             // K1.2: continue the request's OWN trace — this used to mint a
             // fresh one, splitting one HTTP exchange across two waterfalls.
             traceparent: req.hivvTraceparent || null
@@ -4218,6 +4223,10 @@ app.post('/api/chat/continue', async (req, res) => {
 
         return res.json({
             content,
+            // reasoning only when the client asked for thinking — mirrors
+            // the router's non-streaming message rule.
+            ...(continueGen.thinking && assistantMsg?.reasoning_content
+                ? { reasoning_content: assistantMsg.reasoning_content } : {}),
             finish_reason: data.data?.choices?.[0]?.finish_reason || 'stop',
             usage,
             provider: data.provider

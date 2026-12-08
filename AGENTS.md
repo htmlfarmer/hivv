@@ -1966,6 +1966,7 @@ pm2 logs hivv-ai-gateway --lines 20 | grep -i "discover\|register"
 
 ### Chat & AI
 - `hivv chat "msg"` — single message chat (auto-routes to best node); `--mode=cheap|fast|private|smart` picks the strategy
+- `hivv thinking [on|off|hide|show]` — the model's reasoning stream (persisted; default OFF = fast). `on` prints the reasoning dimmed as it streams, `hide` thinks but stays quiet; `HIVV_THINK=1/0` and `--no-think` override per run. The rule behind it: a tool-result round NEVER sends `enable_thinking:false` — the Gemma 4 template then emits no turn opener after `tool_response` and the bee replies EMPTY (the 2026-12-07 "gave nothing usable" bug: 0/6 usable off vs 6/6 on)
 - `hivv cap [list|can X|node N]` — capability layer (what the hive can do; your rights)
 - `hivv policy [show|explain X|history|verify|grants]` — YES/MAYBE/NO defaults + audit chain
 - `hivv approve [--list|--all|G_xxx]` / `hivv deny G_xxx` — answer a MAYBE (standing grants by default)

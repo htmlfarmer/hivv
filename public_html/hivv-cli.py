@@ -24,6 +24,7 @@ Subcommands (one-shot / talk to hivv.org):
   metrics            GET /api/control/metrics/global
   nodes              GET /api/control/nodes
   chat MSG           POST /api/chat   (the HIVE answers — smart default, see below)
+  thinking [on|off]  show/hide the model's reasoning (off = fast, default)
   ask <bee> MSG      chat with ONE bee (direct → hub relay). alias: talk
   completions MSG    POST /v1/chat/completions (OpenAI-compatible)
   whoami             GET /api/control/health (cheap "am I talking to hivv?" check)
@@ -952,6 +953,64 @@ def write_state(d: dict) -> None:
     finally:
         os.close(fd)
     os.replace(tmp, STATE_FILE)
+
+
+def _thinking_pref() -> tuple:
+    """(think, show) for THIS run — the `hivv thinking` setting, resolved.
+
+    REQUEST precedence (most specific wins):
+      1. `--no-think` flag           → OFF (one command, beats everything)
+      2. `HIVV_THINK` env             → its value (1/on/yes = ON, anything
+                                         else set = OFF — a per-run override
+                                         both ways, unlike the old opt-in-only)
+      3. `hivv thinking on|off` state → the persistent default
+      4. nothing set                  → OFF. Fast answers are the default:
+         a reasoning model streams a `reasoning_content` preamble for
+         seconds before the first real token, and that preamble IS the
+         slowness people feel (yalla 2026-11-19, first token 14.6s of a
+         16.0s reply).
+
+    SHOW defaults to the same as REQUEST; `hivv thinking hide` keeps
+    thinking ON while silencing the stream (better answers, clean output),
+    and PLAIN_OUTPUT (--plain) never mixes ANSI reasoning into machine
+    output."""
+    if NO_THINK:
+        return False, False
+    env = os.environ.get("HIVV_THINK", "").strip().lower()
+    st = read_state() or {}
+    on = (env in ("1", "on", "yes")) if env else bool(st.get("thinking"))
+    show = on and not PLAIN_OUTPUT and bool(st.get("thinking_show", True))
+    return on, show
+
+
+class _ReasoningPrinter:
+    """Streams `reasoning_content` dimmed, then hands the stream to the answer.
+
+    Constructed with enabled=False (thinking off / quiet output) every
+    method is a no-op, so call sites never branch. The dim block is opened
+    on the first reasoning chunk, closed with a newline when the first
+    CONTENT chunk arrives (or at end of stream), so the answer always
+    starts on a fresh line of its own."""
+    def __init__(self, enabled: bool):
+        self.enabled = bool(enabled)
+        self._open = False
+        self.shown = False   # did THIS run print any reasoning?
+
+    def feed(self, text: str) -> None:
+        if not self.enabled or not text:
+            return
+        if not self._open:
+            sys.stdout.write("\033[2m")
+            self._open = True
+        self.shown = True
+        sys.stdout.write(text)
+        sys.stdout.flush()
+
+    def handoff(self) -> None:
+        """Call when content starts (and once at stream end): close the dim."""
+        if self._open:
+            sys.stdout.write("\033[0m\n")
+            self._open = False
 
 
 # Cached node_id so every hub request can carry `x-hivv-node` (lets the policy
@@ -7197,10 +7256,15 @@ def _run_relay_job(payload: dict, log_path) -> None:
                       f"({_RELAY_JOB_BUDGET_S}s) — reporting what we have",
                       file=log_path)
                 break
-            req_body = {"model": _real_model(ep), "messages": messages[-6:],
+            # same rule as _bee_tool_round: a slice ending on a tool RESULT
+            # must not force thinking off (Gemma 4 emits no turn opener after
+            # tool_response then → empty reply).
+            _slice = messages[-6:]
+            _last_role = (_slice[-1] or {}).get("role") if _slice else None
+            req_body = {"model": _real_model(ep), "messages": _slice,
                         "max_tokens": min(int(request.get("max_tokens") or 500), 1000),
                         "stream": False,
-                        "chat_template_kwargs": {"enable_thinking": False}}
+                        "chat_template_kwargs": {"enable_thinking": _last_role == "tool"}}
             if tools:
                 req_body["tools"] = tools
             r_ = urllib.request.Request(
@@ -17059,9 +17123,10 @@ def cmd_node_chat(args) -> None:
     # `reasoning_content` preamble ("Thinking Process: …") for ~11 seconds
     # before the first real token, so a casual `ask whats up` measured
     # first-token 14.6s of a 16.0s reply — that preamble IS the slowness
-    # people feel (2026-11-19). Opt back in: HIVV_THINK=1.
-    _think_env = os.environ.get("HIVV_THINK", "").strip().lower()
-    think_off = (_think_env not in ("1", "on", "yes")) or bool(NO_THINK)
+    # people feel (2026-11-19). Opt back in: `hivv thinking on` or HIVV_THINK=1.
+    # Full precedence lives in _thinking_pref().
+    _think_on, _show_reasoning = _thinking_pref()
+    think_off = not _think_on
 
     if not name or not msg:
         # `hivv ask "whats up"` (quoted, no bee) is a hive question wearing the
@@ -17199,6 +17264,9 @@ def cmd_node_chat(args) -> None:
             print()
 
         buf: list = []
+        # reasoning stream: dim, only when thinking is ON and this output mode
+        # can carry it (--json/--quiet must stay byte-clean).
+        _rp = _ReasoningPrinter(_show_reasoning and not (as_json or quiet))
         try:
             start_time = time.time()
             ttft = None
@@ -17225,8 +17293,12 @@ def cmd_node_chat(args) -> None:
                         delta = evt.get("choices", [{}])[0].get("delta", {})
                         if delta.get("tool_calls"):
                             tool_deltas.extend(delta.get("tool_calls") or [])
+                        _rc = delta.get("reasoning_content")
+                        if _rc:
+                            _rp.feed(_rc)
                         content = delta.get("content", "")
                         if content:
+                            _rp.handoff()
                             if ttft is None:
                                 ttft = time.time() - start_time
                             if as_json:
@@ -17236,6 +17308,7 @@ def cmd_node_chat(args) -> None:
                             tokens += 1
                     except (json.JSONDecodeError, IndexError, KeyError):
                         pass
+            _rp.handoff()   # stream ended mid-thought: close the dim block
             # The model asked for a tool — run it on this machine and ask the
             # bee again. The direct path runs its OWN tool loop, because the
             # hub's is not on this path.
@@ -17245,7 +17318,9 @@ def cmd_node_chat(args) -> None:
                           {"role": "assistant", "content": "".join(buf) or None,
                            "tool_calls": calls}]
                 answer = _bee_chat_with_tools(url, follow + _run_tool_calls(calls),
-                                              _ask_tools, 500, think_off)
+                                              _ask_tools, 500, think_off,
+                                              show_reasoning=_show_reasoning
+                                              and not (as_json or quiet))
                 if answer:
                     if not (as_json or quiet):
                         print(answer)
@@ -17266,7 +17341,7 @@ def cmd_node_chat(args) -> None:
                 print(f"  endpoint   {url}")
                 if model_name:
                     print(f"  model      {model_name}")
-                print(f"  thinking   {'off (HIVV_THINK=1 to enable)' if think_off else 'ON'}")
+                print(f"  thinking   {'off (hivv thinking on to enable)' if think_off else 'ON'}")
                 print(f"  transport  direct ({'loopback' if ip == '127.0.0.1' else 'lan'}: {ip}:{port})")
                 if ttft is not None:
                     print(f"  first tok  {ttft:.2f}s")
@@ -17299,12 +17374,15 @@ def cmd_node_chat(args) -> None:
                     print(f"  \033[33m!\033[0m {label}:{port} refused the toolkit "
                           f"(HTTP 400) — retrying without tools")
                 tx["errors"].append(f":{port} 400 with tools — retrying bare")
+                _rp.handoff()
                 continue
             tx["errors"].append(f":{port} {e}")
+            _rp.handoff()
             if show_ui:
                 print(f"  \033[33m!\033[0m port {port} failed: {e}")
             continue
         except Exception as e:
+            _rp.handoff()
             tx["errors"].append(f":{port} {e}")
             if show_ui:
                 print(f"  \033[33m!\033[0m port {port} failed: {e}")
@@ -21433,6 +21511,70 @@ def cmd_debug(args) -> None:
 
     print()
 
+def cmd_thinking(args) -> None:
+    """Show, enable, or hide the model's reasoning stream.
+
+        hivv thinking        report the current setting
+        hivv thinking on     think before answering — and SHOW the reasoning
+        hivv thinking off    fast answers (the default)
+        hivv thinking hide   think, but keep the reasoning out of the output
+        hivv thinking show   same as on (if you typed show, you want to see it)
+
+    Thinking is OFF by default because a reasoning model streams a
+    reasoning_content preamble for seconds before the first real token —
+    that preamble IS the slowness people feel. When it is ON the CLI prints
+    the reasoning (dim) as it streams, so you can watch the model work.
+    The setting persists in state.json; HIVV_THINK=1/0 and --no-think
+    override it per run (see _thinking_pref)."""
+    action = (getattr(args, "action", None) or "").lower() or None
+    # _normalize_bool_args (the central on/off law) rewrites the positional
+    # "on"/"off" to the canonical "yes"/"no" before we see it — translate
+    # back so the documented words are the ones handled here.
+    action = {"yes": "on", "no": "off"}.get(action, action)
+    st = read_state() or {}
+
+    if action in (None, "status"):
+        on = bool(st.get("thinking"))
+        show = bool(st.get("thinking_show", True))
+        env = os.environ.get("HIVV_THINK", "").strip().lower()
+        B, R, G, D = "\033[1m", "\033[0m", "\033[32m", "\033[2m"
+        if on:
+            state = f"{G}ON{R} — reasoning {'' if show else 'HIDDEN — '}{D}{'shown as it streams' if show else 'generated but not printed'}{R}"
+        else:
+            state = f"{D}OFF{R} — fast answers (the default)"
+        print(f"\n  thinking: {state}")
+        if NO_THINK:
+            print(f"    note:     --no-think is set for THIS run — thinking is off now")
+        elif env:
+            print(f"    note:     HIVV_THINK={env} overrides the saved setting for this run")
+        print(f"    change:   {APP} thinking on    (slower — you SEE the reasoning)")
+        print(f"              {APP} thinking off   (fast — the default)")
+        print(f"              {APP} thinking hide  (think, but don't print the reasoning)")
+        print()
+        return
+
+    if action not in ("on", "off", "hide", "show"):
+        die(f"unknown option {action!r} — use on / off / hide\n"
+            f"  {APP} thinking       → report the current setting\n"
+            f"  {APP} thinking on    → think + show the reasoning\n"
+            f"  {APP} thinking off   → fast answers (default)\n"
+            f"  {APP} thinking hide  → think, but don't print the reasoning")
+
+    if action == "off":
+        st["thinking"] = False
+        # show stays as-is: turning thinking back on later resumes the
+        # display preference the user last chose.
+        ok("thinking OFF — fast answers (the default)")
+    elif action == "hide":
+        st["thinking"] = True
+        st["thinking_show"] = False
+        ok("thinking ON, reasoning HIDDEN — answers will reason, you won't see it")
+    else:  # on / show
+        st["thinking"] = True
+        st["thinking_show"] = True
+        ok("thinking ON — the reasoning stream will print (dim) before each answer")
+    write_state(st)
+
 def cmd_chat(args) -> None:
     # argparse.REMAINDER swallows flags that come AFTER the message text —
     # `hivv chat "hi" --mode=fast` (the documented form) used to append
@@ -21599,25 +21741,52 @@ def _run_tool_calls(calls: list) -> list:
 
 
 def _bee_tool_round(url: str, messages: list, tools: list | None,
-                    max_tok: int, think_off: bool, timeout: float = 30.0):
-    """One round-trip to a bee, with the tool schemas attached."""
+                    max_tok: int, think_off: bool, timeout: float = 30.0,
+                    show_reasoning: bool = False):
+    """One round-trip to a bee, with the tool schemas attached.
+
+    THINKING IS NEVER FORCED OFF ON A TOOL-RESULT ROUND. The Gemma 4
+    canonical template emits a turn opener after a tool_response ONLY when
+    enable_thinking is true ('<|channel>thought'); with thinking off the
+    prompt ends right after '</tool_response|>' with no marker, and the model
+    often rolls an immediate EOS — an EMPTY reply the caller reports as
+    "gave nothing usable" (measured 0/6 usable with thinking off vs 6/6 with
+    thinking on, yalla 2026-12-07; flaky at 1 tool, so it looked random).
+    Fast mode still applies to every OTHER round."""
     import urllib.request
     payload = {"model": _real_model(url), "messages": messages, "stream": False,
                "max_tokens": max_tok, "repeat_penalty": 1.1}
     if tools:
         payload["tools"] = tools
-    if think_off:
+    _last_role = (messages[-1] or {}).get("role") if messages else None
+    if _last_role == "tool":
+        payload["chat_template_kwargs"] = {"enable_thinking": True}
+    elif think_off:
         payload["chat_template_kwargs"] = {"enable_thinking": False}
     req = urllib.request.Request(url, data=json.dumps(payload).encode(),
                                 headers={"Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         data = json.loads(resp.read().decode())
     msg = (data.get("choices") or [{}])[0].get("message") or {}
-    return (msg.get("content") or ""), (msg.get("tool_calls") or [])
+    _rc = msg.get("reasoning_content") or ""
+    _content = msg.get("content") or ""
+    if not _content and _rc:
+        # some GGUFs put the WHOLE answer in reasoning_content (the same
+        # quirk _local_ask and the relay job already fall back for) — it IS
+        # the answer, so hand it back instead of reporting an empty round.
+        _content, _rc = _rc, ""
+    if show_reasoning and _rc:
+        # non-streaming round: one dim block, closed before the caller prints
+        # the answer — same visual contract as the streaming paths.
+        _rp = _ReasoningPrinter(True)
+        _rp.feed(_rc)
+        _rp.handoff()
+    return _content, (msg.get("tool_calls") or [])
 
 
 def _bee_chat_with_tools(url: str, messages: list, tools: list | None, max_tok: int,
-                         think_off: bool, max_rounds: int = 3) -> str:
+                         think_off: bool, max_rounds: int = 3,
+                         show_reasoning: bool = False) -> str:
     """Chat with a bee and RUN any tools it asks for.
 
     The direct path bypasses the hub, so the hub's tool loop is not there to
@@ -21625,11 +21794,16 @@ def _bee_chat_with_tools(url: str, messages: list, tools: list | None, max_tok: 
     model was offered NO tools on the direct path at all, so it answered
     "I do not have access to real-time information" about today's date while
     the hive had a clock tool it had never heard of.
+
+    show_reasoning: print each round's reasoning_content dimmed (thinking
+    ON + the user wants to see it); off by default so fast mode and quiet
+    output stay clean.
     """
     answer = ""
     for _round in range(max_rounds):
         try:
-            content, calls = _bee_tool_round(url, messages, tools, max_tok, think_off)
+            content, calls = _bee_tool_round(url, messages, tools, max_tok, think_off,
+                                             show_reasoning=show_reasoning)
         except Exception:
             break
         if not calls:
@@ -21929,6 +22103,7 @@ def _chat_local_only(msg: str, *, stream: bool = True, think_off: bool = True) -
     ports = _local_chat_ports()
 
     tried = []
+    _saw_reasoning = False   # did any port print reasoning? shapes the final error
     for port in ports:
         if not _tcp_ok("127.0.0.1", port, timeout=0.4):
             continue
@@ -21962,6 +22137,17 @@ def _chat_local_only(msg: str, *, stream: bool = True, think_off: bool = True) -
                     data = json.loads(r.read().decode("utf-8", errors="replace"))
                     _m = (data.get("choices") or [{}])[0].get("message") or {}
                     content = _m.get("content") or ""
+                    _rc0 = _m.get("reasoning_content") or ""
+                    if not content and _rc0:
+                        # some GGUFs put the WHOLE answer in reasoning_content
+                        # (same quirk as _local_ask / the relay job) — it IS
+                        # the answer, so don't also print it as "reasoning".
+                        content, _rc0 = _rc0, ""
+                    if (not think_off) and _thinking_pref()[1] and _rc0:
+                        _rp0 = _ReasoningPrinter(True)
+                        _rp0.feed(_rc0)
+                        _rp0.handoff()
+                        _saw_reasoning = True
                     if _m.get("tool_calls"):
                         calls = _m.get("tool_calls") or []
                         follow = [{"role": "user", "content": msg},
@@ -21971,7 +22157,8 @@ def _chat_local_only(msg: str, *, stream: bool = True, think_off: bool = True) -
                             f"http://127.0.0.1:{port}/v1/chat/completions",
                             follow + _run_tool_calls(calls), _local_tools,
                             int(os.environ.get("HIVV_LOCAL_MAX_TOKENS", "512")),
-                            think_off)
+                            think_off,
+                            show_reasoning=(not think_off) and _thinking_pref()[1])
                         if answer:
                             print(answer)
                             return
@@ -21983,6 +22170,7 @@ def _chat_local_only(msg: str, *, stream: bool = True, think_off: bool = True) -
                 got = False
                 accum = ""
                 _tool_deltas: list = []
+                _rp = _ReasoningPrinter((not think_off) and _thinking_pref()[1])
                 for raw in r:
                     line = raw.decode("utf-8", errors="replace").strip()
                     if not line.startswith("data: ") or "[DONE]" in line:
@@ -21992,14 +22180,20 @@ def _chat_local_only(msg: str, *, stream: bool = True, think_off: bool = True) -
                         delta = (evt.get("choices") or [{}])[0].get("delta") or {}
                         if delta.get("tool_calls"):
                             _tool_deltas.extend(delta.get("tool_calls") or [])
+                        _rc = delta.get("reasoning_content")
+                        if _rc:
+                            _rp.feed(_rc)
                         c = delta.get("content")
                         if c:
+                            _rp.handoff()
                             accum = (accum + c)[:8000]
                             sys.stdout.write(c)
                             sys.stdout.flush()
                             got = True
                     except json.JSONDecodeError:
                         pass
+                _rp.handoff()   # ended mid-thought: close the dim block
+                _saw_reasoning = _saw_reasoning or _rp.shown
                 if _tool_deltas:
                     # The model asked for a tool — run it and ask again.
                     calls = _merge_tool_call_deltas(_tool_deltas)
@@ -22010,7 +22204,8 @@ def _chat_local_only(msg: str, *, stream: bool = True, think_off: bool = True) -
                         f"http://127.0.0.1:{port}/v1/chat/completions",
                         follow + _run_tool_calls(calls), _local_tools,
                         int(os.environ.get("HIVV_LOCAL_MAX_TOKENS", "512")),
-                        think_off)
+                        think_off,
+                        show_reasoning=(not think_off) and _thinking_pref()[1])
                     if answer:
                         print(answer)
                         return
@@ -22042,6 +22237,14 @@ def _chat_local_only(msg: str, *, stream: bool = True, think_off: bool = True) -
             continue
 
     if tried:
+        if _saw_reasoning:
+            # the model THOUGHT out loud but never produced an answer —
+            # don't claim it "gave nothing usable", it gave a visible stream.
+            die("the local LLM streamed its reasoning but never answered "
+                + f"on port(s): " + ", ".join(str(p) for p in tried)
+                + f"\n    (thinking is ON — {APP} thinking off for fast answers,"
+                f" or raise HIVV_LOCAL_MAX_TOKENS if it ran out of budget)"
+                + f"\n    or use the hive instead: {APP} chat \"{msg[:40]}\"")
         die("a local LLM answered but gave nothing usable on port(s): "
             + ", ".join(str(p) for p in tried)
             + f"\n    inspect: hivv llm detect · hivv llm status"
@@ -23522,9 +23725,11 @@ def _do_chat(msg: str, stream: bool = True, mode: str | None = None,
     direct_stream = stream and os.environ.get("HIVV_NO_STREAM", "").lower() not in ("1", "true", "yes")
     hub_stream = stream and not tools_running
     # Thinking OFF by default (mirrors the hub router's enable_thinking:false).
-    # Opt back in with HIVV_THINK=1 for reasoning models.
-    _think_env = os.environ.get("HIVV_THINK", "").strip().lower()
-    think_off = (_think_env not in ("1", "on", "yes")) or bool(NO_THINK)
+    # Opt back in: `hivv thinking on` (persistent) or HIVV_THINK=1 (this run).
+    # Precedence lives in _thinking_pref(); show_reasoning drives the dim
+    # `reasoning_content` stream printed below when thinking IS on.
+    _think_on, show_reasoning = _thinking_pref()
+    think_off = not _think_on
 
     # `hivv chat --local` — this machine ONLY: no node list, no perf fetch, no
     # hub fallback (works with zero network; peers can never see the prompt).
@@ -23776,6 +23981,7 @@ def _do_chat(msg: str, stream: bool = True, mode: str | None = None,
                                     if not banner_shown and not PLAIN_OUTPUT:
                                         print(f"\033[2m(direct → {name}:{port})\033[0m")
                                         banner_shown = True
+                                _rp = _ReasoningPrinter(show_reasoning)
                                 for line in resp:
                                     line = line.decode("utf-8", errors="replace").strip()
                                     if not line.startswith("data: ") or "[DONE]" in line:
@@ -23788,9 +23994,14 @@ def _do_chat(msg: str, stream: bool = True, mode: str | None = None,
                                             # Collect the fragments; the loop
                                             # below runs them.
                                             tool_deltas.extend(delta.get("tool_calls") or [])
+                                        _rc = delta.get("reasoning_content")
+                                        if _rc:
+                                            _banner()   # first token — kill the spinner
+                                            _rp.feed(_rc)
                                         content = delta.get("content", "")
                                         if content:
                                             _banner()
+                                            _rp.handoff()
                                             got_content = True
                                             _toks += 1
                                             _seen_model = _seen_model or evt.get("model")
@@ -23798,6 +24009,7 @@ def _do_chat(msg: str, stream: bool = True, mode: str | None = None,
                                             print(content, end="", flush=True)
                                     except (json.JSONDecodeError, IndexError, KeyError):
                                         pass
+                                _rp.handoff()   # end of stream: close the dim block
                                 if tool_deltas:
                                     # The model asked for a tool. Its content
                                     # is normally empty — a tool call REPLACES
@@ -23811,7 +24023,8 @@ def _do_chat(msg: str, stream: bool = True, mode: str | None = None,
                                                "tool_calls": calls}]
                                     answer = _bee_chat_with_tools(
                                         url, follow + _run_tool_calls(calls),
-                                        _tool_schemas_list, max_tok, think_off)
+                                        _tool_schemas_list, max_tok, think_off,
+                                        show_reasoning=show_reasoning)
                                     if not answer:
                                         # this bee could not finish — next one
                                         continue
@@ -23869,6 +24082,20 @@ def _do_chat(msg: str, stream: bool = True, mode: str | None = None,
                                 data = json.loads(resp.read().decode())
                                 _msg = data.get("choices", [{}])[0].get("message", {}) or {}
                                 content = _msg.get("content", "")
+                                _rc1 = _msg.get("reasoning_content") or ""
+                                if not content and _rc1:
+                                    # reasoning-only GGUF reply: it IS the answer
+                                    # (same quirk as _local_ask / the relay job)
+                                    content, _rc1 = _rc1, ""
+                                _ns_banner = False
+                                if show_reasoning and _rc1:
+                                    _spin_off()
+                                    if not PLAIN_OUTPUT:
+                                        print(f"\033[2m(direct → {name}:{port})\033[0m")
+                                        _ns_banner = True
+                                    _rp1 = _ReasoningPrinter(True)
+                                    _rp1.feed(_rc1)
+                                    _rp1.handoff()
                                 if _msg.get("tool_calls"):
                                     # The model asked for a tool — run it and
                                     # ask the bee again. The direct path runs
@@ -23880,7 +24107,8 @@ def _do_chat(msg: str, stream: bool = True, mode: str | None = None,
                                                "tool_calls": calls}]
                                     answer = _bee_chat_with_tools(
                                         url, follow + _run_tool_calls(calls),
-                                        _tool_schemas_list, max_tok, think_off)
+                                        _tool_schemas_list, max_tok, think_off,
+                                        show_reasoning=show_reasoning)
                                     if not answer:
                                         continue   # this bee could not finish
                                     if not PLAIN_OUTPUT:
@@ -23894,7 +24122,7 @@ def _do_chat(msg: str, stream: bool = True, mode: str | None = None,
                                     _report_perf(node.get("id"), name, _mm, _tps, (time.time() - _t0_ns) * 1000)
                                     return
                                 if content:
-                                    if not PLAIN_OUTPUT:
+                                    if not PLAIN_OUTPUT and not _ns_banner:
                                         _spin_off()
                                         print(f"\033[2m(direct → {name}:{port})\033[0m")
                                     print(content)
@@ -23948,7 +24176,14 @@ def _do_chat(msg: str, stream: bool = True, mode: str | None = None,
     if tools_running:
         req_body["local_tools"] = True
     if think_off:
+        # Kept for bridges/older hubs that read it; OUR hub reads `thinking`.
         req_body["chat_template_kwargs"] = {"enable_thinking": False}
+    else:
+        # `thinking: true` is what /api/chat actually reads (→ gen.thinking →
+        # the router's chat_template_kwargs AND the reasoning passthrough in
+        # the stream). Without it the hub would strip every reasoning chunk
+        # and `hivv thinking on` would show nothing over the hub path.
+        req_body["thinking"] = True
 
     # WHY WE ARE HERE — remember what direct-connect tried, so a chat that
     # ends in silence can explain itself. Silence is the worst possible
@@ -24053,10 +24288,30 @@ def _do_chat(msg: str, stream: bool = True, mode: str | None = None,
                     "model": p.get("model"),
                     "provider": p.get("provider")
                 }
+                if not think_off:
+                    # thinking stays ON across the continue hop (hidden or
+                    # not) — the model reasons again on the follow-up.
+                    continue_req["thinking"] = True
+                if show_reasoning:
+                    # the FIRST round already reasoned before asking for the
+                    # tool — show it while we wait for the follow-up answer.
+                    _rfa = (assistant_msg or {}).get("reasoning_content")
+                    if _rfa:
+                        _rp3 = _ReasoningPrinter(True)
+                        _rp3.feed(_rfa)
+                        _rp3.handoff()
                 _spin("✨ finishing the answer…")
                 code2, p2 = http("POST", "/api/chat/continue", body=continue_req)
                 _spin_off()
                 if isinstance(p2, dict):
+                    if show_reasoning:
+                        _rc2 = p2.get("reasoning_content") or (
+                            (p2.get("choices") or [{}])[0].get("message", {}) or {}
+                        ).get("reasoning_content")
+                        if _rc2:
+                            _rp4 = _ReasoningPrinter(True)
+                            _rp4.feed(_rc2)
+                            _rp4.handoff()
                     content = p2.get("content", "")
                     if content:
                         print(content); return
@@ -24068,6 +24323,14 @@ def _do_chat(msg: str, stream: bool = True, mode: str | None = None,
                 return
             msg_obj = p.get("choices", [{}])[0].get("message", {})
             content = (msg_obj or {}).get("content") or p.get("content") or p.get("text") or p.get("message")
+            _rc2 = (msg_obj or {}).get("reasoning_content") if isinstance(msg_obj, dict) else ""
+            if not content and _rc2:
+                # reasoning-only reply from the hub: it IS the answer
+                content, _rc2 = _rc2, ""
+            if show_reasoning and _rc2:
+                _rp2 = _ReasoningPrinter(True)
+                _rp2.feed(_rc2)
+                _rp2.handoff()
             if content:
                 print(content); return
             # The hub answered, but with nothing to say. Say WHY.
@@ -24114,6 +24377,9 @@ def _do_chat(msg: str, stream: bool = True, mode: str | None = None,
                         print(f"\033[2m  — answered by {answered_by}{extra}\033[0m")
                 buf = b""
                 _got_any_content = False
+                # reasoning only arrives when we asked for it (thinking: true
+                # above) — the hub strips reasoning chunks otherwise.
+                _rp = _ReasoningPrinter(show_reasoning)
                 while True:
                     chunk = r.read(4096)
                     if not chunk:
@@ -24128,6 +24394,7 @@ def _do_chat(msg: str, stream: bool = True, mode: str | None = None,
                             payload = line_str[5:].strip()
                             if payload in ("[DONE]", ""):
                                 _spin_off()
+                                _rp.handoff()
                                 print()
                                 if not _got_any_content:
                                     _why_silent()
@@ -24138,18 +24405,27 @@ def _do_chat(msg: str, stream: bool = True, mode: str | None = None,
                                 choices = evt.get("choices") or []
                                 if choices:
                                     delta = choices[0].get("delta") or {}
+                                    _rc = delta.get("reasoning_content")
+                                    if _rc:
+                                        _spin_off()
+                                        _rp.feed(_rc)
                                     content = delta.get("content")
                                     if content:
                                         _got_any_content = True
                                         _spin_off()
+                                        _rp.handoff()
                                         sys.stdout.write(content); sys.stdout.flush()
                             except json.JSONDecodeError:
                                 _spin_off()
                                 sys.stdout.write(payload); sys.stdout.flush()
                 _spin_off()
+                _rp.handoff()
                 print()
                 # A stream that produced NO content is still a failed chat.
-                # Say what was tried instead of returning silently.
+                # Say what was tried instead of returning silently. (The
+                # reasoning may have printed, but reasoning is NOT an answer —
+                # "no answer came back" stays true and the next lines say
+                # exactly what was attempted.)
                 if not _got_any_content:
                     _why_silent()
                 _receipt()
@@ -40235,6 +40511,10 @@ def build_parser() -> argparse.ArgumentParser:
     sp_s.add_argument("question", nargs=argparse.REMAINDER, help="optional question (else the AI greets + asks)")
     sp_gpu = sub.add_parser("gpu", help="this box's graphics cards — VRAM, what is running on them, what fits")
     sp_gpu.add_argument("--json", action="store_true", help="emit machine-readable JSON")
+    sp = sub.add_parser("thinking",    help="show/hide the model's reasoning — on|off|hide (default: report)")
+    sp.add_argument("action", nargs="?", default=None,
+                    choices=["on", "off", "hide", "show", "status", "yes", "no"],
+                    help="on = think + show reasoning · off = fast (default) · hide = think but don't print it · show = alias of on (yes/no work too)")
     sp = sub.add_parser("chat",        help="ask the HIVE — any bee answers (POST /api/chat)")
     sp.add_argument("--mode", default=None,
                     choices=["balanced", "quality", "fast", "cost", "private", "trusted", "smart", "cheap"],
@@ -44354,6 +44634,7 @@ COMMANDS = _resolve_cmds({
     "incidents":       "cmd_incidents",
     "guard":           "cmd_guard",
     "chat":            "cmd_chat",
+    "thinking":        "cmd_thinking",
     "completions":     "cmd_completions",
     "whoami":          "cmd_whoami",
     "models":          "cmd_models",
@@ -45006,6 +45287,7 @@ hub = {HUB}   version = {VERSION}
   <bee-name>         same card, bare — hivv khoji works too
   ask / talk <n> MSG  chat with ONE bee (pins it); node-chat = alias
   chat MSG            ask the HIVE — any bee answers
+  thinking [on|off]   show/hide the model's reasoning (off = fast, default)
   reach / waggle <n> test connectivity to another bee on the network
   stats              show per-node stats and cluster totals
   debug              full debug info: hub, agent, local AI, network
@@ -45284,6 +45566,7 @@ def _print_sub_help(cmd: str) -> None:
         "debug":     "full debug info: hub, agent, local AI, network nodes",
         "firewall":  "check firewall + binding + tailscale status\n  flag: --apply      apply firewall rules\n  flag: --mode X     lan (default), tailscale, or open\n  note: use 'hivv doctor --fix' to auto-fix all issues",
         "chat":      "ask the HIVE — POST /api/chat, any bee answers\n  usage: hivv chat 'hello world'\n  flag: --local    ONLY this machine's LLM — no peers, no hub, works offline\n  alias: hivv chat local MSG\n  note: to pin ONE bee use `hivv ask <bee> <msg>`",
+        "thinking":  "show/hide the model's reasoning stream — persisted per box\n  usage: hivv thinking [on|off|hide|show]\n  on    think before answering — and PRINT the reasoning (dim) as it streams\n  off   fast answers (the default — no reasoning preamble)\n  hide  think, but keep the reasoning out of the output\n  no argument = report the current setting\n  note: HIVV_THINK=1/0 and --no-think override it for one run",
         "completions":"POST /v1/chat/completions (OpenAI-compatible)\n  usage: hivv completions 'hello world'",
         "whoami":    "GET /api/control/health (cheap liveness check)",
         "doctor":    "one-glance health report (install + hub + agent + bee + version)\n  output is pasteable for support",

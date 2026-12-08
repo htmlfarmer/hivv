@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**898 files** · **859 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**899 files** · **860 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -1228,6 +1228,7 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_tailscale_ladder.py` — Regression tests: the tailscale SETUP LADDER and the firewall honesty.
 - `tests/test_telemetry_tasks_a2a.py` — Deeper telemetry + distributed task execution + MCP/A2A interoperability.
 - `tests/test_testmap.py` — Tests for the TESTMAP — the source → tests lookup.
+- `tests/test_thinking.py` — Tests for `hivv thinking` — the reasoning toggle — and for the rule that
 - `tests/test_tool_loop.py` — tests/test_tool_loop.py — the hub's tool loop, proven end to end.
 - `tests/test_toolkit.py` — tests/test_toolkit.py — the twelve tools (HIVV_TOOLKIT_PLAN.md).
 - `tests/test_tools_test_cmd.py` — tests/test_tools_test_cmd.py — `hivv tools test` / `hivv test [all|tools]`.

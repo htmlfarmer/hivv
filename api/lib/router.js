@@ -2644,12 +2644,21 @@ class AIRouter {
                         chatUrl = chatUrl.replace('/models', '/chat/completions');
                     }
                     
+                    // THINKING IS NEVER FORCED OFF ON A TOOL-RESULT ROUND: the
+                    // Gemma 4 canonical template opens a turn after tool_response
+                    // ONLY when enable_thinking is true ('<|channel>thought');
+                    // with thinking off the prompt ends at '</tool_response|>'
+                    // with no marker and the bee often replies EMPTY (0/6 usable
+                    // vs 6/6 with thinking on — yalla 2026-12-07). Fast mode
+                    // still applies to every other round.
+                    const _lastMsg = trimmedMessages[trimmedMessages.length - 1];
+                    const _toolResultRound = !!_lastMsg && _lastMsg.role === 'tool';
                     const requestBody = {
                         model: modelName || 'local',
                         messages: trimmedMessages,
                         max_tokens: safeMaxTokens,
                         stream: stream,
-                        chat_template_kwargs: { enable_thinking: options.gen?.thinking ? true : false }
+                        chat_template_kwargs: { enable_thinking: (options.gen?.thinking || _toolResultRound) ? true : false }
                     };
                     if (options.gen?.temperature != null) requestBody.temperature = options.gen.temperature;
                     if (options.gen?.top_p != null) requestBody.top_p = options.gen.top_p;
@@ -3926,6 +3935,15 @@ class AIRouter {
                         message: {
                             role: 'assistant',
                             content: parsed.content,
+                            // reasoning rides when the client asked for it —
+                            // OR when content is EMPTY and the reasoning IS
+                            // the answer (some GGUFs ignore enable_thinking
+                            // and answer entirely in reasoning_content; the
+                            // CLI has the same swap for its direct paths, and
+                            // without this a fast-mode hub reply is empty).
+                            ...(parsed.reasoning
+                                && (options.gen?.thinking || !parsed.content)
+                                ? { reasoning_content: parsed.reasoning } : {}),
                             ...(hasToolCalls ? { tool_calls: parsed.toolCalls } : {})
                         },
                         finish_reason: hasToolCalls ? 'tool_calls' : 'stop'

@@ -24,13 +24,34 @@ import argparse
 import importlib.util
 import io
 import json
+import os
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
 
 REPO = Path(__file__).resolve().parents[1]
 CLI_PATH = REPO / "public_html" / "hivv-cli.py"
+
+# Isolate state BEFORE the module import: think_off now resolves through
+# _thinking_pref() → read_state(), so a state.json carrying
+# `hivv thinking on` (a developer's real one) would flip these
+# thinking-off-by-default assertions. Same pattern as test_upgrade_review.
+_PRE_ENV = {k: os.environ.get(k) for k in ("HIVV_STATE_DIR", "HIVV_THINK")}
+os.environ["HIVV_STATE_DIR"] = tempfile.mkdtemp(prefix="hivv-test-askflags-")
+os.environ.pop("HIVV_THINK", None)   # a dev shell with HIVV_THINK=1 would flip these
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _restore_env():
+    yield
+    for _k, _v in _PRE_ENV.items():
+        if _v is None:
+            os.environ.pop(_k, None)
+        else:
+            os.environ[_k] = _v
+
 
 spec = importlib.util.spec_from_file_location("hivv_cli_ask", CLI_PATH)
 hivv = importlib.util.module_from_spec(spec)

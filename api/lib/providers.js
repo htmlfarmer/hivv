@@ -467,6 +467,7 @@ class StreamCapture {
     parseSSE() {
         const lines = this.buffer.split('\n');
         let content = '';
+        let reasoning = '';
         let model = null;
         let usage = null;
         let toolCalls = null;
@@ -488,6 +489,11 @@ class StreamCapture {
                     const deltaContent = parsed.choices?.[0]?.delta?.content || '';
                     const msgContent = parsed.choices?.[0]?.message?.content || '';
                     content += deltaContent || msgContent || '';
+                    // reasoning_content rides the SAME stream (gemma-4 thinks
+                    // before it answers). Captured so a non-streaming reply can
+                    // still show the reasoning when the client asked for it —
+                    // it is EXCLUDED from `content` either way.
+                    reasoning += parsed.choices?.[0]?.delta?.reasoning_content || '';
                     if (parsed.model) {model = parsed.model;}
                     if (parsed.usage) {usage = parsed.usage;}
                     if (parsed.choices?.[0]?.delta?.tool_calls) {
@@ -502,6 +508,7 @@ class StreamCapture {
                     const parsed = JSON.parse(line);
                     const msgContent = parsed.choices?.[0]?.message?.content || '';
                     content += msgContent;
+                    reasoning += parsed.choices?.[0]?.message?.reasoning_content || '';
                     if (parsed.model) {model = parsed.model;}
                     if (parsed.usage) {usage = parsed.usage;}
                     if (parsed.choices?.[0]?.delta?.tool_calls) {
@@ -519,7 +526,7 @@ class StreamCapture {
             if (merged.length) toolCalls = merged;
         }
 
-        return { content, model, usage, toolCalls };
+        return { content, reasoning, model, usage, toolCalls };
     }
 }
 
