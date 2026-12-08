@@ -22,11 +22,13 @@ Laws pinned here:
      hub stub, not by grepping the source
   5. printed advice names a fetcher **this box has** (``_entry_fetch``)
 """
+import functools
+import http.server
 import os
 import re
-import socket
 import subprocess
-import time
+import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -199,7 +201,16 @@ class TestTheDeadEndNamesAnExactCommand:
         assert r.returncode == 1, (r.returncode, r.stdout[-800:], r.stderr[-800:])
         out = r.stdout + r.stderr
         assert "neither curl nor wget" in out
-        assert "apt-get install -y curl" in out or "install curl" in out
+        # Which REMEDY is right is platform truth, and the law is
+        # "never dead-end: name the exact command" — satisfied differently
+        # per OS. macOS ships curl, so there is nothing to install there and
+        # the honest fix is the PATH the wrapper could not see; a Linux box
+        # gets its package manager's install line. Hardcoding the Linux one
+        # turned this red on the mac leg (L3).
+        if sys.platform == "darwin":
+            assert "/usr/bin is on your PATH" in out, out[-500:]
+        else:
+            assert "apt-get install -y curl" in out or "install curl" in out, out[-500:]
         assert "Traceback" not in out
 
 
@@ -216,26 +227,32 @@ def hub_stub(tmp_path):
     # hivv.org and downloaded the genuine file.
     (tmp_path / "hivv-cli.py").write_bytes((PUBLIC / "hivv-cli.py").read_bytes())
 
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
-
-    proc = subprocess.Popen(
-        ["python3", "-m", "http.server", str(port), "--bind", "127.0.0.1"],
-        cwd=str(tmp_path), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-    )
+    # IN-PROCESS server, not a `python3 -m http.server` subprocess.
+    #
+    # The subprocess form has three failure modes that have nothing to do
+    # with what these tests check: the port is picked and its socket CLOSED
+    # before the child tries to bind it (a race), the child is a cold python
+    # spawn on a loaded runner, and on the macOS leg it came up writing NO
+    # stderr at all while never listening — three ports, fifteen seconds,
+    # and an empty diagnosis (`http.server said: ''`).
+    #
+    # ThreadingHTTPServer binds BEFORE we learn the port, so there is no
+    # race; there is no interpreter to spawn; and if it cannot start, the
+    # exception surfaces in THIS process where pytest reports it properly
+    # instead of behind a dead URL that fails eight seconds later in curl.
+    handler = functools.partial(http.server.SimpleHTTPRequestHandler,
+                                directory=str(tmp_path))
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    port = srv.server_address[1]
+    thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    thread.start()
     url = f"http://127.0.0.1:{port}"
-    for _ in range(50):
-        try:
-            with socket.create_connection(("127.0.0.1", port), timeout=0.2):
-                break
-        except OSError:
-            time.sleep(0.1)
     try:
         yield url
     finally:
-        proc.terminate()
-        proc.wait(timeout=10)
+        srv.shutdown()
+        srv.server_close()
+        thread.join(timeout=5)
 
 
 @pytest.fixture()
@@ -327,7 +344,14 @@ class TestAWgetOnlyBoxStillInstalls:
                 s = re.sub(r"\s*\(\d[\d.e]*s\)", "", s)
                 if "available" in s:
                     continue          # curl vs wget — expected
-                keep.append(s)
+                # ...and drop COLUMN ALIGNMENT. The "! port N already in use"
+                # line embeds ss(8) output, whose padding is the width of the
+                # widest value in THAT snapshot — so two runs of the same
+                # check can differ by one space and nothing else. Comparing
+                # raw strings made this test red under full-suite load while
+                # it passed 27/27 in isolation: a verdict test that fails on
+                # whitespace is measuring the terminal, not the installer.
+                keep.append(re.sub(r"\s+", " ", s).strip())
             return keep
 
         with_curl = _run_experiment(hub_stub, dict(

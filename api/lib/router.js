@@ -2644,12 +2644,21 @@ class AIRouter {
                         chatUrl = chatUrl.replace('/models', '/chat/completions');
                     }
                     
+                    // THINKING IS NEVER FORCED OFF ON A TOOL-RESULT ROUND: the
+                    // Gemma 4 canonical template opens a turn after tool_response
+                    // ONLY when enable_thinking is true ('<|channel>thought');
+                    // with thinking off the prompt ends at '</tool_response|>'
+                    // with no marker and the bee often replies EMPTY (0/6 usable
+                    // vs 6/6 with thinking on — yalla 2026-12-07). Fast mode
+                    // still applies to every other round.
+                    const _lastMsg = trimmedMessages[trimmedMessages.length - 1];
+                    const _toolResultRound = !!_lastMsg && _lastMsg.role === 'tool';
                     const requestBody = {
                         model: modelName || 'local',
                         messages: trimmedMessages,
                         max_tokens: safeMaxTokens,
                         stream: stream,
-                        chat_template_kwargs: { enable_thinking: options.gen?.thinking ? true : false }
+                        chat_template_kwargs: { enable_thinking: (options.gen?.thinking || _toolResultRound) ? true : false }
                     };
                     if (options.gen?.temperature != null) requestBody.temperature = options.gen.temperature;
                     if (options.gen?.top_p != null) requestBody.top_p = options.gen.top_p;
@@ -2780,6 +2789,24 @@ class AIRouter {
                 // from startTime→done (which is the whole reply) — this is the
                 // number the routing latency factor ranks on.
                 let firstTokenAt = 0;
+                // THINKING METRICS — counted here, BEFORE the reasoning strip
+                // below, so the live stream reports that a bee thought (and how
+                // long / how much) even when the TEXT is withheld from the
+                // client. The text belongs to the requester; the numbers are
+                // public. thinkStartAt opens the phase, thinkDone closes it
+                // exactly once — reasoning and content can interleave.
+                let thinkStartAt = 0;
+                let thinkTokens = 0;
+                let thinkDone = false;
+                const _emitThinkDone = () => {
+                    if (thinkDone || !thinkStartAt) return;
+                    thinkDone = true;
+                    liveBus.emitThinking({
+                        phase: 'done', node: routeNode, model: routeModel,
+                        via: 'direct', mode: options.route && options.route.mode,
+                        ms: Date.now() - thinkStartAt, tokens: thinkTokens,
+                    });
+                };
                 // Bounded sample of the actual answer text — the quality gate at
                 // stream end must never become a memory problem for long outputs.
                 let qualityBuf = '';
@@ -2829,6 +2856,9 @@ class AIRouter {
                                 totalTokens++;
                                 if (!firstTokenAt) firstTokenAt = Date.now();
                                 if (qualityBuf.length < 4000) qualityBuf += parsed.choices[0].delta.content;
+                                // The answer has begun — whatever the bee was
+                                // thinking about, it is finished thinking.
+                                _emitThinkDone();
                             }
                             if (parsed.timings) {
                                 backendTps = parsed.timings.predicted_per_second || 0;
@@ -2838,10 +2868,29 @@ class AIRouter {
                                 if (pN + cN > 0) { promptTokensSeen = pN + cN; cachedTokensSeen = cN; }
                             }
 
+                            // THINKING: observed BEFORE the strip, because what
+                            // the live stream reports is what the bee DID — a
+                            // reasoning frame is a fact about the node whether or
+                            // not the client asked to read it. First frame opens
+                            // the phase; every frame counts.
+                            const choice = parsed.choices?.[0];
+                            const _rc = choice?.delta?.reasoning_content;
+                            if (_rc) {
+                                if (!thinkStartAt) {
+                                    thinkStartAt = Date.now();
+                                    liveBus.emitThinking({
+                                        phase: 'start', node: routeNode, model: routeModel,
+                                        via: 'direct', mode: options.route && options.route.mode,
+                                    });
+                                }
+                                thinkTokens += 1;
+                                // Content begins → the thinking phase is over.
+                                if (choice?.delta?.content) _emitThinkDone();
+                            }
+
                             // STRIP REASONING: Gemma4 includes "reasoning_content" which explodes VRAM and delays response.
                             // We filter it out so users get fast, direct answers instead of reading thinking logs.
                             // If a chunk ONLY has reasoning (no actual content), skip it entirely.
-                            const choice = parsed.choices?.[0];
                             if (choice && !choice.delta?.content && choice.delta?.reasoning_content) {
                                 // Skip reasoning-only chunks — they're invisible overhead to the client
                                 // UNLESS the user explicitly requested thinking mode
@@ -2929,6 +2978,10 @@ class AIRouter {
                 }
                 clearTimeout(idleTimer);
                 if (lineBuf) emitLine(lineBuf); // flush the final partial line
+                // A reasoning-ONLY answer never saw a content frame, so close the
+                // thinking phase here or the feed would show a bee still thinking
+                // forever. No-op when content already closed it.
+                _emitThinkDone();
 
                 // Calculate tokens/sec
                 const elapsed = (Date.now() - startTime) / 1000;
@@ -3163,6 +3216,20 @@ class AIRouter {
             let totalTokens = 0;
             let startTime = Date.now();
             let firstTokenAt = 0;
+            // Same thinking metrics as the bee path — this door forwards the
+            // raw stream, so reasoning is already visible to the client; the
+            // bus still gets the numbers so the feed is uniform across paths.
+            let thinkStartAt = 0;
+            let thinkTokens = 0;
+            let thinkDone = false;
+            const _emitThinkDone = () => {
+                if (thinkDone || !thinkStartAt) return;
+                thinkDone = true;
+                liveBus.emitThinking({
+                    phase: 'done', node: 'local-custom', via: 'local',
+                    ms: Date.now() - thinkStartAt, tokens: thinkTokens,
+                });
+            };
 
             while (true) {
                 const { done, value } = await reader.read();
@@ -3178,6 +3245,15 @@ class AIRouter {
                         try {
                             const data = JSON.parse(line.slice(6));
                             const delta = data.choices?.[0]?.delta;
+                            if (delta?.reasoning_content) {
+                                if (!thinkStartAt) {
+                                    thinkStartAt = Date.now();
+                                    liveBus.emitThinking({
+                                        phase: 'start', node: 'local-custom', via: 'local',
+                                    });
+                                }
+                                thinkTokens += 1;
+                            }
                             // Count BOTH fields. A thinking model (gemma-4) puts its
                             // entire answer in reasoning_content, so counting only
                             // `content` reported total_tokens = 1 for a whole reply
@@ -3185,6 +3261,7 @@ class AIRouter {
                             if (delta?.content || delta?.reasoning_content) {
                                 totalTokens++;
                                 if (!firstTokenAt) firstTokenAt = Date.now();
+                                if (delta?.content) _emitThinkDone();
                             }
                         } catch {}
                     }
@@ -3192,6 +3269,7 @@ class AIRouter {
             }
 
             clearTimeout(bodyTimer);
+            _emitThinkDone();
             const elapsed = (Date.now() - startTime) / 1000;
             // GENERATION speed, not wall clock. startTime is stamped before the
             // read loop, so `elapsed` swallowed prompt PREFILL: measured live, a
@@ -3926,6 +4004,15 @@ class AIRouter {
                         message: {
                             role: 'assistant',
                             content: parsed.content,
+                            // reasoning rides when the client asked for it —
+                            // OR when content is EMPTY and the reasoning IS
+                            // the answer (some GGUFs ignore enable_thinking
+                            // and answer entirely in reasoning_content; the
+                            // CLI has the same swap for its direct paths, and
+                            // without this a fast-mode hub reply is empty).
+                            ...(parsed.reasoning
+                                && (options.gen?.thinking || !parsed.content)
+                                ? { reasoning_content: parsed.reasoning } : {}),
                             ...(hasToolCalls ? { tool_calls: parsed.toolCalls } : {})
                         },
                         finish_reason: hasToolCalls ? 'tool_calls' : 'stop'

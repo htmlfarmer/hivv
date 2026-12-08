@@ -137,15 +137,39 @@ test('LIVE: the door answers (skips until deployed)', async (t) => {
   for (const ev of recent.events) {
     // `refresh` rides the SAME ring: it is the realtime-dashboard poke and
     // carries only {at, kind, topic} from a closed vocabulary (pinned below,
-    // in the emitRefresh test). Asserting only the three traffic kinds made
-    // this door fail whenever a node registered — which on a live hive is
-    // every few seconds, so the test was red for a reason that was not a bug.
+    // in the emitRefresh test). Asserting only the traffic kinds made this
+    // door fail whenever a node registered — which on a live hive is every
+    // few seconds, so the test was red for a reason that was not a bug.
+    // The same trap applies to `thinking`: pin the SHAPE, not the count.
     if (ev.kind === 'refresh') {
       assert.deepEqual(Object.keys(ev).sort(), ['at', 'kind', 'topic']);
       assert.equal(typeof ev.topic, 'string');
       continue;
     }
-    assert.ok(ev.kind === 'request' || ev.kind === 'routing' || ev.kind === 'result');
+    if (ev.kind === 'thinking') {
+      // identity + phase always; metrics only once the phase has closed.
+      const keys = Object.keys(ev).sort();
+      for (const need of ['at', 'kind', 'phase']) {
+        assert.ok(keys.includes(need), 'thinking event must carry ' + need + ': ' + keys.join(','));
+      }
+      assert.ok(['start', 'done'].includes(ev.phase), 'phase is from the closed set');
+      assert.ok(!('reasoning' in ev) && !('text' in ev) && !('prompt' in ev),
+        'the feed never carries what was thought, only that it was');
+      if (ev.phase === 'done') {
+        // ABSENT STAYS ABSENT: a non-streaming reply cannot isolate thinking
+        // time from prompt processing, so it reports a count and no duration.
+        // The law is "a number when known, absent when not" — never 0 for
+        // "unmeasured" (the null-vs-zero law).
+        if ('ms' in ev) assert.equal(typeof ev.ms, 'number', 'ms, when present, is a number');
+        if ('tokens' in ev) assert.equal(typeof ev.tokens, 'number', 'tokens, when present, is a number');
+        assert.ok(!('ms' in ev) || !('tokens' in ev) || ev.ms !== undefined,
+          'if both are present they are both real numbers');
+      }
+      assert.equal(typeof ev.at, 'number');
+      continue;
+    }
+    assert.ok(['request', 'routing', 'result'].includes(ev.kind),
+      'unexpected event kind on the public feed: ' + ev.kind);
     assert.equal(typeof ev.at, 'number');
     for (const leak of ['principal', 'prompt', 'ip_address', 'error_message']) {
       assert.ok(!(leak in ev), 'served event leaks ' + leak);
@@ -352,4 +376,147 @@ test('command-center subscribes to refresh and pokes its cadence buckets', () =>
   }
   // polling stays the floor: the cadence registrations are untouched
   assert.ok(cc.includes("HIVVcadence.register({ name: 'cc-nodes'"), 'the timer still exists');
+});
+
+
+// ── the thinking channel ────────────────────────────────────────────────────
+// A bee reasoning is a public FACT (how long, how much) but the reasoning
+// itself is prompt-derived and belongs to the requester. These tests pin
+// that split: numbers ride the feed, words never do.
+
+test('emitThinking: metrics only — the phase vocabulary is closed, text can never ride', () => {
+  const bus = require('../lib/live-bus');
+  bus._reset();
+  const seen = [];
+  const off = bus.subscribe((ev) => seen.push(ev));
+
+  bus.emitThinking({
+    phase: 'start', node: 'yalla', model: 'gemma-4', via: 'direct', mode: 'fast',
+    // hostile extras that must NEVER ride a public event:
+    reasoning: 'The user is asking a casual greeting so I should be brief...',
+    prompt: 'the secret prompt',
+    text: 'what was actually thought',
+    principal: 'user:42',
+    ip_address: '10.0.0.9',
+  });
+  bus.emitThinking({ phase: 'done', node: 'yalla', model: 'gemma-4', via: 'direct',
+                     ms: 1840, tokens: 295 });
+  bus.emitThinking({ phase: 'MAYBE' });                 // outside the vocabulary
+  bus.emitThinking({ phase: 123 });                     // primitives only
+  bus.emitThinking({});                                 // no phase at all
+  off();
+
+  const evs = seen.filter((e) => e.kind === 'thinking');
+  assert.equal(evs.length, 2, 'start + done only; bad phases dropped: ' + JSON.stringify(seen));
+
+  for (const leak of ['reasoning', 'prompt', 'text', 'principal', 'ip_address']) {
+    assert.ok(!(leak in evs[0]), 'thinking event leaks ' + leak);
+  }
+  assert.deepEqual(Object.keys(evs[0]).sort(),
+    ['at', 'kind', 'mode', 'model', 'node', 'phase', 'via'],
+    'start carries identity only — no metrics exist yet');
+  assert.deepEqual(Object.keys(evs[1]).sort(),
+    ['at', 'kind', 'model', 'ms', 'node', 'phase', 'tokens', 'via'],
+    'done carries the measurements');
+  assert.equal(evs[1].ms, 1840);
+  assert.equal(evs[1].tokens, 295);
+  assert.deepEqual([...bus.THINK_PHASES].sort(), ['done', 'start'],
+    'the phase vocabulary is closed — pin it so it cannot silently grow');
+  bus._reset();
+});
+
+test('thinking: absent duration stays ABSENT — never published as 0', () => {
+  // The null-vs-zero law applied to this channel: a non-streaming reply
+  // cannot isolate thinking time from prompt processing, so it reports a
+  // count and no duration. Coercing that missing value to 0 would publish
+  // "thought for 0ms" — a measured zero it never measured.
+  const bus = require('../lib/live-bus');
+  bus._reset();
+  const seen = [];
+  const off = bus.subscribe((ev) => seen.push(ev));
+  bus.emitThinking({ phase: 'done', node: 'masjid', tokens: 12 });   // no ms
+  bus.emitThinking({ phase: 'done', node: 'masjid', ms: 0, tokens: 3 }); // a REAL 0
+  off();
+
+  const noDur = seen.filter((e) => e.kind === 'thinking')[0];
+  const realZero = seen.filter((e) => e.kind === 'thinking')[1];
+
+  assert.ok(!('ms' in noDur), 'unmeasured duration must be absent, not 0: ' + JSON.stringify(noDur));
+  assert.equal(noDur.tokens, 12, 'the count it DID measure still rides');
+
+  assert.ok('ms' in realZero, 'a measured 0 is a real value and must ride');
+  assert.equal(realZero.ms, 0, 'measured zero is preserved as zero');
+  bus._reset();
+});
+
+test('the router publishes thinking on the direct path — BEFORE the reasoning strip', () => {
+  const src = read('api/lib/router.js');
+  const start = src.indexOf("phase: 'start'");
+  const strip = src.indexOf('STRIP REASONING');
+  assert.ok(start !== -1, 'the direct path must emit a thinking start');
+  assert.ok(strip !== -1, 'the strip is still there');
+  assert.ok(start < strip,
+    'metrics must be counted BEFORE the text is stripped — otherwise a client '
+    + 'that did not ask for thinking would silence the feed too');
+
+  // closed on content AND at stream end: a reasoning-only answer never sees
+  // a content frame, and the feed would show a bee thinking forever.
+  const closes = (src.match(/_emitThinkDone\(\);/g) || []).length;
+  assert.ok(closes >= 2, 'closed on content AND at stream end, got ' + closes);
+  assert.ok(src.includes("phase: 'done'"), 'the done event must be emitted');
+});
+
+test('the custom-endpoint path publishes thinking too', () => {
+  const src = read('api/lib/router.js');
+  const at = src.indexOf("liveBus.emitRouting({ node: 'local-custom'");
+  assert.ok(at !== -1, 'the local-custom routing decision exists');
+  const custom = src.slice(Math.max(0, at - 5000), at + 200);
+  assert.ok(custom.includes("phase: 'start'"), 'the local-custom path must open the phase');
+  assert.ok(custom.includes("phase: 'done'"), 'and close it');
+});
+
+test('perf-report accepts a thinking-only report from a direct chat', () => {
+  const src = read('api/routes/honey-routes.js');
+  assert.ok(src.includes('liveBus.emitThinking('), 'the door must publish thinking');
+  // A thinking report has no throughput yet — the door must not 400 it away.
+  assert.ok(/if \(thinking\) return res\.json/.test(src),
+    'a thinking-only report is complete on its own (no tps yet)');
+  // identity is checked BEFORE anything is published
+  const door = src.slice(src.indexOf("router.post('/perf-report'"));
+  assert.ok(door.indexOf('unknown node_id') < door.indexOf('emitThinking('),
+    'identity is checked BEFORE the event is published');
+  assert.ok(door.indexOf('node offline') < door.indexOf('emitThinking('),
+    'a dead bee cannot announce itself as thinking');
+});
+
+test('the CLI reports direct-chat thinking — start at first reasoning frame, done once', () => {
+  const cli = read(path.join('public_html', 'hivv-cli.py'));
+  assert.ok(cli.includes('def _report_think('), 'the CLI needs a reporter');
+  assert.ok(cli.includes('"start"'), 'it must announce the start');
+  assert.ok(cli.includes('"done"'), 'and close it');
+  assert.ok(/if _think_t0 is None:/.test(cli), 'start is announced exactly once');
+  // defined + called on content + called at stream end
+  const closes = (cli.match(/_think_done\(\)/g) || []).length;
+  assert.ok(closes >= 3, '_think_done defined + called on content + at stream end, got ' + closes);
+  // never a word of the reasoning itself
+  assert.ok(!/body=.*reasoning_content/.test(cli), 'the reporter must not ship reasoning text');
+  // non-daemon, like _report_perf: a short-lived CLI would kill a daemon
+  // thread before the POST lands
+  const fn = cli.slice(cli.indexOf('def _report_think('), cli.indexOf('def _split_local_chat'));
+  assert.ok(fn.includes('daemon=False'), 'the report must survive to the POST');
+});
+
+test('the LIVE page renders thinking as metrics, never as text', () => {
+  const html = read(path.join('public_html', 'live', 'index.html'));
+  assert.ok(html.includes("ev.kind === 'thinking'"), 'the wire needs a thinking branch');
+  // without an explicit branch the final else would render a thinking event
+  // as a green checkmark result
+  const wire = html.slice(html.indexOf('function line(ev)'));
+  assert.ok(wire.indexOf("ev.kind === 'thinking'") < wire.indexOf('ev.ok === false'),
+    'the thinking branch must come BEFORE the result fallback');
+  assert.ok(html.includes('Reasoning tokens'), 'the drawer shows the count');
+  assert.ok(html.includes('Thinking'), 'the drawer shows the duration');
+  // the stream client must actually subscribe to the new kind
+  const client = read(path.join('public_html', 'js', 'hivv-live-stream.js'));
+  assert.ok(client.includes("'thinking'"), 'the client must subscribe to thinking events');
 });

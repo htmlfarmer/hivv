@@ -158,7 +158,8 @@ class TestTheToolLoop:
         mod = _load_cli()
         rounds = []
 
-        def fake_round(url, messages, tools, max_tok, think_off):
+        def fake_round(url, messages, tools, max_tok, think_off,
+                       show_reasoning=False):
             rounds.append(messages)
             if len(rounds) == 1:
                 return "", [{"index": 0, "id": "c1", "type": "function",
@@ -185,7 +186,8 @@ class TestTheToolLoop:
         mod = _load_cli()
         calls = []
 
-        def fake_round(url, messages, tools, max_tok, think_off):
+        def fake_round(url, messages, tools, max_tok, think_off,
+                       show_reasoning=False):
             calls.append(messages)
             return "just an answer", []
 
@@ -210,7 +212,8 @@ class TestTheToolLoop:
         mod = _load_cli()
         seen = []
 
-        def always_asks(url, messages, tools, max_tok, think_off):
+        def always_asks(url, messages, tools, max_tok, think_off,
+                        show_reasoning=False):
             seen.append(messages)
             return "", [{"index": 0, "id": "c", "type": "function",
                          "function": {"name": "calculator", "arguments": "{}"}}]
@@ -219,6 +222,12 @@ class TestTheToolLoop:
         mod._run_tool_calls = lambda calls: [
             {"role": "tool", "tool_call_id": "c", "content": "1"}]
         mod._bee_chat_with_tools("http://x", [{"role": "user", "content": "q"}], [], 512, True)
+        # the fake must have ACTUALLY run: a signature mismatch would raise
+        # TypeError inside the loop's except, break immediately, and leave
+        # seen==0 — making "<= 4" pass vacuously while proving nothing.
+        assert len(seen) >= 2, (
+            f"the bounded loop never called the round ({len(seen)} calls) — "
+            "the pin is vacuous, fix the fake's signature")
         assert len(seen) <= 4, "the tool loop must be bounded"
 
 

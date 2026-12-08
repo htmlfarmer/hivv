@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**897 files** · **858 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**898 files** · **859 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -45,7 +45,6 @@ _repository root — guides, plans, entry scripts_
 - `.gitignore` — HIVV — a distributed AI network (at home and around the world)
 - `.secret-guard-ignore` — .secret-guard-ignore — known false positives for scripts/scan_secrets.py
 - `.secret-guard-suppress` — .secret-guard-suppress — regex SUPPRESSIONS for the machine-wide guard hook
-- `056.sql` — 056_ai_key_access.sql — WHO may spend a key.
 - `AGENTS.md` — AGENTS.md — AI Guide for HIVV
 - `CONTRIBUTING.md` — Contributing to HIVV
 - `Dockerfile` — Dockerfile — HIVV Company Private edition
@@ -77,6 +76,7 @@ _repository root — guides, plans, entry scripts_
 - `HIVV_ORBIT_PLAN.md` — HIVV-ORBIT — THE ORCHESTRATION BRAIN: a declared DAG of tasks, scheduled across the hive
 - `HIVV_PERSONAL_MODELS_PLAN.md` — HIVV — Personal Models & Scoped Access: YOUR gemma, YOUR muse, free, and only when YOU talk
 - `HIVV_PLAN.md` — HIVV.org — Plan: Fun · Easy · Helpful
+- `HIVV_PRIVATE_HANDOFF.md` — HIVV PRIVATE — HANDOFF: what is left, and how to help
 - `HIVV_PRIVATE_MESH_PLAN.md` — HIVV DISTRIBUTED WORK FABRIC — private mesh, encrypted collaboration, private knowledge
 - `HIVV_PRIVATE_PLAN.md` — HIVV_PRIVATE_PLAN.md — private company mode: two-session coordination
 - `HIVV_PULSE_PLAN.md` — HIVV-PULSE — Predictive Intelligence
@@ -1227,6 +1227,7 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_tailscale_ladder.py` — Regression tests: the tailscale SETUP LADDER and the firewall honesty.
 - `tests/test_telemetry_tasks_a2a.py` — Deeper telemetry + distributed task execution + MCP/A2A interoperability.
 - `tests/test_testmap.py` — Tests for the TESTMAP — the source → tests lookup.
+- `tests/test_thinking.py` — Tests for `hivv thinking` — the reasoning toggle — and for the rule that
 - `tests/test_tool_loop.py` — tests/test_tool_loop.py — the hub's tool loop, proven end to end.
 - `tests/test_toolkit.py` — tests/test_toolkit.py — the twelve tools (HIVV_TOOLKIT_PLAN.md).
 - `tests/test_tools_test_cmd.py` — tests/test_tools_test_cmd.py — `hivv tools test` / `hivv test [all|tools]`.

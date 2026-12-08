@@ -222,3 +222,47 @@ class TestInstallerPutsHivvOnTheCommandLine:
     def test_console_output_tries_utf8(self):
         # PS 5.1 on the OEM codepage renders the banner's emoji as '?'
         assert "[Console]::OutputEncoding" in _read("install-hivv.ps1")
+
+
+class TestPowerShellCanParseWhatWeShip:
+    """Windows PowerShell 5.1 reads a .ps1 as ANSI unless there is a BOM.
+
+    `companies/install-hivv.ps1` carries box-drawing characters and em
+    dashes. Read as cp1252 the em dash (bytes E2 80 94) becomes a three
+    character run ending in U+201D, and PowerShell accepts that as a STRING
+    QUOTE — so
+
+        Warn "no $serverJs yet — skipping the task ..."
+
+    closed mid-sentence and the file failed to parse outright:
+
+        Missing argument in parameter list
+        Missing closing '}' in statement block or type definition
+        The Try statement is missing its Catch or Finally block
+
+    The CI job runs it with `powershell -File` (5.1 — deliberately, that is
+    what a real Windows box has) while its sibling uses `pwsh` (UTF-8 by
+    default), which is why ONLY the private-posture leg was red — on every
+    PR, for days, hiding every other installer regression behind it.
+
+    A BOM is the byte that tells 5.1 the file is UTF-8. It is a no-op under
+    pwsh, and the `Invoke-WebRequest | Invoke-Expression` path never saw
+    the problem either: that one decodes from the HTTP charset, which is why
+    the PUBLIC installer looked fine while `-File` did not.
+    """
+
+    def test_the_company_installer_declares_utf8(self):
+        raw = (PUBLIC / "companies" / "install-hivv.ps1").read_bytes()
+        assert raw.startswith(bytes([0xEF, 0xBB, 0xBF])), (
+            "no UTF-8 BOM: Windows PowerShell 5.1 reads this as ANSI, and the "
+            "smart quote that produces closes a string mid-line — the file "
+            "then fails to parse at all (backlog L3b)."
+        )
+
+    def test_the_bom_did_not_corrupt_the_file(self):
+        text = (PUBLIC / "companies" / "install-hivv.ps1").read_text(
+            encoding="utf-8-sig")
+        assert "function Set-PrivateAcl" in text, "the body must still be there"
+        assert "\ufffd" not in text, "mojibake must not ship"
+        # and the line that broke must still be intact, em dash and all
+        assert "yet \u2014 skipping the task" in text

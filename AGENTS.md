@@ -1428,6 +1428,20 @@ requests and routing decisions **as they happen**, not on the next poll.
   the four decision sites (direct · relay · local · cloud), and
   `request-provenance.record()` **before** the pool gate (result — so a
   local-first gateway with no database still broadcasts).
+- **`emitThinking` (2026-12-08)** — a bee reasoning, as `phase: 'start' |
+  'done'` (closed vocabulary, same law as `REFRESH_TOPICS`). **Numbers
+  only: `node · model · via · mode`, plus `ms · tokens` once done. The
+  reasoning TEXT never rides the bus** — it is prompt-derived and belongs to
+  the requester, who sees it dim in their own terminal/chat pane. Two
+  laws pin it: the router counts reasoning frames **BEFORE** the
+  STRIP-REASONING block (so a client that never asked for thinking cannot
+  silence the feed), and the phase closes on content **and** at stream end
+  (a reasoning-only answer would otherwise show a bee thinking forever).
+  Direct CLI chats never touch the router, so they report through
+  **`POST /api/hive/perf-report`** — a thinking-only report carries no tps
+  and is *not* 400'd, identity still checked first. Shipped with thinking
+  **OFF by default** (measured: yalla 2.2s to a greeting with it off,
+  23–25s with it on).
 - **`GET /api/live/stream`** (`api/routes/live-routes.js`) — SSE:
   replays the ring first (a fresh page opens onto recent life), `: hb`
   heartbeat every 15s, 64-stream cap, **public by construction** (the
@@ -1966,6 +1980,7 @@ pm2 logs hivv-ai-gateway --lines 20 | grep -i "discover\|register"
 
 ### Chat & AI
 - `hivv chat "msg"` — single message chat (auto-routes to best node); `--mode=cheap|fast|private|smart` picks the strategy
+- `hivv thinking [on|off|hide|show]` — the model's reasoning stream (persisted; default OFF = fast). `on` prints the reasoning dimmed as it streams, `hide` thinks but stays quiet; `HIVV_THINK=1/0` and `--no-think` override per run. The rule behind it: a tool-result round NEVER sends `enable_thinking:false` — the Gemma 4 template then emits no turn opener after `tool_response` and the bee replies EMPTY (the 2026-12-07 "gave nothing usable" bug: 0/6 usable off vs 6/6 on)
 - `hivv cap [list|can X|node N]` — capability layer (what the hive can do; your rights)
 - `hivv policy [show|explain X|history|verify|grants]` — YES/MAYBE/NO defaults + audit chain
 - `hivv approve [--list|--all|G_xxx]` / `hivv deny G_xxx` — answer a MAYBE (standing grants by default)

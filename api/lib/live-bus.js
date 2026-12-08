@@ -61,6 +61,35 @@ function emitRefresh(f = {}) {
   pub('refresh', { topic });
 }
 
+/** A node is THINKING — reasoning is flowing (phase 'start') or has
+ *  finished (phase 'done', carrying how long and how much).
+ *
+ *  METRICS ONLY, BY LAW: the reasoning TEXT is prompt-derived and belongs
+ *  to the requester (it streams dim in their terminal / their chat pane),
+ *  never to a public feed anyone can read anonymously. So this event
+ *  carries counts and durations — never a word of what was thought.
+ *  CLOSED VOCABULARY on `phase`: anything outside the set is dropped,
+ *  the same law REFRESH_TOPICS follows, so the channel can never become
+ *  a free-form pipe. */
+const THINK_PHASES = new Set(['start', 'done']);
+
+function emitThinking(f = {}) {
+  const phase = str(f.phase, 8);
+  if (!phase || !THINK_PHASES.has(phase)) return;
+  const ev = {
+    phase,
+    node: str(f.node, 120),
+    model: str(f.model, 160),
+    via: str(f.via, 24),
+    mode: str(f.mode, 24),
+  };
+  if (phase === 'done') {
+    ev.ms = num(f.ms);
+    ev.tokens = num(f.tokens);
+  }
+  pub('thinking', ev);
+}
+
 /** A request ENTERED the router (before any decision was made). */
 function emitRequest(f = {}) {
   pub('request', {
@@ -100,8 +129,10 @@ module.exports = {
   emitRequest,
   emitRouting,
   emitResult,
+  emitThinking,
   emitRefresh,
   REFRESH_TOPICS,   // the closed vocabulary, exported so tests pin it
+  THINK_PHASES,     // 'start' | 'done' — pinned by test, never silently grows
   /** The last n events, oldest first — what a new stream replays. */
   recent(n = 50) {
     const take = Math.max(0, Math.min(200, Number(n) || 50));

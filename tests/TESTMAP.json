@@ -846,6 +846,7 @@
    "tests/test_tailscale_install.py",
    "tests/test_tailscale_ladder.py",
    "tests/test_testmap.py",
+   "tests/test_thinking.py",
    "tests/test_tools_test_cmd.py",
    "tests/test_traffic_count.py",
    "tests/test_upgrade_privacy.py",
@@ -2106,6 +2107,9 @@
    "public_html/chat/app.js",
    "public_html/hivv-cli.py",
    "scripts/lib/deps.sh"
+  ],
+  "tests/test_thinking.py": [
+   "public_html/hivv-cli.py"
   ],
   "tests/test_tool_loop.py": [],
   "tests/test_toolkit.py": [
