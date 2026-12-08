@@ -17093,6 +17093,31 @@ def _ask_hive(name: str, msg: str, as_json: bool = False,
 
 
 
+# The wait before the first token is PROMPT PROCESSING, and on a CPU-only bee
+# it is long (ezra 2026-12-08: 12s warm, 70s under load). With thinking off the
+# screen is blank for every second of it, which reads as "hung" rather than
+# "working" — that silence is the whole of the "why is hivv slow?" complaint.
+# Above this threshold, and ONLY when thinking is off and the output is for a
+# human, offer the switch: the reasoning stream turns silence into progress.
+_TIP_TTFT_S = 5.0
+
+
+def _thinking_tip(ttft, think_off: bool, quiet: bool) -> str:
+    """The one-line recommendation printed under a slow first token.
+
+    Returns "" (print nothing) when there is no first token to judge, when
+    thinking is already on — the user is WATCHING the reasoning, so a tip
+    would be noise — when the output is quiet/JSON, where a tip would corrupt
+    a pipeline, or when the reply was fast enough that nobody worried.
+    """
+    if ttft is None or quiet or not think_off:
+        return ""
+    if ttft < _TIP_TTFT_S:
+        return ""
+    return (f"first token took {ttft:.1f}s (prompt processing) — "
+            f"`hivv thinking on` shows the reasoning while you wait")
+
+
 def cmd_node_chat(args) -> None:
     """hivv ask|talk <bee> <msg> — chat with ONE bee's own LLM.
 
@@ -17361,7 +17386,11 @@ def cmd_node_chat(args) -> None:
                     foot = f"{model_name} · " + foot
                 if ttft is not None:
                     foot += f" · first token {ttft:.2f}s"
-                print(f"\n  \033[2m{foot}\033[0m\n")
+                print(f"\n  \033[2m{foot}\033[0m")
+                _tip = _thinking_tip(ttft, think_off, quiet)
+                if _tip:
+                    print(f"  \033[33m· {_tip}\033[0m")
+                print()
             sent = True
             break
         except urllib.error.HTTPError as e:
@@ -21556,6 +21585,10 @@ def cmd_thinking(args) -> None:
         print(f"    change:   {APP} thinking on    (slower — you SEE the reasoning)")
         print(f"              {APP} thinking off   (fast — the default)")
         print(f"              {APP} thinking hide  (think, but don't print the reasoning)")
+        print(f"    when:     turn ON when the first token takes a while (CPU-only bees,")
+        print(f"              busy boxes, big toolkits) — the reasoning streams while you")
+        print(f"              wait, so a long prompt-processing pause reads as progress")
+        print(f"              instead of a hang. Leave OFF where replies are already fast.")
         print()
         return
 
