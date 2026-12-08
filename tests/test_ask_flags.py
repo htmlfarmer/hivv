@@ -405,3 +405,39 @@ class TestToolProfile:
         monkeypatch.setenv("HIVV_TOOL_PROFILE", "all")
         run_ask(monkeypatch, capsys, quiet=True)
         assert seen and seen[0] == "all", seen
+
+
+class TestThinkingTip:
+    """Recommend `hivv thinking on` exactly when the wait is the problem.
+
+    A slow first token is prompt processing (ezra: 12s warm, 70s under
+    load), and with thinking off the screen is blank for all of it — which
+    reads as HUNG rather than WORKING. The recommendation is only useful
+    in that window: a fast reply must not nag, thinking already ON means
+    the user is watching the reasoning, and a --quiet/--json consumer
+    would have its pipeline corrupted by a stray line.
+    """
+
+    def test_a_slow_first_token_offers_the_switch(self):
+        tip = hivv._thinking_tip(12.4, think_off=True, quiet=False)
+        assert "hivv thinking on" in tip
+        assert "12.4" in tip, "the tip should say WHY it was slow"
+
+    def test_a_fast_reply_says_nothing(self):
+        assert hivv._thinking_tip(0.4, think_off=True, quiet=False) == ""
+
+    def test_the_threshold_is_not_a_hairline(self):
+        assert hivv._thinking_tip(hivv._TIP_TTFT_S - 0.1,
+                                  think_off=True, quiet=False) == ""
+        assert hivv._thinking_tip(hivv._TIP_TTFT_S,
+                                  think_off=True, quiet=False) != ""
+
+    def test_thinking_already_on_needs_no_nagging(self):
+        """They are already watching it stream — a tip would be noise."""
+        assert hivv._thinking_tip(12.4, think_off=False, quiet=False) == ""
+
+    def test_quiet_and_json_consumers_get_nothing(self):
+        assert hivv._thinking_tip(12.4, think_off=True, quiet=True) == ""
+
+    def test_no_measurement_is_not_a_slow_measurement(self):
+        assert hivv._thinking_tip(None, think_off=True, quiet=False) == ""
