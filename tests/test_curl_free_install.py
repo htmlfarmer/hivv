@@ -22,12 +22,13 @@ Laws pinned here:
      hub stub, not by grepping the source
   5. printed advice names a fetcher **this box has** (``_entry_fetch``)
 """
+import functools
+import http.server
 import os
 import re
-import socket
 import subprocess
 import sys
-import time
+import threading
 from pathlib import Path
 
 import pytest
@@ -226,57 +227,32 @@ def hub_stub(tmp_path):
     # hivv.org and downloaded the genuine file.
     (tmp_path / "hivv-cli.py").write_bytes((PUBLIC / "hivv-cli.py").read_bytes())
 
-    # A port is picked, the socket is CLOSED, and only then does http.server
-    # try to bind it — so the stub can lose that race (and on the macOS leg
-    # it did: every run died with `curl: (28) Failed to connect ... after
-    # 7848 ms`, which is a symptom, never a cause). The old loop waited 5s
-    # and then YIELDED ANYWAY, so the test reported an 8-second curl timeout
-    # instead of the one line that would have named the real problem.
+    # IN-PROCESS server, not a `python3 -m http.server` subprocess.
     #
-    # Now: retry on a fresh port, and if none comes up, fail HERE with the
-    # server's own stderr — a fixture that cannot start must say so, not
-    # hand the test a dead URL.
-    proc = None
-    url = None
-    err_path = tmp_path / "hub-stub.stderr"
-    for _attempt in range(3):
-        with socket.socket() as s:
-            s.bind(("127.0.0.1", 0))
-            port = s.getsockname()[1]
-        errf = open(err_path, "ab")
-        proc = subprocess.Popen(
-            ["python3", "-m", "http.server", str(port), "--bind", "127.0.0.1"],
-            cwd=str(tmp_path), stdout=subprocess.DEVNULL, stderr=errf,
-        )
-        errf.close()
-        for _ in range(50):
-            try:
-                with socket.create_connection(("127.0.0.1", port), timeout=0.2):
-                    break
-            except OSError:
-                time.sleep(0.1)
-        else:
-            proc.terminate()
-            proc.wait(timeout=10)
-            proc = None
-            continue
-        url = f"http://127.0.0.1:{port}"
-        break
-    if url is None:
-        detail = ""
-        try:
-            detail = err_path.read_text(errors="replace")[-600:]
-        except OSError:
-            pass
-        raise AssertionError(
-            "the hub stub never started listening — the test cannot run "
-            f"(3 ports tried). http.server said: {detail!r}")
+    # The subprocess form has three failure modes that have nothing to do
+    # with what these tests check: the port is picked and its socket CLOSED
+    # before the child tries to bind it (a race), the child is a cold python
+    # spawn on a loaded runner, and on the macOS leg it came up writing NO
+    # stderr at all while never listening — three ports, fifteen seconds,
+    # and an empty diagnosis (`http.server said: ''`).
+    #
+    # ThreadingHTTPServer binds BEFORE we learn the port, so there is no
+    # race; there is no interpreter to spawn; and if it cannot start, the
+    # exception surfaces in THIS process where pytest reports it properly
+    # instead of behind a dead URL that fails eight seconds later in curl.
+    handler = functools.partial(http.server.SimpleHTTPRequestHandler,
+                                directory=str(tmp_path))
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    port = srv.server_address[1]
+    thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    thread.start()
+    url = f"http://127.0.0.1:{port}"
     try:
         yield url
     finally:
-        if proc is not None:
-            proc.terminate()
-            proc.wait(timeout=10)
+        srv.shutdown()
+        srv.server_close()
+        thread.join(timeout=5)
 
 
 @pytest.fixture()
@@ -368,7 +344,14 @@ class TestAWgetOnlyBoxStillInstalls:
                 s = re.sub(r"\s*\(\d[\d.e]*s\)", "", s)
                 if "available" in s:
                     continue          # curl vs wget — expected
-                keep.append(s)
+                # ...and drop COLUMN ALIGNMENT. The "! port N already in use"
+                # line embeds ss(8) output, whose padding is the width of the
+                # widest value in THAT snapshot — so two runs of the same
+                # check can differ by one space and nothing else. Comparing
+                # raw strings made this test red under full-suite load while
+                # it passed 27/27 in isolation: a verdict test that fails on
+                # whitespace is measuring the terminal, not the installer.
+                keep.append(re.sub(r"\s+", " ", s).strip())
             return keep
 
         with_curl = _run_experiment(hub_stub, dict(

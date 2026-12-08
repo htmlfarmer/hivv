@@ -1,4 +1,4 @@
-# install-hivv.ps1 — drop the hivv CLI on Windows, instantly.
+﻿# install-hivv.ps1 — drop the hivv CLI on Windows, instantly.
 #
 # Usage (from any PowerShell):
 #   iwr -useb https://hivv.org/install-hivv.ps1 | iex

@@ -1,4 +1,4 @@
-#!/usr/bin/env pwsh
+﻿#!/usr/bin/env pwsh
 # scripts/setup-local.ps1 — clone-and-run setup for a SELF-HOSTED HIVV on Windows.
 #
 # Mirror of scripts/setup-local.sh for native Windows (PowerShell 5+).
