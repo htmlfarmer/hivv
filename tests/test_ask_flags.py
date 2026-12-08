@@ -305,7 +305,7 @@ class TestToolkit400Retry:
         monkeypatch.setattr(hivv, "_node_llm_ports", lambda n: [8080])
         monkeypatch.setattr(hivv, "_local_ip", lambda: "")
         monkeypatch.setattr(hivv, "_tool_schemas",
-                            lambda: [{"type": "function", "function": {
+                            lambda profile=None: [{"type": "function", "function": {
                                 "name": "probe",
                                 "parameters": {"type": "object", "properties": {}}}}])
         monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
@@ -339,7 +339,8 @@ class TestToolkit400Retry:
         monkeypatch.setattr(hivv, "_tcp_ok", lambda *a, **k: True)
         monkeypatch.setattr(hivv, "_node_llm_ports", lambda n: [8080])
         monkeypatch.setattr(hivv, "_local_ip", lambda: "")
-        monkeypatch.setattr(hivv, "_tool_schemas", lambda: [])   # offline, no catalog
+        monkeypatch.setattr(hivv, "_tool_schemas",
+                            lambda profile=None: [])   # offline, no catalog
         calls = []
 
         def fake_urlopen(req, timeout=None):
@@ -358,3 +359,49 @@ class TestToolkit400Retry:
         assert any("400" in e for e in d["errors"]), d["errors"]
         chats = [u for u in calls if u.endswith("/v1/chat/completions")]
         assert len(chats) == 1, "nothing to strip → exactly one attempt"
+
+
+class TestToolProfile:
+    """The DIRECT path must ask for a profile, not ship the whole catalog.
+
+    ezra (2026-12-08): `cmd_node_chat` called `_tool_schemas()` with no
+    argument, so a direct `hivv ask` carried all 16 tools (~5,035 tokens)
+    while the hub path passed `profile` and got `fast` (4 tools, ~1,067).
+    Prefill on a 4-core CPU box measures ~53 tok/s, so 5,035 tokens is
+    ~95s of prompt processing against `_bee_tool_round`'s 30s read timeout
+    — every direct ask died with "port 8080 failed: timed out". This is
+    the request that used to work at ctx=1024 only because the toolkit
+    was stripped to avoid HTTP 400; fixing the context moved the failure
+    one step later, to the timeout.
+
+    `test_direct_tool_loop` already pins the hub-side call; this pins the
+    direct side, and that the env override still reaches the old shape.
+    """
+
+    @staticmethod
+    def _spy(seen):
+        def _schemas(profile=None):
+            seen.append(profile)
+            return []
+        return _schemas
+
+    def test_the_direct_path_asks_for_the_fast_profile(self, fake_net,
+                                                       monkeypatch, capsys):
+        seen = []
+        monkeypatch.setattr(hivv, "_tool_schemas", self._spy(seen))
+        monkeypatch.delenv("HIVV_TOOL_PROFILE", raising=False)
+        run_ask(monkeypatch, capsys, quiet=True)
+        assert seen, "cmd_node_chat must offer the toolkit at all"
+        assert seen[0] == "fast", (
+            "the direct path must default to the fast profile — the full "
+            "catalog cannot be prefetched inside the read timeout on a "
+            f"CPU-only bee (got {seen[0]!r})")
+
+    def test_the_env_override_selects_another_profile(self, fake_net,
+                                                      monkeypatch, capsys):
+        """HIVV_TOOL_PROFILE=all must restore the full toolkit verbatim."""
+        seen = []
+        monkeypatch.setattr(hivv, "_tool_schemas", self._spy(seen))
+        monkeypatch.setenv("HIVV_TOOL_PROFILE", "all")
+        run_ask(monkeypatch, capsys, quiet=True)
+        assert seen and seen[0] == "all", seen
