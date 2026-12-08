@@ -502,6 +502,69 @@ gates turned out to be someone else's push landing inside my run.
 
 ---
 
+## U. Batch-3 triage (2026-12-07 — written by the session that swept A5→S8, so the next builder does not re-walk it)
+
+Batch 1 + Batch 2 + K5.2 are SHIPPED and DEPLOYED (see the PUSHLOG entries
+2026-12-03..07). What follows is everything deliberately LEFT, ranked by
+honest value — including the items that are NOT worth doing yet. Read this
+before picking anything up; estimates assume you have read the plan file
+the item points at.
+
+### Do first (cheap, high leverage for every future session)
+
+| # | Item | Why it matters | Effort |
+|---|------|----------------|--------|
+| K1 | **Mark every HIVV_*_PLAN.md SHIPPED / SUPERSEDED / ACTIVE in its header** | The review's own words: an agent following a superseded plan wastes more time than a 240 KB file does. ~20 files, one line each, status derived from EVIDENCE (docs/SHIPPED.md + the done rows in THIS file), not from memory. Every new session reads these headers; a wrong-but-confident status is worse than none, so cite the evidence in the line. | minutes |
+| K4b | **schema_migrations ledger** | The from-scratch gate (K4.2, shipped) proves what IS applied; it cannot tell you which box applied WHICH file. The ledger makes the K4c 015 renumber safe (right now a rename re-runs the file on every box). Do the ledger BEFORE any renumber, never after. | ~half day |
+
+### Worth doing when you have a sitting hour (real value, no blockers)
+
+| # | Item | Why it matters | Effort |
+|---|------|----------------|--------|
+| C5 | **Bee-card PNG + per-node consent** (#6.1/#6.4) | The only remaining privacy-consent gap: cards are public SVG for ANY node id. A bee operator who never opted in should be able to say no. PNG rendering (sharp/resvg) is the nice half; the consent flag is the necessary half — ship the flag even if PNG slips. | ~3h |
+| S9 | **NN-2 tool selector** | The one item with per-request money attached: the tool briefing costs ~1,500 prompt tokens on EVERY tool-attached request; a small selector attaches only what the turn needs. The logging blocker is GONE (tool_names written since server.js:3107), the bench pattern exists (scripts/nn-bench — ONNX 0.995 macro-F1 at 0.35ms), and the honest failure mode (miss a tool, the model asks, no harm) is cheap. Train on logged tool_names + intent; eval on a temporal split like PULSE does. | ~1-2d |
+| S11 | **MIND duplicate discovery over proposal titles** | String dedupe in proposal-funnel.js cannot see that "speed up routing" is the same idea as "make routing faster". nomic-embed-text already runs locally, so embeddings are free. Value grows with proposal volume — if the funnel is quiet this is decoration; if it is busy this is the difference between one idea with five votes and five ideas with one vote each. | ~half day |
+| A3/A4 | **Windows code signing - macOS notarization** | Users still get Gatekeeper/SmartScreen warnings on the binaries we publish. BLOCKED on asher's accounts (Azure Trusted Signing, Apple developer) — not on code. When the accounts exist: packaging/ has the workflow TODO slots. | 1-2h once accounts exist |
+
+### Only with a real consumer or a decision (do NOT start cold)
+
+| # | Item | Why it waits |
+|---|------|--------------|
+| T1-T3 | **ORBIT** (DAG plan API then execution then validators, ~5.5d) | Genuinely the most strategic item — it is how an AI answers "how do I accomplish this with what is at hand". But nothing TODAY consumes a DAG: build T1 when a real workflow needs it (a cross-bee pipeline with dependencies), not before. The T6 ledger gate (>=100 runs) cannot open until T1/T2 exist, so starting cold just parks code. |
+| I0-I5 | **Access tiers / free-area economy** (HIVV_ACCESS_PLAN.md) | The growth model, but decisions D1-D5 (honey-only currency? free default budget? private-under-load floor?) are CALLS, not code — they block the defaults. I0 (yalla bridge B-path) is the one piece that is purely technical and unblocks a real box; everything after it needs the calls first. |
+| J5 | **Volunteer-gate the direct path / roster privacy** | Explicitly "2h + call". The relay half is gated already; the direct-path half changes what the public roster exposes — asher's decision on the privacy posture, not an implementation question. |
+| S10 | **Homes/projects API** | The plan itself says PLAN FIRST: renaming hivv-cli.py (18k lines) + the 40-page nav without a written plan is how you break the one-file install contract. Write the plan when federation/projects have a user. |
+| D4 | **Clustering** | Fine at current load (the review's own verdict). Revisit with measured load, not before. |
+| F6 - B5 | WHEN/WHERE redaction rules - relay job persistence | Both carry explicit "do not build until asked" / "OK for now" verdicts from their owners. Respect them. |
+
+### Already closed while this list was being written (do not re-do)
+
+Redis sessions (api/lib/redis-sessions.js, byte-identical no-op without
+REDIS_URL) - password reset (recovery codes, migration 057) - realtime
+dashboard refresh over the SSE live bus (WebSocket deliberately NOT built:
+one push transport beats two) - integration tests (api/tests/
+integration.test.js) - F5/F1 from the original What's-Next list - A5/A6/A9
+- S7 - S8 - S12 - K3 - K4.2 - K5.2 - C7.
+
+### The standing traps this sweep re-learned (cheaper to read than to hit)
+
+1. Stage new test files BEFORE refresh-generated.sh — gen_testmap reads
+   git ls-files; an untracked test is invisible and the freshness gate
+   stays green for the wrong reason.
+2. Regenerate FILE_INDEX whenever you commit — it indexes untracked files
+   too (ls-files --others), so a gateway.log in the checkout (or a
+   forgotten scratch file) stales it for EVERY later run, and the failure
+   arrives as a confusing cascade through test_verify_drift.
+3. A PR that goes DIRTY fires no CI at all (no merge ref) — and on a hive
+   this busy main moves every few hours. Merge main, push, and check
+   gh pr view --json mergeable BEFORE waiting on checks that were never
+   created.
+4. A monkeypatch on a helper the callee never calls on THIS platform is a
+   test that passes where the author ran it and fails everywhere the code
+   branches (the darwin plist path). Platform branches need platform
+   fixtures — or an honest skip carrying the reason.
+5. Never hand-merge a generated file — FILE_INDEX / TESTMAP / 
+   HIVV_DATA_CATALOG conflicts are resolved by regenerating, always.
 ## M. What section L EXPOSED — the complex work, still open (2026-12-07)
 
 > **L is done.** L2 · L3 · L3a · L4 · L5 · L6 all shipped (PRs #159–#165)
