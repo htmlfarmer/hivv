@@ -661,5 +661,62 @@ class TestHelpText:
         assert c.scope is None, "no flag = ask (or take the default)"
 
 
+class TestPullRegistersAnExistingFile:
+    """A file already on disk must be REGISTERED, not merely found.
+
+    ezra (2026-12-08): qwen3:0.6b was answering on :8080 and listed by
+    `hivv nodes`, yet `hivv llm detect` reported the box had NO models at
+    all — `pull-gguf`'s "already downloaded" path returned without ever
+    writing the index. This is not an exotic state: it is the hand-off
+    recipe's own step ("copy an existing build+model into place instead of
+    recompiling"), so every box set up that way was blind, and a `sudo
+    pull` that wrote the index into /root went blind for the same reason.
+    """
+
+    @staticmethod
+    def _preseeded(monkeypatch, tmp_path):
+        mod = _load_cli()
+        mdir = tmp_path / "models"
+        mdir.mkdir()
+        info = mod._GGUF_MODELS["qwen3:0.6b"]
+        (mdir / info["file"]).write_bytes(b"GGUF" + b"\0" * 32)
+        idx = tmp_path / "models-index.json"
+        monkeypatch.setattr(mod, "_LLAMA_CPP_MODELS", str(mdir))
+        monkeypatch.setattr(mod, "_MODELS_INDEX", str(idx))
+        monkeypatch.setattr(mod, "_llm_hand_back", lambda *a, **k: None)
+        monkeypatch.setattr(mod, "_llm_next_after_pull", lambda *a, **k: None)
+        return mod, idx, info
+
+    def test_a_preseeded_gguf_is_written_to_the_index(self, monkeypatch,
+                                                      tmp_path):
+        mod, idx, info = self._preseeded(monkeypatch, tmp_path)
+        mod.cmd_llm_pull_gguf(mod._ArgNamespace(model="qwen3:0.6b"))
+        saved = mod.json.loads(idx.read_text())
+        assert "qwen3:0.6b" in saved, "a model already on disk must be registered"
+        assert saved["qwen3:0.6b"]["file"] == info["file"]
+        assert saved["qwen3:0.6b"]["repo"] == info["repo"]
+
+    def test_the_registered_entry_carries_the_download_url(self, monkeypatch,
+                                                           tmp_path):
+        mod, idx, info = self._preseeded(monkeypatch, tmp_path)
+        mod.cmd_llm_pull_gguf(mod._ArgNamespace(model="qwen3:0.6b"))
+        entry = mod.json.loads(idx.read_text())["qwen3:0.6b"]
+        assert entry["url"].endswith("/" + info["file"]), entry["url"]
+        assert entry["size_gb"] == info["size_gb"]
+
+    def test_a_preseeded_gguf_does_not_reach_for_the_network(self, monkeypatch,
+                                                             tmp_path):
+        """Pre-seeded means SKIP the download entirely — no subprocess at all."""
+        mod, idx, info = self._preseeded(monkeypatch, tmp_path)
+        calls = []
+        monkeypatch.setattr(mod.subprocess, "call",
+                            lambda *a, **k: calls.append(a) or 0)
+        monkeypatch.setattr(mod.subprocess, "run",
+                            lambda *a, **k: calls.append(a) or None)
+        mod.cmd_llm_pull_gguf(mod._ArgNamespace(model="qwen3:0.6b"))
+        assert calls == [], f"a file already on disk must not be re-fetched: {calls}"
+        assert "qwen3:0.6b" in mod.json.loads(idx.read_text())
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-q"]))
