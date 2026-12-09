@@ -5172,7 +5172,59 @@ def _llm_slot_floor() -> int:
         return 5000
 
 
-def llm_selfcheck(models=None, *, bind_probe=None, floor=None) -> list:
+def _gpu_nodes_openable() -> bool:
+    """True when THIS process can open a /dev/dri render node.
+
+    The whole silent-CPU fault, in one loop of open() calls: the render
+    nodes are root:render 0660, so a user outside the `render` group (or
+    with a reboot-reset ACL) gets EACCES, llama.cpp enumerates 0 Vulkan
+    devices, and every model falls back to the CPU WITHOUT failing.
+
+    Returns True when the box has no render nodes at all — no GPU hardware
+    is not this fault's business (the caller's backend check has already
+    decided whether a GPU is claimed). Never spawns a subprocess:
+    `llm_selfcheck` runs inside the 60-second heartbeat.
+    """
+    import glob as _g
+    nodes = sorted(_g.glob("/dev/dri/renderD*"))
+    if not nodes:
+        return True
+    for n in nodes:
+        try:
+            fd = os.open(n, os.O_RDWR)
+            os.close(fd)
+            return True          # one openable node is enough to serve
+        except OSError:
+            continue
+    return False
+
+
+def _agent_scope_conflict(sys_want: Path | None = None,
+                          usr_want: Path | None = None) -> bool:
+    """True when BOTH the system-scope and user-scope agent units are enabled.
+
+    Enablement materializes as a wants-symlink, so this is stat() only — no
+    systemctl, safe for the 60s heartbeat, and injectable for the tests.
+
+    WHY A PID REAPER CANNOT WIN THIS (khoji, 2026-12-09): a root-owned
+    v0.2.01 system unit and the auto-updating v0.2.59 user unit both
+    heartbeat as one node over the same state.json/agent.pid. Doctor reaped
+    the duplicate; Restart=always returned it ten seconds later. Only
+    disarming a UNIT ends the war — which is what the report below asks for
+    and what `doctor --fix` now does.
+    """
+    sys_want = sys_want or Path(
+        "/etc/systemd/system/multi-user.target.wants/hivv-agent.service")
+    usr_want = usr_want or (
+        Path.home() / ".config/systemd/user/default.target.wants/hivv-agent.service")
+    try:
+        return bool(sys_want.exists() and usr_want.exists())
+    except Exception:
+        return False
+
+
+def llm_selfcheck(models=None, *, bind_probe=None, floor=None,
+                  gpu_open=None, scope_conflict=None) -> list:
     """THE SENTENCE AN OPERATOR SHOULD NEVER HAVE TO ASK AN AI FOR.
 
     Detect the two faults that make an ADVERTISED LLM unusable to the hive —
@@ -5278,6 +5330,45 @@ def llm_selfcheck(models=None, *, bind_probe=None, floor=None) -> list:
     # fix we would print, "hivv doctor --fix", does not touch that unit.
     # An advertised LLM is different: it exists to serve the HIVE, and the
     # doctor's --fix really does rewrite its bind.
+
+    # 3. GPU CLAIMED, NO USABLE DEVICE — the silent-CPU trap (khoji,
+    #    2026-12-09): dual-AMD box, libggml-vulkan.so present, three servers
+    #    "healthy" and every one of them on the CPU, because /dev/dri was
+    #    root:render 0660 and nobody had said the word "group". llama.cpp
+    #    enumerates 0 devices and falls back WITHOUT failing, so the hive
+    #    was told this node had a GPU while it did not. The probe is one
+    #    open() per render node — cheap enough for the heartbeat — and it is
+    #    injectable because it describes THIS box, not the model.
+    try:
+        _gpu_ok = gpu_open if gpu_open is not None else _gpu_nodes_openable()
+        if _gpu_ok is False and _llama_gpu_backend_present():
+            _add("llm_gpu_no_device", "medium",
+                 "GPU backend present but /dev/dri will not open — every "
+                 "model runs on the CPU while the node advertises a GPU",
+                 f"sudo usermod -aG render,video $USER  (re-login applies it) — "
+                 f"{APP} doctor --fix applies group + ACL, and the ACL works "
+                 f"immediately")
+    except Exception:
+        pass
+
+    # 4. TWO SCOPES, TWO AGENTS — system-scope AND user-scope
+    #    hivv-agent.service both enabled: two agents after every reboot,
+    #    fighting over one state.json and one agent.pid (khoji 2026-12-09:
+    #    root-owned v0.2.01 vs auto-updating v0.2.59, both heartbeating as
+    #    node khoji). The runtime reaper kills one PID; Restart=always
+    #    brings it back — only disarming a UNIT ends it.
+    try:
+        _conflict = (scope_conflict if scope_conflict is not None
+                     else _agent_scope_conflict())
+        if _conflict:
+            _add("agent_scope_conflict", "medium",
+                 "system-scope AND user-scope hivv-agent.service are both "
+                 "enabled — two agents heartbeat as one node",
+                 f"keep the copy that auto-updates: "
+                 f"sudo systemctl disable --now hivv-agent.service "
+                 f"({APP} doctor --fix does it)")
+    except Exception:
+        pass
     return issues
 
 
@@ -26200,6 +26291,21 @@ def cmd_doctor(args) -> None:
             print(f"    schtasks /Create /TN hivv /TR \"cmd /c {APP} start\" /SC ONLOGON /RL LIMITED /F")
             print(f"    (or simply keep a terminal with: {APP} start)")
 
+        # GPU ACCESS — repair the silent-CPU trap instead of printing it.
+        # The report section above can only SUGGEST; --fix is the blanket
+        # consent to run the root commands (group + ACL), restart the units,
+        # and then VERIFY that a device actually opens — a fix we cannot
+        # verify is a guess.
+        for _okb, _txt in _fix_gpu_access(_r):
+            _c = "32" if _okb else "33"
+            print(f"  \033[{_c}m{'✓' if _okb else '!'}\033[0m {_txt}")
+
+        # AGENT SCOPE — disarm the duplicate unit. The reaper above can
+        # never out-run Restart=always; only the UNIT ends the war.
+        for _okb, _txt in _fix_agent_scope(_r):
+            _c = "32" if _okb else "33"
+            print(f"  \033[{_c}m{'✓' if _okb else '!'}\033[0m {_txt}")
+
         print(f"\n  \033[32m✓ auto-fix complete\033[0m")
     else:
         print(f"\n  to auto-fix all issues: {APP} doctor --fix")
@@ -35362,6 +35468,166 @@ def _llama_unit_add_host(txt: str) -> str | None:
             lines[i] = body + " --host 0.0.0.0"
         return "\n".join(lines)
     return None
+
+
+def _fix_gpu_access(_r=None, *, dri_dir=None) -> list[tuple[bool, str]]:
+    """Repair the silent-CPU trap: a GPU is claimed but no device opens.
+
+    THE FIELD CASE (khoji, 2026-12-09): dual-AMD box, libggml-vulkan.so
+    present, three llama-servers "healthy" — and every one of them on the
+    CPU, because /dev/dri/renderD* is root:render 0660 and the operator was
+    not in the `render` group. llama.cpp enumerates 0 devices and falls
+    back WITHOUT failing; the report could only PRINT the fix, and printing
+    needs a human at a keyboard.
+
+    Four steps, each buying something the last one cannot:
+      1. `usermod -aG render,video` — survives every reboot, applies at
+         the NEXT login (not this one)
+      2. `setfacl` on the nodes — applies NOW, which is what lets step 3
+         succeed in the SAME session; a remote fix that requires a re-login
+         is not a fix
+      3. restart the llama units — they re-open the nodes with the new ACL
+      4. RE-PROBE — a fix we cannot verify is a guess; the honest
+         post-state is returned either way
+
+    Root for 1-2, in order of cheapest first: `sudo -n` (unattended /
+    remote / NOPASSWD), then plain `sudo` (prompts only when a human is at
+    a terminal; fails fast with no TTY, so CI cannot hang), else the exact
+    command — which is the notification half of the same problem.
+
+    Returns (ok, text) pairs for doctor to print. Never raises.
+    """
+    if sys.platform != "linux":
+        return []
+    # injectable for the tests: CI has no /dev/dri, and a repair that
+    # silently returns [] there would be an untested repair.
+    dri = Path(dri_dir) if dri_dir else Path("/dev/dri")
+    if not dri.exists():
+        return []
+    try:
+        if not _llama_gpu_backend_present() or _llama_usable_devices():
+            return []          # nothing claimed, or already fine: no cry-wolf
+    except Exception:
+        return []
+    import getpass
+    import shlex
+    import subprocess as _sp
+    run = _r or (lambda c: _sp.run(c, shell=True, capture_output=True,
+                                   text=True, timeout=60))
+    out: list[tuple[bool, str]] = []
+    user = os.environ.get("SUDO_USER") or getpass.getuser()
+    root_sh = (f"usermod -aG render,video {user} 2>/dev/null; "
+               f"setfacl -m u:{user}:rw {dri}/renderD* {dri}/card* "
+               f"2>/dev/null; true")
+    granted = False
+    try:
+        if os.geteuid() == 0:
+            granted = run(root_sh).returncode == 0
+        else:
+            granted = run(f"sudo -n sh -c {shlex.quote(root_sh)}").returncode == 0
+            if not granted:
+                granted = run(f"sudo sh -c {shlex.quote(root_sh)}").returncode == 0
+    except Exception:
+        granted = False
+    if not granted:
+        out.append((False,
+                    f"gpu access needs root — run: sudo usermod -aG render,video {user}"
+                    f" && sudo setfacl -m u:{user}:rw /dev/dri/renderD* /dev/dri/card*"))
+        return out
+    out.append((True, "gpu access: render,video group + ACL on /dev/dri "
+                      "(the ACL applies immediately — no re-login needed)"))
+    try:
+        run("systemctl --user restart llama-gpu0.service llama-gpu1.service "
+            "llama.service 2>/dev/null || "
+            "systemctl --user restart llama.service 2>/dev/null")
+    except Exception:
+        pass
+    try:
+        devs = _llama_usable_devices()
+    except Exception:
+        devs = []
+    if devs:
+        out.append((True, f"gpu verified: {len(devs)} device(s) openable — "
+                          f"models run on the GPU"))
+    else:
+        out.append((False, "gpu: still no usable device — re-login applies the "
+                           "group, then: hivv llm gpu"))
+    return out
+
+
+def _fix_agent_scope(_r=None, *, sys_unit=None, usr_unit=None) -> list[tuple[bool, str]]:
+    """Disarm the duplicate agent unit — the war the PID reaper cannot win.
+
+    System-scope AND user-scope hivv-agent.service both enabled = two
+    agents after every reboot, heartbeating as one node over the same
+    state.json/agent.pid (khoji 2026-12-09: root-owned v0.2.01 versus
+    auto-updating v0.2.59). Doctor's reaper kills one PID and
+    Restart=always returns it ten seconds later — only disarming a UNIT
+    ends it.
+
+    The survivor is chosen by EVIDENCE, not preference: the NEWER CLI wins,
+    because the root-owned system copy cannot auto-update (the agent runs
+    as the user, /usr/local is root's) and only ever falls behind. On a tie
+    or an unreadable copy the USER unit wins — that is the one this CLI's
+    own start/stop/restart manage.
+
+    Disabling the system unit needs root (same cheap-first ladder as the
+    GPU fix); disabling the user unit needs nothing. Returns (ok, text)
+    pairs. Never raises.
+    """
+    sys_u = Path(sys_unit) if sys_unit else Path(
+        "/etc/systemd/system/hivv-agent.service")
+    usr_u = Path(usr_unit) if usr_unit else (
+        Path.home() / ".config/systemd/user/hivv-agent.service")
+    if not (sys_u.exists() and usr_u.exists()):
+        return []
+    import subprocess as _sp
+    run = _r or (lambda c: _sp.run(c, shell=True, capture_output=True,
+                                   text=True, timeout=30))
+
+    def _enabled(cmd: str) -> bool:
+        try:
+            return run(cmd).stdout.strip() == "enabled"
+        except Exception:
+            return False
+
+    if not (_enabled("systemctl is-enabled hivv-agent.service 2>/dev/null")
+            and _enabled("systemctl --user is-enabled hivv-agent.service 2>/dev/null")):
+        return []                       # only one armed — nothing to resolve
+
+    import re as _re
+
+    def _ver(path) -> tuple:
+        try:
+            m = _re.match(r"(\d+)\.(\d+)\.(\d+)",
+                          str(_get_version(Path(path).read_bytes())))
+            return tuple(int(x) for x in m.groups()) if m else (0, 0, 0)
+        except Exception:
+            return (0, 0, 0)
+
+    sys_v = _ver(INSTALL_DIR / f"{APP}-cli.py")
+    usr_v = _ver(Path(__file__).resolve())
+    keep_user = usr_v >= sys_v          # tie → the unit the CLI manages
+    if keep_user:
+        cmd, kept = ("sudo -n systemctl disable --now hivv-agent.service",
+                     "user-scope")
+    else:
+        cmd, kept = ("systemctl --user disable --now hivv-agent.service",
+                     "system-scope")
+    rc = -1
+    try:
+        rc = run(cmd).returncode
+        if rc != 0 and cmd.startswith("sudo -n "):
+            # a human at a terminal may type the password; no TTY fails fast
+            rc = run(cmd.replace("sudo -n ", "sudo ", 1)).returncode
+    except Exception:
+        rc = -1
+    if rc == 0:
+        _v = ".".join(str(x) for x in (usr_v if keep_user else sys_v))
+        return [(True, f"agent scope: duplicate unit disarmed — the {kept} "
+                       f"copy (v{_v}) owns the box")]
+    return [(False, f"agent scope: both units still enabled — run: "
+                    f"{cmd.replace('sudo -n ', '')}")]
 
 
 def _fix_llm_bind(_r=None, unit_dir: Path | None = None) -> list[str]:
