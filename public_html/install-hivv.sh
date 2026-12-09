@@ -1803,6 +1803,51 @@ if should_install_llm; then
           printf '    %srebuild it GPU-aware: %s llm install-llama --auto --no-prebuilt%s
 ' "$DIM" "$APP" "$RST" >&2
         fi
+
+        # A GPU BACKEND IS NOT A USABLE GPU. The .so can be present and every
+        # model still silently runs on the CPU: on Linux the render nodes are
+        # root:render 0660, so a user outside the render/video group gets
+        # VK_ERROR_INCOMPATIBLE_DRIVER / "Found 0 Vulkan devices" and llama.cpp
+        # falls back without failing. This is the #1 silent-CPU cause we hit
+        # in the field (a dual-AMD box that "had Vulkan" and never used it),
+        # and `hivv doctor` only warns AFTER install — by then the user thinks
+        # their GPU works. Fix it here, while sudo is already in play.
+        #
+        # HOW SUDO IS RUN follows the package installer's rule: never a bare
+        # `sudo` that could hang an unattended run. Root needs no prefix,
+        # passwordless uses -n, and a real prompt is only reached when
+        # _can_prompt_sudo has already seen a human watching stdout.
+        if [[ "$(uname -s)" == "Linux" && -d /dev/dri && -n "${SUDO_USER:-${USER:-}}" ]]; then
+          _gpu_grp_user="${SUDO_USER:-$USER}"
+          if ! id -nG "$_gpu_grp_user" 2>/dev/null | grep -qwE 'render|video'; then
+            _gpu_grp_sudo_cmd="NONE"
+            if [[ "$(id -u)" -eq 0 ]]; then
+              _gpu_grp_sudo_cmd=""
+            elif _can_sudo; then
+              _gpu_grp_sudo_cmd="sudo -n"
+            elif _can_prompt_sudo; then
+              printf '  %s?%s your GPU exists but %s cannot open it (not in the render/video group)\n' "$YLW" "$RST" "$_gpu_grp_user"
+              printf '    %severy model would silently run on the CPU. Add the group now? [Y/n] %s' "$DIM" "$RST"
+              _gpu_grp_ans=""
+              read -r _gpu_grp_ans </dev/tty || _gpu_grp_ans="n"
+              if [[ ! "$_gpu_grp_ans" =~ ^[Nn] ]]; then
+                _gpu_grp_sudo_cmd="sudo"
+              fi
+            fi
+            if [[ "$_gpu_grp_sudo_cmd" == "NONE" ]]; then
+              printf '  %s!%s GPU present but %s is not in the render/video group — models run on the CPU\n' "$YLW" "$RST" "$_gpu_grp_user"
+              printf '    %sfix (one command, then log out and back in): sudo usermod -aG render,video %s%s\n' "$DIM" "$_gpu_grp_user" "$RST"
+            else
+              if $_gpu_grp_sudo_cmd usermod -aG render,video "$_gpu_grp_user" 2>/dev/null; then
+                _say "added $_gpu_grp_user to the render,video groups — the GPU can actually be used"
+                printf '    %slog out and back in (or reboot) for the group to take effect%s\n' "$DIM" "$RST"
+              else
+                _warn "could not add the group — run later: sudo usermod -aG render,video $_gpu_grp_user"
+              fi
+            fi
+          fi
+          unset _gpu_grp_user _gpu_grp_sudo_cmd _gpu_grp_ans
+        fi
         # hand the tree back to the logged-in user when we built via sudo
         if [[ -n "$LLAMA_USER" ]]; then
           chown -R "$LLAMA_USER" "$LLAMA_DIR" 2>/dev/null || true
