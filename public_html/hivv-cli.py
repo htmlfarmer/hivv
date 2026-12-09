@@ -14274,7 +14274,13 @@ def cmd_note(args) -> None:
     session), same as every other write door: this decides WHO gets told what,
     so it must never be a public POST.
     """
-    node = " ".join(args.node).strip() if getattr(args, "node", None) else ""
+    # nargs="?" hands back a STRING (nash of `ask`); a list would join to
+    # "a s h y". Accept both so a future nargs change cannot silently break it.
+    raw_node = getattr(args, "node", "") or ""
+    if isinstance(raw_node, (list, tuple)):
+        node = " ".join(str(x) for x in raw_node).strip()
+    else:
+        node = str(raw_node).strip()
     text = " ".join(args.message or []).strip()
     if not node or not text:
         die(f"usage: {APP} note <bee> \"<message>\" "
@@ -42160,7 +42166,12 @@ def build_parser() -> argparse.ArgumentParser:
     # TARGETED NOTES — a plain sentence to whoever runs ONE box. The receiver
     # half is _notes_nudge(), which prints on that box before its next command.
     sp_nt = sub.add_parser("note", help="leave a targeted note on ONE bee — it prints when they next run a command")
-    sp_nt.add_argument("node", nargs="+", help="bee name or id")
+    # nargs="?" NOT "+": a greedy "+" swallows the MESSAGE too, so
+    # `hivv note ashy "hello there"` parsed node=[ashy,hello,there] and an
+    # empty message — every note died on its own usage line. `ask` has always
+    # used "?" for exactly this reason; match it. (Found by the end-to-end
+    # test, not by the unit tests — no test parsed a real note.)
+    sp_nt.add_argument("node", nargs="?", default="", help="bee name or id")
     sp_nt.add_argument("message", nargs="*", help="the message to leave")
     sp_nt.add_argument("--severity", default="info", choices=["info", "warn", "urgent"],
                        help="how loudly it prints (default: info)")

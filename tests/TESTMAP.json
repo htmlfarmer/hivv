@@ -830,6 +830,7 @@
    "tests/test_no_auto_download.py",
    "tests/test_nodes_offline.py",
    "tests/test_nodes_table.py",
+   "tests/test_note_cmd.py",
    "tests/test_on_off.py",
    "tests/test_os_egress_profile.py",
    "tests/test_prefs_cli.py",
@@ -1892,6 +1893,9 @@
    "scripts/health-watchdog.sh"
   ],
   "tests/test_nodes_table.py": [
+   "public_html/hivv-cli.py"
+  ],
+  "tests/test_note_cmd.py": [
    "public_html/hivv-cli.py"
   ],
   "tests/test_obs_advice.py": [

@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**904 files** · **865 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**905 files** · **866 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -1187,6 +1187,7 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_no_auto_download.py` — A3.6 - no automatic model downloads without administrator approval.
 - `tests/test_nodes_offline.py` — `hivv nodes` must survive a DEAD HUB, and the gateway must fail FAST.
 - `tests/test_nodes_table.py` — Tests for the `hivv nodes` table: it must FIT the terminal, and the
+- `tests/test_note_cmd.py` — Tests for `hivv note` / `hivv notes` — the sender and the local stash.
 - `tests/test_obs_advice.py` — tests/test_obs_advice.py — CENTER-8: the recommendation engine.
 - `tests/test_obs_events.py` — tests/test_obs_events.py — HIVV-OBSERVATORY Phase 1 (plan §8, tasks 1–3).
 - `tests/test_obs_health.py` — tests/test_obs_health.py — CENTER A: the SYSTEM health registry.
