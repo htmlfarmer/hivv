@@ -35006,6 +35006,15 @@ def cmd_llm_pull_gguf(args):
         sz = os.path.getsize(out_path) / (1024**3)
         print(f"  \033[32m✓\033[0m already downloaded ({sz:.1f} GB) — skipping")
         _llm_hand_back(out_dir)   # a sudo run may have left it root-owned
+        # A PRESENT file is not a REGISTERED one. This path used to return
+        # without touching the index, so a model that was already on disk —
+        # the hand-off recipe's "cp an existing build+model into place", or a
+        # sudo pull that wrote the index into /root — was served fine but
+        # INVISIBLE to `hivv llm detect` / `hivv nodes` for ever (ezra,
+        # 2026-12-08: qwen3:0.6b answering on :8080 while detect said the box
+        # had no models). Registering here costs one dict write and makes
+        # "already there" and "just downloaded" the same end state.
+        _write_models_index(model_key, info)
         _llm_next_after_pull(model_key)
         return
 
