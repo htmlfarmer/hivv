@@ -30456,6 +30456,14 @@ def _llm_gpu_pin_env(gpus: list, gpu_index: int) -> tuple[str, str]:
         if backend == "vulkan" and not g.get("verified"):
             bi = _llm_vulkan_raw_index(g.get("name") or "",
                                        g.get("vram_mib") or 0)
+            if bi is None and not _llama_usable_devices():
+                # NO device is openable at all (no `render` group, an ACL
+                # reset by a reboot): the probe cannot resolve ANY index,
+                # and the old fallback pinned every card to raw 0 — two
+                # servers fighting over one card, reported as success, plus
+                # "Invalid device index" on a box that has none. Pin
+                # nothing; the caller prints the real blocker instead.
+                return ("", "")
         bi = 0 if bi is None else bi
         if backend == "cuda":
             return ("CUDA_VISIBLE_DEVICES", str(bi))
@@ -36397,6 +36405,18 @@ def cmd_llm_setup_multi(args, report: bool = True) -> None:
 
     # ── 3. one server per card ─────────────────────────────────────────
     print("  \033[1m[3/3]\033[0m servers")
+    # THE BLOCKER, BEFORE THE FIRST "✓". A box with no openable render node
+    # has a GPU backend, a full plan and NO device: every server below would
+    # land on the CPU while the output claims one card each (bug: two
+    # servers pinned to raw 0, reported as success). Say what is actually
+    # wrong, once, before starting anything.
+    if not _llama_usable_devices():
+        print("  \033[31m✗ no usable GPU device — every server would run on the CPU\033[0m")
+        print("    the cards exist but llama.cpp cannot open them:")
+        if sys.platform.startswith("linux"):
+            print("      sudo usermod -aG render,video $USER   # then log out and back in")
+        print(f"    then re-run: {APP} llm gpu")
+        die("no usable GPU device — see the fix above")
     started = []
     ctx_notes: list = []
     for p in plan:
@@ -36549,6 +36569,25 @@ def cmd_llm_setup(args) -> None:
     if getattr(args, "multi", False):
         cmd_llm_setup_multi(args)
         return
+
+    # A GPU BACKEND IS NOT A USABLE GPU — say so BEFORE the long build and
+    # download steps, not after. On Linux the render nodes are root:render
+    # 0660; outside the `render` group llama.cpp enumerates 0 devices and
+    # falls back to the CPU WITHOUT failing, so the model loads, answers,
+    # and the box never mentions it. This is the exact false confidence
+    # `_llama_usable_devices()` exists to prevent, raised to the one
+    # command that actually sets a new user up.
+    try:
+        _be0 = _llama_gpu_backend_present()
+        if _be0 and not _llama_usable_devices():
+            print(f"  \033[33m!\033[0m llama.cpp has the {_be0} backend but NO usable device")
+            print("    every model would silently run on the CPU.")
+            print("    the cards exist but llama.cpp cannot open them:")
+            if sys.platform.startswith("linux"):
+                print("      sudo usermod -aG render,video $USER   # then log out and back in")
+            print("    check after: hivv llm status")
+    except Exception:
+        pass
 
     if model not in _GGUF_MODELS:
         die(f"unknown model \033[1m{model}\033[0m. available: {', '.join(_GGUF_MODELS.keys())}")
