@@ -292,6 +292,21 @@ hivv llm install-llama --auto --no-prebuilt
 `--no-prebuilt` forces a source build with the right `-DGGML_VULKAN=ON`
 (or `-DGGML_CUDA=ON` / `-DGGML_HIP=ON`) flag for the card you have.
 
+**If the list comes back empty (or `VK_ERROR_INCOMPATIBLE_DRIVER` in the
+log), the build is fine and the *permissions* are wrong.** On Linux the
+render nodes are `root:render` mode `0660`: a user outside the `render`
+group cannot open them, Vulkan enumerates **0 devices**, and llama.cpp
+falls back to the CPU **without failing** — the model loads, answers, and
+never mentions the GPU. This is the single most common reason a "GPU
+install" quietly runs on the CPU.
+
+```
+sudo usermod -aG render,video "$USER"   # then log out and back in
+llama-server --list-devices             # should now list your cards
+```
+
+The installer runs this for you when it can.
+
 ### Which backend is used
 
 | Card | Backend | What it needs |
@@ -455,6 +470,7 @@ See `CONTRIBUTING.md` and `docs/PARTNER-API.md`.
 | `npm not found` | It ships with Node.js — reinstall Node.js |
 | `python not found` | Optional. Only the `hivv` CLI needs it: `sudo apt-get install -y python3` |
 | `no local model server found` | Setup offers to install one — answer "yes" at the prompt, or run `hivv llm setup` later |
+| GPU exists but every model runs on the CPU | The build can't *open* the cards: you're not in the `render` group. `sudo usermod -aG render,video "$USER"`, log out and back in, then `llama-server --list-devices` should list them. `hivv doctor` says the same thing |
 | `PostgreSQL client is not installed` | Only needed for `./setup.sh --db`. Local-first mode needs no database |
 | `hivv nodes` shows nothing / my machine is missing | The gateway is not a hive node. Run `hivv start` to register this computer as a bee, then `hivv nodes` again |
 | `hivv chat` says nothing | The agent is not running. Check `hivv status`, then `hivv start` |
