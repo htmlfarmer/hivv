@@ -136,7 +136,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/routes/bridge-routes.js` | `tests/test_policy_bypass.py` |
 | `api/routes/code-routes.js` | `api/tests/code-store.test.js`, `tests/test_codemem.py`, `tests/test_policy_bypass.py` |
 | `api/routes/coding-routes.js` | `tests/test_policy_bypass.py` |
-| `api/routes/control-routes.js` | `api/tests/control-metrics.test.js`, `tests/test_hw_fingerprint.py`, `tests/test_llm_build_tools.py` |
+| `api/routes/control-routes.js` | `api/tests/control-metrics.test.js`, `api/tests/note-door-http.test.js`, `tests/test_hw_fingerprint.py`, `tests/test_llm_build_tools.py` |
 | `api/routes/database-routes.js` | `tests/test_database_analysis.py` |
 | `api/routes/dial-routes.js` | `tests/test_policy_bypass.py` |
 | `api/routes/dog-routes.js` | `tests/test_policy_bypass.py` |
@@ -318,6 +318,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/tests/node-auth.test.js` | *(no static source reference — part of the full suite)* |
 | `api/tests/node-name-xss.test.js` | *(no static source reference — part of the full suite)* |
 | `api/tests/node-registration.test.js` | *(no static source reference — part of the full suite)* |
+| `api/tests/note-door-http.test.js` | `api/routes/control-routes.js` |
 | `api/tests/note-door.test.js` | *(no static source reference — part of the full suite)* |
 | `api/tests/obs-correlate.test.js` | `api/lib/obs-correlate.js`, `api/lib/obs-deps.js`, `api/lib/obs-health.js` |
 | `api/tests/observatory.test.js` | `api/lib/guard.js`, `api/lib/hivv-net.js`, `api/lib/relay.js`, `api/routes/observatory-routes.js`, `api/server.js` |

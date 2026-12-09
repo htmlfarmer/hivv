@@ -520,6 +520,7 @@
   ],
   "api/routes/control-routes.js": [
    "api/tests/control-metrics.test.js",
+   "api/tests/note-door-http.test.js",
    "tests/test_hw_fingerprint.py",
    "tests/test_llm_build_tools.py"
   ],
@@ -1270,6 +1271,9 @@
   "api/tests/node-auth.test.js": [],
   "api/tests/node-name-xss.test.js": [],
   "api/tests/node-registration.test.js": [],
+  "api/tests/note-door-http.test.js": [
+   "api/routes/control-routes.js"
+  ],
   "api/tests/note-door.test.js": [],
   "api/tests/obs-correlate.test.js": [
    "api/lib/obs-correlate.js",

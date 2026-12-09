@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**903 files** · **864 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**904 files** · **865 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -493,6 +493,7 @@ _live-gateway test suite (node:test — needs a running gateway)_
 - `api/tests/node-auth.test.js` — api/tests/node-auth.test.js — pins the 2026-11-14 node-secret work:
 - `api/tests/node-name-xss.test.js` — api/tests/node-name-xss.test.js — a bee's name must never be markup.
 - `api/tests/node-registration.test.js` — api/tests/node-registration.test.js — registering a bee must not 500.
+- `api/tests/note-door-http.test.js` — api/tests/note-door-http.test.js — the TARGETED NOTE door, over REAL HTTP.
 - `api/tests/note-door.test.js` — api/tests/note-door.test.js — the TARGETED NOTE door.
 - `api/tests/obs-correlate.test.js` — api/tests/obs-correlate.test.js — THE CORRELATION ENGINE (K3.2/K3.3).
 - `api/tests/observatory.test.js` — api/tests/observatory.test.js — HIVV-OBSERVATORY's five capability doors.

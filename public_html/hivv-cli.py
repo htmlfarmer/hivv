@@ -21020,6 +21020,8 @@ def cmd_stats(args) -> None:
         print(f"  \033[2mREQS = requests the hive routed to that bee (direct + relay)\n"
               f"  TOKENS = tokens it generated · TASKS = jobs its own agent ran\n"
               f"  try: {APP} stats today · hour · week · all · --from/--to · --detail\n"
+              f"  a bee stuck at 0? {APP} balance says WHY — unreachable (network)\n"
+              f"      or reachable-but-unused (routing) are different fixes\n"
               f"  --json carries the transport split and the bee's own tally\033[0m\n")
 
 def cmd_incidents(args) -> None:
