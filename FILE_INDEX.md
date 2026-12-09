@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**898 files** · **859 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**903 files** · **864 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -177,6 +177,7 @@ _the engines — router, policy gate, toolkit, honey, telemetry, task queue, cli
 - `api/lib/crypto-utils.js` — AES-256-GCM helpers — how stored API keys are encrypted at rest
 - `api/lib/db-analysis.js` — api/lib/db-analysis.js — the engine behind /api/database/analysis.
 - `api/lib/degenerate.js` — api/lib/degenerate.js — deterministic garbage detector for model output.
+- `api/lib/dial.js` — api/lib/dial.js — WHICH ADDRESS do we dial for this bee?
 - `api/lib/dream.js` — api/lib/dream.js — the African login notice.
 - `api/lib/edge.js` — api/lib/edge.js — THE EDGE: one request, one id, one measurement.
 - `api/lib/egress-guard.js` — api/lib/egress-guard.js — THE privacy boundary for HIVV_PRIVATE=1.
@@ -446,6 +447,7 @@ _live-gateway test suite (node:test — needs a running gateway)_
 - `api/tests/crypto-utils.test.js` — node:test suite for key encryption
 - `api/tests/dashboard.test.js` — node:test suite for the dashboard API
 - `api/tests/degenerate.test.js` — Degenerate-output guard — the HUB twin of the CLI's `_looks_degenerate`.
+- `api/tests/dial.test.js` — api/tests/dial.test.js — WHICH ADDRESS we dial for a bee.
 - `api/tests/drawer.test.js` — api/tests/drawer.test.js — the slide-in detail panel.
 - `api/tests/dream-routes.test.js` — The dream wall routes — big wild ideas, honestly stored.
 - `api/tests/edge.test.js` — api/tests/edge.test.js — THE EDGE (K1.1/K1.2/K1.3 of
@@ -491,6 +493,7 @@ _live-gateway test suite (node:test — needs a running gateway)_
 - `api/tests/node-auth.test.js` — api/tests/node-auth.test.js — pins the 2026-11-14 node-secret work:
 - `api/tests/node-name-xss.test.js` — api/tests/node-name-xss.test.js — a bee's name must never be markup.
 - `api/tests/node-registration.test.js` — api/tests/node-registration.test.js — registering a bee must not 500.
+- `api/tests/note-door.test.js` — api/tests/note-door.test.js — the TARGETED NOTE door.
 - `api/tests/obs-correlate.test.js` — api/tests/obs-correlate.test.js — THE CORRELATION ENGINE (K3.2/K3.3).
 - `api/tests/observatory.test.js` — api/tests/observatory.test.js — HIVV-OBSERVATORY's five capability doors.
 - `api/tests/oprf.test.js` — api/tests/oprf.test.js — the PSI blind-fingerprint math (lib/oprf.js).
@@ -1095,6 +1098,7 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_api_url_guard.py` — api_url is an SSRF door — close it without breaking the documented local use.
 - `tests/test_ask_flags.py` — Tests for the `hivv ask` output modes: --json · --quiet · --details.
 - `tests/test_backup.py` — A2.7 + A1.16 - backup/restore, and the encryption that makes it safe.
+- `tests/test_balance_cmd.py` — Tests for `hivv balance` — the command that explains a 0 instead of printing it.
 - `tests/test_bee_chat.py` — `hivv ask` / `hivv talk` — chat with ONE bee (2026-11-19).
 - `tests/test_binary_contract.py` — tests/test_binary_contract.py — packaging/check_deps.py is the gate that
 - `tests/test_board.py` — hivv board + claims (MERGEWISE v0) + OWNERS — the swarm's visibility layer.
@@ -1220,6 +1224,7 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_ship_event.py` — hivv ship + hivv event — the fast lane, and the dataset it feeds.
 - `tests/test_speeds_view.py` — Tests for `hivv speeds` VIEW FALLBACK — the ledger from any machine.
 - `tests/test_stats_windows.py` — hivv stats <window> — the time windows, and where the numbers come from.
+- `tests/test_stress_cmd.py` — Tests for `hivv stress` — N simultaneous STREAMING requests to ONE bee.
 - `tests/test_submission.py` — Can you file a problem — from the CLI, from OpenCode — and ever get an answer?
 - `tests/test_sync_review.py` — Tests for `hivv sync` (the two-way GitHub check) and `hivv review-diff`
 - `tests/test_system_activity.py` — tests/test_system_activity.py — the two dead endpoints on /system.html.

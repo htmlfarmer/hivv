@@ -508,6 +508,62 @@ router.post('/agents/:nodeId/push-update', express.json(), (req, res) => {
   return res.status(503).json({ error: 'inbox not initialized' });
 });
 
+// ── POST /api/control/agents/:nodeId/note — TARGETED human message ──────────
+//
+// WHY THIS EXISTS (2026-12-09): the hub could push repair plans, updates and
+// approval requests to a bee, but there was no way to say a plain sentence to
+// THE PERSON who runs that box — "your LAN ip has gone stale", "we stopped
+// routing to you, look at hivv balance". The operator's only options were to
+// find them on chat or hope they ran a diagnostic command.
+//
+// A note is deliberately NOT a repair plan: no signature, no ops allowlist, no
+// execution. It is text that gets STASHED locally and printed the next time
+// that human types any hivv command. Nothing about it can act on the box.
+//
+// Auth: falls under the router.use above — every non-GET here already needs
+// requireControlAuth (localhost, the control token, or an admin session).
+// That matters more than usual: this door decides WHO gets told what, so it
+// must never be open the way the GETs are.
+//
+// Body: { text, from?, severity? }  severity: info | warn | urgent
+router.post('/agents/:nodeId/note', express.json(), (req, res) => {
+  const nodeId = req.params.nodeId;
+  const node = orchestrator.nodes.get(nodeId);
+  if (!node) return res.status(404).json({ error: 'Node not found' });
+
+  const body = req.body || {};
+  const text = String(body.text || '').trim();
+  if (!text) return res.status(400).json({ error: 'text required' });
+  if (text.length > 1000) {
+    return res.status(400).json({ error: 'text too long (1000 chars max)' });
+  }
+  // Closed vocabulary — a severity the CLI does not print would render as
+  // nothing, so refuse it here rather than silently dropping the message.
+  const severity = String(body.severity || 'info');
+  if (!['info', 'warn', 'urgent'].includes(severity)) {
+    return res.status(400).json({ error: 'severity must be info | warn | urgent' });
+  }
+
+  const msg = {
+    type: 'note',
+    payload: {
+      text,
+      severity,
+      from: String(body.from || 'operator').slice(0, 64),
+      // The bee's own name, so a note queued by id still reads naturally on
+      // the receiving box ("note for khoji from operator").
+      node: node.name || nodeId,
+    },
+    ts: Date.now(),
+  };
+  if (typeof orchestrator.enqueueInbox === 'function') {
+    const id = orchestrator.enqueueInbox(nodeId, msg);
+    return res.json({ ok: true, id, message: msg });
+  }
+  return res.status(503).json({ error: 'inbox not initialized' });
+});
+
+
 // ── POST /api/control/update-all — the FLEET update button ───────────────
 // Enqueues the hub's own CLI into every registered bee's inbox — one call
 // instead of N (the mobile panel's "Update all", and any fleet rollout).

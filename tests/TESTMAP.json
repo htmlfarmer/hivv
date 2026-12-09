@@ -123,6 +123,9 @@
   "api/lib/degenerate.js": [
    "api/tests/degenerate.test.js"
   ],
+  "api/lib/dial.js": [
+   "api/tests/dial.test.js"
+  ],
   "api/lib/edge.js": [
    "api/tests/edge.test.js"
   ],
@@ -381,6 +384,7 @@
   ],
   "api/lib/router.js": [
    "api/tests/cloud-tier.test.js",
+   "api/tests/dial.test.js",
    "api/tests/embed-model.test.js",
    "api/tests/eval-snapshot.test.js",
    "api/tests/hivv-net-factor.test.js",
@@ -767,6 +771,7 @@
    "tests/test_add_personal.py",
    "tests/test_ask_flags.py",
    "tests/test_backup.py",
+   "tests/test_balance_cmd.py",
    "tests/test_bee_chat.py",
    "tests/test_board.py",
    "tests/test_boot_command.py",
@@ -841,6 +846,7 @@
    "tests/test_ship_event.py",
    "tests/test_speeds_view.py",
    "tests/test_stats_windows.py",
+   "tests/test_stress_cmd.py",
    "tests/test_submission.py",
    "tests/test_sync_review.py",
    "tests/test_tailscale_install.py",
@@ -1102,6 +1108,10 @@
   "api/tests/degenerate.test.js": [
    "api/lib/degenerate.js"
   ],
+  "api/tests/dial.test.js": [
+   "api/lib/dial.js",
+   "api/lib/router.js"
+  ],
   "api/tests/drawer.test.js": [],
   "api/tests/dream-routes.test.js": [
    "api/routes/party-routes.js"
@@ -1260,6 +1270,7 @@
   "api/tests/node-auth.test.js": [],
   "api/tests/node-name-xss.test.js": [],
   "api/tests/node-registration.test.js": [],
+  "api/tests/note-door.test.js": [],
   "api/tests/obs-correlate.test.js": [
    "api/lib/obs-correlate.js",
    "api/lib/obs-deps.js",
@@ -1464,6 +1475,9 @@
    "public_html/hivv-cli.py"
   ],
   "tests/test_backup.py": [
+   "public_html/hivv-cli.py"
+  ],
+  "tests/test_balance_cmd.py": [
    "public_html/hivv-cli.py"
   ],
   "tests/test_bee_chat.py": [
@@ -2069,6 +2083,9 @@
    "public_html/hivv-cli.py"
   ],
   "tests/test_stats_windows.py": [
+   "public_html/hivv-cli.py"
+  ],
+  "tests/test_stress_cmd.py": [
    "public_html/hivv-cli.py"
   ],
   "tests/test_submission.py": [

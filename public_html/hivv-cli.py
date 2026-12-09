@@ -473,6 +473,7 @@ AUTH_FILE     = CONFIG_DIR  / "auth.json"   # 0600 — per-install bearer token
 KNOWN_GOOD_FILE = STATE_DIR / "known-good.json"
 VISITOR_FILE  = STATE_DIR   / "visitor_id"  # persistent per-install device ID
 APPROVALS_FILE = STATE_DIR  / "approvals.json"  # MAYBE grants pushed to our inbox
+NOTES_FILE    = STATE_DIR  / "notes.json"      # targeted notes pushed to our inbox
 PULSE_RING   = STATE_DIR  / "pulse-ring.json"   # HIVV-PULSE P5: one row/UTC hour
 PULSE_GRU    = STATE_DIR  / "pulse-gru.json"    # cached bee-tier model (offline)
 
@@ -6723,6 +6724,121 @@ def _approvals_forget(grant_id: str = None) -> None:
         pass
 
 
+# ── TARGETED NOTES — a human sentence pushed to ONE box ──────────────────────
+#
+# The hub could already push repair plans, updates and approval requests into a
+# bee's inbox. What it could not do was say something PLAIN to the person who
+# runs that box: "your LAN ip has gone stale", "we stopped routing to you —
+# run hivv balance". So an operator spotted a problem with one bee and had to
+# find that human on chat, or hope they ran a diagnostic on their own.
+#
+# A note is TEXT, never an instruction: it is stashed and printed, and there is
+# no code path that executes it. That is the whole design — see the hub door in
+# routes/control-routes.js. Same file shape as APPROVALS_FILE (a local copy so
+# the nudge costs no round-trip), same 24h window, deduped by id.
+_NOTE_TTL_S = 24 * 3600
+
+
+def _notes_load() -> list:
+    """Pending notes for THIS box, pruned to the last 24h.
+
+    A corrupt notes file must never break the command the user actually
+    typed — this is read on the way to every other command, so it fails to
+    an empty list, not an exception.
+    """
+    try:
+        if not NOTES_FILE.exists():
+            return []
+        rows = json.loads(NOTES_FILE.read_text())
+        if not isinstance(rows, list):
+            return []
+        cutoff = int(time.time()) - _NOTE_TTL_S
+        fresh = [r for r in rows if isinstance(r, dict) and (r.get("ts") or 0) >= cutoff]
+        if len(fresh) != len(rows):
+            _notes_save(fresh)
+        return fresh
+    except Exception:
+        return []
+
+
+def _notes_save(rows: list) -> None:
+    try:
+        ensure_dirs()
+        NOTES_FILE.write_text(json.dumps(rows[-50:], indent=0))
+        try:
+            NOTES_FILE.chmod(0o600)
+        except OSError:
+            pass
+    except Exception:
+        pass
+
+
+def _notes_stash(payload: dict, msg_id: str = "") -> None:
+    """Record one note from the inbox. Idempotent on id — the hub re-delivers
+    an unacked message on every poll, so without this a single note would be
+    appended once per heartbeat until the file filled."""
+    try:
+        text = str(payload.get("text") or "").strip()
+        if not text:
+            return
+        nid = str(msg_id or payload.get("id") or "")
+        rows = [r for r in _notes_load() if r.get("id") != nid]
+        rows.append({
+            "id": nid,
+            "text": text[:1000],
+            "severity": str(payload.get("severity") or "info"),
+            "from": str(payload.get("from") or "operator")[:64],
+            "node": str(payload.get("node") or "")[:64],
+            "ts": int(payload.get("ts") or time.time()),
+        })
+        _notes_save(rows)
+    except Exception:
+        pass   # a note must never break the inbox loop
+
+
+def _notes_forget(note_id: str = None) -> None:
+    """Drop one (or all) notes — after the human has seen them."""
+    try:
+        if note_id is None:
+            _notes_save([])
+            return
+        _notes_save([r for r in _notes_load() if r.get("id") != note_id])
+    except Exception:
+        pass
+
+
+def _notes_nudge() -> None:
+    """Show pending notes BEFORE a command runs — the whole point of a note.
+
+    Three rules learned from the console law (PR #68) and the --json contract:
+      · goes to STDERR, so a --json consumer reading stdout still gets ONE
+        parseable object and no ANSI noise;
+      · silent when stderr is not a TTY (a script, a cron, a piped run) — a
+        nudge nobody can read is noise, and "hivv notes" still shows them;
+      · wrapped so a broken notes file can never stop the command that was
+        actually typed.
+    """
+    try:
+        rows = _notes_load()
+        if not rows:
+            return
+        if not sys.stderr.isatty():
+            return
+        sev_c = {"info": "\033[36m", "warn": "\033[33m", "urgent": "\033[31m"}
+        for r in rows[:3]:
+            c = sev_c.get(str(r.get("severity")), "\033[36m")
+            who = r.get("from") or "operator"
+            print("%s\u25cf\033[0m note from %s: %s" % (c, who, r.get("text")),
+                  file=sys.stderr)
+        if len(rows) > 3:
+            print("  ...and %d more" % (len(rows) - 3), file=sys.stderr)
+        print("  \033[2m(hivv notes to read all - hivv notes clear to dismiss)\033[0m",
+              file=sys.stderr)
+    except Exception:
+        pass
+
+
+
 # ── repair plans: hub → bee, signed, allowlisted ────────────────────────
 # The hub can ask a bee to fix itself (`hivv repair <bee> --op ...`). This is
 # deliberately NOT a shell channel: ops come from a closed set and arguments
@@ -7116,6 +7232,18 @@ def _dispatch_inbox_message(msg: dict, st: dict, log_path) -> None:
         cap = payload.get("capability")
         _approvals_stash(payload)
         print(f"[{ts}] approval_request: {cap} needs a human — {APP} approve {gid}", file=log_path)
+
+    elif kind == "note":
+        # A plain sentence from an operator, addressed to whoever runs THIS
+        # box. Stashed only — nothing here acts on it, by design (the hub door
+        # has no ops allowlist precisely so a note can never become a command).
+        # The id makes the stash idempotent: the hub re-delivers an unacked
+        # message every poll, and without it one note would be appended once
+        # per heartbeat until the file filled.
+        _notes_stash(payload, str(msg.get("id") or ""))
+        _sev = str(payload.get("severity") or "info")
+        print(f"[{ts}] note ({_sev}) from {payload.get('from', 'operator')}: "
+              f"{str(payload.get('text', ''))[:120]}", file=log_path)
 
     # unknown kinds: already logged above; future-extension hook.
 
@@ -14043,6 +14171,99 @@ def cmd_repair(args) -> None:
     if args.reason:
         print(f"  reason: {args.reason}")
     print(f"  outcome arrives on the bee's next heartbeat — watch the hub log for [REPAIR]")
+
+
+def cmd_note(args) -> None:
+    """hivv note <bee> "<message>" — leave a targeted note on ONE box.
+
+    The sender half. The receiver half is the nudge that prints on that box
+    the next time anyone types a hivv command — see _notes_nudge().
+
+    Needs the control plane (localhost, HIVV_CONTROL_TOKEN, or an admin
+    session), same as every other write door: this decides WHO gets told what,
+    so it must never be a public POST.
+    """
+    node = " ".join(args.node).strip() if getattr(args, "node", None) else ""
+    text = " ".join(args.message or []).strip()
+    if not node or not text:
+        die(f"usage: {APP} note <bee> \"<message>\" "
+            f"[--severity info|warn|urgent] [--json]")
+    if args.severity not in ("info", "warn", "urgent"):
+        die("--severity must be info | warn | urgent")
+
+    body = {"text": text, "severity": args.severity,
+            "from": socket.gethostname().split(".")[0]}
+    req = urllib.request.Request(
+        f"{HUB.rstrip('/')}/api/control/agents/{urllib.parse.quote(node)}/note",
+        data=json.dumps(body).encode(), method="POST",
+        headers={"content-type": "application/json",
+                 "user-agent": f"{APP}/{VERSION}",
+                 "accept": "application/json"})
+    tok = _control_token()
+    if tok:
+        req.add_header("x-control-token", tok)
+    try:
+        with urllib.request.urlopen(req, timeout=20) as r:
+            out = json.loads(r.read() or b"{}")
+    except urllib.error.HTTPError as e:
+        detail = (e.read().decode(errors="replace") or "").strip()[:300]
+        if e.code in (401, 403):
+            _m = ("control auth required — run from the hub host, or export "
+                  "HIVV_CONTROL_TOKEN=<hub token>")
+            if getattr(args, "json_output", False):
+                print(json.dumps({"ok": False, "error": _m}))
+            die(_m)
+        if getattr(args, "json_output", False):
+            print(json.dumps({"ok": False, "error": detail or f"HTTP {e.code}"}))
+        die(f"note rejected (HTTP {e.code}): {detail}")
+    except Exception as e:
+        if getattr(args, "json_output", False):
+            print(json.dumps({"ok": False, "error": str(e)}))
+        die(f"note failed: {e}")
+
+    if getattr(args, "json_output", False):
+        print(json.dumps({"ok": True, "node": node, "id": out.get("id"),
+                          "severity": args.severity, "text": text}, indent=2))
+        return
+    ok(f"note queued for {node} ({args.severity})")
+    print(f"  {text}")
+    print(f"  \033[2mit prints the next time anyone on that box types a hivv "
+          f"command\033[0m")
+
+
+def cmd_notes(args) -> None:
+    """hivv notes [list|clear] — read or dismiss the notes left for THIS box."""
+    action = str(getattr(args, "action", None) or "list")
+    as_json = bool(getattr(args, "json_output", False))
+
+    if action == "clear":
+        _notes_forget(None)
+        if as_json:
+            print(json.dumps({"ok": True, "cleared": True}))
+            return
+        ok("all notes dismissed")
+        return
+
+    rows = _notes_load()
+    if as_json:
+        print(json.dumps({"ok": True, "count": len(rows), "notes": rows}, indent=2))
+        return
+    if not rows:
+        print(f"  no notes for this box — leave one with: "
+              f"{APP} note <bee> \"<message>\"")
+        return
+    sev_c = {"info": "\033[36m", "warn": "\033[33m", "urgent": "\033[31m"}
+    print(f"\n\033[1m{APP} notes\033[0m — {len(rows)} for this box\n")
+    for r in rows:
+        c = sev_c.get(str(r.get("severity")), "\033[36m")
+        when = time.strftime("%Y-%m-%d %H:%M", time.localtime(r.get("ts") or 0))
+        print(f"  {c}\u25cf\033[0m [{r.get('severity', 'info')}] "
+              f"from {r.get('from', 'operator')} · {when}")
+        print(f"      {r.get('text')}")
+        if r.get("node"):
+            print(f"      \033[2m(addressed to {r['node']})\033[0m")
+    print(f"\n  \033[2m{APP} notes clear   dismiss them all\033[0m\n")
+
 
 
 def _p2p_nudge(paths=None) -> bool:
@@ -29839,6 +30060,742 @@ def cmd_benchmark(args) -> None:
                           "hub_perf": hub_perf}, indent=2, default=str), file=_out)
         sys.stdout = _out
 
+# ── hivv stress — N simultaneous STREAMING requests to ONE bee ───────────────
+#
+# WHY THIS EXISTS: 'hivv ask <bee>' measures exactly ONE request, so it cannot
+# answer the question behind "why does hivv stats show 0 for khoji?" — can this
+# bee hold several requests at once, does each one still arrive token by token,
+# and what does contention cost each stream?
+#
+# SPREADING IS THE DEFAULT. A llama-server started with -np 1 (khoji runs all
+# three of its ports that way) QUEUES: request 2 waits for request 1, so three
+# requests against one port measure a queue, not a bee. With N requests and P
+# open ports the default gives each request its own port where it can, which
+# measures the bee's real parallel capacity. --port pins every request to ONE
+# port instead — that IS the queue test, and it is the right flag when a slot
+# problem is what you suspect.
+#
+# NO TOOLS. The toolkit is ~1,000+ prompt tokens of prefill and can send the
+# model into a tool loop; either would measure something other than generation
+# speed. This is a speed test, not a capability test.
+#
+# STREAMING IS VERIFIED, NOT ASSUMED. HTTP 200 does not mean a stream: a server
+# can buffer and hand back one blob. 'streamed' is true only when there were 2+
+# content deltas AND they arrived across more than 50ms. 'saw_done' records
+# whether the data: [DONE] terminator arrived, because a client like OpenCode
+# treats a stream without it as truncated.
+
+
+# Below this fraction of IDEAL throughput, running that many models on ONE
+# box is not paying for itself. Derived from the operator rule "3 models
+# should beat 2.5x one model": with equal models 2.5/3 = 0.83, so the
+# model-independent form is 83% of the sum-of-solos. Equal models make the
+# two readings identical (2.50x == 83%); unequal ones — khoji's gemma plus
+# two Qwens — are exactly why the ratio is taken against the SUM and not
+# against a single reference port.
+MIN_SCALING_EFFICIENCY = 0.83
+
+
+def _scaling_verdict(solos, results, agg_tps, plan, queued):
+    """Is it wise to run THIS many models on one box?
+
+    Returns a dict for both --json and the human table — computed in exactly
+    ONE place, because two computations of one verdict is how the two outputs
+    end up disagreeing about whether a box is saturated. None (not 0) when the
+    question cannot be answered: no solo probes, one port, or nothing queued
+    to compare against. No measurement is a different truth from a measured
+    zero, and printing 0% here would read a missing probe as contention.
+
+    THE DENOMINATOR IS DURATION-WEIGHTED, AND THIS IS THE WHOLE TRICK:
+        expected  = sum over streams of (solo_rate x how long it ACTUALLY ran)
+        actual    = tokens it produced
+        efficiency = actual / expected
+
+    The obvious alternative — aggregate tok/s divided by the sum of solo
+    rates — is WRONG and cried wolf on a HEALTHY box while this was being
+    built (measured 78% on khoji): its fast Qwen exits at 1.9s while the slow
+    gemma runs 6.7s, so the fast stream's tokens get spread across a wall set
+    by the slowest and look like contention that never happened. Weighting
+    each stream by its own runtime asks the right question instead: did this
+    model, for as long as it was actually running, produce what it produces
+    alone? It still catches the real thing — the same three streams slowed 2x
+    by genuine contention score 0.50, well under the line.
+
+    gain_vs_one (aggregate / average solo) is reported too because it is the
+    number the "250% gain" rule is written against — but it inherits the
+    early-exit distortion above, so it is CONTEXT and never the verdict.
+
+    THE THRESHOLD, GENERALISED from "3 models should beat 2.5x one model":
+    with EQUAL models 2.5x of 3 is exactly 83% of ideal, so the
+    model-independent form is efficiency < 83%. khoji runs gemma + two Qwens
+    at very different speeds, which is also why the comparison is per-stream
+    against each stream's OWN solo rate — one shared reference port would
+    flatter the box if it was the fast model and condemn it if it was the
+    slow one.
+    """
+    if not solos or queued:
+        return None
+    used = sorted(set(plan))
+    # Only ports we actually PROBED can anchor the verdict. A planned port
+    # with no solo reading is no data, never a 0 — and indexing solos[p] for
+    # it raised KeyError the first time a probe was skipped (caught by
+    # test_a_stream_with_no_probe_is_skipped_not_scored_zero).
+    probed = [p for p in used if (solos.get(p) or 0) > 0]
+    if len(probed) < 2:
+        return None
+    # Same rule per STREAM: a stream on an unprobed port cannot be judged
+    # against a solo rate we never measured.
+    judged = [r for r in results
+              if r.get("ok") and (solos.get(r.get("port")) or 0) > 0
+              and (r.get("duration_s") or 0) > 0]
+    if len(judged) < 2:
+        return None
+    expected = sum(solos[r["port"]] * r["duration_s"] for r in judged)
+    actual = sum(int(r.get("tokens") or 0) for r in judged)
+    if expected <= 0:
+        return None
+    eff = actual / expected
+    solo_avg = sum(solos[p] for p in probed) / len(probed)
+    gain = (agg_tps / solo_avg) if (solo_avg and agg_tps) else None
+    return {
+        "ports": probed,
+        "solo_tok_per_s": {str(p): solos[p] for p in probed},
+        "expected_tokens": round(expected, 1),
+        "actual_tokens": actual,
+        "streams_judged": len(judged),
+        "efficiency": round(eff, 3),
+        "gain_vs_one": round(gain, 3) if gain else None,
+        "threshold": MIN_SCALING_EFFICIENCY,
+        # Below the line the models are fighting over one CPU: each extra one
+        # steals cores from the others and holds RAM for nothing, so running
+        # FEWER would answer faster. A hardware fact, not a routing bug.
+        "oversubscribed": bool(eff < MIN_SCALING_EFFICIENCY),
+    }
+
+
+
+
+def _stress_one(ip, port, msg, *, model, max_tokens, timeout, think_off, barrier=None):
+    """Fire ONE streaming request at a bee and measure it.
+
+    Never raises — a failure comes back as 'error' so one dead port cannot take
+    the other N-1 measurements with it. Waits on 'barrier' first so every
+    request in the batch leaves at the SAME instant; without it the threads
+    serialize on startup and the numbers describe our scheduling, not the bee.
+    """
+    import urllib.request
+    url = "http://%s:%d/v1/chat/completions" % (ip, port)
+    out = {"port": port, "ok": False, "chunks": 0, "tokens": 0,
+           "ttft_s": None, "duration_s": None, "tok_per_s": None,
+           "stream_span_s": None, "streamed": None, "saw_done": False,
+           "model": "", "error": None}
+    payload = {"model": model or _real_model(url),
+               "messages": [{"role": "user", "content": msg}],
+               "stream": True, "max_tokens": max_tokens}
+    if think_off:
+        payload["chat_template_kwargs"] = {"enable_thinking": False}
+    t0 = None
+    try:
+        if barrier is not None:
+            barrier.wait(timeout=30)
+        t0 = time.time()
+        req = urllib.request.Request(url, data=json.dumps(payload).encode(),
+                                     headers={"Content-Type": "application/json"})
+        ttft_at = None
+        last_at = None
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            for line in resp:
+                line = line.decode("utf-8", errors="replace").strip()
+                if not line.startswith("data: "):
+                    continue
+                data = line[6:]
+                if data.strip() == "[DONE]":
+                    out["saw_done"] = True
+                    break
+                try:
+                    evt = json.loads(data)
+                except (json.JSONDecodeError, IndexError, KeyError):
+                    continue
+                if not out["model"] and evt.get("model"):
+                    out["model"] = os.path.basename(str(evt["model"]))
+                delta = (evt.get("choices") or [{}])[0].get("delta") or {}
+                if delta.get("content"):
+                    now = time.time()
+                    if ttft_at is None:
+                        ttft_at = now
+                    last_at = now
+                    out["chunks"] += 1
+                    out["tokens"] += 1
+        dur = time.time() - t0
+        out["duration_s"] = round(dur, 3)
+        out["ok"] = out["chunks"] > 0
+        if ttft_at is not None:
+            out["ttft_s"] = round(ttft_at - t0, 3)
+        if dur > 0:
+            out["tok_per_s"] = round(out["tokens"] / dur, 1)
+        # STREAMING, VERIFIED. Two content deltas that land inside 50ms of each
+        # other arrived as ONE write wearing a stream's clothes — that is a
+        # buffered reply, and reporting it as a stream is how a broken
+        # streaming path stays invisible.
+        if out["chunks"] >= 2 and ttft_at is not None and last_at is not None:
+            span = last_at - ttft_at
+            out["stream_span_s"] = round(span, 3)
+            out["streamed"] = span > 0.05
+        if not out["model"]:
+            out["model"] = model or ""
+    except Exception as e:
+        out["error"] = str(e)
+    return out
+
+
+def cmd_stress(args) -> None:
+    """hivv stress <bee> — N simultaneous STREAMING requests to ONE bee."""
+    import threading
+    as_json = bool(getattr(args, "json_output", False))
+
+    def _say(s):
+        if not as_json:
+            print(s)
+
+    name = str(getattr(args, "name", "") or "").strip()
+    raw = getattr(args, "message", None) or []
+    msg = " ".join(str(x) for x in raw).strip() or (
+        "Write one short paragraph about how a bee colony organises itself.")
+    n = int(getattr(args, "count", 3) or 3)
+    n = max(1, min(n, 16))
+    want_port = getattr(args, "port", None)
+    max_tokens = int(getattr(args, "max_tokens", 200) or 200)
+    timeout = float(getattr(args, "timeout", 60) or 60)
+    baseline = bool(getattr(args, "baseline", False))
+    no_baseline = bool(getattr(args, "no_baseline", False))
+
+    def _fail(m, code=1):
+        # ONE failure path for both modes: a JSON consumer gets JSON on stdout
+        # even when things go wrong — parsing human error text is exactly what
+        # --json exists to avoid.
+        if as_json:
+            print(json.dumps({"ok": False, "error": str(m)}))
+            sys.exit(code)
+        die(str(m), code)
+
+    if not name:
+        _fail("usage: hivv stress <bee> [message] [-n N] [--port P] [--baseline] [--json]")
+
+    think_off = not _thinking_pref()[0]
+
+    code, p = http("GET", "/api/control/nodes")
+    if code != 200 or not isinstance(p, dict):
+        _fail("failed to fetch nodes: %s" % p)
+    match = _find_node(name, p.get("nodes", []))
+    if not match:
+        _fail("bee '%s' not found — run: %s nodes" % (name, APP))
+
+    label = str(match.get("name") or match.get("id") or name)
+    ip = _dial_ip(match)
+    if not ip:
+        _fail("bee '%s' has no IP address" % label)
+    # This box IS that bee → localhost (a model bound to 127.0.0.1 refuses its
+    # own LAN/VPN address). Same rule 'hivv ask' uses.
+    try:
+        me = socket.gethostname().split(".")[0].lower()
+    except Exception:
+        me = ""
+    _mine = tuple(a for a in (_local_ip() or "", _tailscale_ip() or "") if a)
+    if label.split(".")[0].lower() == me or ip in _mine:
+        ip = "127.0.0.1"
+
+    ports = _node_llm_ports(match)
+    if want_port:
+        ports = [int(want_port)]
+    if not ports:
+        _fail("bee '%s' has no LLM port — on that box: %s llm status" % (label, APP))
+    open_ports = [pt for pt in ports if _tcp_ok(ip, pt, timeout=0.6)]
+    if not open_ports:
+        _fail("no open LLM port on %s (%s) — tried %s"
+              % (label, ip, ", ".join(":%d" % x for x in ports)))
+
+    # ONE model name for the whole batch: resolving it per thread would be N
+    # extra round trips, and N resolvers can disagree with each other mid-run.
+    try:
+        model = _real_model("http://%s:%d/v1/chat/completions" % (ip, open_ports[0]))
+    except Exception:
+        model = ""
+
+    # SPREAD by default — one request per open port, wrapping only when there
+    # are more requests than ports (which IS a queue, and the summary says so).
+    plan = [int(want_port)] * n if want_port else [open_ports[i % len(open_ports)] for i in range(n)]
+    queued = (len(set(plan)) < n)
+
+    _say("")
+    _say("\033[1mhivv stress — %s\033[0m  %d simultaneous streaming requests"
+         % (label, n))
+    _say("  %s" % msg)
+    _say("  ports %s · model %s · max_tokens %d%s"
+         % (", ".join(":%d" % x for x in sorted(set(plan))),
+            model or "(resolved per request)", max_tokens,
+            " · THINKING ON" if not think_off else ""))
+    _say("")
+
+    # SOLO PROBES — one per distinct port we are about to use, so there is an
+    # IDEAL to judge the concurrent run against. Three parallel streams hit
+    # three DIFFERENT models (khoji runs gemma + two Qwens at very different
+    # speeds), and judging them against ONE port's rate would flatter a
+    # contended box whose fast model carried the number — or condemn a healthy
+    # one whose slow model did.
+    #
+    # Automatic when it can actually be used (concurrent, not queued): the
+    # whole point of this command is the verdict, and a check nobody runs is
+    # no check at all. --no-baseline buys the time back.
+    solos = {}
+    if (baseline or (n > 1 and not queued)) and not no_baseline:
+        for bp in sorted(set(plan)):
+            _say("  \033[2mbaseline: :%d alone …\033[0m" % bp)
+            r0 = _stress_one(ip, bp, msg, model=model, max_tokens=max_tokens,
+                             timeout=timeout, think_off=think_off, barrier=None)
+            solos[bp] = r0.get("tok_per_s")
+
+    results = [None] * n
+    barrier = threading.Barrier(n) if n > 1 else None
+
+    def _run(i):
+        results[i] = _stress_one(ip, plan[i], msg, model=model, max_tokens=max_tokens,
+                                 timeout=timeout, think_off=think_off, barrier=barrier)
+
+    threads = [threading.Thread(target=_run, args=(i,), daemon=True) for i in range(n)]
+    wall0 = time.time()
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout + 30)
+    wall = time.time() - wall0
+
+    for i, r in enumerate(results):
+        if r is None:
+            results[i] = {"port": plan[i], "ok": False, "chunks": 0, "tokens": 0,
+                          "ttft_s": None, "duration_s": None, "tok_per_s": None,
+                          "stream_span_s": None, "streamed": None, "saw_done": False,
+                          "model": "", "error": "worker did not finish"}
+
+    ok = [r for r in results if r.get("ok")]
+    total_tokens = sum(int(r.get("tokens") or 0) for r in ok)
+    agg_tps = round(total_tokens / wall, 1) if wall > 0 else None
+    streams_ok = [r for r in ok if r.get("streamed") is True]
+    ttfts = [r["ttft_s"] for r in ok if r.get("ttft_s") is not None]
+
+    # ── IS IT WISE TO RUN THIS MANY MODELS? — computed ONCE ──────────────────
+    # Both the JSON and the human table read THIS, so the two can never
+    # disagree about a verdict. null (not 0) when we did not probe, or the bee
+    # has one port: no measurement is a different truth from a measured zero.
+    #
+    # THE DENOMINATOR IS DURATION-WEIGHTED, AND THIS IS THE WHOLE TRICK.
+    #   expected   = sum over streams of (solo_rate x how long that stream
+    #                ACTUALLY ran)
+    #   actual     = tokens it produced
+    #   efficiency = actual / expected
+    #
+    # The obvious-looking alternative - aggregate tok/s divided by the sum of
+    # solo rates - is WRONG and cried wolf on a HEALTHY box while we were
+    # building this (measured 78% on khoji): its fast Qwen exits at 2.4s while
+    # the slow gemma runs 6.2s, so the fast stream's tokens get spread across
+    # a wall set by the slowest and look like contention that never happened.
+    # Weighting each stream by its own runtime asks the right question: did
+    # this model, for as long as it was actually running, produce what it
+    # produces alone? It still catches the real thing - the same three streams
+    # slowed 2x by genuine contention score 0.50, well under the line.
+    #
+    # gain_vs_one (aggregate / average solo) is reported too, because it is
+    # the number the "250% gain" rule is written against - but it inherits the
+    # early-exit distortion above, so it is CONTEXT and never the verdict.
+    #
+    # THE THRESHOLD, GENERALISED from "3 models should beat 2.5x one model":
+    # with EQUAL models, 2.5x of 3 is exactly 83% of ideal, so the
+    # model-independent form is efficiency < 83%. khoji runs gemma + two Qwens
+    # at very different speeds, which is also why the comparison is per-stream
+    # against each stream's OWN solo rate - one shared reference port would
+    # flatter the box if it was the fast model and condemn it if it was the
+    # slow one.
+    #
+    # Below the line the models are fighting over one CPU: each extra one
+    # steals cores from the others and holds RAM for nothing, so running FEWER
+    # would answer faster. That is a hardware fact, not a routing bug.
+    # ONE computation, shared by --json and the table below.
+    scaling = _scaling_verdict(solos, results, agg_tps, plan, queued)
+
+    if as_json:
+        print(json.dumps({
+            "ok": bool(ok), "bee": label, "ip": ip, "concurrency": n,
+            "plan": plan, "queued": queued, "model": model, "wall_s": round(wall, 3),
+            "requests": results, "baselines": solos, "scaling": scaling,
+            "aggregate": {"tokens": total_tokens, "wall_s": round(wall, 3),
+                          "tok_per_s": agg_tps, "answered": len(ok),
+                          "streamed": len(streams_ok)},
+        }, indent=2))
+        sys.exit(0 if ok else 1)
+
+    # ── the table ────────────────────────────────────────────────────────────
+    def _cell(v, fmt):
+        return "—" if v is None else fmt % v
+
+    print("  %-4s %-6s %-9s %-7s %-8s %-8s %s"
+          % ("REQ", "PORT", "TTFT", "TOKENS", "TIME", "TOK/S", "STREAM"))
+    print("  %-4s %-6s %-9s %-7s %-8s %-8s %s"
+          % ("───", "────", "─────", "──────", "─────", "──────", "──────"))
+    for i, r in enumerate(results):
+        if r.get("ok"):
+            st = ("\033[32m✓ %ss\033[0m" % _cell(r.get("stream_span_s"), "%.1f")
+                  if r.get("streamed") is True else
+                  ("\033[33m? blob\033[0m" if r.get("streamed") is False
+                   else "\033[2m—\033[0m"))
+        else:
+            st = "\033[31m✗ %s\033[0m" % str(r.get("error") or "no data")[:34]
+        print("  %-4s %-6s %-9s %-7s %-8s %-8s %s"
+              % ("#%d" % (i + 1), ":%d" % r.get("port", 0),
+                 _cell(r.get("ttft_s"), "%.2fs"),
+                 str(r.get("tokens") or 0),
+                 _cell(r.get("duration_s"), "%.1fs"),
+                 _cell(r.get("tok_per_s"), "%.1f"), st))
+
+    # ── the verdict ──────────────────────────────────────────────────────────
+    print()
+    if not ok:
+        print("  \033[31m✗ none of the %d requests answered\033[0m" % n)
+        for r in results:
+            if r.get("error"):
+                print("    :%s %s" % (r.get("port"), r["error"]))
+        sys.exit(1)
+
+    print("  aggregate   %d tokens in %.1fs wall → \033[1m%s tok/s\033[0m across %d stream(s)"
+          % (total_tokens, wall, _cell(agg_tps, "%.1f"), len(ok)))
+    if ttfts:
+        print("  first token fastest %.2fs · slowest %.2fs · spread %.2fs"
+              % (min(ttfts), max(ttfts), max(ttfts) - min(ttfts)))
+    # PRINT the verdict computed above — never recompute it here. Two
+    # computations of one verdict is how the JSON and the table end up
+    # disagreeing about whether a box is saturated.
+    if scaling:
+        _solo_parts = " + ".join("%.1f" % scaling["solo_tok_per_s"][str(p)]
+                                 for p in scaling["ports"])
+        print("  scaling     %d models alone: %s tok/s"
+              % (len(scaling["ports"]), _solo_parts))
+        print("  under load  %d tokens where no contention predicts %d = "
+              "\033[1m%.0f%% of ideal\033[0m%s"
+              % (scaling["actual_tokens"], round(scaling["expected_tokens"]),
+                 scaling["efficiency"] * 100,
+                 (" · %.2fx one model" % scaling["gain_vs_one"])
+                 if scaling.get("gain_vs_one") else ""))
+        if scaling["oversubscribed"]:
+            print("  \033[33m! only %.0f%% of ideal — these %d models are fighting over this box\033[0m"
+                  % (scaling["efficiency"] * 100, len(scaling["ports"])))
+            print("    each extra model steals cores from the others and holds RAM")
+            print("    for little speed. Running FEWER would answer faster — this is")
+            print("    saturated hardware, not a routing bug.")
+            print("    confirm each one alone: %s stress %s -n 1 --port <p> --no-baseline"
+                  % (APP, label))
+        else:
+            print("  \033[32m✓ no contention — every model ran at its solo speed\033[0m")
+    elif not queued and n > 1 and not solos:
+        print("  \033[2mscaling not judged — no solo probes (add --baseline)\033[0m")
+
+    if len(ok) < n:
+        print("  \033[33m! %d of %d answered\033[0m" % (len(ok), n))
+    if queued:
+        print("  \033[33m! %d requests shared %d port(s) — they QUEUED, "
+              "so this measures the slot, not the bee\033[0m"
+              % (n, len(set(plan))))
+        # The fix depends on WHY they shared a port: --port was pinned (drop
+        # it), or the bee simply has fewer ports than we asked for (ask for
+        # fewer, or the queue is unavoidable and honest).
+        if want_port:
+            print("    this was --port %d — drop it to spread across the bee's %d port(s):"
+                  % (int(want_port), len(open_ports)))
+            print("      %s stress %s -n %d" % (APP, label, min(n, len(open_ports))))
+        else:
+            print("    the bee only has %d open port(s) — -n %d is its real ceiling; "
+                  "raise it on that box with: hivv llm config --set np=%d && hivv restart llm"
+                  % (len(open_ports), len(open_ports), max(1, n)))
+
+    done = len([r for r in ok if r.get("saw_done")])
+    if streams_ok and done == len(ok):
+        print("  \033[32m✓ streaming verified on all %d — deltas arrived incrementally "
+              "and [DONE] terminated every stream\033[0m" % len(ok))
+    elif streams_ok:
+        print("  \033[33m! streaming on %d of %d; %d stream(s) lacked the [DONE] terminator\033[0m"
+              % (len(streams_ok), len(ok), len(ok) - done))
+    else:
+        print("  \033[33m! no incremental stream observed — replies may be buffered\033[0m")
+    print()
+
+
+# ── hivv balance — are we using EVERY bee? is the load actually spread? ───────
+#
+# WHY THIS EXISTS: 'hivv stats' can tell you khoji has 0 REQS. It cannot tell
+# you WHY, and the difference between the two possible answers decides what you
+# do about it:
+#
+#   · UNREACHABLE  — the bee is registered and online but nothing can dial it.
+#     Fixing it is a network/tunnel problem. (This was khoji: its lan_ip
+#     answered "No route to host" while its tunnel answered in 5ms.)
+#   · REACHABLE BUT UNUSED — the bee answers perfectly and the router never
+#     picks it. Fixing it is a routing/fairness problem.
+#
+# Printing "0" for both is what made the stat look like a display bug when it
+# was a diagnosis waiting to be read. So this command probes every ONLINE bee
+# and reports the two zeros apart.
+#
+# LAWS: every number names its source · a dead door takes its line with it
+# (never a fabricated 0) · REACH is measured FROM THIS BOX and says so, because
+# routing itself happens at the hub.
+
+# Above this share of all traffic, one bee is carrying the hive.
+CONCENTRATION_LIMIT = 60.0
+
+
+def _reach(ip, port, timeout=0.6):
+    """(ok, detail) — can we open a socket to ip:port, and if not, why.
+
+    The WHY matters: "No route to host" is a missing route (fix the tunnel or
+    the address), "Connection refused" is a dead process (start it), and a
+    timeout is a firewall. One boolean threw all three away, and they need
+    three different fixes.
+    """
+    if not ip:
+        return False, "no address"
+    try:
+        with socket.create_connection((str(ip), int(port)), timeout=timeout):
+            return True, ""
+    except OSError as e:
+        # MUST stay a (bool, str) tuple — returning the bare message here made
+        # every failure read as truthy, so a dead bee reported as reachable.
+        return False, (e.strerror or str(e) or type(e).__name__).lower()
+    except Exception as e:
+        return False, str(e)
+
+
+def cmd_balance(args) -> None:
+    """hivv balance — who is carrying the work, who is idle, who is unreachable."""
+    as_json = bool(getattr(args, "json_output", False))
+
+    def _say(s):
+        if not as_json:
+            print(s)
+
+    def _fail(m, code=1):
+        # ONE failure path for both modes — a JSON consumer gets JSON even on
+        # failure, so a script never has to parse human error text.
+        if as_json:
+            print(json.dumps({"ok": False, "error": str(m)}))
+            sys.exit(code)
+        die(str(m), code)
+
+    # ── the two doors: roster (who exists) + ledger (what they served) ──────
+    code, p = http("GET", "/api/control/nodes", timeout=8)
+    if code != 200 or not isinstance(p, dict):
+        _fail("cannot read the roster (HTTP %s): %s" % (code, p))
+    nodes = p.get("nodes", []) or []
+
+    stats_by = {}
+    stats_state = "ok"
+    code2, s = http("GET", "/api/control/stats", timeout=8)
+    if code2 == 200 and isinstance(s, dict):
+        for row in (s.get("nodes") or []):
+            key = str(row.get("id") or row.get("name") or "").lower()
+            if key:
+                stats_by[key] = row
+    else:
+        # A dead ledger must not silently become a table of zeros — say the
+        # column is unavailable and carry on with the roster.
+        stats_state = "unavailable (HTTP %s)" % code2
+
+    # ── probe every ONLINE bee: can we dial it at all? ──────────────────────
+    # Probed in parallel: one 0.6s timeout per bee, serially, is what made
+    # older probes take a minute on a hive with a few sick bees.
+    online = [n for n in nodes if str(n.get("status") or "") == "online"]
+    reach = {}
+
+    # THIS box: a bee that registers with no address at all (ashy is the hub
+    # itself) used to read "✗ no address" — a false UNREACHABLE on the one box
+    # that is definitionally reachable. Same self-swap 'hivv ask' uses.
+    try:
+        _me = socket.gethostname().split(".")[0].lower()
+    except Exception:
+        _me = ""
+    _mine = tuple(a for a in (_local_ip() or "", _tailscale_ip() or "") if a)
+
+    def _probe(n):
+        key = str(n.get("id") or n.get("name") or "").lower()
+        ip = _dial_ip(n)
+        label = str(n.get("name") or n.get("id") or "")
+        if (label.split(".")[0].lower() == _me) or (ip and ip in _mine):
+            ip = "127.0.0.1"
+        ports = _node_llm_ports(n)
+        if not ports:
+            reach[key] = (False, ip, None, "no LLM port advertised")
+            return
+        if not ip:
+            # No address and not us: we cannot dial it, but the REASON is
+            # "there is nothing to dial", which is a different fix from a
+            # route that stopped answering. Say which.
+            reach[key] = (False, "", ports[0], "no address registered")
+            return
+        port = ports[0]
+        ok, detail = _reach(ip, port)
+        reach[key] = (ok, ip, port, detail)
+
+    if online:
+        _threads = [threading.Thread(target=_probe, args=(n,), daemon=True)
+                    for n in online]
+        for _t in _threads:
+            _t.start()
+        for _t in _threads:
+            _t.join(8)
+
+    # ── assemble one row per bee ────────────────────────────────────────────
+    rows = []
+    for n in nodes:
+        key = str(n.get("id") or n.get("name") or "").lower()
+        st = stats_by.get(key) or {}
+        reqs = st.get("requests")
+        toks = st.get("tokens")
+        last_served = st.get("last_served_s")
+        r = reach.get(key)
+        is_online = str(n.get("status") or "") == "online"
+        rows.append({
+            "name": str(n.get("name") or n.get("id") or "?"),
+            "status": "online" if is_online else str(n.get("status") or "?"),
+            "models": int(n.get("models") if n.get("models") is not None
+                          else len(n.get("local_models") or [])),
+            "requests": int(reqs) if reqs is not None else None,
+            "tokens": int(toks) if toks is not None else None,
+            "last_served_s": int(last_served) if last_served is not None else None,
+            "reachable": bool(r[0]) if r else None,
+            "dial": (r[1] or "") if r else "",
+            "dial_port": r[2] if r else None,
+            "why": (r[3] or "") if r else "",
+            "stats_source": "ledger" if st else "no row",
+        })
+
+    served = [r for r in rows if r["status"] == "online" and (r["requests"] or 0) > 0]
+    idle = [r for r in rows if r["status"] == "online" and r["reachable"]
+            and not (r["requests"] or 0)]
+    dead = [r for r in rows if r["status"] == "online" and r["reachable"] is False]
+    offline = [r for r in rows if r["status"] != "online"]
+
+    total_reqs = sum((r["requests"] or 0) for r in rows)
+    for r in rows:
+        r["share"] = ((100.0 * (r["requests"] or 0) / total_reqs)
+                      if total_reqs else None)
+
+    # ── the verdict ─────────────────────────────────────────────────────────
+    # Concentration is judged only when there is enough traffic to mean
+    # anything: 2 of 2 requests is not a skew.
+    top = max(rows, key=lambda r: (r["requests"] or 0)) if rows else None
+    concentrated = bool(top and top.get("share") is not None
+                        and top["share"] >= CONCENTRATION_LIMIT
+                        and total_reqs >= 20 and len(served) >= 2)
+
+    problems = []
+    if dead:
+        problems.append("%d online bee(s) UNREACHABLE" % len(dead))
+    if idle:
+        problems.append("%d reachable but NEVER used" % len(idle))
+    if concentrated:
+        problems.append("%s carries %.0f%%" % (top["name"], top["share"]))
+
+    verdict = "BLOCKED" if dead else ("SKEWED" if (problems and served) else "BALANCED")
+    if not served and not dead:
+        verdict = "NO TRAFFIC"
+
+    if as_json:
+        print(json.dumps({
+            "ok": True, "verdict": verdict, "problems": problems,
+            "stats_source": stats_state,
+            "totals": {"requests": total_reqs, "online": len(online),
+                       "serving": len(served), "idle": len(idle),
+                       "unreachable": len(dead), "offline": len(offline)},
+            "concentration": ({"node": top["name"], "share": round(top["share"], 1),
+                               "limit": CONCENTRATION_LIMIT} if concentrated else None),
+            "nodes": rows,
+        }, indent=2, default=str))
+        sys.exit(0)
+
+    _say("")
+    _say("\033[1mhivv balance\033[0m — who is carrying the work, who is idle, "
+         "who is unreachable")
+    _say("  \033[2mroster: /api/control/nodes · load: /api/control/stats"
+         + (" · REACH: probed from THIS box (routing happens at the hub)"
+            if stats_state == "ok" else "")
+         + "\033[0m")
+    if stats_state != "ok":
+        _say("  \033[33m! load ledger %s — REQS/TOKENS columns unavailable, "
+             "not zero\033[0m" % stats_state)
+    _say("")
+
+    def _age(sec):
+        if sec is None:
+            return "—"
+        return _span(int(sec))
+
+    _say("  %-14s %-8s %-7s %-8s %-8s %-11s %s"
+         % ("NODE", "STATUS", "MODELS", "REQS", "SHARE", "LAST SERVED", "REACH"))
+    _say("  %-14s %-8s %-7s %-8s %-8s %-11s %s"
+         % ("─────", "──────", "──────", "────", "─────", "──────────", "────"))
+    for r in sorted(rows, key=lambda x: (-(x["requests"] or 0), x["name"])):
+        st_col = ("\033[32m%s\033[0m" % r["status"]) if r["status"] == "online" \
+            else ("\033[2m%s\033[0m" % r["status"])
+        if r["reachable"] is True:
+            reach_col = "\033[32m✓\033[0m"
+        elif r["reachable"] is False:
+            reach_col = "\033[31m✗ %s\033[0m" % (r["why"] or "unreachable")[:22]
+        else:
+            reach_col = "\033[2m—\033[0m"     # offline: not probed, no claim
+        share = "—" if r["share"] is None else "%.1f%%" % r["share"]
+        reqs = "—" if r["requests"] is None else str(r["requests"])
+        # A reachable bee with a measured 0 is the interesting case — make it
+        # legible rather than letting it read as "no data".
+        if r["status"] == "online" and r["reachable"] and not (r["requests"] or 0):
+            reqs = "\033[33m0\033[0m"
+        _say("  %-14s %-17s %-7s %-8s %-8s %-11s %s"
+             % (r["name"][:14], st_col, r["models"], reqs, share,
+                _age(r["last_served_s"]), reach_col))
+    _say("")
+
+    _say("  %d online · \033[1m%d serving\033[0m · %d idle · %d unreachable · %d offline"
+         % (len(online), len(served), len(idle), len(dead), len(offline)))
+    if total_reqs:
+        _say("  %s requests total across the fleet" % _tok(total_reqs))
+    _say("")
+
+    # ── say the diagnosis out loud ──────────────────────────────────────────
+    if dead:
+        _say("  \033[31m✗ UNREACHABLE — registered and online, but nothing can dial it:\033[0m")
+        for r in dead:
+            _say("      %-12s %s:%s — %s"
+                 % (r["name"], r["dial"] or "?", r["dial_port"] or "?", r["why"]))
+        _say("    this is a NETWORK problem, not routing: the address the hive")
+        _say("    holds does not answer. On that box: hivv firewall · hivv doctor")
+        _say("    (a bee reachable only over its tunnel needs both ends to have one)")
+        _say("")
+    if idle:
+        _say("  \033[33m! REACHABLE BUT UNUSED — answers fine, never picked:\033[0m")
+        for r in idle:
+            _say("      %-12s %s · %d model(s) · %s"
+                 % (r["name"], r["dial"] or "?", r["models"], _age(r["last_served_s"])))
+        _say("    this is a ROUTING problem: the bee is healthy and the scheduler")
+        _say("    is not giving it work. See: hivv route · hivv benchmark")
+        _say("")
+    if concentrated:
+        _say("  \033[33m! CONCENTRATED — %s carries %.0f%% of all traffic "
+             "(limit %.0f%%)\033[0m" % (top["name"], top["share"], CONCENTRATION_LIMIT))
+        _say("    other bees are under-used. Check they are reachable above first —")
+        _say("    a hive concentrates on whoever is actually dialable.")
+        _say("")
+    if not problems:
+        _say("  \033[32m✓ every online bee is reachable and has served traffic\033[0m")
+        _say("")
+    _say("  verdict: \033[1m%s\033[0m" % verdict)
+    _say("")
+
+
 def cmd_hi(args) -> None:
     """Friendly greeter — quick chat round-trip."""
     print(f"\033[1m{APP}\033[0m hi! 👋  trying a quick round-trip...\n")
@@ -40866,6 +41823,49 @@ def build_parser() -> argparse.ArgumentParser:
     sp_bmk.add_argument("--json", dest="json_output", action="store_true",
                         help="machine-readable output (pure JSON on stdout)")
 
+    # N SIMULTANEOUS streaming requests to ONE bee — the concurrency +
+    # streaming check. 'hivv ask' measures a single request and cannot see
+    # contention, a queued slot, or a stream that arrives as one buffered blob.
+    sp_st = sub.add_parser("stress", help="N simultaneous streaming requests to ONE bee — speed + streaming check")
+    sp_st.add_argument("name", nargs="?", default="", help="bee name or id")
+    sp_st.add_argument("message", nargs="*", help="prompt to send (a sensible default when omitted)")
+    sp_st.add_argument("-n", "--count", type=int, default=3,
+                       help="simultaneous requests (default 3, max 16)")
+    sp_st.add_argument("--port", type=int, default=None,
+                       help="pin ALL requests to one port (the queue test) — default spreads across the bee's ports")
+    sp_st.add_argument("--max-tokens", type=int, default=200,
+                       help="tokens per reply (default 200)")
+    sp_st.add_argument("--timeout", type=float, default=60,
+                       help="seconds before a request is cut off (default 60)")
+    sp_st.add_argument("--baseline", action="store_true",
+                       help="probe every port alone first (automatic when it can be used)")
+    sp_st.add_argument("--no-baseline", dest="no_baseline", action="store_true",
+                       help="skip the solo probes — faster, but no scaling verdict")
+    sp_st.add_argument("--json", dest="json_output", action="store_true",
+                       help="machine-readable output (pure JSON on stdout)")
+
+    # WHO is carrying the work, who is idle, who is UNREACHABLE — the command
+    # that explains a 0 instead of just printing it.
+    sp_bal = sub.add_parser("balance", help="who is carrying the load? idle? unreachable? — the diagnosis behind a 0")
+    sp_bal.add_argument("--json", dest="json_output", action="store_true",
+                        help="machine-readable output (pure JSON on stdout)")
+
+    # TARGETED NOTES — a plain sentence to whoever runs ONE box. The receiver
+    # half is _notes_nudge(), which prints on that box before its next command.
+    sp_nt = sub.add_parser("note", help="leave a targeted note on ONE bee — it prints when they next run a command")
+    sp_nt.add_argument("node", nargs="+", help="bee name or id")
+    sp_nt.add_argument("message", nargs="*", help="the message to leave")
+    sp_nt.add_argument("--severity", default="info", choices=["info", "warn", "urgent"],
+                       help="how loudly it prints (default: info)")
+    sp_nt.add_argument("--json", dest="json_output", action="store_true",
+                       help="machine-readable output (pure JSON on stdout)")
+
+    sp_nts = sub.add_parser("notes", help="read or dismiss the notes left for THIS box")
+    sp_nts.add_argument("action", nargs="?", default="list", choices=["list", "clear"],
+                        help="list (default) · clear (dismiss them all)")
+    sp_nts.add_argument("--json", dest="json_output", action="store_true",
+                        help="machine-readable output (pure JSON on stdout)")
+
     sp_cmds = sub.add_parser("commands",
                              help="self-describing index of every command + flags (AI fast path: --json)")
     sp_cmds.add_argument("--json", dest="json_output", action="store_true",
@@ -45087,6 +46087,10 @@ COMMANDS = _resolve_cmds({
     "welcome":         "cmd_welcome",
     "top":             "cmd_top",
     "benchmark":       "cmd_benchmark",
+    "stress":          "cmd_stress",
+    "balance":         "cmd_balance",
+    "note":            "cmd_note",
+    "notes":           "cmd_notes",
     "hi":              "cmd_hi",
     "thanks":          "cmd_thanks",
     "support":         "cmd_support",
@@ -45482,6 +46486,13 @@ def main(argv: list[str]) -> None:
     # to change this box from an internal caller (hivv update, cmd_restart)
     # merely bouncing the process. See _top_level().
     args._dispatched = cmd_name
+    # TARGETED NOTES — this is the whole point of one: it prints when the
+    # human types a command. Before dispatch, so it shows even if the command
+    # itself dies; to STDERR and TTY-only, so --json stdout stays one clean
+    # object (the console law). Never allowed to break the command they
+    # actually asked for — _notes_nudge swallows its own failures.
+    if cmd_name not in ("notes", "help"):
+        _notes_nudge()
     COMMANDS[cmd_name](args)
 
 
@@ -45929,6 +46940,34 @@ def _print_sub_help(cmd: str) -> None:
         "talk":      "chat with ONE bee — alias of ask\n  usage: hivv talk <bee> <message>",
         "node-chat": "chat with ONE bee — alias of ask\n  usage: hivv node-chat <bee> <message>",
         "reach":     "test connectivity to another node\n  usage: hivv reach <name>",
+        "stress":    "N simultaneous STREAMING requests to ONE bee — can it hold them, and do they stream?\n"
+                     "  usage: hivv stress <bee> [message] [-n N] [--port P] [--baseline] [--json]\n"
+                     "  e.g.  hivv stress khoji -n 3          3 at once, spread over its ports\n"
+                     "        hivv stress khoji --port 8080   all 3 on ONE port — the queue test\n"
+                     "        hivv stress khoji --baseline    also measure 1 alone, to price contention\n"
+                     "  per request: first-token · tokens · tok/s · STREAM (verified, not assumed)\n"
+                     "  streaming counts only when 2+ deltas arrived >50ms apart AND [DONE] terminated it\n"
+                     "  aggregate: total tok/s across all streams + the ratio vs one alone\n"
+                     "  no tools are attached — this measures generation speed, not capability",
+        "balance":   "are we using EVERY bee? is the load actually spread?\n"
+                     "  usage: hivv balance [--json]\n"
+                     "  reads the request ledger + the roster and answers three questions:\n"
+                     "    WHO is carrying the work · WHO is idle · WHO is UNREACHABLE\n"
+                     "  a bee online with 0 requests is called out with the reason we can see\n"
+                     "  every number names its source (ledger · roster · perf); a dead door\n"
+                     "  takes its line with it — never a fabricated 0",
+        "note":      "leave a targeted note on ONE bee — it prints when they next run a command\n"
+                     "  usage: hivv note <bee> \"<message>\" [--severity info|warn|urgent] [--json]\n"
+                     "  e.g.  hivv note khoji \"your LAN ip has gone stale — re-register\"\n"
+                     "        hivv note yalla \"we stopped routing to you, run hivv balance\" --severity warn\n"
+                     "  the note is TEXT only: it is stashed and printed, never executed\n"
+                     "  needs the control plane (hub host, HIVV_CONTROL_TOKEN, or an admin session)\n"
+                     "  the receiver sees it before their next command · read all: hivv notes",
+        "notes":     "read or dismiss the notes left for THIS box\n"
+                     "  usage: hivv notes [list|clear] [--json]\n"
+                     "  notes arrive from an operator via: hivv note <bee> \"<message>\"\n"
+                     "  they also print automatically before your next command (stderr only,\n"
+                     "  so a --json run stays parseable) · clear dismisses them all",
         "bees":      "table view of all bees in the hive 🐝\n  alias: nodes\n  flag: --json   output raw JSON",
         "bee":       "inspect a specific bee (hardware, models, location)\n  usage: hivv bee <name> [--json]\n  alias: node",
         "swarm":     "swarm a question to multiple models + bee-judge synthesis 🧠\n  usage: hivv swarm <question>\n  alias: hive-mind\n  flag: --json   full JSON output\n  flag: --quiet  verdict only",

@@ -27,6 +27,7 @@ const hivvNet = require('./hivv-net');   // HIVV-NET graph affinity (HIVV_NET_PL
 const hivvPulse = require('./hivv-pulse'); // HIVV-PULSE predictions (HIVV_PULSE_PLAN §6) — state only, never a factor
 // ONE definition of "what kind of model is this" — shared with capabilities,
 // so a bee the router refuses to offer is also one that cannot CLAIM the cap.
+const dialLib = require('./dial');   // WHICH ADDRESS we dial for a bee (VPN-if-both, else LAN)
 const modelKind = require('./model-kind');
 const trustLib = require('./trust');
 const identityLib = require('./identity');
@@ -482,12 +483,20 @@ class AIRouter {
     setPolicy(policyLib) { this.policy = policyLib; }
     setCapabilities(capsLib) { this.caps = capsLib; }
 
-    // Map an endpoint URL hostname to a registered node (for receipts + perf)
+    // Map an endpoint URL hostname to a registered node (for receipts + perf).
+    //
+    // `tailscale_ip` MUST be in this list: since lib/dial.js the URL we build
+    // can carry the bee's 100.x address, and a miss here does not degrade —
+    // it misattributes. `_routeLabel()` falls through to the raw host, so the
+    // perf row, the provenance row and the credit for the answer would all be
+    // keyed on "100.86.132.95" instead of "khoji", and `hivv stats` would go
+    // back to printing 0 for a bee that just answered.
     _nodeByHost(host) {
         if (!this.orchestrator) return null;
         for (const n of this.orchestrator.nodes.values()) {
             if (n.name === host || n.node_id === host || n.ip === host ||
-                n.lan_ip === host || n.public_ip === host) return n;
+                n.lan_ip === host || n.public_ip === host ||
+                n.tailscale_ip === host) return n;
         }
         return null;
     }
@@ -1122,16 +1131,23 @@ class AIRouter {
     }
 
     // Address used to reach this candidate (for the LAN/public privacy split).
+    // Falls back to the SAME address lib/dial.js would dial, so a target we
+    // could not parse is classified by the route we actually intend to take.
     _addressOf(t, node) {
         try {
             if (!this._isLocalUrl(t.url)) return new URL(t.url).hostname;
         } catch (_e) { /* fall through to the node's own address */ }
-        return node?.lan_ip || node?.ip || '';
+        return dialLib.dialHost(node || null) || node?.lan_ip || node?.ip || '';
     }
 
-    // RFC1918 / loopback / link-local / ULA. Anything unparseable is NOT
-    // assumed private — an address we cannot read is an address we cannot
+    // RFC1918 / loopback / link-local / ULA / CGNAT. Anything unparseable is
+    // NOT assumed private — an address we cannot read is an address we cannot
     // vouch for, and privacy is the one factor where guessing wrong is costly.
+    //
+    // 100.64.0.0/10 (Tailscale) was MISSING here while `horizon.isPrivateIp`
+    // and `ssrf.js` both knew it — so dialling a bee over its tunnel would
+    // have reported the answer as having left private space, and `private`
+    // mode would have filtered the very path that makes the bee reachable.
     _isPrivateAddress(addr) {
         const a = String(addr || '').replace(/^\[|\]$/g, '').split('%')[0];
         if (!a) return false;
@@ -1142,6 +1158,7 @@ class AIRouter {
             if (x === 172 && y >= 16 && y <= 31) return true;
             if (x === 192 && y === 168) return true;
             if (x === 169 && y === 254) return true;
+            if (dialLib.isVpnAddr(a)) return true;   // Tailscale / CGNAT
             return false;
         }
         if (a.includes(':')) return /^(f[cd]|fe[89ab])/i.test(a); // fc00::/7, fe80::/10
@@ -2460,7 +2477,14 @@ class AIRouter {
                     // An embedder answers vectors, not chats — never a
                     // chat/completions target (nomic-embed-text on ashy).
                     if (AIRouter.isEmbedModel(m.model || m.name)) continue;
-                    const ip = node.lan_ip || node.ip;
+                    // WHICH ADDRESS — see lib/dial.js. The LAN ip was the ONLY
+                    // thing ever dialled here, and khoji's lan_ip answers *No
+                    // route to host* while its tunnel answers in 5ms: an online
+                    // bee with 3 models, 185 attempts, 183 failures and a
+                    // structural 0 in `hivv stats`. VPN only when both ends
+                    // have one; a hive with no tailscale is unchanged.
+                    const addrs = dialLib.dialUrls(node);
+                    const ip = addrs[0];
                     if (!ip) continue;
                     const port = m.port || 8080;
                     if (myIps.has(ip) && localPorts.has(String(port))) continue; // = a localhost entry above
@@ -2469,6 +2493,11 @@ class AIRouter {
                     if (!endpoints.find(e => e.url === url)) {
                         endpoints.push({
                             url,
+                            // The bee's OTHER address, tried when this one fails
+                            // at the CONNECTION level (see the catch in
+                            // tryLocalAI): tunnel-down-but-LAN-alive, and the
+                            // reverse, both recover without a restart.
+                            altUrls: addrs.slice(1).map(a => `http://${a}:${port}/v1/chat/completions`),
                             name: `${node.name || nodeId}:${port}`,
                             provider: m.provider || 'local',
                             nodeId,
@@ -2549,7 +2578,23 @@ class AIRouter {
         // exactly as long as a conversation runs.
         const measured = this._measuredStats();
 
-        for (const local of targets) {
+        // ADDRESS RETRY — one bee, more than one way to reach it (lib/dial.js).
+        // A CONNECTION-level failure on the address we chose first (refused,
+        // no route, DNS) is retried against the bee's other address before the
+        // bee is written off. This is what makes reachability work with OR
+        // without a tunnel instead of requiring the right one to be up:
+        //   · tunnel up, LAN dead   → primary fails, alt (100.x) is tried;
+        //   · tunnel up, LAN alive  → primary is the tunnel, alt is the LAN;
+        //   · no tunnel anywhere    → altUrls is empty, one candidate, and the
+        //     loop is byte-for-byte the behaviour before this existed.
+        //
+        // ONLY connection failures retry. An HTTP answer means the address was
+        // RIGHT (nothing a second address could fix) and an abort means we are
+        // out of budget — spending a second full budget on the same prompt
+        // would double the user's worst-case stall for a guess.
+        const _work = targets.slice();
+        for (let _wi = 0; _wi < _work.length; _wi++) {
+            const local = _work[_wi];
             // SPARE TIME GUARD: Check if the owner is actually using this node.
             // We measure the latency of a model lookup. If < 300ms -> IDLE (Donate it!).
             // If > 1500ms -> BUSY (Reserve time for the owner, don't donate).
@@ -3058,6 +3103,26 @@ class AIRouter {
                 // (see perf.record). Node names the abort "This operation was
                 // aborted"; a signal from AbortSignal.timeout says "aborted".
                 const timedOut = /abort/i.test(msg);
+
+                // CONNECTION-LEVEL and we still have an address to try: retry
+                // THIS bee on its other address rather than moving on. Cheap
+                // (a refused connect returns in ms, it does not eat a budget)
+                // and it is the difference between a hive that needs the
+                // tunnel up and one that does not care.
+                //
+                // Deliberately NOT retried: a timeout (we are already out of
+                // budget — see above) and an HTTP error (the address worked,
+                // the SERVER said no; a different address cannot help).
+                if (!timedOut && local.altUrls && local.altUrls.length) {
+                    const alt = local.altUrls.shift();
+                    console.log(`[ROUTE] ${local.name}: ${local.url} unreachable (${msg}) — trying ${alt}`);
+                    const next = Object.assign({}, local, { url: alt });
+                    // Keep the ORIGINAL url in the name so the receipt still
+                    // reads "khoji:8080" whichever address answered.
+                    _work.push(next);
+                    continue;
+                }
+
                 console.log(`Local ${local.name} (${local.url}) failed: ${msg}`);
                 // latencyMs = the budget we cut it off at: we do not know the
                 // real completion time, but "at least this long" IS measured,
