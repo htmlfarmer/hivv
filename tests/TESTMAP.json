@@ -784,6 +784,7 @@
    "tests/test_cli_parser.py",
    "tests/test_cli_private_refusal.py",
    "tests/test_cli_spinner.py",
+   "tests/test_client_connections.py",
    "tests/test_codemem.py",
    "tests/test_company_provider_cli.py",
    "tests/test_contribution.py",
@@ -1552,6 +1553,9 @@
    "public_html/hivv-cli.py"
   ],
   "tests/test_cli_spinner.py": [
+   "public_html/hivv-cli.py"
+  ],
+  "tests/test_client_connections.py": [
    "public_html/hivv-cli.py"
   ],
   "tests/test_cmd_chips.py": [

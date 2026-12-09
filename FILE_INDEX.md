@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**905 files** · **866 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**906 files** · **867 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -1115,6 +1115,7 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_cli_parser.py` — Regression tests for the CLI argument parser.
 - `tests/test_cli_private_refusal.py` — tests/test_cli_private_refusal.py — C2: the CLI on a private install.
 - `tests/test_cli_spinner.py` — The CLI's waiting screen — an animated line on STDERR, never on stdout.
+- `tests/test_client_connections.py` — The dead-endpoint detector, its repair, and the client inventory.
 - `tests/test_cmd_chips.py` — The site-wide "suggest command" chips, and the WHEN law on /live/ and /nodes.
 - `tests/test_codemem.py` — hivv learn / hivv recall — CODEMEM v0, the shared engineering memory.
 - `tests/test_company_backups.py` — A2.7 — automatic, configurable backups: the backup script, round-tripped.

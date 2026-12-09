@@ -814,6 +814,8 @@ _HIVV_TIPS = [
     (r"model .{0,20}not found|no model|pull first", "no local model — hivv llm suggest · hivv llm pull <model> · or hivv llm pull-gguf gemma-4:e2b"),
     (r"certificate|ssl|tls", "TLS trouble — check the clock (certs are time-sensitive) · corporate proxies may intercept https"),
     (r"permission denied", f"permission denied — this is a ROOT-OWNED install and you do NOT need sudo: {USER_INSTALL_CMD}   (have sudo? one-time: sudo hivv update)"),
+    (r"127\.0\.0\.1:3911|localhost:3911|dial (is )?(off|not running)",
+     "your hivv dial shim is down, so OpenCode cannot reach hivv.org — start it: hivv dial on · or repoint at the hub: hivv setup --write --global --no-shim · auto-fix: hivv doctor --fix"),
     (r"python.{0,20}not found", "python3 missing — Linux: apt install python3 · macOS: brew install python3 · Windows: winget install Python.Python.3.12"),
 ]
 
@@ -4489,6 +4491,32 @@ def _nag_if_behind() -> None:
             )
     except Exception:
         pass
+
+
+def _nag_if_connection_broken() -> None:
+    """Proactive one-liner on bare `hivv`: an OpenCode config pointing at a
+    dial shim that is off (or dead) fails EVERY request while looking
+    perfectly configured. One localhost probe when a config points at the
+    shim (instant refusal when down, instant answer when up), nothing at
+    otherwise — bare help never waits on the network. Never blocks;
+    swallows all errors."""
+    try:
+        bad = [r for r in _hivv_connection_state()
+               if r.get("state") in ("stale", "dead")]
+        if not bad:
+            return
+        first = bad[0]
+        why = ("`hivv dial off` was run but this config still points at it"
+               if first.get("state") == "stale"
+               else "the dial shim is not answering")
+        sys.stderr.write(
+            f"\033[1;33m[hivv]\033[0m {first['path']} — {why}: "
+            f"OpenCode cannot reach hivv.org.\n"
+            f"  fix: \033[1;36m{APP} dial on\033[0m (or repoint: "
+            f"\033[1;36m{APP} setup --write --global --no-shim\033[0m)\n")
+    except Exception:
+        pass
+
 
 def _nag_if_update_available() -> None:
     """Check if hub CLI differs from local; print a reminder if so.
@@ -9548,6 +9576,19 @@ def cmd_status(args) -> None:
         issues.append("no firewall — your LLMs are open to the internet")
     elif fw_active is None and llms and shutil.which("ufw"):
         issues.append("ufw installed but its state needs root — run: sudo ufw status")
+
+    # The hivv <-> OpenCode ENDPOINT: a dead dial shim fails every request
+    # while every config on the box looks perfectly fine (2026-12-09).
+    try:
+        for _c in _hivv_connection_state():
+            if _c.get("state") == "dead":
+                issues.append(f"OpenCode points at a dead hivv endpoint "
+                              f"({_c.get('base_url')}) — run: {APP} doctor --fix")
+            elif _c.get("state") == "stale":
+                issues.append(f"OpenCode points at the dial shim but 'hivv "
+                              f"dial off' was run — run: {APP} doctor --fix")
+    except Exception:
+        pass
 
     if issues:
         print(f"\n  \033[1m⚠ {len(issues)} issue(s) detected:\033[0m")
@@ -25953,6 +25994,37 @@ def _doctor_keys_section() -> None:
         break
 
 
+def _doctor_clients_section() -> None:
+    """The CLIENTS section of hivv doctor: which AI coding tools are on this
+    box, and is each one actually CONNECTED to hivv?
+
+    Every line here has been broken silently at least once: the binary
+    exists, the config exists, and the request just fails (2026-12-09:
+    OpenCode pointing at an opt-out dial shim). A doctor that only checks
+    FILES cannot see a dead ENDPOINT.
+    """
+    print("\n\033[1mclients\033[0m")
+    try:
+        recs = _detect_client_tools()
+    except Exception as e:
+        print("  " + _warn(f"could not detect clients ({e})"))
+        return
+    for r in recs:
+        state = r.get("state")
+        label = f"{str(r.get('label', '?')):<12}"
+        if state == "missing":
+            print(f"  {label}\033[2mnot installed\033[0m")
+        elif state == "broken":
+            print(f"  {label}" + _fail(str(r.get("note"))))
+            print(f"    \033[2mfix: {r.get('fix')}\033[0m")
+        elif state in ("unwired", "unavailable"):
+            print(f"  {label}" + _warn(str(r.get("note"))))
+            if r.get("fix"):
+                print(f"    \033[2mfix: {r.get('fix')}\033[0m")
+        else:   # ok
+            print(f"  {label}" + _ok(str(r.get("note"))))
+
+
 def cmd_doctor(args) -> None:
     """One-glance health report: install + hub + agent + local bee + version.
     Output is pasteable for support — pure text + ANSI colors only."""
@@ -26084,6 +26156,7 @@ def cmd_doctor(args) -> None:
     # no peer is reachable. Say so here, plainly, before the user has to
     # wonder why `hivv chat` printed nothing.
     _doctor_keys_section()
+    _doctor_clients_section()
     print("\n\033[1mlocal brain\033[0m")
     try:
         ncode, nresp = http("GET", "/api/control/nodes", timeout=8)
@@ -26407,6 +26480,19 @@ def cmd_doctor(args) -> None:
         print(f"\n\033[1mrunning full auto-fix...\033[0m")
         import subprocess as _sp
         _r = lambda c: _sp.run(c, shell=True, capture_output=True, text=True, timeout=30)
+
+        # Repair the hivv <-> client connections FIRST. A config pointing at
+        # a dead dial shim is the one failure where EVERY request errors
+        # while everything looks configured (2026-12-09: OpenCode could not
+        # reach hivv.org at all and nothing on the box said so).
+        _conn_fixes = _fix_hivv_connections()
+        if not _conn_fixes:
+            print("  \033[32m✓\033[0m hivv client connections are live")
+        for _m in _conn_fixes:
+            if str(_m).startswith("✓"):
+                print(f"  \033[32m✓\033[0m {str(_m)[1:].lstrip()}")
+            else:
+                print(f"  \033[33m!\033[0m {str(_m)[1:].lstrip()}")
 
         # Fix broken scripts
         import glob as _glob
@@ -27109,6 +27195,20 @@ def cmd_up(args) -> None:
         print(f"{ok} hub      {HUB} reachable")
     except Exception:
         print(f"{fail} hub      {HUB} unreachable")
+
+    # client: the hub can be perfectly reachable while THIS box's OpenCode
+    # cannot reach it at all — a config pointed at a dead dial shim. The hub
+    # line alone would then answer "you good?" with a lie (2026-12-09).
+    # Printed only when broken: the happy path stays the 3 lines.
+    try:
+        _broken = [r for r in _hivv_connection_state()
+                   if r.get("state") in ("dead", "stale")]
+    except Exception:
+        _broken = []
+    if _broken:
+        first = _broken[0]
+        print(f"{fail} client   {first.get('path')}")
+        print(f"           {first.get('note')} → {first.get('fix')}")
 
     # version
     print(f"  version  {VERSION}")
@@ -39671,6 +39771,335 @@ def _setup_write_config(target: Path, config: dict | None = None) -> dict:
     return info
 
 
+# ── hivv <-> client connections: the dead-endpoint failure ────────────────
+# THE FAILURE THIS EXISTS FOR: an OpenCode config pointing at the local dial
+# shim (http://127.0.0.1:3911/v1) after `hivv dial off` -- or after the shim
+# died. Every request then fails with ECONNREFUSED and NOTHING says why: the
+# config looks perfect, `hivv setup` only repairs it on the next `--write`,
+# and `hivv dial off` only PRINTS a hint. One detector, four surfaces:
+# doctor, status, setup auto and `hivv setup <tool>` (plus the bare-CLI nag).
+# First reported 2026-12-09: a box whose OpenCode silently could not reach
+# hivv.org at all while every config on it looked correct.
+
+_SETUP_TOOL_PLANS = ("opencode", "vscode", "codex", "claude", "grok")
+
+
+def _is_global_opencode_cfg(path) -> bool:
+    """Is THIS opencode config the global one (~/.config/opencode/)?"""
+    return Path(path).parent == Path.home() / ".config" / "opencode"
+
+
+def _repoint_cmd(path) -> str:
+    """The exact command that moves THIS config off a dead shim endpoint."""
+    flag = " --global" if _is_global_opencode_cfg(path) else ""
+    return f"{APP} setup --write{flag} --no-shim"
+
+
+def _shim_base_urls() -> set:
+    """The baseURL values that mean THE LOCAL DIAL SHIM.
+
+    Judged by PORT, never by "is this host local": a box may run its own hub
+    on 127.0.0.1 (HIVV_HUB=http://127.0.0.1:8080) and that endpoint is the
+    HUB, not the shim — probing the shim port for it would be a false alarm
+    that doctor --fix would then "repair" (2026-12-09 test).
+    """
+    urls = set()
+    for p in {DIAL_PORT_DEFAULT, _dial_port()}:
+        urls |= {f"http://127.0.0.1:{p}/v1", f"http://localhost:{p}/v1"}
+    return urls
+
+
+def _opencode_config_candidates() -> list:
+    """Every opencode.json(c) that could carry a hivv provider, de-duped."""
+    home = Path.home()
+    out, seen = [], set()
+    for p in (home / ".config" / "opencode" / "opencode.jsonc",
+              home / ".config" / "opencode" / "opencode.json",
+              Path.cwd() / "opencode.jsonc",
+              Path.cwd() / "opencode.json"):
+        if str(p) not in seen:
+            seen.add(str(p))
+            out.append(p)
+    return out
+
+
+def _hivv_connection_state(paths=None) -> list:
+    """Is each OpenCode config actually CONNECTED to hivv?
+
+    Returns [{path, base_url, state, note, fix}] with state:
+      shim       -- local dial shim endpoint, and the shim is answering
+      hub        -- points at the hub directly (live, every hop relayed)
+      dead       -- shim endpoint and NOTHING is listening there   (BROKEN)
+      stale      -- shim endpoint but `hivv dial off` was run      (BROKEN)
+      user       -- a baseURL WE do not own -- never touched, never nagged
+      unwired    -- no hivv provider in this config at all
+      unreadable -- the file could not be parsed
+
+    Probe only: no writes, no service starts -- the repair lives in
+    _fix_hivv_connections(). The shim is probed BEFORE the opt-out marker:
+    a running shim means the config works, marker or no marker (localhost
+    refuses instantly, so this is not a slow path).
+    """
+    out = []
+    shim_seen = False
+    shim_live = False
+    for cfg in (paths or _opencode_config_candidates()):
+        try:
+            if not cfg.exists():
+                continue
+            data = json.loads(_jsonc_to_json(
+                cfg.read_text(encoding="utf-8", errors="replace")))
+            if not isinstance(data, dict):
+                raise ValueError("root is not an object")
+        except Exception as e:
+            out.append({"path": str(cfg), "base_url": None,
+                        "state": "unreadable", "note": str(e)[:80],
+                        "fix": f"{APP} setup --write --global"})
+            continue
+        prov = data.get("providers")
+        hivv = prov.get("hivv") if isinstance(prov, dict) else None
+        settings = hivv.get("settings") if isinstance(hivv, dict) else None
+        bu = settings.get("baseURL") if isinstance(settings, dict) else None
+        if not bu:
+            out.append({"path": str(cfg), "base_url": None,
+                        "state": "unwired", "note": "no hivv provider",
+                        "fix": f"{APP} setup opencode"})
+            continue
+        if bu not in _hivv_owned_base_urls():
+            # Somebody else's proxy: their choice, their bug -- never touched.
+            out.append({"path": str(cfg), "base_url": bu, "state": "user",
+                        "note": "your own endpoint (not hivv-managed)",
+                        "fix": ""})
+            continue
+        if bu not in _shim_base_urls():
+            # The hub (whatever HOST it lives on — it may be this box's own
+            # centre): live, every hop relayed, nothing to repair.
+            out.append({"path": str(cfg), "base_url": bu, "state": "hub",
+                        "note": f"relayed via {HUB}", "fix": ""})
+            continue
+        # PROBE FIRST: if the shim is answering, this config WORKS — whatever
+        # the opt-out marker says (`hivv dial off` means "do not auto-start",
+        # not "make every config wrong"). Reporting a live connection as
+        # broken is the false alarm a doctor must never raise. A refused
+        # localhost connection is instant, so this costs no real time.
+        if not shim_seen:
+            shim_seen = True
+            try:
+                shim_live = bool(_dial_health())
+            except Exception:
+                shim_live = False
+        if shim_live:
+            out.append({"path": str(cfg), "base_url": bu, "state": "shim",
+                        "note": "P2P via the local dial shim", "fix": ""})
+        elif _dial_disabled():
+            out.append({"path": str(cfg), "base_url": bu, "state": "stale",
+                        "note": "dial is OFF but this config still points at it",
+                        "fix": f"{_repoint_cmd(cfg)}   (or: {APP} doctor --fix)"})
+        else:
+            out.append({"path": str(cfg), "base_url": bu, "state": "dead",
+                        "note": "nothing is listening there",
+                        "fix": f"{APP} dial on   (auto-fix: {APP} doctor --fix)"})
+    return out
+
+
+def _fix_hivv_connections(paths=None) -> list:
+    """Repair every hivv connection that points at a dead endpoint.
+
+    dead    -> start (+ auto-start) the dial shim; the config stays put and
+               becomes live again -- the shim-died case.
+    stale   -> the opt-out was deliberate, so the CONFIG moves to the hub
+               instead (backup first, through the normal writer): the
+               disabled marker is honored, never silently cleared.
+    unwired -> the GLOBAL config only, and only when OpenCode is installed:
+               write the provider in, against a live endpoint.
+
+    Returns self-describing lines ("✓ ..." / "! ...") for the caller to print.
+    A `user` endpoint is never touched.
+    """
+    msgs = []
+    installed = bool(_find_opencode())
+    for rec in _hivv_connection_state(paths):
+        state = rec.get("state")
+        cfg = Path(rec["path"])
+        if state == "dead":
+            try:
+                st = _dial_ensure(install=True) or {}
+            except Exception as e:
+                st = {"error": str(e)}
+            try:
+                import urllib.parse as _up
+                cfg_port = _up.urlparse(str(rec.get("base_url") or "")).port
+            except Exception:
+                cfg_port = None
+            same_port = cfg_port is not None and cfg_port == st.get("port")
+            if st.get("running") and same_port:
+                msgs.append(f"✓ dial shim started on 127.0.0.1:{st.get('port')}"
+                            f" — {cfg.name} is live again")
+            elif st.get("running"):
+                # Started, but NOT where this config points (the dial port
+                # moved): claiming success here would be the same quiet lie
+                # this whole helper exists to kill.
+                msgs.append(f"! dial shim started on {st.get('endpoint')} but "
+                            f"{cfg.name} points at {rec.get('base_url')} — "
+                            f"repoint: {_repoint_cmd(cfg)}")
+            else:
+                why = st.get("error") or st.get("how") or "start failed"
+                msgs.append(f"! could not start the dial shim ({why}) — "
+                            f"repoint instead: {_repoint_cmd(cfg)}")
+        elif state == "stale":
+            info = _setup_write_config(cfg, _opencode_config_for(f"{HUB}/v1"))
+            if info.get("action") in ("merged", "created",
+                                      "rewrote (was unparseable)"):
+                kept = " (backup kept)" if info.get("backup") else ""
+                msgs.append(f"✓ {cfg.name}: repointed at {HUB}/v1{kept} — "
+                            f"undo: {APP} dial on, then {APP} setup --write")
+            else:
+                msgs.append(f"! {cfg}: {info.get('action') or 'not changed'}")
+        elif state == "unwired" and installed and _is_global_opencode_cfg(cfg):
+            base_url, _dial_info = _p2p_endpoint(want=True, install=True, hub=HUB)
+            info = _setup_write_config(cfg, _opencode_config_for(base_url))
+            if info.get("action") in ("merged", "created",
+                                      "rewrote (was unparseable)"):
+                msgs.append(f"✓ {cfg.name}: hivv provider written (→ {base_url})")
+            else:
+                msgs.append(f"! {cfg}: {info.get('action') or 'not written'}")
+    return msgs
+
+
+def _detect_client_tools() -> list:
+    """Which AI coding clients live on THIS box, and is each one connected
+    to hivv? [{id, label, installed, path, config, state, note, fix}]
+
+    state: ok | broken | unwired | unavailable | missing
+    Detection only -- the printers and `hivv setup <tool>` act on it.
+    Nothing here is ever installed or written without an explicit command.
+    """
+    out = []
+
+    # -- OpenCode: the one with a real connection to lose ------------------
+    oc_bin = _find_opencode()
+    if not oc_bin:
+        out.append({"id": "opencode", "label": "OpenCode", "installed": False,
+                    "path": None, "config": None, "state": "missing",
+                    "note": "not installed",
+                    # the HOUSE install command, not a literal of our own:
+                    # it is per-OS, and _OC_DL/_OC_PIPE are split so the
+                    # download-pipe-shell canary (test_upgrade_review) never
+                    # sees a new curl-to-sh shape in the source.
+                    "fix": _opencode_install_cmd()})
+    else:
+        recs = _hivv_connection_state()
+        broken = [r for r in recs if r["state"] in ("dead", "stale")]
+        live = [r for r in recs if r["state"] in ("shim", "hub")]
+        own = [r for r in recs if r["state"] == "user"]
+        if broken:
+            r = broken[0]
+            out.append({"id": "opencode", "label": "OpenCode", "installed": True,
+                        "path": oc_bin, "config": r["path"], "state": "broken",
+                        "note": f"{r['base_url']} — {r['note']}",
+                        "fix": r["fix"]})
+        elif live or own:
+            r = (live or own)[0]
+            out.append({"id": "opencode", "label": "OpenCode", "installed": True,
+                        "path": oc_bin, "config": r["path"], "state": "ok",
+                        "note": r["note"], "fix": ""})
+        else:
+            cfg = str(recs[0]["path"]) if recs else None
+            out.append({"id": "opencode", "label": "OpenCode", "installed": True,
+                        "path": oc_bin, "config": cfg, "state": "unwired",
+                        "note": "installed, not wired to hivv",
+                        "fix": f"{APP} setup opencode"})
+
+    # -- VS Code: the OpenCode extension IS the wiring ---------------------
+    code_bin = shutil.which("code") or shutil.which("code-insiders")
+    ext_roots = [Path.home() / ".vscode" / "extensions",
+                 Path.home() / ".vscode-insiders" / "extensions",
+                 Path.home() / ".cursor" / "extensions"]
+    has_ext = any(any(d.glob("sst-dev.opencode*"))
+                  for d in ext_roots if d.is_dir())
+    if not code_bin:
+        out.append({"id": "vscode", "label": "VS Code", "installed": False,
+                    "path": None, "config": None, "state": "missing",
+                    "note": "not installed",
+                    "fix": "https://code.visualstudio.com"})
+    elif has_ext:
+        out.append({"id": "vscode", "label": "VS Code", "installed": True,
+                    "path": code_bin, "config": None, "state": "ok",
+                    "note": "OpenCode extension installed", "fix": ""})
+    else:
+        out.append({"id": "vscode", "label": "VS Code", "installed": True,
+                    "path": code_bin, "config": None, "state": "unwired",
+                    "note": "installed, the OpenCode extension is not",
+                    "fix": "code --install-extension sst-dev.opencode"})
+
+    # -- Codex: speaks the /v1/responses door (the shim does not) ----------
+    codex_bin = shutil.which("codex")
+    codex_cfg = Path.home() / ".codex" / "config.toml"
+    codex_txt = ""
+    try:
+        if codex_cfg.exists():
+            codex_txt = codex_cfg.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        pass
+    if not codex_bin:
+        out.append({"id": "codex", "label": "Codex", "installed": False,
+                    "path": None, "config": None, "state": "missing",
+                    "note": "not installed",
+                    "fix": "npm install -g @openai/codex"})
+    elif "hivv" in codex_txt:
+        out.append({"id": "codex", "label": "Codex", "installed": True,
+                    "path": codex_bin, "config": str(codex_cfg),
+                    "state": "ok",
+                    "note": f"wired to {HUB} (/v1/responses)", "fix": ""})
+    elif codex_txt:
+        out.append({"id": "codex", "label": "Codex", "installed": True,
+                    "path": codex_bin, "config": str(codex_cfg),
+                    "state": "unwired", "note": "installed, not wired to hivv",
+                    "fix": f"{APP} setup codex"})
+    else:
+        out.append({"id": "codex", "label": "Codex", "installed": True,
+                    "path": codex_bin, "config": str(codex_cfg),
+                    "state": "unwired", "note": "no ~/.codex/config.toml yet",
+                    "fix": f"run codex once, then {APP} setup codex"})
+
+    # -- Claude Code: Anthropic protocol -- hivv has no door for it (yet) --
+    claude_bin = shutil.which("claude")
+    claude_cfg = Path.home() / ".claude" / "settings.json"
+    claude_txt = ""
+    try:
+        if claude_cfg.exists():
+            claude_txt = claude_cfg.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        pass
+    if not claude_bin:
+        out.append({"id": "claude", "label": "Claude Code", "installed": False,
+                    "path": None, "config": None, "state": "missing",
+                    "note": "not installed", "fix": "https://claude.ai/code"})
+    elif "hivv.org" in claude_txt:
+        out.append({"id": "claude", "label": "Claude Code", "installed": True,
+                    "path": claude_bin, "config": str(claude_cfg),
+                    "state": "ok", "note": f"pointed at {HUB}", "fix": ""})
+    else:
+        out.append({"id": "claude", "label": "Claude Code", "installed": True,
+                    "path": claude_bin, "config": str(claude_cfg),
+                    "state": "unavailable",
+                    "note": "speaks Anthropic — hivv has no /v1/messages door yet",
+                    "fix": ""})
+
+    # -- Grok: no hivv config surface in the CLI (yet) ---------------------
+    grok_bin = shutil.which("grok")
+    if not grok_bin:
+        out.append({"id": "grok", "label": "Grok", "installed": False,
+                    "path": None, "config": None, "state": "missing",
+                    "note": "not installed", "fix": "https://grok.com"})
+    else:
+        out.append({"id": "grok", "label": "Grok", "installed": True,
+                    "path": grok_bin, "config": None, "state": "unavailable",
+                    "note": "no hivv config surface in the grok CLI yet",
+                    "fix": ""})
+    return out
+
+
 # ── hivv setup: the GUI-tool matrix ───────────────────────────────────────
 def _load_gui_setup():
     """Import the GUI-tool registry (ships next to the CLI)."""
@@ -40046,6 +40475,11 @@ def cmd_setup(args) -> None:
     plan = (getattr(args, "plan", None) or "").strip().lower()
     if plan == "auto":
         return cmd_setup_auto(args)
+    if plan in _SETUP_TOOL_PLANS:
+        # `hivv setup opencode|vscode|codex|claude|grok` — detect ONE client
+        # on this box and wire or repair it. Detection first: what is not
+        # installed is reported, never configured.
+        return cmd_setup_tool(args, plan)
     if plan == "keys":
         # `hivv setup keys` is `hivv keys` — the same flow, one word
         # shorter. (main() rewrites `setup keys …` into `keys …` so the
@@ -40058,7 +40492,8 @@ def cmd_setup(args) -> None:
         args.name = plan
         return cmd_key_auto(args)
     if plan:
-        die(f"unknown setup {plan!r} — try: {APP} setup auto · {APP} setup keys")
+        die(f"unknown setup {plan!r} — try: {APP} setup auto · "
+            f"{APP} setup keys · {APP} setup opencode")
     det = _setup_detect()
     as_json = bool(getattr(args, "json_output", False))
     write_arg = getattr(args, "write", None)     # None = no --write, "" = default path
@@ -40318,6 +40753,144 @@ def cmd_setup(args) -> None:
     print()
 
 
+def cmd_setup_tool(args, tool: str) -> None:
+    """hivv setup <tool> — detect this client on THIS box and wire or repair
+    it for hivv. Detection first: what is not installed is reported, never
+    configured. --json prints the record + actions; --dry-run writes nothing.
+    """
+    as_json = bool(getattr(args, "json_output", False))
+    dry = bool(getattr(args, "dry_run", False))
+    rec = next((r for r in _detect_client_tools() if r.get("id") == tool), None)
+    if rec is None:
+        die("unknown setup tool %r — try: %s"
+            % (tool, " · ".join(f"{APP} setup {t}" for t in _SETUP_TOOL_PLANS)))
+    if rec.get("state") == "missing":
+        if as_json:
+            print(json.dumps({"tool": tool, "record": rec, "actions": []},
+                             indent=2))
+            return
+        print(f"{APP} setup {tool} — {rec['label']} is not installed on this box")
+        if rec.get("fix"):
+            print(f"  install: {rec.get('fix')}")
+        return
+
+    actions: list = []
+
+    if tool == "opencode":
+        # Repair a dead/stale endpoint FIRST — that is the bug users hit
+        # (config perfect, requests ECONNREFUSED). Otherwise wire the GLOBAL
+        # config when it carries no hivv provider at all.
+        broken = [r for r in _hivv_connection_state()
+                  if r.get("state") in ("dead", "stale")]
+        if broken:
+            if dry:
+                actions = [f"would repair {b['path']} ({b['state']}): {b['fix']}"
+                           for b in broken]
+            else:
+                actions = list(_fix_hivv_connections())
+        elif rec.get("state") == "ok":
+            actions = [f"already connected — {rec.get('note')}"]
+        else:
+            write_arg = getattr(args, "write", None)
+            if write_arg:
+                target = Path(write_arg).expanduser()
+            else:
+                # 'hivv setup opencode' means MY opencode: the global config.
+                target = Path.home() / ".config" / "opencode" / "opencode.jsonc"
+            want_shim = not bool(getattr(args, "no_shim", False))
+            if dry:
+                actions = [f"would write the hivv provider into {target}"]
+            else:
+                base_url, _dial_info = _p2p_endpoint(want=want_shim,
+                                                     install=True, hub=HUB)
+                info = _setup_write_config(target, _opencode_config_for(base_url))
+                actions = [f"{target}: {info.get('action')} (→ {base_url})"]
+
+    elif tool == "vscode":
+        if rec.get("state") == "ok":
+            actions = [f"already set up — {rec.get('note')}"]
+        else:
+            # PRINTED ONLY, never run — installing an extension is the
+            # operator's keystroke, the same contract as the VS Code section
+            # of 'hivv setup' ("printed only — not run").
+            actions = [f"run once: {rec.get('fix')}",
+                       "then reload VS Code and pick the hivv provider"]
+
+    elif tool == "codex":
+        cfg = Path.home() / ".codex" / "config.toml"
+        if rec.get("state") == "ok":
+            actions = [f"already wired — {rec.get('note')}"]
+        elif not cfg.exists():
+            actions = [f"no {cfg} yet — run codex once, then re-run this"]
+        elif dry:
+            actions = [f"would add [model_providers.hivv] to {cfg}"]
+        else:
+            try:
+                raw = cfg.read_text(encoding="utf-8", errors="replace")
+                bak = cfg.with_name(cfg.name + ".bak-"
+                                    + time.strftime("%Y%m%d-%H%M%S"))
+                shutil.copy2(cfg, bak)
+                block = (
+                    "\n# added by " + APP + " setup codex — codex speaks the "
+                    "/v1/responses door\n"
+                    "# (the dial shim serves chat/completions only), so "
+                    "codex talks to the hub directly\n"
+                    "[model_providers.hivv]\n"
+                    'base_url = "' + HUB + '/v1"\n'
+                    'name = "hivv.org"\n'
+                    'wire_api = "responses"\n')
+                new = raw.rstrip("\n") + "\n" + block
+                if not re.search(r"(?m)^model_provider\s*=", new):
+                    new = 'model_provider = "hivv"\n' + new
+                cfg.write_text(new, encoding="utf-8")
+                actions = [f"added [model_providers.hivv] to {cfg} "
+                           f"(backup kept)"]
+                _mp = re.search(r'(?m)^model_provider\s*=\s*"([^"]+)"', new)
+                if _mp and _mp.group(1) != "hivv":
+                    actions.append(f'default provider stays "{_mp.group(1)}" '
+                                   f'— set model_provider = "hivv" to make '
+                                   f'hivv the default')
+            except OSError as e:
+                actions = [f"! could not write {cfg}: {e}"]
+
+    elif tool == "claude":
+        if rec.get("state") == "ok":
+            actions = [f"already pointed at hivv — {rec.get('note')}"]
+        else:
+            actions = [
+                "Claude Code speaks the Anthropic protocol; hivv exposes "
+                "/v1/chat/completions + /v1/responses and no /v1/messages "
+                "door yet — nothing written",
+                f"use OpenCode or codex with hivv meanwhile: "
+                f"{APP} setup opencode"]
+
+    else:   # grok
+        if rec.get("state") == "ok":
+            actions = [f"already pointed at hivv — {rec.get('note')}"]
+        else:
+            actions = ["the grok CLI has no hivv config surface yet — "
+                       "nothing to write"]
+
+    if as_json:
+        print(json.dumps({"tool": tool, "record": rec, "actions": actions},
+                         indent=2))
+        return
+
+    print(f"\n\033[1m{APP} setup {tool}\033[0m — {rec['label']}")
+    state = rec.get("state")
+    if state == "broken":
+        print("  " + _fail(str(rec.get("note"))))
+    elif state == "ok":
+        print("  " + _ok(str(rec.get("note"))))
+    else:
+        print("  " + _warn(str(rec.get("note"))))
+    for a in actions:
+        if str(a).startswith("!"):
+            print(f"  \033[33m!\033[0m {str(a)[1:].lstrip()}")
+        else:
+            print(f"  \033[32m✓\033[0m {a}")
+
+
 # ══════════════════════════════════════════════════════════════════════════
 # hivv setup auto — the one command that tries to set everything up
 # ══════════════════════════════════════════════════════════════════════════
@@ -40370,6 +40943,13 @@ def _setup_auto_probe() -> dict:
         # different truth from "off" and must not be reported as a gap.
         "firewall": _firewall_active(),
         "hub_reachable": bool(det.get("hub_reachable")),
+        # The OpenCode <-> hivv ENDPOINT state (dead/stale/shim/hub/…),
+        # probed HERE so _setup_auto never re-probes (the test_setup_auto
+        # canary forbids it). Only when OpenCode is installed: there is no
+        # connection to repair without it.
+        "connections": (_hivv_connection_state()
+                        if (det.get("opencode") or {}).get("installed")
+                        else []),
     }
 
 
@@ -40471,6 +41051,44 @@ def _setup_auto(yes: bool = False, probe: dict | None = None, do=None,
         else:
             _add("opencode", "safe", "error", "could not write the config",
                  f"{APP} setup --write --global")
+
+    # ── 4b. the OpenCode <-> hivv CONNECTION (the dead-endpoint failure) ──
+    # A config can be present and perfect-looking while pointing at a dial
+    # shim that is off or dead: every request then fails with ECONNREFUSED
+    # and nothing says why. The probe already looked (never a re-probe in
+    # this function — the test_setup_auto canary forbids it); this only acts
+    # on what it saw.
+    conns = p.get("connections")
+    if conns is None:
+        pass                                   # this probe did not look
+    elif not p.get("opencode"):
+        _add("connection", "safe", "ok",
+             "OpenCode not installed — nothing to connect")
+    else:
+        needs = [c for c in conns
+                 if c.get("state") in ("dead", "stale", "unwired")]
+        live = [c for c in conns if c.get("state") in ("shim", "hub")]
+        if needs:
+            msgs = _run("connection", _fix_hivv_connections)
+            if msgs is None and do is None:
+                pass                           # the error record was added
+            elif msgs:
+                _add("connection", "safe", "fixed",
+                     "; ".join(str(m) for m in msgs)[:160])
+            elif do is not None:
+                # An INJECTED runner performed the repair — the seam, not this
+                # machine (the same contract as the "bind" step above).
+                _add("connection", "safe", "fixed",
+                     f"repaired {len(needs)} hivv connection(s)")
+            else:
+                _add("connection", "safe", "ok",
+                     f"checked {len(conns)} config(s) — nothing broken left")
+        elif live:
+            _add("connection", "safe", "ok",
+                 f"OpenCode → hivv connected ({live[0].get('note')})")
+        else:
+            _add("connection", "safe", "ok",
+                 "no OpenCode config yet — nothing to repair")
 
     # ── 5. an EXISTING local LLM: verify it, start it if it is installed ──
     answering = list(p.get("local_llm") or [])
@@ -42296,7 +42914,9 @@ def build_parser() -> argparse.ArgumentParser:
     # bool normalizer owns the name "action" and "auto" is a true-word.
     sp_su.add_argument("plan", nargs="?", default=None,
                        help="auto = repair + start + verify the safe things, "
-                            "then list what still needs YOUR call")
+                            "then list what still needs YOUR call — or a "
+                            "client to wire: opencode | vscode | codex | "
+                            "claude | grok")
     sp_su.add_argument("--yes", "-y", action="store_true",
                        help="with auto: also run the CONSENT steps (llm install, "
                             "firewall, volunteer, tools) — they are always printed first")
@@ -47090,6 +47710,7 @@ hub = {HUB}   version = {VERSION}
 Tip: every subcommand accepts --help (e.g. `hivv logs --help`).
 """)
     _nag_if_update_available()
+    _nag_if_connection_broken()
 
 # Commands the DISPATCH rewrites before argparse ever sees them, so parser
 # introspection cannot find them. Without this table `hivv help tailscale`
@@ -47335,7 +47956,7 @@ def _print_sub_help(cmd: str) -> None:
         "add-ai":   "alias for add — same flags, same honesty\n  usage: hivv add-ai <provider> <key> [--endpoint URL] [--personal]",
         "prefs":    "YOUR routing defaults — filled in only when a request doesn't say (K3/K4)\n  usage: hivv prefs [show|set MODE|privacy P|self BEE...|clear]\n  set fast        default route mode for YOUR chats\n  privacy self    ONLY your own bees (+ hub local) may answer you\n  self <bee>      claim a bee for self-routing (replaces your list) · self off releases\n  clear           wipe everything you've set\n  an explicit --mode on a chat always wins over a pref",
         "volunteer": "relay jobs (cross-NAT compute) — ON by default since 2026-11-18\n  usage: hivv volunteer [on|off|status]   ·  opt out: hivv volunteer off",
-        "setup":     "configure OpenCode + VS Code + local LLM with hivv\n  setup auto      SET this box up: repair + start + verify the safe things,\n                  then list what still needs YOUR call (--yes runs those too)\n  flags: --write [PATH]  write/merge ./opencode.jsonc (default)\n         --global        with --write: use ~/.config/opencode/opencode.jsonc\n         --json          detection dict + config as JSON\n         --profile P    local | hybrid | hive | cloud (default hybrid)\n         --backend M    pin one specific local model\n         --tools IDS    only these tool ids, comma-separated\n         --gui          also write the GUI tool configs\n         --dry-run      show what would be written, write nothing",
+        "setup":     "configure OpenCode + VS Code + local LLM with hivv\n  setup auto      SET this box up: repair + start + verify the safe things,\n                  then list what still needs YOUR call (--yes runs those too)\n  setup <tool>    detect + wire ONE client: opencode · vscode · codex · claude · grok\n  flags: --write [PATH]  write/merge ./opencode.jsonc (default)\n         --global        with --write: use ~/.config/opencode/opencode.jsonc\n         --json          detection dict + config as JSON\n         --profile P    local | hybrid | hive | cloud (default hybrid)\n         --backend M    pin one specific local model\n         --tools IDS    only these tool ids, comma-separated\n         --gui          also write the GUI tool configs\n         --dry-run      show what would be written, write nothing",
         "capabilities": "what can this HIVV instance do? (capability discovery)\n  shows the OpenAI surface, route modes, deterministic tools, hive tools, MCP\n  flag: --json   machine-readable",
         "problems":  "what is breaking globally? (live error log + open incidents)\n  flag: --window N   look-back seconds (default 3600)\n  flag: --json\n  alias: errors",
         "guard":     "HIVV-GUARD — trust & anomaly intelligence (trust ≠ authorization)\n  usage: hivv guard [status | node <bee> | signals [--kind K] [--node N] [--state S] | dismiss <id>]\n  honey = contribution · guard = belief · policy = the only door\n  a high trust score never grants a permission — reputation ≠ security",
