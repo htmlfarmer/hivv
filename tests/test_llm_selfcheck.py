@@ -58,7 +58,14 @@ GOOD_MODELS = [{"provider": "llama.cpp:8080", "model": "gemma-4-E2B-it-Q4_K_M.gg
 
 
 def _codes(issues):
-    return [i["code"] for i in issues]
+    # MACHINE-STATE issues describe THIS box (can it open /dev/dri? is a
+    # duplicate agent unit enabled?), so they may legitimately be TRUE on
+    # whatever machine runs the suite — a sick box would then fail the
+    # pinned-shape assertions below for being sick. They are filtered here
+    # and each one has its own INJECTED test (gpu_open=/scope_conflict=),
+    # which is how machine state gets tested without a broken machine.
+    _machine = {"llm_gpu_no_device", "agent_scope_conflict"}
+    return [i["code"] for i in issues if i["code"] not in _machine]
 
 
 def _body(fn):
@@ -113,8 +120,8 @@ class TestSelfcheckFindsWhatKilledIshq:
         assert "EVERY request" not in hit[0]["evidence"]
 
     def test_a_healthy_bee_reports_nothing(self):
-        assert hivv.llm_selfcheck(GOOD_MODELS,
-                                  bind_probe=lambda p: ["0.0.0.0"]) == []
+        assert _codes(hivv.llm_selfcheck(GOOD_MODELS,
+                                         bind_probe=lambda p: ["0.0.0.0"])) == []
 
     def test_an_unknown_bind_is_never_reported_as_loopback(self):
         """ss missing / no permission / a server that does not publish its
@@ -156,10 +163,11 @@ class TestSelfcheckFindsWhatKilledIshq:
         out = hivv.llm_selfcheck(
             [None, 42, "x", {"port": "abc"}, {"port": 8080, "ctx_slot": "NaN"},
              {"port": 8081, "ctx_slot": -5}], bind_probe=_boom)
-        assert out == []
+        assert _codes(out) == []
 
     def test_no_models_is_no_issues(self):
-        assert hivv.llm_selfcheck([], bind_probe=lambda p: ["127.0.0.1"]) == []
+        assert _codes(hivv.llm_selfcheck(
+            [], bind_probe=lambda p: ["127.0.0.1"])) == []
 
     def test_the_floor_is_the_agent_toolkit(self):
         assert hivv._llm_slot_floor() >= 4700
@@ -167,6 +175,155 @@ class TestSelfcheckFindsWhatKilledIshq:
     def test_the_probe_needs_no_privileges(self):
         # "ss -tlnp" prints nothing for another user's socket; -tlnH does
         assert '["ss", "-tlnH"]' in SRC
+
+
+# 1b. machine-state issues — tested by INJECTION, not by a broken box ------
+class TestMachineStateIssuesAreInjected:
+    """Two checks describe THIS box (can it open /dev/dri? is a duplicate
+    agent unit armed?), not the model. They run in the 60s heartbeat, so:
+      - the probes must be cheap (open() / stat(), never a subprocess),
+      - the report must accept injected answers so the tests do not need a
+        box that is actually sick (khoji 2026-12-09 — the field case both
+        of these were found on)."""
+
+    def test_an_unopenable_render_node_is_reported_with_the_group_fix(self):
+        out = hivv.llm_selfcheck([], bind_probe=lambda p: ["0.0.0.0"],
+                                 gpu_open=False, scope_conflict=False)
+        # RAW codes here on purpose: _codes() filters machine-state issues
+        # out of the pinned-shape assertions, and this class tests exactly
+        # those — so it reads the list the filter excludes.
+        raw = [i["code"] for i in out]
+        assert "llm_gpu_no_device" in raw
+        hit = [i for i in out if i["code"] == "llm_gpu_no_device"][0]
+        assert hit["severity"] == "medium"
+        assert "usermod -aG render,video" in hit["fix"]
+        assert "CPU" in hit["evidence"]
+
+    def test_an_openable_render_node_is_never_reported(self):
+        """The healthy box must stay silent — a detector that cries wolf on
+        every correctly-configured machine gets ignored on the sick one."""
+        out = hivv.llm_selfcheck([], gpu_open=True, scope_conflict=False)
+        assert out == []
+
+    def test_both_agent_units_armed_is_reported_with_the_disarm_fix(self):
+        out = hivv.llm_selfcheck([], gpu_open=True, scope_conflict=True)
+        raw = [i["code"] for i in out]      # see the raw-codes note above
+        assert "agent_scope_conflict" in raw
+        hit = [i for i in out if i["code"] == "agent_scope_conflict"][0]
+        assert "disable --now hivv-agent.service" in hit["fix"]
+        assert "two agents heartbeat as one node" in hit["evidence"]
+
+    def test_the_gpu_probe_is_one_open_call_and_the_scope_probe_is_stat(self):
+        """No subprocess in either probe: llm_selfcheck runs inside the
+        heartbeat, and a 45s --list-devices timeout there would be a
+        self-inflicted denial of service. (The words 'subprocess' appear in
+        the docstrings PROMISING that — so the assertions below are on
+        executable lines only, comments and prose stripped.)"""
+        def _code(fn):
+            body = SRC.split("def " + fn + "(")[1].split(NL + "def ")[0]
+            return NL.join(l for l in body.split(NL)
+                           if not l.strip().startswith(("#", '"""', "'''"))
+                           and '"""' not in l)
+        gpu = _code("_gpu_nodes_openable")
+        assert "import subprocess" not in gpu and "subprocess.run" not in gpu
+        assert "os.open(" in gpu
+        scope = _code("_agent_scope_conflict")
+        assert "import subprocess" not in scope and "subprocess.run" not in scope
+        assert ".exists()" in scope
+
+    def test_the_scope_probe_counts_only_enabled_units(self, tmp_path):
+        sys_w = tmp_path / "multi-user.target.wants" / "hivv-agent.service"
+        usr_w = tmp_path / "default.target.wants" / "hivv-agent.service"
+        both = lambda: hivv._agent_scope_conflict(sys_want=sys_w, usr_want=usr_w)
+        assert both() is False                       # neither armed
+        sys_w.parent.mkdir(parents=True); sys_w.write_text("x")
+        assert both() is False                       # only system armed
+        usr_w.parent.mkdir(parents=True); usr_w.write_text("x")
+        assert both() is True                        # both armed = the war
+
+
+# 1c. doctor --fix actually REPAIRS what the report can only print -------
+class TestDoctorFixRepairsTheSilentFailures:
+    """'doctor --fix' is blanket consent to run root commands. On khoji the
+    report could only PRINT 'sudo usermod -aG render,video $USER' while two
+    agents fought over one state.json — the fix has to DO both."""
+
+    def test_doctor_fix_calls_both_new_repairs(self):
+        body = _body("cmd_doctor")
+        assert "_fix_gpu_access" in body, "doctor --fix must repair GPU access"
+        assert "_fix_agent_scope" in body, "doctor --fix must disarm the duplicate unit"
+
+    def test_the_gpu_repair_groups_acls_restarts_and_VERIFIES(self):
+        fx = SRC.split("def _fix_gpu_access(")[1].split(NL + "def ")[0]
+        assert "usermod -aG render,video" in fx
+        assert "setfacl" in fx, "the ACL is what makes the fix work WITHOUT a re-login"
+        assert "systemctl --user restart" in fx
+        assert "_llama_usable_devices" in fx, "verify the fix, never assume it"
+
+    def test_the_gpu_repair_prints_the_command_when_root_is_absent(
+            self, tmp_path, monkeypatch):
+        """No sudo, no TTY (remote/CI): the fix must degrade to the exact
+        command — the notification half — and never raise or hang."""
+        monkeypatch.setattr(hivv, "_llama_gpu_backend_present", lambda: "vulkan")
+        monkeypatch.setattr(hivv, "_llama_usable_devices", lambda: [])
+        monkeypatch.setattr(hivv.os, "geteuid", lambda: 1000)
+
+        class R:
+            returncode = 1
+            stdout = ""
+
+        calls = []
+        out = hivv._fix_gpu_access(lambda c: (calls.append(c), R())[1],
+                                   dri_dir=tmp_path)
+        assert out and out[0][0] is False
+        assert "usermod -aG render,video" in out[0][1]
+        assert any("sudo -n" in c for c in calls), "cheapest sudo first"
+        assert any("setfacl" in c for c in calls), "the ACL is the no-relogin half"
+
+    def test_the_gpu_repair_stays_silent_when_a_device_already_opens(
+            self, tmp_path, monkeypatch):
+        monkeypatch.setattr(hivv, "_llama_gpu_backend_present", lambda: "vulkan")
+        monkeypatch.setattr(hivv, "_llama_usable_devices",
+                            lambda: ["Vulkan0: AMD Radeon RX 550 (4096 MiB)"])
+        assert hivv._fix_gpu_access(lambda c: None, dri_dir=tmp_path) == []
+
+    def test_the_scope_repair_keeps_the_newer_cli_and_says_which(
+            self, tmp_path, monkeypatch):
+        """The root-owned system copy cannot auto-update — it only falls
+        behind — so the NEWER cli wins and the message names the survivor."""
+        monkeypatch.setattr(hivv, "_get_version", lambda b: b"0.2.59f3c300")
+        sys_u = tmp_path / "hivv-agent.service"
+        usr_u = tmp_path / "user-hivv-agent.service"
+        sys_u.write_text("[Unit]"); usr_u.write_text("[Unit]")
+
+        class R:
+            def __init__(self, out="", rc=0):
+                self.stdout = out
+                self.returncode = rc
+
+        calls = []
+
+        def _r(cmd):
+            calls.append(cmd)
+            return R("enabled" if "is-enabled" in cmd else "", 0)
+
+        out = hivv._fix_agent_scope(_r, sys_unit=sys_u, usr_unit=usr_u)
+        assert out and out[0][0] is True, out
+        assert "user-scope" in out[0][1]
+        assert any("sudo -n systemctl disable --now hivv-agent.service" in c
+                   for c in calls), "the duplicate must be DISARMED, not reaped"
+
+    def test_the_scope_repair_is_silent_when_only_one_unit_is_armed(
+            self, tmp_path):
+        sys_u = tmp_path / "hivv-agent.service"
+        usr_u = tmp_path / "user-hivv-agent.service"
+        sys_u.write_text("[Unit]"); usr_u.write_text("[Unit]")
+
+        class R:
+            stdout = "disabled"
+            returncode = 0
+        assert hivv._fix_agent_scope(lambda c: R(),
+                                     sys_unit=sys_u, usr_unit=usr_u) == []
 
 
 # 2. the auto-fix gap -------------------------------------------------------------
