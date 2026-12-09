@@ -201,3 +201,62 @@ class TestTheContributeCommand:
         assert payload["repo"] == "htmlfarmer/hivv"
         assert payload["clone_url"].endswith("hivv.git")
 
+class TestTheDpkgLock:
+    """A package manager locked by ANOTHER process is a WAIT, not a failure.
+
+    THE FAILURE (auden, 2026-12-08) — §sudo hivv llm setup§:
+
+      E: Could not get lock /var/lib/dpkg/lock-frontend. It is held by
+        process 9843 (unattended-upgr)
+      ✗ missing build tool(s): git, cmake, c++ compiler, make
+      → install them and re-run:
+          sudo apt-get update && sudo apt-get install -y git cmake g++ make
+
+    The tools were never missing — they were never given a chance — and
+    the suggested command would have hit the very same lock. Every apt
+    call in the house now carries §DPkg::Lock::Timeout§ (apt >= 1.9.11
+    waits for the lock; an older apt ignores the unknown option), so the
+    install simply happens once unattended-upgrades is done.
+    """
+
+    def test_deps_sh_adds_the_wait_at_its_one_choke_point(self):
+        """Every setup script's apt call goes through d_run_privileged —
+        the option belongs THERE, not on each of its ~10 callers."""
+        src = read(DEPS)
+        body = src.split("d_run_privileged()")[1].split("\n}")[0]
+        assert "DPkg::Lock::Timeout" in body, (
+            "deps.sh apt calls die on a held lock")
+        assert body.index("DPkg::Lock::Timeout") < body.index(
+            "d_can_prompt_sudo"), "the wait must be applied before we escalate"
+        # the escalation ladder itself must be untouched
+        assert "elif d_can_prompt_sudo" in body
+
+    def test_the_curl_installer_asks_apt_to_wait(self):
+        src = read(INSTALL_SH)
+        assert "DPkg::Lock::Timeout" in src, (
+            "install-hivv.sh apt calls die on a held lock")
+        # the build-tool install is built in exactly one place
+        body = src.split("_pkg_install_cmd()")[1].split("\n}")[0]
+        assert "DPkg::Lock::Timeout" in body, (
+            "_pkg_install_cmd builds the apt command without the wait")
+        # …and the hint a human copy-pastes stays simple
+        hint = src.split("_pkg_manual_hint()")[1].split("\n}")[0]
+        assert "DPkg::Lock::Timeout" not in hint, (
+            "do not hand a human an apt tuning flag to paste")
+
+    def test_the_cli_asks_apt_to_wait(self):
+        src = read(CLI)
+        assert "def _apt_get(" in src
+        contrib = src.split("def _contrib_install(")[1].split("\ndef ")[0]
+        assert "_apt_get(argv[1:])" in contrib, (
+            "hivv contribute --install dies on a held lock")
+        build = src.split("def _ensure_build_tools(")[1].split("\ndef ")[0]
+        assert "_apt_get(" in build, (
+            "hivv llm setup dies on a held lock — the auden report")
+
+    def test_a_lock_is_reported_as_a_lock_not_as_missing_tools(self):
+        """The CLI must not blame the box for somebody else's wait."""
+        src = read(CLI)
+        assert "another process has the package manager locked" in src
+        assert "WAIT, not a missing tool" in src
+        assert "_pkg_lock_failure" in src

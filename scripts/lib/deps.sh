@@ -87,6 +87,18 @@ detect_platform() {
 #   a human at a TTY → plain sudo (it asks THEM, prompt goes to /dev/tty) ·
 #   otherwise → the plain command (never a prompt — CI/cron/piped must not hang)
 d_run_privileged() {
+    # THE dpkg LOCK (auden, 2026-12-08 — the same fix hivv-cli.py carries).
+    # Another process (unattended-upgrades, a cloud-init package step)
+    # holding /var/lib/dpkg/lock-frontend is a WAIT, not a failure: every
+    # setup script here would otherwise fail its very first apt call with
+    # "E: Could not get lock" and send the user to re-run a command that
+    # hits the same lock. apt >= 1.9.11 waits for it with this option; an
+    # older apt stores the unknown option and ignores it, so no box is
+    # made worse by asking. Tunable: HIVV_PKG_LOCK_TIMEOUT=0 disables.
+    if [[ "${1:-}" == "apt-get" ]]; then
+        shift
+        set -- apt-get -o "DPkg::Lock::Timeout=${HIVV_PKG_LOCK_TIMEOUT:-300}" "$@"
+    fi
     if [[ "$(id -u 2>/dev/null || echo 0)" -eq 0 ]]; then
         "$@"
     elif [[ -n "$D_SUDO" ]]; then

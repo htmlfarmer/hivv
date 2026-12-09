@@ -2751,6 +2751,282 @@ class TestOffloadIsOnlyRequestedWhenItCanWork:
             "a spawn site gates without asking whether offload happens")
 
 
+class TestDpkgLockWait:
+    """A lock held by another process means WAIT — never "you are missing tools".
+
+    THE FAILURE (auden, 2026-12-08) — `sudo hivv llm setup`:
+
+      E: Could not get lock /var/lib/dpkg/lock-frontend. It is held by
+        process 9843 (unattended-upgr)
+      ✗ missing build tool(s): git, cmake, c++ compiler, make
+      → install them and re-run:
+          sudo apt-get update && sudo apt-get install -y git cmake g++ make
+
+    Three wrongs in one screen: nothing was missing (the tools were never
+    given a chance to install), the suggested command would have hit the
+    very same lock, and "missing build tool(s)" blames the box for a
+    temporary wait. The contract here is the same one the whole file
+    already keeps — never dead-end, never lie about the cause:
+
+      1. wait for the lock when we can read it (root — the `sudo` case),
+      2. tell apt to wait for it when we cannot,
+      3. while it is held, run NOTHING (no half-attempt, no E: line),
+      4. when it still cannot run, say "locked by X", not "missing tools".
+    """
+
+    @staticmethod
+    def _holder(path, ready):
+        """Child process: take an exclusive POSIX lock, then say so."""
+        code = (
+            "import fcntl, sys, time\n"
+            "fh = open(sys.argv[1], 'a')\n"
+            "fcntl.lockf(fh, fcntl.LOCK_EX)\n"
+            "open(sys.argv[2], 'w').write('ready')\n"
+            "time.sleep(60)\n"
+        )
+        return subprocess.Popen([sys.executable, "-c", code, str(path),
+                                 str(ready)])
+
+    @staticmethod
+    def _wait_for(path, timeout=15.0):
+        import time
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            if os.path.exists(path):
+                return True
+            time.sleep(0.05)
+        return False
+
+    # ── reading the lock ──────────────────────────────────────────────────
+
+    def test_no_lock_file_reads_as_free(self, tmp_path):
+        """A box with no dpkg (or no lock file) must not look locked."""
+        mod = _load_cli()
+        assert mod._pkg_lock_state([str(tmp_path / "no-such-lock")]) == (False, "")
+
+    def test_an_unlocked_file_reads_as_free(self, tmp_path):
+        mod = _load_cli()
+        lock = tmp_path / "lock-frontend"
+        lock.write_text("")
+        assert mod._pkg_lock_state([str(lock)])[0] is False
+
+    def test_a_held_lock_is_detected_and_named(self, tmp_path):
+        """The auden case must be READABLE: who has the lock, and their pid.
+
+        dpkg takes a POSIX record lock (fcntl), so the probe must use one
+        too — flock() on the same file would report "free" while
+        unattended-upgr owns it.
+        """
+        import fcntl
+        mod = _load_cli()
+        lock = tmp_path / "lock-frontend"
+        lock.write_text("")
+        ready = tmp_path / "ready"
+        proc = self._holder(lock, ready)
+        try:
+            assert self._wait_for(ready), "the holder never took the lock"
+            held, who = mod._pkg_lock_state([str(lock)])
+            assert held is True, "a POSIX lock on the file went unseen"
+            assert str(proc.pid) in who, f"the holder was not named: {who!r}"
+            assert "pid" in who
+        finally:
+            proc.terminate()
+            proc.wait(timeout=10)
+
+    # ── waiting for it ────────────────────────────────────────────────────
+
+    def test_the_suite_never_sits_on_a_lock(self, tmp_path, monkeypatch):
+        """No sleeping in pytest — a five-minute wait would hang the gate."""
+        mod = _load_cli()
+        lock = tmp_path / "lock-frontend"
+        lock.write_text("")
+        ready = tmp_path / "ready"
+        proc = self._holder(lock, ready)
+        try:
+            assert self._wait_for(ready)
+            monkeypatch.setenv("PYTEST_CURRENT_TEST", "x")
+            import time
+            t0 = time.time()
+            assert mod._pkg_lock_wait([str(lock)]) is False
+            assert time.time() - t0 < 2, "the wait slept under the suite"
+        finally:
+            proc.terminate()
+            proc.wait(timeout=10)
+
+    def test_the_wait_returns_the_moment_the_lock_frees(self, tmp_path,
+                                                        monkeypatch):
+        mod = _load_cli()
+        lock = tmp_path / "lock-frontend"
+        lock.write_text("")
+        ready = tmp_path / "ready"
+        proc = self._holder(lock, ready)
+        real_sleep = mod.time.sleep
+
+        def sleep_then_release(_s):
+            # the holder finishes while we sleep → the next probe is free
+            if proc.poll() is None:
+                proc.terminate()
+                proc.wait(timeout=10)
+            real_sleep(0.05)
+
+        try:
+            assert self._wait_for(ready)
+            monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+            monkeypatch.setenv("HIVV_PKG_LOCK_TIMEOUT", "30")
+            monkeypatch.setattr(mod.time, "sleep", sleep_then_release)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                assert mod._pkg_lock_wait([str(lock)]) is True
+            assert "free" in out.getvalue(), out.getvalue()
+        finally:
+            if proc.poll() is None:
+                proc.terminate()
+                proc.wait(timeout=10)
+
+    def test_a_zero_budget_never_waits(self, tmp_path, monkeypatch):
+        mod = _load_cli()
+        monkeypatch.setenv("HIVV_PKG_LOCK_TIMEOUT", "0")
+        lock = tmp_path / "lock-frontend"
+        lock.write_text("")
+        ready = tmp_path / "ready"
+        proc = self._holder(lock, ready)
+        try:
+            assert self._wait_for(ready)
+            monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+            import time
+            t0 = time.time()
+            assert mod._pkg_lock_wait([str(lock)]) is False
+            assert time.time() - t0 < 2
+        finally:
+            proc.terminate()
+            proc.wait(timeout=10)
+
+    def test_the_lock_budget_is_tunable_and_forgiving(self, monkeypatch):
+        mod = _load_cli()
+        monkeypatch.setenv("HIVV_PKG_LOCK_TIMEOUT", "15")
+        assert mod._pkg_lock_timeout() == 15.0
+        monkeypatch.setenv("HIVV_PKG_LOCK_TIMEOUT", "not-a-number")
+        assert mod._pkg_lock_timeout() == 300.0
+
+    # ── what we TELL the user ─────────────────────────────────────────────
+
+    def test_the_failure_blames_the_lock_not_the_tools(self, monkeypatch,
+                                                       capsys):
+        mod = _load_cli()
+        monkeypatch.setattr(mod, "_pkg_lock_state",
+                            lambda paths=None: (True, "unattended-upgr (pid 9843)"))
+        assert mod._pkg_lock_failure(["git", "cmake"], "apt") is True
+        err = capsys.readouterr().err
+        assert "unattended-upgr (pid 9843)" in err, err
+        assert "WAIT, not a missing tool" in err, err
+        assert "nothing was installed" in err, err
+        assert "missing build tool(s): git, cmake" in err, err
+        assert f"{mod.APP} llm setup" in err, err
+        assert "apt-get update" in err, err          # the exact command, still
+
+    def test_no_lock_means_no_lock_message(self, monkeypatch, capsys):
+        mod = _load_cli()
+        monkeypatch.setattr(mod, "_pkg_lock_state",
+                            lambda paths=None: (False, ""))
+        assert mod._pkg_lock_failure(["git"], "apt") is False
+        assert capsys.readouterr().err == ""
+
+    def test_the_diy_message_names_the_lock_too(self, monkeypatch, capsys):
+        """The die() after a failed preflight must not contradict it."""
+        import pytest
+        mod = _load_cli()
+        monkeypatch.setenv("HIVV_TIPS", "off")     # die() must not phone home
+        mod._BUILD_TOOL_BLOCKED = "lock"
+        with pytest.raises(SystemExit):
+            mod._build_tools_die()
+        err = capsys.readouterr().err
+        assert "locked by another process" in err, err
+        assert "cannot build llama.cpp without git" not in err, err
+        mod._BUILD_TOOL_BLOCKED = None
+        with pytest.raises(SystemExit):
+            mod._build_tools_die()
+        err = capsys.readouterr().err
+        assert "cannot build llama.cpp without git/cmake" in err, err
+
+    # ── what the installer DOES ───────────────────────────────────────────
+
+    def test_a_held_lock_stops_before_apt_runs_at_all(self, monkeypatch,
+                                                      capsys):
+        """No half-attempt: an apt started into a held lock prints the very
+        E: line this whole change exists to remove."""
+        mod = _load_cli()
+        monkeypatch.setattr(mod, "_build_tool_present", lambda t: False)
+        monkeypatch.setattr(mod, "_build_tool_pkg_manager", lambda: "apt")
+        monkeypatch.setattr(mod, "_build_tool_sudo_mode", lambda pm: "root")
+        monkeypatch.setattr(mod, "_pkg_lock_state",
+                            lambda paths=None: (True, "unattended-upgr (pid 9843)"))
+        ran = []
+        monkeypatch.setattr(
+            mod, "_build_tool_run_privileged",
+            lambda cmd, mode, quiet=False: ran.append(list(cmd)) or True)
+        ok = mod._ensure_build_tools(["git", "cmake"])
+        assert ok is False
+        assert ran == [], f"apt ran while the lock was held: {ran}"
+        assert mod._BUILD_TOOL_BLOCKED == "lock"
+        err = capsys.readouterr().err
+        assert "unattended-upgr (pid 9843)" in err, err
+
+    def test_a_lock_taken_during_the_install_gets_one_wait_and_a_retry(self,
+                                                                      monkeypatch,
+                                                                      capsys):
+        """The index update above the install can take a moment — that is
+        exactly when unattended-upgrades grabs the lock. Wait once, try
+        once more, never loop forever."""
+        mod = _load_cli()
+        runs = {"install": 0}
+        monkeypatch.setattr(mod, "_build_tool_pkg_manager", lambda: "apt")
+        monkeypatch.setattr(mod, "_build_tool_sudo_mode", lambda pm: "root")
+        monkeypatch.setattr(mod, "_build_tool_present",
+                            lambda t: runs["install"] >= 1)
+        states = iter([(False, ""), (True, "unattended-upgr (pid 9843)")])
+        monkeypatch.setattr(mod, "_pkg_lock_state",
+                            lambda paths=None: next(states, (False, "")))
+        monkeypatch.setattr(mod, "_pkg_lock_wait", lambda paths=None: True)
+
+        def fake_run(cmd, mode, quiet=False):
+            if "update" in cmd:
+                return True
+            runs["install"] += 1
+            return runs["install"] > 1      # first install fails, retry works
+
+        monkeypatch.setattr(mod, "_build_tool_run_privileged", fake_run)
+        ok = mod._ensure_build_tools(["git", "cmake"])
+        assert ok is True, capsys.readouterr()
+        assert runs["install"] == 2, "the lock cleared but nothing retried"
+        assert "installed: git, cmake" in capsys.readouterr().out
+
+    def test_apt_asks_to_wait_for_the_lock_itself(self):
+        """We cannot always READ the lock (0640 root), so apt must be told
+        to wait — that covers the non-root `hivv llm setup` too."""
+        mod = _load_cli()
+        cmd = mod._build_tool_install_cmd("apt", ["git", "cmake", "cxx", "make"])
+        assert cmd[0] == "apt-get"
+        assert any(str(a).startswith("DPkg::Lock::Timeout=") for a in cmd), cmd
+        assert "git" in cmd and "g++" in cmd and "make" in cmd, cmd
+        upd = mod._apt_get(["update"])
+        assert upd[0] == "apt-get" and upd[-1] == "update", upd
+        # every other manager keeps its exact command
+        assert mod._build_tool_install_cmd("apk", ["git"]) == ["apk", "add",
+                                                               "--no-cache", "git"]
+
+    def test_the_source_still_checks_the_lock_before_it_claims_to_install(self):
+        """A regression here is silent: the claim prints, apt fails, and the
+        old "missing build tools" screen comes back."""
+        src = CLI.read_text(encoding="utf-8", errors="replace")
+        body = src.split("def _ensure_build_tools(", 1)[1].split("\ndef ", 1)[0]
+        assert "_pkg_lock_state()" in body, "the lock is never read"
+        assert body.index("_pkg_lock_state()") < body.index(
+            '_build_tool_run_privileged(_apt_get(["update"])'), (
+            "apt runs before the lock is checked")
+        assert '_pkg_lock_failure(names, pm)' in body
+        assert "_BUILD_TOOL_BLOCKED = \"lock\"" in body
+
+
 if __name__ == "__main__":
     import pytest
 

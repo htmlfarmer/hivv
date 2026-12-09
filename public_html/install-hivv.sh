@@ -669,7 +669,10 @@ _pkg_mgr() {
 _pkg_install_cmd() {
     local pm="$1"; shift
     case "$pm" in
-        apt)    echo "apt-get install -y $*" ;;
+        # THE dpkg LOCK (auden 2026-12-08): wait for unattended-upgrades
+        # instead of failing with "E: Could not get lock … held by process N"
+        # — then telling the user to run the same command again.
+        apt)    echo "apt-get -o DPkg::Lock::Timeout=${HIVV_PKG_LOCK_TIMEOUT:-300} install -y $*" ;;
         dnf)    echo "dnf install -y $*" ;;
         yum)    echo "yum install -y $*" ;;
         pacman) echo "pacman -S --noconfirm $*" ;;
@@ -737,7 +740,7 @@ ensure_build_tools() {
 
         if [[ "$attempt" -eq 1 ]]; then
             printf '  %s→%s installing %s(s): %s (via %s)%s…\n' "$BLU" "$RST" "$label" "${names[*]}" "$pm" "$note"
-            if [[ "$pm" == "apt" ]]; then $sudo_cmd apt-get update >/dev/null 2>&1 || true; fi
+            if [[ "$pm" == "apt" ]]; then $sudo_cmd apt-get -o "DPkg::Lock::Timeout=${HIVV_PKG_LOCK_TIMEOUT:-300}" update >/dev/null 2>&1 || true; fi
             cmd="$(_pkg_install_cmd "$pm" "${pkgs[@]}")"
             if [[ -n "$cmd" ]]; then
                 if $sudo_cmd $cmd >/dev/null 2>&1; then
@@ -894,8 +897,8 @@ if [[ -z "$PYTHON_BIN" ]]; then
         if [[ "$(id -u)" -ne 0 ]] && need sudo && sudo -n true 2>/dev/null; then SUDO="sudo"; fi
         case "$pkg" in
             apt)
-                $SUDO apt-get update >/dev/null 2>&1 || true
-                $SUDO apt-get install -y python3 >/dev/null 2>&1 ;;
+                $SUDO apt-get -o "DPkg::Lock::Timeout=${HIVV_PKG_LOCK_TIMEOUT:-300}" update >/dev/null 2>&1 || true
+                $SUDO apt-get -o "DPkg::Lock::Timeout=${HIVV_PKG_LOCK_TIMEOUT:-300}" install -y python3 >/dev/null 2>&1 ;;
             dnf)    $SUDO dnf install -y python3 >/dev/null 2>&1 ;;
             yum)    $SUDO yum install -y python3 >/dev/null 2>&1 ;;
             pacman) $SUDO pacman -S --noconfirm python >/dev/null 2>&1 ;;

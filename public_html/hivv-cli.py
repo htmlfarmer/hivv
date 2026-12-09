@@ -33238,7 +33238,7 @@ def _build_tool_install_cmd(pm: str, tools: list) -> list:
     pkgs = _BUILD_TOOL_PKGS.get(pm, {})
     names = [pkgs.get(t, t) for t in tools]
     if pm == "apt":
-        return ["apt-get", "install", "-y"] + names
+        return _apt_get(["install", "-y"] + names)
     if pm == "dnf":
         return ["dnf", "install", "-y"] + names
     if pm == "yum":
@@ -33333,6 +33333,208 @@ def _build_tool_run_privileged(cmd: list, mode: str, quiet: bool = False) -> boo
         return False
 
 
+# ── the dpkg lock: WAIT, never dead-end ──────────────────────────────────────
+#
+# THE FAILURE (auden, 2026-12-08) — `sudo hivv llm setup`:
+#
+#   E: Could not get lock /var/lib/dpkg/lock-frontend. It is held by
+#     process 9843 (unattended-upgr)
+#   ✗ missing build tool(s): git, cmake, c++ compiler, make
+#   → install them and re-run:
+#       sudo apt-get update && sudo apt-get install -y git cmake g++ make
+#
+# Three wrongs in one screen: nothing was missing (the tools were never
+# given a chance to install), the suggested command would have hit the
+# very same lock, and "missing build tool(s)" blames the box for a
+# temporary wait. A lock means WAIT — so we wait when we can read the
+# lock, we tell apt to wait when we cannot, and when it still cannot
+# run we say "someone else has the package manager", never "you are
+# missing tools".
+_PKG_LOCK_FILES = ("/var/lib/dpkg/lock-frontend", "/var/lib/dpkg/lock",
+                   "/var/lib/apt/lists/lock", "/var/cache/apt/archives/lock")
+
+
+def _pkg_lock_timeout() -> float:
+    """Seconds we (and apt) may wait for the package manager, default 300."""
+    try:
+        return max(0.0, float(os.environ.get("HIVV_PKG_LOCK_TIMEOUT", "300")))
+    except ValueError:
+        return 300.0
+
+
+def _pkg_lock_holder(paths=None) -> str:
+    """Who holds the lock: "unattended-upgr (pid 9843)", or "" when unknown.
+
+    Only readable as root — the lock files are 0640 root and so are the
+    other process's /proc/<pid>/fd links, which is exactly the `sudo hivv
+    llm setup` case this fixes. Best effort: never raises, never blocks.
+    """
+    if not sys.platform.startswith("linux"):
+        return ""
+    want = set()
+    for p in (paths if paths is not None else _PKG_LOCK_FILES):
+        try:
+            want.add(os.path.realpath(p))
+        except OSError:
+            pass
+    if not want:
+        return ""
+    try:
+        pids = [d for d in os.listdir("/proc") if d.isdigit()]
+    except OSError:
+        return ""
+    me = str(os.getpid())
+    for pid in pids:
+        if pid == me:
+            continue                      # never name OURSELVES as the
+                                          # holder — we only have it open
+        try:
+            fds = os.listdir(f"/proc/{pid}/fd")
+        except OSError:
+            continue                      # not ours / not readable → skip
+        for fd in fds:
+            try:
+                tgt = os.readlink(f"/proc/{pid}/fd/{fd}")
+            except OSError:
+                continue
+            if os.path.realpath(tgt) not in want:
+                continue
+            name = ""
+            try:
+                with open(f"/proc/{pid}/comm", "r") as fh:
+                    name = fh.read().strip()
+            except OSError:
+                pass
+            return f"{name} (pid {pid})" if name else f"pid {pid}"
+    return ""
+
+
+def _pkg_lock_state(paths=None) -> tuple:
+    """(held, who) for the package manager's lock file.
+
+      held True   someone holds it — `who` names them when we can
+      held False  nobody holds it (or the file does not exist)
+      held None   we cannot tell: the lock files are 0640 root and we are
+                  a normal user. UNKNOWN, never "free" — a false "free"
+                  would skip the wait and hand apt back the very E: line
+                  this exists to remove, so the caller falls back to apt's
+                  own lock timeout instead.
+
+    Probed with a POSIX record lock (fcntl), the same primitive dpkg
+    takes — flock() would NOT see it.
+    """
+    try:
+        import fcntl
+    except ImportError:                     # not POSIX → cannot tell
+        return None, ""
+    denied = False
+    for p in (paths if paths is not None else _PKG_LOCK_FILES):
+        try:
+            fh = open(p, "r")
+        except FileNotFoundError:
+            continue                        # no such lock → nobody's
+        except OSError:
+            denied = True                   # exists, unreadable to us
+            continue
+        held_here = False
+        try:
+            try:
+                # LOCK_SH reads the lock without disturbing an apt that
+                # is about to take it — it still fails while dpkg holds
+                # the exclusive lock, which is all we are asking.
+                fcntl.lockf(fh, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except OSError:
+                held_here = True
+            else:
+                try:
+                    fcntl.lockf(fh, fcntl.LOCK_UN)
+                except OSError:
+                    pass
+        finally:
+            fh.close()          # OUR handle first: an open fd is not a
+                                # lock, and naming ourselves as the
+                                # holder would be a lie about who waits
+        if held_here:
+            return True, _pkg_lock_holder(paths)
+    if denied:
+        return None, ""
+    return False, ""
+
+
+def _pkg_lock_wait(paths=None) -> bool:
+    """Block until the package manager's lock is free. True when it is.
+
+    Never sleeps under the test suite (a suite must not sit for five
+    minutes on a lock), and never sleeps when the budget is 0.
+    """
+    held, who = _pkg_lock_state(paths)
+    if held is not True:
+        return True                          # free — or unknowable
+    timeout = _pkg_lock_timeout()
+    if timeout <= 0 or os.environ.get("PYTEST_CURRENT_TEST"):
+        return False
+    name = who or "another process"
+    print(f"  \033[33m→\033[0m {name} is using the package manager — "
+          f"waiting up to {int(timeout)}s for it to finish…")
+    deadline = time.time() + timeout
+    next_nudge = time.time() + 30
+    while time.time() < deadline:
+        time.sleep(3)
+        held, who = _pkg_lock_state(paths)
+        if held is not True:
+            print(f"  \033[32m✓\033[0m package manager is free — continuing")
+            return True
+        if time.time() >= next_nudge:
+            left = int(deadline - time.time())
+            print(f"  \033[2m…still waiting ({left}s left"
+                  f"{', ' + who if who else ''})\033[0m")
+            next_nudge = time.time() + 30
+    return _pkg_lock_state(paths)[0] is False
+
+
+def _pkg_lock_failure(names: list, pm: str) -> bool:
+    """Print the truth when the install could not run: a LOCK, not tools.
+
+    Returns True when it printed (i.e. the lock really is held), so the
+    caller skips the generic "missing build tool(s)" hint — that hint
+    tells the user to run the same command that just failed, for a
+    reason that has nothing to do with the command.
+    """
+    held, who = _pkg_lock_state()
+    if held is not True:
+        return False
+    name = who or "another process"
+    print(file=sys.stderr)
+    print(f"  \033[1;31m✗\033[0m missing build tool(s): {', '.join(names)}",
+          file=sys.stderr)
+    print(f"  \033[1m→\033[0m nothing was installed — {name} has the package "
+          f"manager locked", file=sys.stderr)
+    print(f"  \033[1m→\033[0m this is a WAIT, not a missing tool: it usually "
+          f"clears in a few minutes", file=sys.stderr)
+    print(file=sys.stderr)
+    print("      wait for it to finish, then re-run:", file=sys.stderr)
+    print(f"        {APP} llm setup", file=sys.stderr)
+    hint = _BUILD_TOOL_HINTS.get(pm, "")
+    if hint:
+        print(f"        {hint}", file=sys.stderr)
+    print()
+    return True
+
+
+def _apt_get(args: list) -> list:
+    """`apt-get <args>` with the dpkg-lock wait attached.
+
+    DPkg::Lock::Timeout makes apt WAIT for a lock held by another process
+    (unattended-upgrades, a cloud-init package step) instead of failing
+    with "Could not get lock … held by process N" — the auden report. apt
+    >= 1.9.11 honours it; an older apt stores the unknown option and
+    ignores it, so no box is made worse by asking.
+    """
+    return (["apt-get", "-o",
+             f"DPkg::Lock::Timeout={int(_pkg_lock_timeout())}"]
+            + list(args))
+
+
 def _darwin_pip_install_cmake() -> bool:
     """`python3 -m pip install --user cmake`, then put its bin on PATH.
 
@@ -33375,6 +33577,22 @@ def _darwin_pip_install_cmake() -> bool:
     return shutil.which("cmake") is not None
 
 
+# Why the last _ensure_build_tools() failed: "lock" when another process
+# had the package manager, None otherwise. The callers die() next, and the
+# old message ("cannot build llama.cpp without git/cmake…") read as a
+# MISSING TOOLS failure even when nothing was missing — it sent people
+# back to the very command the lock had just refused.
+_BUILD_TOOL_BLOCKED = None
+
+
+def _build_tools_die() -> None:
+    """Exit cleanly after _ensure_build_tools() failed — naming the truth."""
+    if _BUILD_TOOL_BLOCKED == "lock":
+        die(f"the package manager is locked by another process — wait for it "
+            f"to finish, then re-run `{APP} llm setup`")
+    die("cannot build llama.cpp without git/cmake/C++ compiler/make — see the command above")
+
+
 def _ensure_build_tools(tools: list) -> bool:
     """Guarantee the build tools exist. Returns True when all are present.
 
@@ -33383,6 +33601,8 @@ def _ensure_build_tools(tools: list) -> bool:
     the exact command to run and returns False — the caller then exits
     CLEANLY (no traceback).
     """
+    global _BUILD_TOOL_BLOCKED
+    _BUILD_TOOL_BLOCKED = None
     missing = [t for t in tools if not _build_tool_present(t)]
     if not missing:
         return True
@@ -33397,15 +33617,47 @@ def _ensure_build_tools(tools: list) -> bool:
         # "✗ missing" (wahi 2026-11-24).
         note = " — sudo will ask for your password" if mode == "prompt" else ""
         print(f"  \033[33m→\033[0m installing build tools: {', '.join(names)} (via {pm}){note}…")
+
+        # THE dpkg LOCK (auden, 2026-12-08): `sudo hivv llm setup` ran while
+        # unattended-upgr owned /var/lib/dpkg/lock-frontend (pid 9843). apt
+        # failed on the spot and the CLI answered with the generic "install
+        # them and re-run" hint — a command that would have hit the very
+        # same lock. A lock is not a MISSING TOOL: it means wait, not give
+        # up. We wait when we can read the lock (root — the `sudo` case) and
+        # tell apt to wait itself when we cannot.
         if pm == "apt":
+            held, _who = _pkg_lock_state()
+            if held is None:
+                if _pkg_lock_timeout() > 0 and not os.environ.get("PYTEST_CURRENT_TEST"):
+                    print(f"  \033[2m(if another process has the package manager busy, "
+                          f"apt waits for it up to {int(_pkg_lock_timeout())}s)\033[0m")
+            elif not _pkg_lock_wait():
+                _pkg_lock_failure(names, pm)
+                _BUILD_TOOL_BLOCKED = "lock"
+                return False
+
             # apt needs its index fresh or "Unable to locate package" is common.
-            _build_tool_run_privileged(["apt-get", "update"], mode, quiet=True)
+            _build_tool_run_privileged(_apt_get(["update"]), mode, quiet=True)
         cmd = _build_tool_install_cmd(pm, missing)
-        if cmd and _build_tool_run_privileged(cmd, mode):
-            still = [t for t in missing if not _build_tool_present(t)]
-            if not still:
-                print(f"  \033[32m✓\033[0m installed: {', '.join(names)}")
-                return True
+        if cmd:
+            ok = _build_tool_run_privileged(cmd, mode)
+            # The lock can be TAKEN between our check and our run (the index
+            # update above takes a moment): wait for it and try ONCE more.
+            if (not ok and pm == "apt" and _pkg_lock_state()[0] is True
+                    and _pkg_lock_wait()):
+                ok = _build_tool_run_privileged(cmd, mode)
+            if ok:
+                still = [t for t in missing if not _build_tool_present(t)]
+                if not still:
+                    print(f"  \033[32m✓\033[0m installed: {', '.join(names)}")
+                    return True
+
+        # apt refused because the package manager is LOCKED → say THAT, not
+        # the generic "missing build tools" line (which blames the box for
+        # a temporary wait and suggests the same command that just failed).
+        if pm == "apt" and _pkg_lock_failure(names, pm):
+            _BUILD_TOOL_BLOCKED = "lock"
+            return False
 
     # macOS WITHOUT Homebrew: pip is the package manager this Mac already
     # has. cmake is a wheel — no compiler needed to install it — and this
@@ -34403,7 +34655,7 @@ def cmd_llm_install_llama(args):
     # raw FileNotFoundError traceback (asher@wahi 2026-11-21). Check BEFORE
     # printing "[1/3] cloning…" so the user sees the real blocker.
     if not _ensure_build_tools(["git", "cmake", "cxx", "make"]):
-        die("cannot build llama.cpp without git/cmake/C++ compiler/make — see the command above")
+        _build_tools_die()
 
     # What is actually at the path? A clone that died mid-pack leaves
     # ~/llama.cpp behind, and the old "already exists — skipping clone"
@@ -36300,7 +36552,7 @@ def cmd_llm_setup(args) -> None:
         # "build llama.cpp now? y" → FileNotFoundError: 'git').
         print(f"  \033[1m[1/3]\033[0m llama.cpp not built — compiling from source takes a few minutes")
         if not _ensure_build_tools(["git", "cmake", "cxx", "make"]):
-            die("cannot build llama.cpp without git/cmake/C++ compiler/make — see the command above")
+            _build_tools_die()
         if not _confirm("build llama.cpp now?"):
             die(f"stopped — run `{APP} llm install-llama --auto` when you're ready")
         cmd_llm_install_llama(_ArgNamespace(auto=True))
@@ -41808,6 +42060,12 @@ def _contrib_install() -> tuple[bool, str]:
     argv, hint = spec
     is_root = (hasattr(os, "geteuid") and os.geteuid() == 0)
     cmd = list(argv)
+    if pm == "apt-get":
+        # THE dpkg LOCK (auden, 2026-12-08 — same fix as _ensure_build_tools):
+        # wait for whoever holds /var/lib/dpkg/lock-frontend (typically
+        # unattended-upgrades) instead of failing straight into a hint that
+        # would hit the very same lock.
+        cmd = _apt_get(argv[1:])
     if pm not in ("brew",) and not is_root:
         # Passwordless sudo only — a prompt would hang an unattended run.
         if shutil.which("sudo"):
@@ -41818,6 +42076,9 @@ def _contrib_install() -> tuple[bool, str]:
                 return False, f"{hint}  ({e})"
             if r.returncode == 0:
                 return True, "installed"
+            if "Could not get lock" in (r.stderr or ""):
+                return False, ("another process has the package manager "
+                               "locked — wait for it to finish, then re-run")
         return False, hint
     try:
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=900)
@@ -41825,6 +42086,9 @@ def _contrib_install() -> tuple[bool, str]:
         return False, f"{hint}  ({e})"
     if r.returncode == 0:
         return True, "installed"
+    if "Could not get lock" in (r.stderr or ""):
+        return False, ("another process has the package manager locked — "
+                       "wait for it to finish, then re-run")
     return False, hint
 
 
