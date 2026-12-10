@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**908 files** · **869 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**909 files** · **870 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -1178,6 +1178,7 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_llm_build_tools.py` — Regression tests: installing the local LLM must NEVER dead-end.
 - `tests/test_llm_factory.py` — Regression tests: the LLM FACTORY — Phase 1 (HIVV_LLM_FACTORY_PLAN.md).
 - `tests/test_llm_selfcheck.py` — The LLM self-check: an advertised model that can never answer must SAY SO.
+- `tests/test_llm_threads.py` — The CPU-politeness law: half the cores by default, all only on request.
 - `tests/test_location_independence.py` — Location independence — the repo must work from ANY clone path.
 - `tests/test_measure.py` — tests/test_measure.py — the Observatory's MEASURE door and the telemetry
 - `tests/test_memory.py` — tests/test_memory.py — HIVV-MEMORY (HIVV_MEMORY_PLAN.md): universal

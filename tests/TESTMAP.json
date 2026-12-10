@@ -826,6 +826,7 @@
    "tests/test_llm_build_tools.py",
    "tests/test_llm_factory.py",
    "tests/test_llm_selfcheck.py",
+   "tests/test_llm_threads.py",
    "tests/test_location_independence.py",
    "tests/test_memory.py",
    "tests/test_mind.py",
@@ -1841,6 +1842,9 @@
    "public_html/hivv-cli.py"
   ],
   "tests/test_llm_selfcheck.py": [
+   "public_html/hivv-cli.py"
+  ],
+  "tests/test_llm_threads.py": [
    "public_html/hivv-cli.py"
   ],
   "tests/test_location_independence.py": [

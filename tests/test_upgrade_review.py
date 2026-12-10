@@ -589,7 +589,8 @@ class TestRepairAllowlist:
         # escalates privilege.
         assert hivv.REPAIR_OPS == {"cli_update", "agent_restart",
                                    "reap_duplicates", "service_restart",
-                                   "selftest", "bootstrap_user_install"}
+                                   "selftest", "bootstrap_user_install",
+                                   "llm_config"}
 
     def test_the_hub_signs_the_same_allowlist(self):
         # The hub is what signs the plans — if its allowlist and the bee's

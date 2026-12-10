@@ -6964,13 +6964,46 @@ def _notes_nudge() -> None:
 # are validated against closed sets, so a compromised hub (or a forged plan)
 # can never become arbitrary code execution on the fleet.
 REPAIR_OPS = {"cli_update", "agent_restart", "reap_duplicates", "service_restart", "selftest",
-              "bootstrap_user_install"}
+              "bootstrap_user_install", "llm_config"}
 # `hivv-agent.service` is deliberately absent — restarting the unit we are
 # running inside, from inside that process, is how you build a restart loop.
 # Use `agent_restart` instead.
 REPAIR_UNITS = {"llama.service", "llama-server.service", "ollama.service",
                 "mcp-bridge.service", "mcp-web-server.service",
                 "kokoro-tts-server.service", "whisper-stt-server.service"}
+# `llm_config` — the RESOURCE knobs only, so a signed plan can fix a bee
+# that is overusing CPU/RAM/GPU (maria: 4 threads at 400%) without ever
+# becoming a shell. Deliberately ABSENT: port (breaks in-flight dials),
+# model (must exist on THAT box — local only), api_key (a secret must not
+# ride a signed payload into logs), extra (raw argv — the shell hole),
+# gpu/split (topology decisions belong to the operator at the keyboard).
+# host IS here because the repo's own `doctor --fix` pushes 0.0.0.0 for
+# llm_bind_loopback — but only the two documented values are pushable.
+REPAIR_LLM_KEYS = ("threads", "np", "ctx", "ngl", "host")
+REPAIR_LLM_HOSTS = ("0.0.0.0", "127.0.0.1")
+
+def _repair_llm_config_validate(op: dict) -> str:
+    """Pre-nonce validation for the `llm_config` op. Returns "" when OK.
+
+    Runs INSIDE the whole-plan atomic check, so a bad key refuses the
+    entire plan before the one-shot nonce is recorded. The value check is
+    _llm_config_coerce — the SAME validator `hivv llm config --set`
+    uses, so a value the local CLI refuses can never arrive signed."""
+    sm = op.get("set")
+    if not isinstance(sm, dict) or not (1 <= len(sm) <= 8):
+        return "llm_config set must be a dict of 1..8 key=value settings"
+    for k, v in sm.items():
+        if k not in REPAIR_LLM_KEYS:
+            return (f"llm_config key not pushable: {str(k)[:30]!r} — "
+                    f"pushable: {', '.join(REPAIR_LLM_KEYS)}")
+        if k == "host" and str(v) not in REPAIR_LLM_HOSTS:
+            return (f"llm_config host must be one of "
+                    f"{', '.join(REPAIR_LLM_HOSTS)} (got {str(v)[:30]!r})")
+        _cv, err = _llm_config_coerce(str(k), v)
+        if err:
+            return f"llm_config {err}"
+    return ""
+
 
 def _repair_signature_ok(secret: str, payload: dict) -> bool:
     """HMAC-SHA256 over ts|ttl_s|canonical ops — proves the hub built this plan."""
@@ -7172,12 +7205,22 @@ def _apply_repair(payload: dict, log_path) -> None:
     ops = payload.get("ops")
     if not isinstance(ops, list) or not (1 <= len(ops) <= 8):
         return _done(False, "ops must be a list of 1..8 actions")
+    # ONE llm_config per plan: it restarts the LLM to apply itself, so two
+    # of them would bounce the model twice and report half the story.
+    if sum(1 for o in ops
+           if isinstance(o, dict) and o.get("op") == "llm_config") > 1:
+        return _done(False, "at most one llm_config op per plan — put every "
+                            "setting in its set")
     # Atomic pre-validation: reject the WHOLE plan before running anything.
     for op in ops:
         if not isinstance(op, dict) or op.get("op") not in REPAIR_OPS:
             return _done(False, f"op not allowed: {str(op)[:60]!r}")
         if op["op"] == "service_restart" and str(op.get("unit") or "") not in REPAIR_UNITS:
             return _done(False, f"unit not allowed: {str(op.get('unit'))!r}")
+        if op["op"] == "llm_config":
+            _err = _repair_llm_config_validate(op)
+            if _err:
+                return _done(False, _err)
 
     # Record the nonce first — several ops execv into a new process.
     if plan_id != "?":
@@ -7215,6 +7258,33 @@ def _apply_repair(payload: dict, log_path) -> None:
             results.append(f"selftest {'OK' if res.get('ok') else 'FAIL'} "
                            f"({sum(1 for c in res.get('checks', []) if c['ok'])}/"
                            f"{len(res.get('checks', []))} checks)")
+        elif name == "llm_config":
+            _sm = op.get("set") or {}
+            _errs = _llm_config_set([f"{k}={v}" for k, v in _sm.items()])
+            if _errs:
+                results.append(f"llm_config refused: {_errs[0]}")
+                continue
+            _saved = ", ".join(f"{k}={_sm[k]}" for k in sorted(_sm))
+            # APPLY it — but only bounce an LLM that is ALREADY serving:
+            # a config push must never START a box's stopped model (the
+            # quarantine law — change nothing that was not already changed).
+            # The restart is what makes it real: _llm_start_component
+            # patches the systemd unit's argv from config (see
+            # _llm_sync_unit_argv), respawns a direct-spawn server, and
+            # rewrites the launchd plist. A bare service_restart would NOT
+            # apply a config change on a unit box — baked argv.
+            _ports = {8090, 8081, 8082}
+            try:
+                _ports.add(int(_llm_config().get("port") or 8080))
+            except (TypeError, ValueError):
+                _ports.add(8080)
+            if any(_llm_alive_port(p) for p in _ports):
+                _did, _msg = _llm_component("llm", "restart")
+                results.append(f"llm_config {_saved} saved; llm "
+                               f"{'' if _did else 'NOT '}restarted: {_msg}")
+            else:
+                results.append(f"llm_config {_saved} saved; llm not running "
+                               f"— applies on its next start")
     _done(True, "; ".join(results) or "ok")
 
 
@@ -8636,6 +8706,14 @@ def _llm_start_component() -> tuple[bool, str]:
         if not _llm_unit_enabled(_unit):
             continue          # a unit of the OTHER mode — not ours to start
         _scope, _active = _stt
+        # BAKED ARGV: patch the unit's resource knobs from the CURRENT
+        # config BEFORE starting or restarting it — systemd runs the
+        # unit file's argv, so `llm config --set threads=2` + restart
+        # used to keep launching the old one (maria's 400%: the systemd
+        # twin of the launchd plist fix, eden 2026-12-03). Returns True
+        # only when the file actually changed.
+        if _llm_sync_unit_argv(_unit, cfg):
+            _systemctl(_scope, "daemon-reload")
         _known = [port, 8090, 8081, 8082]
         if _active:
             for _p in _known:
@@ -14264,13 +14342,39 @@ def cmd_repair(args) -> None:
     so neither this caller nor a compromised hub can turn it into a shell."""
     node = " ".join(args.node) if args.node else ""
     if not node:
-        die(f"usage: {APP} repair <bee> --op <op> [--unit <unit>] [--reason ...]")
+        die(f"usage: {APP} repair <bee> --op <op> [--set K=V] [--unit <unit>] [--reason ...]")
 
     ops = []
+    # --set builds the llm_config op FIRST, so config is saved before any
+    # later service_restart in the same plan applies it.
+    # --set pairs build ONE llm_config op (all of them, one restart).
+    _sets = [str(s) for s in (getattr(args, "set", None) or [])]
+    if _sets:
+        _sm: dict = {}
+        for _kv in _sets:
+            if "=" not in _kv:
+                die(f"--set {_kv!r} — use --set key=value")
+            _k, _, _v = _kv.partition("=")
+            _k, _v = _k.strip(), _v.strip()
+            if _k not in REPAIR_LLM_KEYS:
+                die(f"unknown setting {_k!r} — pushable: {', '.join(REPAIR_LLM_KEYS)}")
+            if _k == "host" and _v not in REPAIR_LLM_HOSTS:
+                die(f"host must be one of {', '.join(REPAIR_LLM_HOSTS)} (got {_v!r})")
+            _cv, _err = _llm_config_coerce(_k, _v)
+            if _err:
+                die(_err)
+            if _k in _sm:
+                die(f"--set {_k} given twice")
+            _sm[_k] = _cv
+        ops.append({"op": "llm_config", "set": _sm})
     for name in (args.op or []):
         name = str(name).strip()
         if name not in REPAIR_OPS:
             die(f"unknown op {name!r} — allowed: {', '.join(sorted(REPAIR_OPS))}")
+        if name == "llm_config":
+            if _sets:
+                continue   # already built from --set above
+            die("--op llm_config needs --set key=value (e.g. --set threads=2)")
         if name == "service_restart":
             if not args.unit:
                 die("--op service_restart requires --unit <service>")
@@ -14285,6 +14389,9 @@ def cmd_repair(args) -> None:
             if args.force:
                 die("--force only applies to --op cli_update")
             ops.append({"op": name})
+    if not ops:
+        die(f"nothing to do — give --op <op> and/or --set key=value\n"
+            f"  e.g. {APP} repair {node} --set threads=2 --set ctx=8192")
 
     ttl = max(60, min(int(args.ttl or 300), 600))
     body = json.dumps({"ops": ops, "reason": args.reason or "", "ttl_s": ttl}).encode()
@@ -32937,12 +33044,23 @@ def cmd_llm_config(args) -> None:
     else:
         eff_ngl = "0 (off — no GPU offload on this platform)"
 
+    # effective threads: unset is NOT "auto" anymore — it is HALF the
+    # cores (the CPU-politeness law). Say the real number, because
+    # "auto" used to mean "every core, silently" (maria, 400%).
+    _cores = os.cpu_count() or 2
+    if cfg.get("threads") in (None, ""):
+        eff_threads = f"half — {max(1, _cores // 2)} of {_cores} cores (default)"
+    elif str(cfg.get("threads")).lower() in ("0", "all", "max"):
+        eff_threads = f"all {_cores} cores (you asked for it)"
+    else:
+        eff_threads = f"{cfg.get('threads')} (config)"
+
     if getattr(args, "json_output", False):
         print(json.dumps({
             "file": _LLM_CONFIG_FILE, "exists": os.path.exists(_LLM_CONFIG_FILE),
             "config": cfg, "state_llm": st_llm,
             "effective": {"np": eff_np, "ngl": eff_ngl,
-                          "threads": cfg.get("threads", "auto"),
+                          "threads": eff_threads,
                           "ctx": st_llm.get("ctx") or cfg.get("ctx") or 4096,
                           "port": st_llm.get("port") or cfg.get("port") or 8080,
                           "host": st_llm.get("host") or cfg.get("host") or "127.0.0.1",
@@ -32954,7 +33072,7 @@ def cmd_llm_config(args) -> None:
     print(f"\n\033[1m{APP} llm config\033[0m — effective settings\n")
     print(f"  file: {_LLM_CONFIG_FILE}"
           + ("" if os.path.exists(_LLM_CONFIG_FILE) else "  (not created yet)"))
-    print(f"  llama.cpp:  np={eff_np}   ngl={eff_ngl}   threads={cfg.get('threads', 'auto')}")
+    print(f"  llama.cpp:  np={eff_np}   ngl={eff_ngl}   threads={eff_threads}")
     print(f"              ctx={st_llm.get('ctx') or cfg.get('ctx') or 4096}"
           f"   port={st_llm.get('port') or cfg.get('port') or 8080}"
           f"   host={st_llm.get('host') or cfg.get('host') or '127.0.0.1'}")
@@ -32984,6 +33102,7 @@ def cmd_llm_config(args) -> None:
 
     print(f"\n  \033[1mchange:\033[0m {APP} llm config --set ngl=0         # force CPU (bisect Metal issues)")
     print(f"          {APP} llm config --set ctx=8192 --set np=2")
+    print(f"          {APP} llm config --set threads=all      # opt IN to every core (default: half)")
     print(f"          {APP} llm config --set extra=\"--cache-reuse 1\"    # raw llama-server args")
     print(f"          {APP} llm config --unset ngl")
     print(f"  \033[2mapplies on next restart: {APP} restart llm   (both spellings work)\033[0m\n")
@@ -36004,7 +36123,10 @@ def cmd_llm_install_llama(args):
 # Nothing applies until `hivv restart llm` — show always states that.
 _LLM_CONFIG_FILE = _llm_config_path_for(_LLM_SCOPE)   # scope-aware: a system install has ONE shared config
 _LLM_CFG_SPEC = {   # key: (type, min_for_ints)
-    "ngl": (int, 0), "np": (int, 1), "ctx": (int, 1), "threads": (int, 1),
+    # threads min is 0, not 1: 0 (or the spelling "all") means "every
+    # core" — llama.cpp's own default. Unset means HALF the cores (see
+    # _llm_extra_args); 0 is the explicit opt-in to max the box out.
+    "ngl": (int, 0), "np": (int, 1), "ctx": (int, 1), "threads": (int, 0),
     "port": (int, 1), "model": (str, None), "host": (str, None),
     "api_key": (str, None), "extra": (str, None),
     "ollama_host": (str, None), "ollama_keep_alive": (str, None),
@@ -36100,6 +36222,34 @@ def _llm_config_save(cfg: dict) -> None:
             print(f"  \033[33mcould not save config: {e}\033[0m")
 
 
+def _llm_config_coerce(k: str, v) -> tuple:
+    """Validate + coerce ONE key=value against _LLM_CFG_SPEC.
+
+    Returns (value, None) on success or (None, error) — ONE validator for
+    `hivv llm config --set`, `hivv set`, AND the remote `llm_config`
+    repair op, so a value the local CLI refuses can never arrive signed
+    from the hub (and vice versa).
+
+    The `threads` spelling quirk lives here: "all"/"max" → 0, because
+    `--set threads=all` reads better than `--set threads=0` and both
+    must mean the same thing: every core."""
+    spec = _LLM_CFG_SPEC.get(k)
+    if not spec:
+        return None, f"unknown key {k!r} — known: {', '.join(sorted(_LLM_CFG_SPEC))}"
+    typ, mn = spec
+    if k == "threads" and str(v).lower() in ("all", "max"):
+        return 0, None
+    if typ is int:
+        try:
+            iv = int(v)
+        except (TypeError, ValueError):
+            return None, f"{k} must be an integer (got {v!r})"
+        if mn is not None and iv < mn:
+            return None, f"{k} must be >= {mn} (got {iv})"
+        return iv, None
+    return str(v), None
+
+
 def _llm_config_set(pairs: list) -> list:
     """Apply `key=value` pairs (validated against the spec). Returns errors."""
     cfg = _llm_config()
@@ -36109,24 +36259,11 @@ def _llm_config_set(pairs: list) -> list:
             errs.append(f"{kv!r} — use --set key=value")
             continue
         k, v = str(kv).split("=", 1)
-        k, v = k.strip(), v.strip()
-        spec = _LLM_CFG_SPEC.get(k)
-        if not spec:
-            errs.append(f"unknown key {k!r} — known: {', '.join(sorted(_LLM_CFG_SPEC))}")
+        val, err = _llm_config_coerce(k.strip(), v.strip())
+        if err:
+            errs.append(err)
             continue
-        typ, mn = spec
-        if typ is int:
-            try:
-                iv = int(v)
-            except ValueError:
-                errs.append(f"{k} must be an integer (got {v!r})")
-                continue
-            if mn is not None and iv < mn:
-                errs.append(f"{k} must be >= {mn} (got {iv})")
-                continue
-            cfg[k] = iv
-        else:
-            cfg[k] = v
+        cfg[k.strip()] = val
     if not errs:
         _llm_config_save(cfg)
     return errs
@@ -36260,12 +36397,30 @@ def _llm_extra_args(cfg: dict | None = None) -> list:
     _tsplit = str(cfg.get("tensor_split") or "").strip()
     if _tsplit:
         args += ["--tensor-split", _tsplit]
-    try:
-        thr = int(cfg.get("threads") or 0)
-    except (TypeError, ValueError):
-        thr = 0
-    if thr > 0:
+    # -t: THE CPU-POLITENESS LAW (found 2026-12-10 — maria served chat at
+    # 400% on a 4-thread box). llama.cpp's own default is
+    # std::thread::hardware_concurrency() = EVERY logical core, so a bee
+    # that never set `threads` pinned the owner's whole machine while
+    # serving a 0.6B model. The default is now HALF the cores (min 1);
+    # `threads=0` (or "all") is the explicit opt-in to every core; any
+    # other number is the operator's own choice, passed through untouched.
+    # Unset ≠ 0: unset is the polite default, 0 is "yes, max it out".
+    _thr_raw = cfg.get("threads")
+    if _thr_raw is None:
+        thr = max(1, (os.cpu_count() or 2) // 2)
         args += ["-t", str(thr)]
+    else:
+        try:
+            thr = int(_thr_raw)
+        except (TypeError, ValueError):
+            # hand-edited config saying "all"/"max" → every core;
+            # anything else → the polite default, never a crash
+            thr = 0 if str(_thr_raw).lower() in ("all", "max") else -1
+        if thr < 0:
+            thr = max(1, (os.cpu_count() or 2) // 2)
+        if thr > 0:
+            args += ["-t", str(thr)]
+        # thr == 0 → no -t → llama.cpp uses every core, on request
     if cfg.get("api_key"):
         args += ["--api-key", str(cfg["api_key"])]
     extra = str(cfg.get("extra") or "").strip()
@@ -36858,6 +37013,144 @@ def _llm_unit_model_path(unit: str) -> str:
     except (OSError, IndexError):
         pass
     return ""
+
+
+def _llm_sync_unit_argv(unit: str, cfg: dict) -> bool:
+    """Patch a llama unit's ExecStart resource knobs from the CURRENT config.
+
+    systemd BAKES argv into the unit file: `hivv llm config --set threads=2`
+    followed by `hivv restart llm` kept launching the old thread count —
+    the Linux twin of the launchd plist bug (eden, 2026-12-03), found on
+    maria 2026-12-10 serving chat at 400% on a 4-thread box.
+
+    Conservative by design — it moves ONLY what config governs, and only
+    when config actually SPEAKS:
+      * threads — config wins (0 / "all" = every core = remove -t). When
+        config has NO threads key and the unit has NO -t at all, the
+        polite half-core default is ADDED: a unit written by the old code
+        never carried one, which is exactly the 400% bug. A -t the unit
+        already carries with config silent is left alone (somebody baked
+        it deliberately).
+      * np / ctx / ngl / host — applied only when the key is PRESENT in
+        config: an absent key must never silently shrink a context or
+        re-bind a host the operator chose at another time. (The one
+        accepted conflict: config explicitly saying loopback while
+        `doctor --fix` patched the unit to 0.0.0.0 — config is the more
+        deliberate statement, and `llm config --set host=0.0.0.0`
+        settles it permanently.)
+      * model path, --port, GPU env, extra args — NEVER touched: per-card
+        model pins and the port dials are already pointing at live in the
+        unit on purpose.
+
+    Returns True when the file changed (the caller must daemon-reload).
+    Never raises: a unit we do not understand, a hand-written % specifier,
+    a line-continuation ExecStart, or a file we cannot write (system scope
+    without root) is left byte-identical and returns False.
+    """
+    if sys.platform != "linux":
+        return False
+    import shlex
+    p = Path.home() / ".config" / "systemd" / "user" / unit
+    if not p.exists():
+        p = Path(_llm_system_unit_file(unit))
+    try:
+        txt = p.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    lines = txt.split("\n")
+    idx = next((i for i, ln in enumerate(lines)
+                if ln.startswith("ExecStart=")
+                and any(k in ln for k in
+                        ("llama-server", "LLAMA_BIN", "llama.cpp"))), None)
+    if idx is None:
+        return False                      # not a llama unit we understand
+    line = lines[idx]
+    if line.rstrip().endswith("\\"):
+        return False                      # continuation — never guess at it
+    try:
+        toks = shlex.split(line.split("=", 1)[1])
+    except ValueError:
+        return False
+    if not toks:
+        return False
+    if any(re.search(r"(?<!%)%(?!%)", t) for t in toks):
+        return False                      # a % specifier we did not write
+
+    def _idx(flag: str):
+        return next((i for i, t in enumerate(toks) if t == flag), None)
+
+    def _val(i: int) -> bool:
+        # a managed flag carries its value as the NEXT token — anything
+        # starting with "-" is another flag (a dangling flag, or a
+        # malformed "-t -np 4"), never a value
+        return i + 1 < len(toks) and not toks[i + 1].startswith("-")
+
+    def _drop(flag: str) -> None:
+        i = _idx(flag)
+        if i is None:
+            return
+        if _val(i):
+            del toks[i:i + 2]
+        else:
+            del toks[i]
+
+    def _put(flag: str, v) -> None:
+        i = _idx(flag)
+        if i is None or not _val(i):
+            _drop(flag)
+            toks.extend([flag, str(int(v))])
+        else:
+            toks[i + 1] = str(int(v))
+
+    raw = cfg.get("threads")
+    if raw is None:
+        if _idx("-t") is None:
+            # the old default was NO -t = llama.cpp's every core (400%)
+            toks.extend(["-t", str(max(1, (os.cpu_count() or 2) // 2))])
+    else:
+        try:
+            thr = int(raw)
+        except (TypeError, ValueError):
+            thr = -1
+        if thr < 0:
+            thr = max(1, (os.cpu_count() or 2) // 2)
+        if thr > 0:
+            _put("-t", thr)
+        else:
+            _drop("-t")                   # threads=0/all → every core
+
+    for flag, key in (("-np", "np"), ("-c", "ctx"),
+                      ("-ngl", "ngl"), ("--host", "host")):
+        if key not in cfg:
+            continue                      # config silent → unit untouched
+        if key == "host":
+            h = str(cfg[key]).strip()
+            if not h:
+                continue
+            hi = _idx("--host")
+            if hi is not None and _val(hi):
+                toks[hi + 1] = h
+            else:
+                toks.extend(["--host", h])
+            continue
+        try:
+            v = int(cfg[key])
+        except (TypeError, ValueError):
+            continue                      # save() validates; junk stays out
+        if v < 0:
+            continue
+        _put(flag, v)
+
+    new_body = " ".join(shlex.quote(t.replace("%", "%%")) for t in toks)
+    new_line = "ExecStart=" + new_body
+    if new_line == line:
+        return False
+    lines[idx] = new_line
+    try:
+        p.write_text("\n".join(lines), encoding="utf-8")
+    except OSError:
+        return False                      # system scope without root
+    return True
 
 
 def _llm_unit_enabled(unit: str) -> bool:
@@ -42175,8 +42468,12 @@ def build_parser() -> argparse.ArgumentParser:
     # The bee re-verifies the HMAC/ttl/nonce and refuses anything off the list.
     sp_rep = sub.add_parser("repair", help="push a signed, allowlisted repair plan to a bee")
     sp_rep.add_argument("node", nargs="+", help="bee to repair (e.g. masjid)")
-    sp_rep.add_argument("--op", action="append", required=True, metavar="OP",
-                        help="cli_update | agent_restart | reap_duplicates | service_restart (repeatable, run in order)")
+    sp_rep.add_argument("--op", action="append", default=None, metavar="OP",
+                        help="cli_update | agent_restart | reap_duplicates | service_restart | selftest (repeatable, run in order) — "
+                             "not needed when only --set is given (that implies llm_config)")
+    sp_rep.add_argument("--set", action="append", default=None, metavar="K=V",
+                        help="a resource setting for llm_config (repeatable; implies --op llm_config): "
+                             "threads | np | ctx | ngl | host — e.g. --set threads=2 --set ctx=8192")
     sp_rep.add_argument("--unit", default=None,
                         help="systemd unit for --op service_restart (allowlisted: llama.service, ollama.service, mcp-bridge.service, …)")
     sp_rep.add_argument("--reason", default=None, help="why — recorded on the hub")

@@ -649,7 +649,13 @@ router.post('/update-all', express.json(), (req, res) => {
 // op installs the CURRENT CLI into the user's OWN ~/.local install, which
 // the user CAN write. It never escalates privilege and never touches the
 // root-owned copy.
-const REPAIR_OPS = new Set(['cli_update', 'agent_restart', 'reap_duplicates', 'service_restart', 'selftest',
+const REPAIR_LLM_KEYS = new Set(['threads', 'np', 'ctx', 'ngl', 'host']);
+const REPAIR_LLM_HOSTS = new Set(['0.0.0.0', '127.0.0.1']);
+// Mirrors _LLM_CFG_SPEC mins on the bee — the bee re-validates anyway
+// (defense in depth), but a plan the hub can already see is bogus should
+// never be signed.
+const REPAIR_LLM_MIN = { threads: 0, np: 1, ctx: 1, ngl: 0 };
+const REPAIR_OPS = new Set(['cli_update', 'agent_restart', 'reap_duplicates', 'service_restart', 'selftest', 'llm_config',
                             'bootstrap_user_install']);
 const REPAIR_UNITS = new Set(['llama.service', 'llama-server.service', 'ollama.service',
                               'mcp-bridge.service', 'mcp-web-server.service',
@@ -679,6 +685,33 @@ router.post('/agents/:nodeId/repair', express.json(), (req, res) => {
     // `force` is the operator's explicit, signature-covered authorization to
     // apply an update whose review verdict was "suspicious". Boolean only.
     if (name === 'cli_update') return { op: name, force: o.force === true };
+    // llm_config carries its payload — the RESOURCE knobs only (see the
+    // bee's REPAIR_LLM_KEYS). The bee re-validates every key/value with
+    // the same _llm_config_coerce the local CLI uses; this gate just
+    // refuses junk before it is signed.
+    if (name === 'llm_config') {
+      const set = o.set;
+      if (!set || typeof set !== 'object' || Array.isArray(set)) return null;
+      const keys = Object.keys(set);
+      if (keys.length < 1 || keys.length > 8) return null;
+      const clean = {};
+      for (const k of keys) {
+        if (!REPAIR_LLM_KEYS.has(k)) return null;
+        const v = set[k];
+        if (k === 'host') {
+          if (typeof v !== 'string' || !REPAIR_LLM_HOSTS.has(v)) return null;
+          clean[k] = v;
+          continue;
+        }
+        // "threads=all" is the documented spelling of every core → 0
+        let n = v;
+        if (k === 'threads' && typeof v === 'string' && ['all', 'max'].includes(v.toLowerCase())) n = 0;
+        if (typeof n !== 'number' || !Number.isInteger(n)) return null;
+        if (n < (REPAIR_LLM_MIN[k] ?? 0)) return null;
+        clean[k] = n;
+      }
+      return { op: name, set: clean };
+    }
     return { op: name };
   });
   if (clean.some(o => !o)) {
