@@ -387,13 +387,41 @@ class TestSetupToolCli:
         assert "would write" in out
         assert not (tmp_path / ".config" / "opencode" / "opencode.jsonc").exists()
 
-    def test_json_carries_the_record_and_the_actions(self, capsys):
+    def test_json_carries_the_record_and_the_actions(
+            self, capsys, monkeypatch):
+        """The JSON door is what a script reads — so it asserts the SHAPE,
+        not whether this box happens to have Claude on it.
+
+        The real detector was doing the deciding: a CI runner has no
+        Claude, `_detect_client_tools()` returned `state: "missing"`, the
+        command took its early return and printed `actions: []` — the
+        assertion failed there while passing on every dev box that does
+        have it. Detection is injected; the payload under test is the
+        real one."""
+        monkeypatch.setattr(cli, "_detect_client_tools", lambda: [
+            {"id": "claude", "label": "Claude Code", "state": "ok",
+             "note": "pointed at hivv (fixture)"}])
         ns = cli.build_parser().parse_args(["setup", "claude", "--json"])
         cli.cmd_setup_tool(ns, "claude")
         payload = json.loads(capsys.readouterr().out)
         assert payload["tool"] == "claude"
         assert payload["record"]["id"] == "claude"
         assert payload["actions"], payload
+
+    def test_json_for_a_missing_tool_carries_empty_actions(
+            self, capsys, monkeypatch):
+        """The OTHER half of that door, pinned: not installed ⇒ empty
+        `actions` and the record says so — never a half-configured
+        answer. A script branches on exactly this difference."""
+        monkeypatch.setattr(cli, "_detect_client_tools", lambda: [
+            {"id": "claude", "label": "Claude Code", "state": "missing",
+             "fix": "https://claude.ai/code"}])
+        ns = cli.build_parser().parse_args(["setup", "claude", "--json"])
+        cli.cmd_setup_tool(ns, "claude")
+        payload = json.loads(capsys.readouterr().out)
+        assert payload["tool"] == "claude"
+        assert payload["record"]["state"] == "missing"
+        assert payload["actions"] == []
 
     def test_a_missing_tool_is_reported_never_configured(
             self, tmp_path, monkeypatch, capsys):
