@@ -103,7 +103,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/lib/route-bucket.js` | `api/tests/route-bucket.test.js` |
 | `api/lib/route-factors.js` | `api/tests/free-pools.test.js`, `api/tests/hivv-net-factor.test.js`, `api/tests/route-factors.test.js`, `api/tests/route-verdict.test.js` |
 | `api/lib/route-wisdom.js` | `api/tests/route-wisdom.test.js` |
-| `api/lib/router.js` | `api/tests/cloud-tier.test.js`, `api/tests/dial.test.js`, `api/tests/embed-model.test.js`, `api/tests/eval-snapshot.test.js`, `api/tests/hivv-net-factor.test.js`, `api/tests/key-isolation.test.js`, `api/tests/key-share.test.js`, `api/tests/key-spend-counters.test.js`, `api/tests/key-spend.test.js`, `api/tests/local-budget.test.js`, `api/tests/local-file-keys.test.js`, `api/tests/owner-first.test.js`, `api/tests/privacy-mode.test.js`, `api/tests/route-factors.test.js`, `api/tests/route-prefs.test.js`, `api/tests/route-verdict.test.js`, `api/tests/traffic-count.test.js`, `api/tests/warm-cache.test.js`, `tests/test_chat_attachments.py`, `tests/test_company_privacy.py`, `tests/test_key_spend_controls.py`, `tests/test_ship_event.py` |
+| `api/lib/router.js` | `api/tests/cloud-tier.test.js`, `api/tests/dial.test.js`, `api/tests/embed-model.test.js`, `api/tests/eval-snapshot.test.js`, `api/tests/hivv-net-factor.test.js`, `api/tests/key-isolation.test.js`, `api/tests/key-share.test.js`, `api/tests/key-spend-counters.test.js`, `api/tests/key-spend.test.js`, `api/tests/local-budget.test.js`, `api/tests/local-file-keys.test.js`, `api/tests/owner-first.test.js`, `api/tests/privacy-mode.test.js`, `api/tests/route-factors.test.js`, `api/tests/route-prefs.test.js`, `api/tests/route-verdict.test.js`, `api/tests/thinking-strip.test.js`, `api/tests/traffic-count.test.js`, `api/tests/warm-cache.test.js`, `tests/test_chat_attachments.py`, `tests/test_company_privacy.py`, `tests/test_key_spend_controls.py`, `tests/test_ship_event.py` |
 | `api/lib/routes/hivv-routes.js` | `api/tests/hivv-ownership.test.js` |
 | `api/lib/salah.js` | `api/tests/ritual.test.js`, `api/tests/salah.test.js` |
 | `api/lib/ssrf.js` | `api/tests/interop.test.js`, `api/tests/key-donation.test.js`, `tests/test_muhasabah.py` |
@@ -360,6 +360,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/tests/tailscale-transport.test.js` | *(no static source reference — part of the full suite)* |
 | `api/tests/task-queue.test.js` | `api/lib/task-queue.js` |
 | `api/tests/telemetry.test.js` | `api/lib/telemetry.js` |
+| `api/tests/thinking-strip.test.js` | `api/lib/router.js` |
 | `api/tests/tile.test.js` | `api/routes/tile-routes.js` |
 | `api/tests/tool-profiles.test.js` | `api/lib/toolkit.js` |
 | `api/tests/track.test.js` | *(no static source reference — part of the full suite)* |
