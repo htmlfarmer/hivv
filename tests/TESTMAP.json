@@ -402,6 +402,7 @@
    "api/tests/route-factors.test.js",
    "api/tests/route-prefs.test.js",
    "api/tests/route-verdict.test.js",
+   "api/tests/thinking-strip.test.js",
    "api/tests/traffic-count.test.js",
    "api/tests/warm-cache.test.js",
    "tests/test_chat_attachments.py",
@@ -1425,6 +1426,9 @@
   ],
   "api/tests/telemetry.test.js": [
    "api/lib/telemetry.js"
+  ],
+  "api/tests/thinking-strip.test.js": [
+   "api/lib/router.js"
   ],
   "api/tests/tile.test.js": [
    "api/routes/tile-routes.js"

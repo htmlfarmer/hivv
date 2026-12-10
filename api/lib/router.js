@@ -2914,7 +2914,10 @@ class AIRouter {
                                     }
                                 }
                             }
-                            outputLine = 'data: ' + JSON.stringify(parsed);
+                            // NOTE: outputLine is stringified AFTER the thinking-off
+                            // sanitization below — stringifying here (before the
+                            // deletes) made that sanitize dead code: the mutation
+                            // never reached the wire.
 
                             // Count tokens after sanitization
                             if (parsed.choices?.[0]?.delta?.content) {
@@ -2967,10 +2970,17 @@ class AIRouter {
                             // Also sanitize: remove reasoning_content from output even if content exists
                             // UNLESS thinking mode is on
                             if (!(options.gen?.thinking)) {
-                                if (choice?.delta?.reasoning_content !== undefined && choice.delta?.reasoning_content === '') {
+                                if (choice?.delta?.reasoning_content !== undefined) {
                                     delete choice.delta.reasoning_content;
                                 }
                             }
+
+                            // Stringify LAST: every mutation above (model-name
+                            // sanitize, the reasoning strip) has to happen before
+                            // this line, or the frame written to the client is the
+                            // pre-sanitize one and the deletes above never reach
+                            // the wire.
+                            outputLine = 'data: ' + JSON.stringify(parsed);
                         } catch {}
                     } else if (line.startsWith('data: ')) {
                         // [DONE] or other marker — don't forward upstream's [DONE]; the

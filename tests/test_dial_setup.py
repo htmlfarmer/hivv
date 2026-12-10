@@ -246,7 +246,18 @@ class TestEndpointPure:
     def test_opencode_config_for_sets_url(self):
         cfg = cli._opencode_config_for("http://127.0.0.1:9999/v1")
         assert cfg["providers"]["hivv"]["settings"]["baseURL"] ==             "http://127.0.0.1:9999/v1"
-        assert len(cfg["providers"]["hivv"]["models"]) == 5
+        # Every ROUTE ALIAS must survive the rewrite - that is the contract
+        # this helper exists for. It used to assert a bare len(...) == 5,
+        # which pinned only the COUNT and would have blocked the pinned
+        # model entries added 2026-12-10; a count says nothing about WHICH
+        # entries are there.
+        models = cfg["providers"]["hivv"]["models"]
+        for alias in ("auto", "smart", "fast", "cheap", "private"):
+            assert alias in models, f"route alias {alias} missing after rewrite"
+        assert models["smart"]["modelID"] == "auto"
+        assert models["smart"]["body"]["route"]["mode"] == "quality"
+        # and the pinned entries ride along with the rewrite too
+        assert models["gemma4"]["modelID"] == "gemma-4-E2B-it-Q4_K_M"
 
     def test_opencode_config_for_is_a_deep_copy(self):
         cfg = cli._opencode_config_for("http://mutated/v1")

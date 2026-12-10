@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**912 files** · **873 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**913 files** · **874 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -536,6 +536,7 @@ _live-gateway test suite (node:test — needs a running gateway)_
 - `api/tests/tailscale-transport.test.js` — api/tests/tailscale-transport.test.js — the hive must be able to SEE and
 - `api/tests/task-queue.test.js` — api/tests/task-queue.test.js — the DISTRIBUTED TASK FOUNDATION.
 - `api/tests/telemetry.test.js` — api/tests/telemetry.test.js — the DEEPER TELEMETRY core.
+- `api/tests/thinking-strip.test.js` — api/tests/thinking-strip.test.js — the reasoning strip actually reaches
 - `api/tests/tile.test.js` — api/tests/tile.test.js — pins the keyless map:
 - `api/tests/tool-profiles.test.js` — api/tests/tool-profiles.test.js — the speed/context-window lever.
 - `api/tests/tool-stream.test.js` — api/tests/tool-stream.test.js — THE OWNERSHIP LAW of the streaming tool loop.

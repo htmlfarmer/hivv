@@ -82,6 +82,33 @@ test('the input parts become text', () => {
     assert.equal(body.messages[0].content, 'first\nsecond');
 });
 
+// ── reasoning -> thinking (the coercion that used to force thinking OFF) ──
+test('reasoning OBJECTS become a real thinking boolean', () => {
+    // OpenAI's Responses API sends reasoning as an OBJECT. The chat door
+    // coerces thinking with `=== true || === 'true' || === '1'`, so passing
+    // the object across read as FALSE — a client that explicitly asked for
+    // reasoning was answered with thinking switched off.
+    assert.equal(adapter.toChatBody({ reasoning: { effort: 'high' } }).thinking, true);
+    assert.equal(adapter.toChatBody({ reasoning: {} }).thinking, true);
+    assert.equal(adapter.toChatBody({ reasoning: { effort: 'none' } }).thinking, false);
+});
+
+test('reasoning booleans and strings cross as themselves', () => {
+    assert.equal(adapter.toChatBody({ reasoning: true }).thinking, true);
+    assert.equal(adapter.toChatBody({ reasoning: false }).thinking, false);
+    assert.equal(adapter.toChatBody({ reasoning: 'none' }).thinking, false);
+    assert.equal(adapter.toChatBody({ reasoning: '' }).thinking, false);
+    assert.equal(adapter.toChatBody({ reasoning: 'high' }).thinking, true);
+});
+
+test('an ABSENT reasoning field sets no thinking at all', () => {
+    // Absent must stay absent: the hub's own default decides, and forcing
+    // thinking:false here would override it for every client that never
+    // mentioned reasoning.
+    assert.ok(!('thinking' in adapter.toChatBody({})));
+    assert.ok(!('thinking' in adapter.toChatBody({ reasoning: null })));
+});
+
 test('a function call in the input is replayed as a tool call', () => {
     const body = adapter.toChatBody({
         input: [

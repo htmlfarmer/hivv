@@ -221,11 +221,17 @@ Canonical snippet (mirrored at `https://hivv.org/opencode-hivv.jsonc`):
       "package": "@opencode/ai/providers/openai-compatible",
       "settings": { "baseURL": "https://hivv.org/v1" },
       "models": {
-        "auto":    { "name": "HIVV Auto", "capabilities": { "tools": true } },
-        "smart":   { "modelID": "auto", "name": "HIVV Smart", "body": { "route": { "mode": "quality" } }, "capabilities": { "tools": true } },
-        "fast":    { "modelID": "auto", "name": "HIVV Fast", "body": { "route": { "mode": "fast" } }, "capabilities": { "tools": true } },
-        "cheap":   { "modelID": "auto", "name": "HIVV Cheap", "body": { "route": { "mode": "cost" } }, "capabilities": { "tools": true } },
-        "private": { "modelID": "auto", "name": "HIVV Private", "body": { "route": { "mode": "private" } }, "capabilities": { "tools": true } }
+        "auto":    { "name": "HIVV Auto", "body": { "thinking": true }, "capabilities": { "tools": true } },
+        "smart":   { "modelID": "auto", "name": "HIVV Smart", "body": { "route": { "mode": "quality" }, "thinking": true }, "capabilities": { "tools": true } },
+        "fast":    { "modelID": "auto", "name": "HIVV Fast", "body": { "route": { "mode": "fast" }, "thinking": true }, "capabilities": { "tools": true } },
+        "cheap":   { "modelID": "auto", "name": "HIVV Cheap", "body": { "route": { "mode": "cost" }, "thinking": true }, "capabilities": { "tools": true } },
+        "private": { "modelID": "auto", "name": "HIVV Private", "body": { "route": { "mode": "private" }, "thinking": true }, "capabilities": { "tools": true } },
+        "gemma4":         { "modelID": "gemma-4-E2B-it-Q4_K_M", "name": "HIVV Gemma 4 (Q4)",  "body": { "thinking": true }, "capabilities": { "tools": true } },
+        "gemma4-q8":      { "modelID": "gemma-4-E2B-it-Q8_0",   "name": "HIVV Gemma 4 (Q8)",  "body": { "thinking": true }, "capabilities": { "tools": true } },
+        "gemma4-qat":     { "modelID": "gemma-4-E2B-it-qat-GGUF:UD-Q4_K_XL", "name": "HIVV Gemma 4 (UD-Q4-K-XL)", "body": { "thinking": true }, "capabilities": { "tools": true } },
+        "gemma4-unsloth": { "modelID": "unsloth/gemma-4-E2B-it-GGUF", "name": "HIVV Gemma 4 (unsloth)", "body": { "thinking": true }, "capabilities": { "tools": true } },
+        "qwen3-0.6b":     { "modelID": "Qwen3-0.6B-Q4_K_M",     "name": "HIVV Qwen3 0.6B",    "body": { "thinking": true }, "capabilities": { "tools": true } },
+        "qwen3-1.7b":     { "modelID": "Qwen3-1.7B-Q4_K_M",     "name": "HIVV Qwen3 1.7B",    "body": { "thinking": true }, "capabilities": { "tools": true } }
       }
     }
   },
@@ -235,6 +241,10 @@ Canonical snippet (mirrored at `https://hivv.org/opencode-hivv.jsonc`):
 
 - Provider id `hivv`; aliases `auto`, `smart`, `fast`, `cheap`, `private` each stamp their
   route mode into the request body — no protocol change.
+- Pinned entries (`gemma4`, `gemma4-q8`, `gemma4-qat`, `gemma4-unsloth`, `qwen3-0.6b`,
+  `qwen3-1.7b`) name an EXACT served model id, so you land on that bee's model instead of
+  whatever `auto` picks. Every entry carries `thinking: true` — OpenCode sees the reasoning;
+  CLI users toggle it with `hivv thinking on|off`.
 - `HIVV_API_KEY` is optional: leave it unset for the anonymous tier (rate-limited).
 - Discover this skill from any OpenCode config with
   `skills: ["https://hivv.org/.well-known/skills/"]`.

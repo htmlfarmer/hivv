@@ -62,6 +62,32 @@ function toChatTool(tool) {
 }
 
 /**
+ * The Responses `reasoning` field -> the chat surface's `thinking` boolean.
+ *
+ * OpenAI's Responses API sends reasoning as an OBJECT ({"effort":"high"}).
+ * The chat door coerces `thinking` with `=== true || === 'true' || === '1'`,
+ * so handing the raw object across made it read as FALSE — a client that
+ * explicitly asked for reasoning was answered with thinking switched off.
+ *
+ *   object (unless effort is "none") -> true
+ *   boolean                          -> itself
+ *   "none" / "" / null               -> false
+ *   any other string                 -> true (it named a level)
+ */
+function reasoningToThinking(reasoning) {
+    if (reasoning === true || reasoning === false) return reasoning;
+    if (reasoning == null) return false;
+    if (typeof reasoning === "object") {
+        const effort = reasoning.effort;
+        if (typeof effort === "string" && effort.toLowerCase() === "none") return false;
+        return true;
+    }
+    const s = String(reasoning).trim().toLowerCase();
+    if (s === "" || s === "none") return false;
+    return true;
+}
+
+/**
  * A Responses request -> the chat body the hub already understands.
  */
 function toChatBody(body) {
@@ -122,7 +148,15 @@ function toChatBody(body) {
     if (b.top_p != null) out.top_p = b.top_p;
     if (b.max_output_tokens != null) out.max_output_tokens = b.max_output_tokens;
     if (b.max_tokens != null) out.max_tokens = b.max_tokens;
-    if (b.reasoning) out.thinking = b.reasoning;
+    // Responses carries `reasoning` — OpenAI sends an OBJECT
+    // ({effort:"high"}), and the chat door coerces thinking with
+    // `=== true || === 'true' || === '1'`, so the raw object reads as FALSE:
+    // a client that explicitly asked for reasoning got thinking switched OFF.
+    // Map it to a real boolean: object (unless effort is "none") -> on,
+    // boolean -> itself, string "none"/"" -> off.
+    if (b.reasoning !== undefined && b.reasoning !== null) {
+        out.thinking = reasoningToThinking(b.reasoning);
+    }
     if (Array.isArray(b.tools) && b.tools.length) {        out.tools = b.tools.map(toChatTool);    }
     if (b.tool_choice) {
         out.tool_choice = typeof b.tool_choice === 'string'
@@ -522,6 +556,7 @@ function closeResponsesStream(state) {
 module.exports = {
     toChatTool,
     toChatBody,
+    reasoningToThinking,
     toResponseBody,
     toResponseEvents,
     chatFrameToResponses,
