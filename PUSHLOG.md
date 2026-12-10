@@ -26,6 +26,14 @@ EVERY push. `git pull` delivers it, exactly like MOVES.
 
 ## Entries (newest first)
 
+### 2026-12-10 — ai-opencode-tools (fix(tool-loop): THE OWNERSHIP LAW — the hub executes only the tools IT attached)
+
+- **Shipping:** the hub's tool-stream interceptor used to hold back EVERY tool_call frame, but a client that brought its OWN tools (OpenCode's tool sessions over `/v1`) must run them itself — now the hub only intercepts frames for tools IT attached, and client-owned tool frames pass straight through, so OpenCode tool sessions work again. Also: `timezone_convert` accepts `to_timezone`/`target_timezone` as argument names, and `_strip_js_comments` now handles same-line `/* */` comments (the bug had hidden 1537 lines of server.js from source scans).
+- **Touching:** `api/lib/tool-stream.js` · `api/server.js` · `api/lib/toolkit.js` · `api/tests/tool-stream.test.js` · `tests/test_toolkit.py`. **Rebase before editing these.**
+- **Heads-up:** **DEPLOY PENDING** — pairs with branch `ai-opencode-thinking` (merge both, then deploy). No migration. Bee-side `public_html/hivv-tools.py` still has the `to_timezone` gap — follow-up needed.
+- **Learned:** **never symlink `node_modules` into a checkout that runs `npm ci`** — it wiped production's copy; restored from the lockfile.
+
+
 ### 2026-12-10 — ai-realip (fix(llm): HALF the cores by default — maria served chat at 400% — + `llm_config`: push config fixes to remote bees)
 
 - **Shipping:** llama.cpp's own default is EVERY logical core, and `llm config` never wrote `threads`, so `_llm_extra_args` emitted no `-t` at all — maria's 4-thread i5-4430 pinned 400% serving a 0.6B model. **The law now: unset = HALF the cores (min 1); `threads=0`/`all`/`max` = the explicit opt-in to every core; unset != 0.** NEW `_llm_config_coerce` is the ONE validator for `--set`, `hivv set` AND the remote op (spec min threads 1→0 — the opt-in was un-writable). **NEW repair op `llm_config`** (bee `REPAIR_LLM_KEYS` + hub mirror in `control-routes.js`): push RESOURCE knobs only — threads/np/ctx/ngl/host (host allowlisted 0.0.0.0|127.0.0.1; NO port/model/api_key/extra — raw argv is the shell hole) — via `hivv repair <bee> --set K=V` (`--op` no longer required with `--set`); saves config, restarts ONLY an already-serving LLM (never starts a stopped one), one llm_config per plan, validated after signature check. **`_llm_sync_unit_argv` closes the systemd baked-argv gap**: config + restart never applied on Linux (the launchd twin shipped 2026-12-03) — start now patches the unit's resource knobs from config before `systemctl start`, daemon-reload only on change, moves only what config SAYS (absent key never shrinks a chosen ctx), never model/--port/GPU env, refuses foreign/continuation/%-specifier units. Files I own: `public_html/hivv-cli.py`, `api/routes/control-routes.js`, NEW `tests/test_llm_threads.py` (36), `tests/test_upgrade_review.py` (REPAIR_OPS pin), generated TESTMAP/FILE_INDEX/HIVV_DATA_CATALOG.

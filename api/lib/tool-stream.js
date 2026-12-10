@@ -28,6 +28,37 @@
 //
 // This mirrors what LiteLLM's proxy does for OpenAI-compatible clients.
 //
+// ── THE OWNERSHIP LAW (2026-12-08) ────────────────────────────────────────
+//
+// The hub may only EXECUTE tool calls for tools IT attached to the request.
+// A client that sends its OWN `tools` array (OpenCode, Cline, any
+// OpenAI-compatible client with its own tools) gets nothing attached by the
+// hub — so every tool_call in the response belongs to the CLIENT and must be
+// FORWARDED untouched: the client executes it and posts the tool result back
+// with its next request.
+//
+// Before this law, the interceptor held EVERY tool_call frame and the hub
+// ran it hub-side: the model called the client's `execute`, the hub's
+// toolkit answered `unknown tool 'execute'`, the model burned its rounds,
+// and the stream ended on finish_reason:"tool_calls" with NO content —
+// every tool-using OpenCode session through hivv.org returned an empty
+// answer (reproduced 3/3 live).
+//
+// The caller says who owns the round via constructor opts:
+//   clientOwnedTools: true  → the client supplied its tools: forward all.
+//   hubToolNames: Set       → the hub's own attached tool names (aliases
+//                             included): hold for hub execution. A name
+//                             NOT in the set is forwarded too (defensive:
+//                             a model hallucinating a tool name the client
+//                             owns must still reach the client).
+//   (neither)               → legacy default: hold everything, as before.
+//
+// ROUND-LEVEL ATOMICITY: one round is resolved to ONE owner (a model only
+// ever sees one tools array, so a mixed round is a hallucination). A
+// client-owned round forwards its held frames in arrival order, then the
+// terminator, and the caller ends the stream — the hub never runs a call
+// the client also saw, and never spends a hub round on it.
+//
 // SSE RULES (learned the hard way — see AGENTS.md)
 // ───────────────────────────────────────────────
 //   · every frame is separated by a blank line (\n\n)
@@ -118,10 +149,20 @@ class ToolStreamInterceptor {
      * @param {object} realRes   the real express response
      * @param {object} opts
      * @param {number} opts.maxRounds  how many model rounds to allow (default 5)
+     * @param {boolean} [opts.clientOwnedTools]  the CLIENT supplied the tools:
+     *   every tool frame belongs to it and is forwarded, never executed.
+     * @param {Iterable<string>} [opts.hubToolNames]  the names (canonical +
+     *   aliases) of the tools the HUB attached: only those are held for hub
+     *   execution; anything else is forwarded. Absent → legacy hold-all.
      */
     constructor(realRes, opts = {}) {
         this.real = realRes;
         this.maxRounds = Math.max(1, parseInt(opts.maxRounds) || 5);
+        this.clientOwnedTools = !!opts.clientOwnedTools;
+        this.hubToolNames = opts.hubToolNames
+            ? new Set([...opts.hubToolNames].map((n) => String(n).toLowerCase()))
+            : null;
+        this._decision = undefined;   // round owner, resolved once (lazily)
         this.buffer = '';             // partial frame, waiting for its separator
         this.heldTools = [];          // tool_call frames (never sent to the client)
         this.heldEnd = [];            // the [DONE] terminator for this round
@@ -213,6 +254,47 @@ class ToolStreamInterceptor {
         return mergeToolCalls(this.toolDeltas);
     }
 
+    /**
+     * Resolve — ONCE — who owns this round's tool calls:
+     *   'client' → they name tools the CLIENT supplied (or a name outside the
+     *              hub's attached set): release() FORWARDS them, with the
+     *              terminator, and the caller ends the stream. The client
+     *              executes them and posts the results back — the hub never
+     *              runs them and never spends a hub round on them.
+     *   'hub'    → they name the hub's own attached tools: release() drops
+     *              the frames (the hub ran them) — the classic loop.
+     *   null     → this round asked for no tools.
+     * Resolved lazily so the caller (before release) and release() itself
+     * always see the same answer.
+     */
+    _resolveRound() {
+        if (this._decision !== undefined) return this._decision;
+        this._decision = null;
+        if (this.toolDeltas.length) {
+            if (this.clientOwnedTools) {
+                this._decision = 'client';
+            } else if (this.hubToolNames === null) {
+                // No ownership signal given (legacy construction): hold all,
+                // exactly as this class always has.
+                this._decision = 'hub';
+            } else {
+                const names = this.toolCalls()
+                    .map((c) => String((c.function && c.function.name) || '').toLowerCase());
+                this._decision = (names.length > 0 && names.every((n) => this.hubToolNames.has(n)))
+                    ? 'hub' : 'client';
+            }
+        }
+        return this._decision;
+    }
+
+    /**
+     * True when this round's tool calls belong to the CLIENT: their frames
+     * are (or will be) forwarded untouched and the hub must NOT execute them.
+     */
+    passthroughRound() {
+        return this._resolveRound() === 'client';
+    }
+
     /** True when this round asked for at least one tool. */
     hadToolCalls() {
         return this.toolDeltas.length > 0;
@@ -230,18 +312,85 @@ class ToolStreamInterceptor {
     }
 
     /**
-     * End this round's stream: forward the held terminator so the client's
-     * SSE closes cleanly. The held TOOL frames are dropped, never sent — the
-     * client asked a question, not for a tool call, and it has no idea how to
-     * run one.
+     * End this round's stream.
+     *
+     * The held TOOL frames are forwarded IN ARRIVAL ORDER when the round is
+     * client-owned (they belong to the client — it executes them and sends
+     * the results back with its next request), or dropped, never sent, when
+     * the round is hub-owned (the hub ran them — the client asked a question,
+     * not for a tool call). Either way the held terminator is forwarded
+     * LAST, so the client's SSE closes cleanly and finish_reason always
+     * arrives after the frames it describes.
      */
     release() {
+        const decision = this._resolveRound();
+        const heldTools = this.heldTools;
         const held = this.heldEnd;
-        this.heldEnd = [];
         this.heldTools = [];
+        this.heldEnd = [];
+        if (decision === 'client') {
+            for (const frame of heldTools) this._forward(frame);
+        }
         for (const frame of held) this._forward(frame);
         return held.length;
     }
+}
+
+// ── who owns a tool call ──────────────────────────────────────────────────
+
+const toolkit = require('./toolkit');
+
+/**
+ * THE OWNERSHIP LAW, decided once per request: which tool calls may the hub
+ * EXECUTE, and which belong to the CLIENT?
+ *
+ * @param {*} tools         the raw `tools` from the request body
+ * @param {*} effectiveTools  what resolveToolAttachment() decided to attach
+ * @returns {{clientOwned: boolean, hubNames: Set<string>|null,
+ *           hubOwns: (tc: object) => boolean}}
+ *   · clientOwned  — the CLIENT supplied its own tools array; the hub
+ *                    attached nothing, so EVERY tool_call is forwarded
+ *                    untouched and never run hub-side.
+ *   · hubNames     — the names the HUB attached (canonical + aliases), or
+ *                    null when the hub attached nothing of its own.
+ *   · hubOwns(tc)  — true only for a call naming a tool the hub attached.
+ *
+ * The third state matters: a request that opted OUT of tools (tools:false /
+ * X-Hivv-Tools: off) also has hubNames === null, but clientOwned false — the
+ * caller's existing "opted out" branch must keep handling it before any
+ * forwarding happens, so opted-out frames are never handed to a client that
+ * explicitly refused tools.
+ */
+function toolOwnership(tools, effectiveTools) {
+    const toolsAttached = Array.isArray(effectiveTools) && effectiveTools.length > 0;
+    if (!toolsAttached) {
+        return { clientOwned: false, hubNames: null, hubOwns: () => false };
+    }
+    if (Array.isArray(tools) && tools.length) {
+        // The client sent its OWN tools — the hub attached none of its own.
+        return { clientOwned: true, hubNames: null, hubOwns: () => false };
+    }
+    const hubNames = new Set();
+    for (const t of effectiveTools) {
+        const nm = t && t.function && t.function.name;
+        if (!nm) continue;
+        hubNames.add(String(nm).toLowerCase());
+        // An alias of an attached tool is still the hub's tool: a model may
+        // legally call `calc` for the attached `calculator`.
+        const resolved = toolkit.resolveTool(nm);
+        if (resolved) {
+            hubNames.add(String(resolved.name).toLowerCase());
+            for (const a of (resolved.aliases || [])) hubNames.add(String(a).toLowerCase());
+        }
+    }
+    return {
+        clientOwned: false,
+        hubNames,
+        hubOwns: (tc) => {
+            const fn = (tc && (tc.function || tc.function_)) || {};
+            return !!(fn.name && hubNames.has(String(fn.name).toLowerCase()));
+        },
+    };
 }
 
 module.exports = {
@@ -250,4 +399,5 @@ module.exports = {
     classifyFrame,
     mergeToolCalls,
     ToolStreamInterceptor,
+    toolOwnership,
 };

@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**911 files** · **872 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**912 files** · **873 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -538,6 +538,7 @@ _live-gateway test suite (node:test — needs a running gateway)_
 - `api/tests/telemetry.test.js` — api/tests/telemetry.test.js — the DEEPER TELEMETRY core.
 - `api/tests/tile.test.js` — api/tests/tile.test.js — pins the keyless map:
 - `api/tests/tool-profiles.test.js` — api/tests/tool-profiles.test.js — the speed/context-window lever.
+- `api/tests/tool-stream.test.js` — api/tests/tool-stream.test.js — THE OWNERSHIP LAW of the streaming tool loop.
 - `api/tests/track.test.js` — api/tests/track.test.js — /track/ : the per-bee tracker, and the honesty
 - `api/tests/traffic-count.test.js` — api/tests/traffic-count.test.js — pins the SERVED-TRAFFIC accounting.
 - `api/tests/trust-list.test.js` — api/tests/trust-list.test.js — C6: the operator's own trust list.

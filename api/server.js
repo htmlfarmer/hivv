@@ -3288,6 +3288,11 @@ async function chatCompletionsHandler(req, res) {
         // its own tools keeps them.
         const effectiveTools = resolveToolAttachment(req, tools);
         const toolsAttached = Array.isArray(effectiveTools) && effectiveTools.length > 0;
+        // THE OWNERSHIP LAW: the hub executes only the tool calls it asked
+        // for itself. When the client supplied its own `tools`, every
+        // tool_call in the response belongs to the CLIENT and is handed back
+        // untouched — never run hub-side (see lib/tool-stream.js).
+        const toolOwn = toolStreamLib.toolOwnership(tools, effectiveTools);
         const toolMsgList = [HIVV_IDENTITY_MSG, ...(toolsAttached ? [toolSystemMessage(effectiveTools), ...timeSystemMessages(messages)] : []), ...messages];
 
         const useStream = stream === true || stream === 'true' || (req.headers.accept && req.headers.accept.includes('text/event-stream'));
@@ -3359,6 +3364,13 @@ async function chatCompletionsHandler(req, res) {
                         }
                         break;
                     }
+                    // THE OWNERSHIP LAW: only a call naming a tool the HUB
+                    // attached may run hub-side. Anything else belongs to the
+                    // CLIENT — hand the tool_calls response back untouched
+                    // (the client executes it and posts the results with its
+                    // next request). `break` returns it from the loop below,
+                    // with the receipt the normal exit path attaches.
+                    if (toolCalls.some((tc) => !toolOwn.hubOwns(tc))) break;
                     for (const tc of toolCalls) {
                         const fn = tc.function || tc.function_ || {};
                         let targs = {};
@@ -3498,7 +3510,10 @@ async function chatCompletionsHandler(req, res) {
             const v1StreamMsgs = toolMsgList.slice();
             let result = null;
             for (let round = 0; round < V1_MAX_ROUNDS; round++) {
-                const interceptor = new toolStreamLib.ToolStreamInterceptor(res, { maxRounds: V1_MAX_ROUNDS });
+                const iOpts = { maxRounds: V1_MAX_ROUNDS };
+                if (toolOwn.clientOwned) iOpts.clientOwnedTools = true;
+                else if (toolOwn.hubNames) iOpts.hubToolNames = toolOwn.hubNames;
+                const interceptor = new toolStreamLib.ToolStreamInterceptor(res, iOpts);
                 result = await router.routeWithFailover(v1StreamMsgs, {
                     provider,
                     model,
@@ -3526,6 +3541,17 @@ async function chatCompletionsHandler(req, res) {
                     break;
                 }
                 if (!interceptor.hadToolCalls()) {
+                    interceptor.release();
+                    interceptor.finish();
+                    break;
+                }
+                // THE OWNERSHIP LAW: these tool calls name tools the CLIENT
+                // supplied — release() forwards their frames (in arrival
+                // order, terminator last) and the client executes them,
+                // posting the results back with its next request. The hub
+                // must NOT run them and must not spend a hub round on them:
+                // end the stream cleanly right here.
+                if (interceptor.passthroughRound()) {
                     interceptor.release();
                     interceptor.finish();
                     break;
@@ -3753,6 +3779,11 @@ app.post(['/api/chat', '/v1/chat/stream'], async (req, res) => {
     // — can use every tool without implementing a tool loop of its own.
     const effectiveTools = resolveToolAttachment(req, tools);
     const toolsAttached = Array.isArray(effectiveTools) && effectiveTools.length > 0;
+    // THE OWNERSHIP LAW: the hub executes only the tool calls it asked for
+    // itself. When the client supplied its own `tools`, every tool_call in
+    // the response belongs to the CLIENT and is handed back untouched —
+    // never run hub-side (see lib/tool-stream.js).
+    const toolOwn = toolStreamLib.toolOwnership(tools, effectiveTools);
 
         // ── Tool executor: runs a tool call and returns the result ──────────────
         //
@@ -3973,7 +4004,12 @@ app.post(['/api/chat', '/v1/chat/stream'], async (req, res) => {
                 }
                 const assistantMsg = data.data?.choices?.[0]?.message;
                 const toolCalls = assistantMsg?.tool_calls;
-                if (toolCalls && toolCalls.length) {
+                // THE OWNERSHIP LAW — decide BEFORE counting: a round that
+                // will be handed back untouched names tools the CLIENT owns;
+                // those did not run on the hub, so they are not hub-run tools.
+                const clientOwnedRound = !!(toolsAttached && toolCalls && toolCalls.length
+                    && toolCalls.some((tc) => !toolOwn.hubOwns(tc)));
+                if (toolCalls && toolCalls.length && !clientOwnedRound) {
                     toolCallCount += toolCalls.length;
                     for (const tc of toolCalls) {
                         const nm = tc && tc.function && tc.function.name;
@@ -4033,6 +4069,20 @@ app.post(['/api/chat', '/v1/chat/stream'], async (req, res) => {
                     lastData = data.data;
                     continue;
                 }
+                if (clientOwnedRound) {
+                    // THE OWNERSHIP LAW: these calls name tools the CLIENT
+                    // supplied — hand the tool_calls response back untouched,
+                    // exactly as OpenAI would. The client executes them and
+                    // posts the results with its next request. execToolCall
+                    // is never reached for them, and no hub round is spent.
+                    lastData = data.data;
+                    const usage = data.data?.usage || {};
+                    orch.trackRequest(usage.total_tokens || 0, 0, data.provider || provider || 'unknown');
+                    const t = usageTracker.estimateFromCompletion(data.data, msgList);
+                    _logChatUsage({ keyId: data.keyId, providerId: data.providerId, servedModel: data.servedModel,
+                                    inputTokens: t.inputTokens, outputTokens: t.outputTokens });
+                    break;
+                }
                 // Execute each tool call on hub and append results to messages
                 for (const tc of toolCalls) {
                     const result = await execToolCall(tc);
@@ -4065,7 +4115,10 @@ app.post(['/api/chat', '/v1/chat/stream'], async (req, res) => {
         let toolCallCount = 0;
         const usedToolNames = [];
         for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
-            const interceptor = new toolStreamLib.ToolStreamInterceptor(res, { maxRounds: MAX_TOOL_ROUNDS });
+            const iOpts = { maxRounds: MAX_TOOL_ROUNDS };
+            if (toolOwn.clientOwned) iOpts.clientOwnedTools = true;
+            else if (toolOwn.hubNames) iOpts.hubToolNames = toolOwn.hubNames;
+            const interceptor = new toolStreamLib.ToolStreamInterceptor(res, iOpts);
             result = await router.routeWithFailover(streamMsgList, {
                 provider,
                 model,
@@ -4094,6 +4147,17 @@ app.post(['/api/chat', '/v1/chat/stream'], async (req, res) => {
             // No tool call → this round IS the answer. Release the held
             // frames (its [DONE]) and close the stream.
             if (!interceptor.hadToolCalls()) {
+                interceptor.release();
+                interceptor.finish();
+                break;
+            }
+            // THE OWNERSHIP LAW: these tool calls name tools the CLIENT
+            // supplied — release() forwards their frames (in arrival order,
+            // terminator last) and the client executes them, posting the
+            // results back with its next request. The hub must NOT run them
+            // (execToolCall is never reached) and must not spend a hub round
+            // on them: end the stream cleanly right here.
+            if (interceptor.passthroughRound()) {
                 interceptor.release();
                 interceptor.finish();
                 break;
