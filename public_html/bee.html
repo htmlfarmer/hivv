@@ -351,7 +351,7 @@ function loadLoginPageInfo() {
 
   HIVV.fetchIPInfo().then(data => {
     $('#infoIp').textContent = data.ip || 'Unavailable';
-    const loc = [data.city, data.region, data.postal].filter(Boolean).join(', ');
+    const loc = [data.city, data.region, data.country_name || data.country, data.postal].filter(Boolean).join(', ');
     $('#infoLocation').textContent = loc || 'Unknown location';
   });
 
@@ -471,7 +471,7 @@ function loadMyInfo() {
 
   HIVV.fetchIPInfo().then(data => {
     $('#myIp').textContent = data.ip || 'Unavailable';
-    const loc = [data.city, data.region, data.postal].filter(Boolean).join(', ');
+    const loc = [data.city, data.region, data.country_name || data.country, data.postal].filter(Boolean).join(', ');
     $('#myLocation').textContent = loc || 'Unknown';
   });
 }

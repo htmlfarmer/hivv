@@ -5681,7 +5681,10 @@ app.post('/api/nodes/register', async (req, res) => {
       });
     }
 
-    const node = orch.registerNode({ ...body, id: beeId, name: body.name || beeId });
+    const node = orch.registerNode({ ...body, id: beeId, name: body.name || beeId,
+      // Same law as the heartbeat: the bee's real address (CF-Connecting-IP),
+      // so a fresh register is correct before the first beat lands.
+      public_ip: require('./lib/request-ip').publicIpOf(req) });
     // Enrol the per-node secret used to gate inbox access (adopts the bee's
     // value, or issues one the bee picks up on its next heartbeat).
     const regSecretBefore = node.secret, regSeenBefore = node.secret_seen;
@@ -5899,8 +5902,10 @@ app.post('/api/nodes/:id/heartbeat', (req, res) => {
   if (node.secret !== hbSecretBefore || node.secret_seen !== hbSeenBefore) {
     try { orch._saveNodes(); } catch (_e) {}
   }
-  // Capture public IP from the request (this is the IP as seen from the internet)
-  const public_ip = (req.ip || req.connection?.remoteAddress || '').replace(/^::ffff:/, '');
+  // The bee's OWN public address — not req.ip: behind Cloudflare that
+  // resolves to the CF edge box (found 2026-12-09: maria's "public ip"
+  // was 172.71.x, Cloudflare's). publicIpOf prefers CF-Connecting-IP.
+  const public_ip = require('./lib/request-ip').publicIpOf(req);
   const updated = orch.updateHeartbeat(beeId, req.body || {}, { public_ip });
   if (!updated) return res.status(404).json({ error: 'Node not found' });
   // Quarantined (crash-loop auto-stop or operator action): accept the poll

@@ -20,8 +20,9 @@ else falls back to RELAY exactly as it did before. How that is wired:
      instead of leaving peers dialing a dead 100.x forever.
          public_html/hivv-cli.py → _tailscale_ip()  (cached 5 min,
          failures cached too — a box with no tailscale pays nothing)
-     The `public_ip` field the hub shows is still the HUB'S Cloudflare
-     edge IP, not the bee's own — it is not routable for that bee.
+     The `public_ip` field used to be the HUB'S Cloudflare edge IP
+     (fixed 2026-12-09 — it is now the bee's own address, captured from
+     CF-Connecting-IP; see tests/test_public_ip.py).
 
   2. The direct path dials through `_dial_ip(node)` — VPN first, then
      LAN, then the registered ip:

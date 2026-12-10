@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**906 files** · **867 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**908 files** · **869 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -256,6 +256,7 @@ _the engines — router, policy gate, toolkit, honey, telemetry, task queue, cli
 - `api/lib/redis-sessions.js` — api/lib/redis-sessions.js — the REDIS SESSION LAYER (D2 follow-through).
 - `api/lib/redis-test.js` — api/lib/redis-test.js — D2: Redis connectivity test (sessions not migrated yet).
 - `api/lib/relay.js` — api/lib/relay.js — hub-mediated inference jobs for NAT'd volunteer nodes.
+- `api/lib/request-ip.js` — api/lib/request-ip.js — the address a request ACTUALLY came from.
 - `api/lib/request-provenance.js` — api/lib/request-provenance.js — record EVERY HIVV request with rich,
 - `api/lib/responses-adapter.js` — api/lib/responses-adapter.js - the OpenAI RESPONSES API, spoken by HIVV.
 - `api/lib/responses-door.js` — api/lib/responses-door.js - the /v1/responses surface.
@@ -1207,6 +1208,7 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_private_routes.py` — Private-mode route partition drift test (HIVV_PRIVATE_PLAN.md D1).
 - `tests/test_propose_cli.py` — The contributor path: `hivv propose` and `hivv contribute`.
 - `tests/test_propose_funnel_cli.py` — Regression tests: `hivv propose` + `hivv proposals` (the proposal funnel).
+- `tests/test_public_ip.py` — The bee's OWN public address, and its city + state + country.
 - `tests/test_pulse.py` — Regression tests for HIVV-PULSE (scripts/pulse/pulse.py).
 - `tests/test_pulse_duration.py` — S8 — PULSE v1 duration prediction (HIVV_BACKLOG §S8).
 - `tests/test_pushlog.py` — tests/test_pushlog.py — the cross-session push channel.

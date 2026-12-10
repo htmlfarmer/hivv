@@ -25,6 +25,12 @@ EVERY push. `git pull` delivers it, exactly like MOVES.
 5. Keep entries short. This file is read by busy sessions, not archived prose.
 
 ## Entries (newest first)
+
+### 2026-12-10 — ai-realip (fix(address): show the bee OWN public ip + city/state/country, not the)
+
+- **Shipping:** maria showed a local/wrong ip: heartbeat stored req.ip which behind Cloudflare IS the CF edge box (172.71.x). NEW api/lib/request-ip.js publicIpOf(): CF-Connecting-IP wins, req.ip fallback, loopback never, junk refused. Wired into register + heartbeat; orchestrator carries public_ip ACROSS re-register (was blanked every re-register). CLI card leads with global addr + fixed None (public) bug; nodes/command-center/control/track/bee pages show public ip first and city+region+country. Files I own: api/lib/request-ip.js (new), api/server.js, api/lib/orchestrator.js, public_html/{hivv-cli,nodes,command-center,control,bee}.html, public_html/js/track.js, tests/test_public_ip.py (new, 21 tests). Next actor: no migrations; refresh-generated already run (TESTMAP+FILE_INDEX); deploy.sh is the gate. Learned: fresh worktree has no node_modules -> test_trust_proxy fails pre-existing, bridge NODE_PATH=/var/www/vhosts/hivv.org/api/node_modules.
+- **Touching:** FILE_INDEX.md, HIVV_DATA_CATALOG.md, api/lib/orchestrator.js, api/lib/request-ip.js, api/server.js, public_html/bee.html +9 more
+- **Heads-up:** tier 2 · no migration
 ### 2026-12-09 — ai-note-parser-fix (fix(note): `hivv note` could not parse its own arguments · khoji VERIFIED serving)
 
 - **Shipping:** the follow-up to the dial/stress/balance/note push. **(1) `hivv note <bee> "<msg>"` was DOA** — `node nargs="+"` is greedy and swallowed the message (`node=['ashy','hello','there']`, `message=[]`), so every note died on its own usage line; `ask` has used `nargs="?"` for exactly this reason since it existed. Fixed to match, and `cmd_note` now joins its target as a STRING (a blind `" ".join` on a list would spell the bee `"a s h y"` if the nargs ever changed back). **(2) VERIFIED END-TO-END on the live gateway**: hub door → inbox → agent → `notes.json` → the nudge printing before the next command, with stdout still ONE clean JSON object when the command was `--json` (console law). **(3) khoji, the original bug, CONFIRMED FIXED**: `hivv stats` went 0 → **3 REQS / 22 TOKENS**, and khoji became the BUSIEST bee in the last 90 minutes (3 requests vs masjid's 2). `hivv balance` went `3 serving · 1 idle` → **`4 serving · 0 idle`**, and khoji's "REACHABLE BUT UNUSED" warning is gone.

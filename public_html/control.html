@@ -564,7 +564,7 @@ function renderNodes(nodes) {
         <tr>
           <td class="text-green" style="cursor:pointer" onclick="showNodeDetail('${nd.id}')">${nd.name}</td>
           <td class="text-dim">${nd.id.slice(0,8)}</td>
-          <td>${nd.ip}</td>
+          <td>${nd.public_ip || nd.ip || ''}</td>
           <td><span class="node-status status-${nd.status}">${nd.status}</span></td>
           <td>${nd.metrics.cpu_percent}%</td>
           <td>${nd.metrics.mem_percent}%</td>

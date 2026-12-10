@@ -560,14 +560,14 @@
               <div>
                 <div class="node-name">${escapeHtml(node.name)}</div>
                 <div class="node-id">${escapeHtml(node.id)}</div>
-                ${node.lan_ip ? `<div class="node-ip">${escapeHtml(node.lan_ip)}</div>` : ''}
+                ${(node.public_ip || node.lan_ip) ? `<div class="node-ip">${escapeHtml(node.public_ip || node.lan_ip)}${node.public_ip && node.lan_ip && node.public_ip !== node.lan_ip ? ` <span style="opacity:.6">· ${escapeHtml(node.lan_ip)}</span>` : ''}</div>` : ''}
               </div>
               <span class="node-status ${node.status}">${node.status.toUpperCase()}</span>
             </div>
 
             ${node.location?.city || node.cpu_model ? `
             <div class="node-location">
-              ${node.location?.city ? `<span>${escapeHtml(node.location.city)}, ${escapeHtml(node.location.country)}</span>` : ''}
+              ${node.location?.city ? `<span>${escapeHtml([node.location.city, node.location.region, node.location.country].filter(Boolean).join(', '))}</span>` : ''}
               ${node.cpu_model ? `<span class="cpu-model">${escapeHtml(node.cpu_model)}</span>` : ''}
             </div>
             ` : ''}

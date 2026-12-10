@@ -11456,8 +11456,14 @@ def cmd_tools(args) -> None:
                     tools = n.get("tools", [])
                     name = n.get("name", n.get("node_id", "?"))
                     ip = n.get("lan_ip", n.get("ip", "?"))
-                    loc_city = n.get("location", {}).get("city", "?")
-                    print(f"  \033[33m{loc_city}\033[0m  {', '.join(tools)}  ({name}@{ip})")
+                    _loc = n.get("location") or {}
+                    loc_city = ", ".join(x for x in
+                                         (_loc.get("city"), _loc.get("region"))
+                                         if x) or "?"
+                    # The address you would actually DIAL for those tools —
+                    # _dial_ip (VPN → LAN → registered), not a raw lan_ip
+                    # that is unroutable from another network.
+                    print(f"  \033[33m{loc_city}\033[0m  {', '.join(tools)}  ({name}@{_dial_ip(n) or ip})")
             else:
                 print(f"  \033[2m  no tools shared on the hive yet\033[0m")
                 print(f"  \033[2m  → hivv tools on && hivv tools share\033[0m to share yours")
@@ -13648,7 +13654,11 @@ def cmd_donate(args) -> None:
     disk_free = m.get("disk_free_gb") or 0
     uptime_s = m.get("uptime_s") or 0
     loc = m.get("location") or {}
-    location_str = f"{loc.get('city', '')}, {loc.get('country', '')}" if loc else "unknown"
+    # city + state/region + country — "Moscow, United States" alone reads
+    # like Russia; the region is what disambiguates the town.
+    location_str = (", ".join(x for x in (loc.get('city', ''), loc.get('region', ''),
+                                          loc.get('country', '')) if x)
+                    or "unknown")
 
     print(f"  \033[1mHardware\033[0m")
     print(f"    CPU:       {cpu}  ({cores} cores, load {load})")
@@ -16591,7 +16601,6 @@ def cmd_nodes(args) -> None:
             hb_str = f"{int(hb_age // 3600)}h ago"
         else:
             hb_str = f"{int(hb_age // 86400)}d ago"
-        ip = n.get("lan_ip") or n.get("ip") or "?"
 
         # TPS — from DB (computed by honey sweep from heartbeat token deltas)
         tps_val = n.get("stats", {}).get("tokens_per_sec", 0) or 0
@@ -17021,10 +17030,15 @@ def cmd_node(args) -> None:
             print(f"  \033[33m{_wl}\033[0m")
 
     print(f"\n\033[1m{n.get('name', n.get('id', '?'))}\033[0m ({n.get('id', '?')})")
-    lan_ip = n.get('lan_ip') or n.get('ip', '?')
-    public_ip = n.get('public_ip', '?')
-    if public_ip != '?' and public_ip != lan_ip:
-        print(f"  ip:         {lan_ip} (lan)  /  {public_ip} (public)")
+    lan_ip = n.get('lan_ip') or n.get('ip') or '?'
+    # The GLOBAL address FIRST — it is the one that works from another
+    # network; the LAN address only means something on the same subnet.
+    # `or ''` not `get(..., '?')`: /api/control/nodes sends public_ip: null
+    # for a bee that has never beaten, the key EXISTS so the default never
+    # applied, and the card printed "None (public)".
+    public_ip = n.get('public_ip') or ''
+    if public_ip and public_ip != lan_ip:
+        print(f"  ip:         {public_ip} (public)  /  {lan_ip} (lan)")
     else:
         print(f"  ip:         {lan_ip}")
     # The tunnel address, and whether THIS box could actually use it — a

@@ -880,7 +880,7 @@ async function refreshMapMarkers() {
     if (!loc?.lat || !loc?.lon) continue;
     const color = n.status === 'online' ? '#00ff88' : n.status === 'stale' ? '#ffd93d' : '#ff4757';
     const icon = L.divIcon({ className: '', html: `<div style="width:12px;height:12px;border-radius:50%;background:${color};box-shadow:0 0 8px ${color}"></div>`, iconSize: [12, 12] });
-    L.marker([loc.lat, loc.lon], { icon }).addTo(map).bindPopup(`<b>${_hEsc(n.name)}</b><br>${_hEsc(n.ip)}<br>${_hEsc(n.status)}`);
+    L.marker([loc.lat, loc.lon], { icon }).addTo(map).bindPopup(`<b>${_hEsc(n.name)}</b><br>${_hEsc(n.public_ip || n.ip || '')}<br>${_hEsc(n.status)}`);
   }
 }
 
@@ -1309,7 +1309,7 @@ async function refreshNodes() {
     el.innerHTML += `<div class="node-row">
       <div class="node-dot ${n.status}"></div>
       <div><div class="node-name">${_hEsc(n.name)}</div><div class="node-ip">${_hEsc(n.id)} · <span style="color:${LATEST_VER && n.version !== LATEST_VER ? 'var(--orange)' : 'var(--text-dim)'}">${_hEsc((n.version || '?').replace('0.2.', ''))}${LATEST_VER && n.version !== LATEST_VER ? ' ⚠ behind' : ' ✓'}</span></div></div>
-      <div class="node-ip">${n.ip || n.lan_ip || '?'}</div>
+      <div class="node-ip">${_hEsc(n.public_ip || n.ip || n.lan_ip || '?')}${n.public_ip && (n.lan_ip || n.ip) && n.public_ip !== (n.lan_ip || n.ip) ? ' <span style="opacity:.55">· ' + _hEsc(n.lan_ip || n.ip) + '</span>' : ''}</div>
       <div><span class="tag tag-blue">${(n.local_models||[]).length}</span></div>
       <div><div class="node-bar"><div class="node-bar-fill" style="width:${cpu}%;background:${cpuColor}"></div></div><div style="font-size:.65rem;color:var(--text-dim)">${Math.round(cpu)}%</div></div>
       <div><div class="node-bar"><div class="node-bar-fill" style="width:${mem}%;background:${memColor}"></div></div><div style="font-size:.65rem;color:var(--text-dim)">${Math.round(mem)}%</div></div>

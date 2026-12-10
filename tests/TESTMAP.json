@@ -42,6 +42,7 @@
    "tests/test_leaderboard.py",
    "tests/test_memory.py",
    "tests/test_mind.py",
+   "tests/test_public_ip.py",
    "tests/test_system_activity.py",
    "tests/test_telemetry_tasks_a2a.py",
    "tests/test_toolkit.py"
@@ -837,6 +838,7 @@
    "tests/test_prefs_cli.py",
    "tests/test_propose_cli.py",
    "tests/test_propose_funnel_cli.py",
+   "tests/test_public_ip.py",
    "tests/test_pushlog.py",
    "tests/test_relay_liveness.py",
    "tests/test_release_version.py",
@@ -2006,6 +2008,10 @@
    "public_html/hivv-cli.py"
   ],
   "tests/test_propose_funnel_cli.py": [
+   "public_html/hivv-cli.py"
+  ],
+  "tests/test_public_ip.py": [
+   "api",
    "public_html/hivv-cli.py"
   ],
   "tests/test_pulse.py": [

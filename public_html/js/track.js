@@ -246,7 +246,7 @@
       return '<tr class="tr-row' + open + '" data-bee="' + esc(n.id) + '">'
         + '<td><span class="tr-dot ' + esc(n.status === 'online' ? 'online' : n.status === 'stressed' ? 'stressed' : 'offline') + '"></span>'
         + '<b>' + esc(n.name) + '</b> <span class="tr-dim tr-mono">' + esc((n.version || '').slice(0, 9)) + '</span></td>'
-        + '<td class="tr-dim">' + (n.location ? esc(n.location.city || n.location.country || '') + (n.location.city && n.location.country ? ', ' + esc(n.location.country_code || '') : '') : dash(null)) + '</td>'
+        + '<td class="tr-dim">' + (n.location ? esc([n.location.city, n.location.region].filter(Boolean).join(', ') || n.location.country || '') + (n.location.country && (n.location.city || n.location.region) ? ', ' + esc(n.location.country_code || '') : '') : dash(null)) + '</td>'
         + '<td>' + modelCell + '</td>'
         + '<td>' + now + '</td>'
         + '<td class="tr-num">' + (perf.tps ? perf.tps.toFixed(1) : dash(null)) + '</td>'
@@ -361,7 +361,11 @@
     idRows += kv('home', node.location
       ? esc([node.location.city, node.location.region, node.location.country].filter(Boolean).join(', '))
       : dash(null));
-    idRows += kv('address', node.lan_ip ? '<span class="tr-mono">' + esc(node.lan_ip) + '</span>' + (node.tailscale_ip ? ' · ts <span class="tr-mono">' + esc(node.tailscale_ip) + '</span>' : '') : dash(null));
+    var addrs = [];
+    if (node.public_ip) addrs.push('<span class="tr-mono">' + esc(node.public_ip) + '</span>');
+    if (node.lan_ip && node.lan_ip !== node.public_ip) addrs.push((node.public_ip ? 'lan ' : '') + '<span class="tr-mono">' + esc(node.lan_ip) + '</span>');
+    if (node.tailscale_ip) addrs.push('ts <span class="tr-mono">' + esc(node.tailscale_ip) + '</span>');
+    idRows += kv('address', addrs.length ? addrs.join(' · ') : dash(null));
     idRows += kv('cli version', node.version ? esc(node.version) + ' <span class="tr-dim">' + esc(node.version_date || '') + '</span>' : dash(null));
     idRows += kv('registered', node.registered_at ? ago(node.registered_at) : dash(null));
     idRows += kv('last heartbeat', node.last_heartbeat ? ago(node.last_heartbeat) + ' <span class="tr-dim">(' + num(node.heartbeat_age_s) + 's)</span>' : dash(null));

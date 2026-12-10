@@ -462,6 +462,12 @@ class Orchestrator {
       // Tailscale IPv4 — advertised by the bee so peers can dial the tunnel
       // instead of falling back to RELAY (empty string = no VPN).
       tailscale_ip: nodeData.tailscale_ip || '',
+      // The bee's public address, hub-observed at register/heartbeat.
+      // Carried across re-registers: this object is REBUILT on every
+      // register, so without the existing? fallback a re-register blanked
+      // public_ip until the next heartbeat. "" from the caller = no
+      // observation (local/LAN beat) = keep what we had, never 127.0.0.1.
+      public_ip: nodeData.public_ip || existing?.public_ip || '',
       location: nodeData.location || {},
       cpu_model: nodeData.cpu_model || '',
       // Collaboration
