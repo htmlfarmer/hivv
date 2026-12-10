@@ -386,6 +386,35 @@ test('A: with no rate to read, consecutive timeouts climb a bounded ladder', () 
   assert.strictEqual(r._localTimeoutMs(opts, noRate), 15000);
 });
 
+test('A: a WARM pair climbs the ladder too — a hot cache must not pin the budget', () => {
+  // masjid, 2026-12-10: prefix cache 0.986 on a ~332-token prompt leaves an
+  // uncached remainder of 5, so the warm branch fired on EVERY attempt and
+  // returned the flat 15000ms — skipping the ladder below it — while the
+  // model's own average latency was 14982ms. It timed out on the cap, forever,
+  // and stopped being chosen at all (last successful serve 12:28, four failed
+  // attempts after it).
+  //
+  // The warm path may still skip the ptps sizing (there is nothing to prefill);
+  // it must never skip consecutive-timeout recovery. The assertion that would
+  // have caught the bug is the FIRST one: at(1) was 15000 before the fix.
+  const r = makeRouter();
+  const opts = { timeout: 15000, promptEst: 332 };
+  const warm = { ptps: 59.2, cacheHit: 0.986 };
+  const at = function (streak) {
+    return r._localTimeoutMs(opts, Object.assign({}, warm, { timeoutStreak: streak }));
+  };
+  assert.strictEqual(at(0), 15000, 'no timeouts yet → the base, exactly as before');
+  assert.ok(at(1) > 15000,
+    'a warm pair that keeps timing out must still grow its budget — ' +
+    'returning the base here is the bug that starved masjid');
+  assert.strictEqual(at(1), 30000, 'one timeout buys one doubling, warm or cold');
+  assert.strictEqual(at(2), MAX, 'and it reaches the same cap as the cold path');
+  assert.strictEqual(at(9), MAX, 'bounded however deep the streak runs');
+  // The warm branch must not have changed the NO-TIMEOUT case at all: a warm
+  // bee that answers still gets the plain base.
+  assert.strictEqual(at(0), r._localTimeoutMs(opts, { ptps: 59.2, cacheHit: 0.986, timeoutStreak: 0 }));
+});
+
 test('A: any SUCCESS ends the ladder — a probe, not a probation', () => {
   const NODE = 'ladder-bee';
   const MODEL = 'm';

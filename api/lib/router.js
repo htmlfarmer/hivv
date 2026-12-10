@@ -751,7 +751,22 @@ class AIRouter {
             // A remainder this small costs milliseconds — the base cap covers
             // it, and no measurement is needed to say so. This is what lets a
             // WARM bee take a big prompt on the normal budget.
-            if (uncached < 250) return base;
+            //
+            // BUT THE BUDGET ALSO HAS TO COVER GENERATION, and returning here
+            // skipped the probe ladder below entirely — so a warm-but-slow bee
+            // could never grow its budget, no matter how many times it timed
+            // out. Measured live (masjid, 2026-12-10): prefix cache 0.986 on a
+            // ~332-token prompt leaves an uncached remainder of 5, so this
+            // branch fired EVERY time and returned the flat 15000ms — while the
+            // model's own average latency was 14982ms. It timed out on the cap,
+            // forever, and stopped being chosen at all. The warm path still
+            // skips the ptps sizing (there is nothing to prefill); it must not
+            // skip consecutive-timeout recovery.
+            if (uncached < 250) {
+                const warmRungs = Math.max(0, Math.min(Number(st && st.timeoutStreak) || 0, 3));
+                if (warmRungs === 0) return base;
+                return Math.min(base * Math.pow(2, warmRungs), AIRouter.LOCAL_TIMEOUT_MAX_MS);
+            }
             const ptps = st && Number(st.ptps) > 0 ? Number(st.ptps) : 0;
             if (ptps) {
                 const need = Math.ceil((uncached / ptps) * 1000) + AIRouter.LOCAL_TIMEOUT_GEN_MS;

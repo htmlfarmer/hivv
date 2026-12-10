@@ -30861,26 +30861,62 @@ def cmd_stress(args) -> None:
 CONCENTRATION_LIMIT = 60.0
 
 
-def _reach(ip, port, timeout=0.6):
+def _reach(ip, port, timeout=0.6, attempts=2):
     """(ok, detail) — can we open a socket to ip:port, and if not, why.
 
     The WHY matters: "No route to host" is a missing route (fix the tunnel or
     the address), "Connection refused" is a dead process (start it), and a
     timeout is a firewall. One boolean threw all three away, and they need
     three different fixes.
+
+    TWO ATTEMPTS, because one dropped SYN is not evidence a bee is down.
+    masjid was filed under "UNREACHABLE — timed out" on exactly that while
+    answering /v1/models in 1ms, five times out of five (2026-12-10). A
+    command whose whole purpose is to stop misdiagnosis must not itself
+    produce one — and sending an operator to fix a bee's network when the bee
+    is healthy is the specific failure this exists to prevent.
     """
     if not ip:
         return False, "no address"
-    try:
-        with socket.create_connection((str(ip), int(port)), timeout=timeout):
-            return True, ""
-    except OSError as e:
-        # MUST stay a (bool, str) tuple — returning the bare message here made
-        # every failure read as truthy, so a dead bee reported as reachable.
-        return False, (e.strerror or str(e) or type(e).__name__).lower()
-    except Exception as e:
-        return False, str(e)
+    last = "no address"
+    for attempt in range(max(1, attempts)):
+        try:
+            with socket.create_connection((str(ip), int(port)), timeout=timeout):
+                return True, ""
+        except OSError as e:
+            # MUST stay a (bool, str) tuple — returning the bare message here
+            # made every failure read as truthy, so a dead bee reported as
+            # reachable.
+            last = (e.strerror or str(e) or type(e).__name__).lower()
+        except Exception as e:
+            last = str(e)
+        if attempt + 1 < attempts:
+            time.sleep(0.25)   # let a transient loss clear before judging
+    return False, last
 
+
+def _dial_addrs(n):
+    """Every address worth trying for this bee, PRIMARY FIRST.
+
+    Mirrors api/lib/dial.js dialUrls() — the hub retries the bee's other
+    address on a connection failure, and this command must not be LESS
+    honest than the router it reports on. Either path can be the broken
+    one: khoji's LAN had no route while its tunnel answered in 5ms, and
+    maria's tunnel refuses while its LAN times out. Probing only the
+    preferred address declares a bee unreachable whenever that preferred
+    path is the dead one — the exact misdiagnosis this command exists to
+    prevent.
+    """
+    out = []
+    # Strip EVERY candidate, including _dial_ip's: a whitespace-only lan_ip
+    # is truthy, so it survived unstripped and would have been dialed as a
+    # literal blank host.
+    for a in (str(_dial_ip(n) or "").strip(),
+              str(n.get("tailscale_ip") or "").strip(),
+              str(n.get("lan_ip") or n.get("ip") or "").strip()):
+        if a and a not in out:
+            out.append(a)
+    return out
 
 def cmd_balance(args) -> None:
     """hivv balance — who is carrying the work, who is idle, who is unreachable."""
@@ -30934,23 +30970,36 @@ def cmd_balance(args) -> None:
 
     def _probe(n):
         key = str(n.get("id") or n.get("name") or "").lower()
-        ip = _dial_ip(n)
         label = str(n.get("name") or n.get("id") or "")
+        addrs = _dial_addrs(n)
+        ip = addrs[0] if addrs else ""
         if (label.split(".")[0].lower() == _me) or (ip and ip in _mine):
             ip = "127.0.0.1"
+            addrs = ["127.0.0.1"]
         ports = _node_llm_ports(n)
         if not ports:
             reach[key] = (False, ip, None, "no LLM port advertised")
             return
-        if not ip:
+        if not addrs:
             # No address and not us: we cannot dial it, but the REASON is
             # "there is nothing to dial", which is a different fix from a
             # route that stopped answering. Say which.
             reach[key] = (False, "", ports[0], "no address registered")
             return
         port = ports[0]
-        ok, detail = _reach(ip, port)
-        reach[key] = (ok, ip, port, detail)
+        # Try each address until one answers. The FIRST failure is kept as the
+        # diagnosis: it comes from the preferred path, and "connection refused
+        # on the tunnel" is a more useful signal than whatever the fallback
+        # reported afterwards.
+        first_err = ""
+        for addr in addrs:
+            ok, detail = _reach(addr, port)
+            if ok:
+                reach[key] = (True, addr, port, "")
+                return
+            if not first_err:
+                first_err = detail
+        reach[key] = (False, addrs[0], port, first_err)
 
     if online:
         _threads = [threading.Thread(target=_probe, args=(n,), daemon=True)
