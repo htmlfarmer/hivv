@@ -6468,6 +6468,18 @@ def cmd_agent(stop_event) -> None:
                                        # send it ALWAYS, so a rename lands on
                                        # the next beat and never goes stale.
                                        "name": _display_name(),
+                                       # The LAN address rides EVERY beat for
+                                       # the same reason (khoji, 2026-12-09):
+                                       # lan_ip was register-only, a bee never
+                                       # re-registers, so a DHCP move left the
+                                       # roster dialling an address that no
+                                       # longer routes — and `hivv nodes` then
+                                       # painted this box offline while it
+                                       # heartbeated. Empty is sent too: the
+                                       # hub ignores it (a failed read is not
+                                       # a move), but a REAL address always
+                                       # lands on the next beat.
+                                       "lan_ip": _hb_metrics.get("lan_ip") or "",
                                        "ts": int(time.time()),
                                        "capabilities": capabilities,
                                        "metrics": _hb_metrics,
@@ -16089,6 +16101,18 @@ def _probe_targets(n: dict) -> tuple[list, list]:
     for ip in (n.get("lan_ip"), n.get("ip")):
         if isinstance(ip, str) and ip not in ("", "?") and ip not in ips:
             ips.append(ip)
+    # THE TUNNEL IS THE LAST CANDIDATE — and only when WE have one, exactly
+    # `_dial_ip`'s law: a peer's 100.x is unroutable if our own tailscale is
+    # down, so a box with no tunnel must not spend its probe budget on an
+    # address it cannot reach. Why it exists at all (khoji, 2026-12-09): the
+    # roster's lan_ip goes stale the day a bee's DHCP lease moves, and the
+    # registered address then answers NOTHING while the bee's tunnel answers
+    # in 5ms — reachability judged only by a dead address paints a perfectly
+    # healthy bee red.
+    vpn = n.get("tailscale_ip")
+    if (isinstance(vpn, str) and vpn not in ("", "?") and vpn not in ips
+            and _tailscale_ip()):
+        ips.append(vpn)
     return ips, ports
 
 def _measure_pings(nodes: list, budget: float = 0.7) -> dict:
@@ -16096,8 +16120,10 @@ def _measure_pings(nodes: list, budget: float = 0.7) -> dict:
 
     The hub's ping cache is only filled when someone happens to run
     `hivv reach`, which left the nodes table's PING column permanently blank.
-    One deadline per node (not per attempt) so a totally unreachable bee costs
-    `budget` once, in parallel with the rest — `hivv nodes` stays snappy.
+    One deadline per ADDRESS (not per attempt) so a totally unreachable bee
+    costs `budget` once — and a dead registered address cannot eat the whole
+    slice before its tunnel is tried — in parallel with the rest, so
+    `hivv nodes` stays snappy.
     Best effort: anything we can't connect to simply stays `—` (no fake
     number). Pure LAN/host reachability, same spirit as `hivv reach`."""
     from concurrent.futures import ThreadPoolExecutor
@@ -16106,12 +16132,21 @@ def _measure_pings(nodes: list, budget: float = 0.7) -> dict:
         ips, ports = _probe_targets(n)
         if not ports or not ips:
             return None
-        deadline = time.monotonic() + budget
+        # ONE DEADLINE PER ADDRESS, not per node. A dead address answers
+        # nothing and used to burn the WHOLE budget waiting out its timeout,
+        # so any candidate behind it was never tried — the tunnel fallback
+        # could not fire in exactly the case it was written for (khoji's
+        # stale lan_ip,192.168.1.217, timing out while 100.86.132.95
+        # answered in 5ms). One address ⇒ byte-identical to the old
+        # behaviour; a live TCP connect is ~1ms, so a slice is plenty to
+        # tell "dead" from "slow".
+        per_ip = max(0.15, budget / len(ips))
         for ip in ips:
+            ip_deadline = time.monotonic() + per_ip
             for port in ports:
-                remain = deadline - time.monotonic()
+                remain = ip_deadline - time.monotonic()
                 if remain <= 0.05:
-                    return None
+                    break                      # this address is dead — next one
                 t0 = time.monotonic()
                 try:
                     with socket.create_connection((ip, port), timeout=remain):
@@ -16365,17 +16400,79 @@ def _cached_bee(word: str) -> dict | None:
     return None
 
 
+def _is_this_box(n: dict) -> bool:
+    """Is this roster entry the machine `hivv nodes` is running ON?
+
+    THE BUG IT EXISTS FOR (khoji, 2026-12-09 — *"why does hivv nodes always
+    show khoji down? I'm on it right now."*): when the hub cannot be reached
+    the offline LAN view re-derives every status from a LIVE probe of the
+    address the roster holds — and that address goes stale the day a bee's
+    DHCP lease moves (khoji: 192.168.1.217 → 192.168.1.201). The probe of
+    the dead address failed, so the box RUNNING the command painted ITSELF
+    red while its own agent heartbeated seconds earlier.
+
+    A bee that is executing this process is alive by construction — no probe
+    can tell you more than that. Identity, not reachability: the id is
+    hostname-derived and the name is the label on the same box, so matching
+    either (or the registered hostname) is exact — unlike matching an
+    address, which a stale registration can hand to a DIFFERENT bee.
+    """
+    try:
+        host = socket.gethostname().split(".")[0].lower()
+    except Exception:
+        return False
+    if not host:
+        return False
+    for key in ("id", "name", "hostname"):
+        v = str(n.get(key) or "").split(".")[0].lower()
+        if v and v == host:
+            return True
+    return False
+
+
+def _loopback_ping(n: dict) -> int | None:
+    """ms to THIS box's own tools/model port, or None if none answers.
+
+    The self row gets a real number in the PING column instead of `—`, and
+    `hivv balance`/the hive totals count it like any other measured bee —
+    measured the only honest way, on loopback, because that is the path a
+    command run on this box would actually take.
+    """
+    _, ports = _probe_targets(n)
+    for p in ports:
+        t0 = time.monotonic()
+        try:
+            with socket.create_connection(("127.0.0.1", int(p)), timeout=0.3):
+                return max(1, int((time.monotonic() - t0) * 1000))
+        except OSError:
+            continue
+    return None
+
+
 def _rederive_lan_status(payload: dict) -> None:
     """Re-derive status + pings of a SNAPSHOT by probing the LAN right now.
 
     Only bees with something probeable (an IP and a tools/model port) get
     their status overwritten — a bee with no open port from here keeps its
     cached status, because "unprobeable" is not "offline" (firewalled peers
-    and different-LAN bees would otherwise all flip to red)."""
+    and different-LAN bees would otherwise all flip to red).
+
+    Two exemptions from the probe, both about not lying:
+      * THIS box is online by construction (see `_is_this_box`) — a stale
+        address must never make the machine you are sitting on read as down;
+      * a bee's TUNNEL address is probed after its LAN one (see
+        `_probe_targets`) — a stale lan_ip must not condemn a bee whose
+        100.x answers."""
     nodes = payload.get("nodes") or []
     pings = _measure_pings(nodes, budget=0.7)
     for n in nodes:
         if not isinstance(n, dict):
+            continue
+        if _is_this_box(n):
+            n["status"] = "online"
+            ms = _loopback_ping(n)
+            if ms is not None and n.get("id"):
+                pings[str(n["id"])] = ms
             continue
         ips, ports = _probe_targets(n)
         if not ips or not ports:
