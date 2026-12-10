@@ -6468,6 +6468,18 @@ def cmd_agent(stop_event) -> None:
                                        # send it ALWAYS, so a rename lands on
                                        # the next beat and never goes stale.
                                        "name": _display_name(),
+                                       # The LAN address rides EVERY beat for
+                                       # the same reason (khoji, 2026-12-09):
+                                       # lan_ip was register-only, a bee never
+                                       # re-registers, so a DHCP move left the
+                                       # roster dialling an address that no
+                                       # longer routes — and `hivv nodes` then
+                                       # painted this box offline while it
+                                       # heartbeated. Empty is sent too: the
+                                       # hub ignores it (a failed read is not
+                                       # a move), but a REAL address always
+                                       # lands on the next beat.
+                                       "lan_ip": _hb_metrics.get("lan_ip") or "",
                                        "ts": int(time.time()),
                                        "capabilities": capabilities,
                                        "metrics": _hb_metrics,
@@ -16206,6 +16218,18 @@ def _probe_targets(n: dict) -> tuple[list, list]:
     for ip in (n.get("lan_ip"), n.get("ip")):
         if isinstance(ip, str) and ip not in ("", "?") and ip not in ips:
             ips.append(ip)
+    # THE TUNNEL IS THE LAST CANDIDATE — and only when WE have one, exactly
+    # `_dial_ip`'s law: a peer's 100.x is unroutable if our own tailscale is
+    # down, so a box with no tunnel must not spend its probe budget on an
+    # address it cannot reach. Why it exists at all (khoji, 2026-12-09): the
+    # roster's lan_ip goes stale the day a bee's DHCP lease moves, and the
+    # registered address then answers NOTHING while the bee's tunnel answers
+    # in 5ms — reachability judged only by a dead address paints a perfectly
+    # healthy bee red.
+    vpn = n.get("tailscale_ip")
+    if (isinstance(vpn, str) and vpn not in ("", "?") and vpn not in ips
+            and _tailscale_ip()):
+        ips.append(vpn)
     return ips, ports
 
 def _measure_pings(nodes: list, budget: float = 0.7) -> dict:
@@ -16213,8 +16237,10 @@ def _measure_pings(nodes: list, budget: float = 0.7) -> dict:
 
     The hub's ping cache is only filled when someone happens to run
     `hivv reach`, which left the nodes table's PING column permanently blank.
-    One deadline per node (not per attempt) so a totally unreachable bee costs
-    `budget` once, in parallel with the rest — `hivv nodes` stays snappy.
+    One deadline per ADDRESS (not per attempt) so a totally unreachable bee
+    costs `budget` once — and a dead registered address cannot eat the whole
+    slice before its tunnel is tried — in parallel with the rest, so
+    `hivv nodes` stays snappy.
     Best effort: anything we can't connect to simply stays `—` (no fake
     number). Pure LAN/host reachability, same spirit as `hivv reach`."""
     from concurrent.futures import ThreadPoolExecutor
@@ -16223,12 +16249,21 @@ def _measure_pings(nodes: list, budget: float = 0.7) -> dict:
         ips, ports = _probe_targets(n)
         if not ports or not ips:
             return None
-        deadline = time.monotonic() + budget
+        # ONE DEADLINE PER ADDRESS, not per node. A dead address answers
+        # nothing and used to burn the WHOLE budget waiting out its timeout,
+        # so any candidate behind it was never tried — the tunnel fallback
+        # could not fire in exactly the case it was written for (khoji's
+        # stale lan_ip,192.168.1.217, timing out while 100.86.132.95
+        # answered in 5ms). One address ⇒ byte-identical to the old
+        # behaviour; a live TCP connect is ~1ms, so a slice is plenty to
+        # tell "dead" from "slow".
+        per_ip = max(0.15, budget / len(ips))
         for ip in ips:
+            ip_deadline = time.monotonic() + per_ip
             for port in ports:
-                remain = deadline - time.monotonic()
+                remain = ip_deadline - time.monotonic()
                 if remain <= 0.05:
-                    return None
+                    break                      # this address is dead — next one
                 t0 = time.monotonic()
                 try:
                     with socket.create_connection((ip, port), timeout=remain):
@@ -16482,17 +16517,79 @@ def _cached_bee(word: str) -> dict | None:
     return None
 
 
+def _is_this_box(n: dict) -> bool:
+    """Is this roster entry the machine `hivv nodes` is running ON?
+
+    THE BUG IT EXISTS FOR (khoji, 2026-12-09 — *"why does hivv nodes always
+    show khoji down? I'm on it right now."*): when the hub cannot be reached
+    the offline LAN view re-derives every status from a LIVE probe of the
+    address the roster holds — and that address goes stale the day a bee's
+    DHCP lease moves (khoji: 192.168.1.217 → 192.168.1.201). The probe of
+    the dead address failed, so the box RUNNING the command painted ITSELF
+    red while its own agent heartbeated seconds earlier.
+
+    A bee that is executing this process is alive by construction — no probe
+    can tell you more than that. Identity, not reachability: the id is
+    hostname-derived and the name is the label on the same box, so matching
+    either (or the registered hostname) is exact — unlike matching an
+    address, which a stale registration can hand to a DIFFERENT bee.
+    """
+    try:
+        host = socket.gethostname().split(".")[0].lower()
+    except Exception:
+        return False
+    if not host:
+        return False
+    for key in ("id", "name", "hostname"):
+        v = str(n.get(key) or "").split(".")[0].lower()
+        if v and v == host:
+            return True
+    return False
+
+
+def _loopback_ping(n: dict) -> int | None:
+    """ms to THIS box's own tools/model port, or None if none answers.
+
+    The self row gets a real number in the PING column instead of `—`, and
+    `hivv balance`/the hive totals count it like any other measured bee —
+    measured the only honest way, on loopback, because that is the path a
+    command run on this box would actually take.
+    """
+    _, ports = _probe_targets(n)
+    for p in ports:
+        t0 = time.monotonic()
+        try:
+            with socket.create_connection(("127.0.0.1", int(p)), timeout=0.3):
+                return max(1, int((time.monotonic() - t0) * 1000))
+        except OSError:
+            continue
+    return None
+
+
 def _rederive_lan_status(payload: dict) -> None:
     """Re-derive status + pings of a SNAPSHOT by probing the LAN right now.
 
     Only bees with something probeable (an IP and a tools/model port) get
     their status overwritten — a bee with no open port from here keeps its
     cached status, because "unprobeable" is not "offline" (firewalled peers
-    and different-LAN bees would otherwise all flip to red)."""
+    and different-LAN bees would otherwise all flip to red).
+
+    Two exemptions from the probe, both about not lying:
+      * THIS box is online by construction (see `_is_this_box`) — a stale
+        address must never make the machine you are sitting on read as down;
+      * a bee's TUNNEL address is probed after its LAN one (see
+        `_probe_targets`) — a stale lan_ip must not condemn a bee whose
+        100.x answers."""
     nodes = payload.get("nodes") or []
     pings = _measure_pings(nodes, budget=0.7)
     for n in nodes:
         if not isinstance(n, dict):
+            continue
+        if _is_this_box(n):
+            n["status"] = "online"
+            ms = _loopback_ping(n)
+            if ms is not None and n.get("id"):
+                pings[str(n["id"])] = ms
             continue
         ips, ports = _probe_targets(n)
         if not ips or not ports:
@@ -30885,26 +30982,62 @@ def cmd_stress(args) -> None:
 CONCENTRATION_LIMIT = 60.0
 
 
-def _reach(ip, port, timeout=0.6):
+def _reach(ip, port, timeout=0.6, attempts=2):
     """(ok, detail) — can we open a socket to ip:port, and if not, why.
 
     The WHY matters: "No route to host" is a missing route (fix the tunnel or
     the address), "Connection refused" is a dead process (start it), and a
     timeout is a firewall. One boolean threw all three away, and they need
     three different fixes.
+
+    TWO ATTEMPTS, because one dropped SYN is not evidence a bee is down.
+    masjid was filed under "UNREACHABLE — timed out" on exactly that while
+    answering /v1/models in 1ms, five times out of five (2026-12-10). A
+    command whose whole purpose is to stop misdiagnosis must not itself
+    produce one — and sending an operator to fix a bee's network when the bee
+    is healthy is the specific failure this exists to prevent.
     """
     if not ip:
         return False, "no address"
-    try:
-        with socket.create_connection((str(ip), int(port)), timeout=timeout):
-            return True, ""
-    except OSError as e:
-        # MUST stay a (bool, str) tuple — returning the bare message here made
-        # every failure read as truthy, so a dead bee reported as reachable.
-        return False, (e.strerror or str(e) or type(e).__name__).lower()
-    except Exception as e:
-        return False, str(e)
+    last = "no address"
+    for attempt in range(max(1, attempts)):
+        try:
+            with socket.create_connection((str(ip), int(port)), timeout=timeout):
+                return True, ""
+        except OSError as e:
+            # MUST stay a (bool, str) tuple — returning the bare message here
+            # made every failure read as truthy, so a dead bee reported as
+            # reachable.
+            last = (e.strerror or str(e) or type(e).__name__).lower()
+        except Exception as e:
+            last = str(e)
+        if attempt + 1 < attempts:
+            time.sleep(0.25)   # let a transient loss clear before judging
+    return False, last
 
+
+def _dial_addrs(n):
+    """Every address worth trying for this bee, PRIMARY FIRST.
+
+    Mirrors api/lib/dial.js dialUrls() — the hub retries the bee's other
+    address on a connection failure, and this command must not be LESS
+    honest than the router it reports on. Either path can be the broken
+    one: khoji's LAN had no route while its tunnel answered in 5ms, and
+    maria's tunnel refuses while its LAN times out. Probing only the
+    preferred address declares a bee unreachable whenever that preferred
+    path is the dead one — the exact misdiagnosis this command exists to
+    prevent.
+    """
+    out = []
+    # Strip EVERY candidate, including _dial_ip's: a whitespace-only lan_ip
+    # is truthy, so it survived unstripped and would have been dialed as a
+    # literal blank host.
+    for a in (str(_dial_ip(n) or "").strip(),
+              str(n.get("tailscale_ip") or "").strip(),
+              str(n.get("lan_ip") or n.get("ip") or "").strip()):
+        if a and a not in out:
+            out.append(a)
+    return out
 
 def cmd_balance(args) -> None:
     """hivv balance — who is carrying the work, who is idle, who is unreachable."""
@@ -30958,23 +31091,36 @@ def cmd_balance(args) -> None:
 
     def _probe(n):
         key = str(n.get("id") or n.get("name") or "").lower()
-        ip = _dial_ip(n)
         label = str(n.get("name") or n.get("id") or "")
+        addrs = _dial_addrs(n)
+        ip = addrs[0] if addrs else ""
         if (label.split(".")[0].lower() == _me) or (ip and ip in _mine):
             ip = "127.0.0.1"
+            addrs = ["127.0.0.1"]
         ports = _node_llm_ports(n)
         if not ports:
             reach[key] = (False, ip, None, "no LLM port advertised")
             return
-        if not ip:
+        if not addrs:
             # No address and not us: we cannot dial it, but the REASON is
             # "there is nothing to dial", which is a different fix from a
             # route that stopped answering. Say which.
             reach[key] = (False, "", ports[0], "no address registered")
             return
         port = ports[0]
-        ok, detail = _reach(ip, port)
-        reach[key] = (ok, ip, port, detail)
+        # Try each address until one answers. The FIRST failure is kept as the
+        # diagnosis: it comes from the preferred path, and "connection refused
+        # on the tunnel" is a more useful signal than whatever the fallback
+        # reported afterwards.
+        first_err = ""
+        for addr in addrs:
+            ok, detail = _reach(addr, port)
+            if ok:
+                reach[key] = (True, addr, port, "")
+                return
+            if not first_err:
+                first_err = detail
+        reach[key] = (False, addrs[0], port, first_err)
 
     if online:
         _threads = [threading.Thread(target=_probe, args=(n,), daemon=True)

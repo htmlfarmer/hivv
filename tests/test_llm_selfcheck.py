@@ -186,7 +186,16 @@ class TestMachineStateIssuesAreInjected:
         box that is actually sick (khoji 2026-12-09 — the field case both
         of these were found on)."""
 
-    def test_an_unopenable_render_node_is_reported_with_the_group_fix(self):
+    def test_an_unopenable_render_node_is_reported_with_the_group_fix(
+            self, monkeypatch):
+        # BOTH halves of that guard are injected — the open() answer AND
+        # the backend's existence. The second used to be a LIVE read of
+        # this machine (`_llama_gpu_backend_present()` looks for
+        # libggml-*.so next to the binary), so on a box with no GPU build
+        # it read "" and the issue never fired: the injection this class is
+        # named for was incomplete, and `unit tests (ubuntu-latest)` was
+        # red on main with `assert 'llm_gpu_no_device' in []`.
+        monkeypatch.setattr(hivv, "_llama_gpu_backend_present", lambda: "vulkan")
         out = hivv.llm_selfcheck([], bind_probe=lambda p: ["0.0.0.0"],
                                  gpu_open=False, scope_conflict=False)
         # RAW codes here on purpose: _codes() filters machine-state issues
@@ -198,6 +207,18 @@ class TestMachineStateIssuesAreInjected:
         assert hit["severity"] == "medium"
         assert "usermod -aG render,video" in hit["fix"]
         assert "CPU" in hit["evidence"]
+
+    def test_no_gpu_backend_at_all_is_never_reported(self, monkeypatch):
+        """No build, no complaint — the probe saying "won't open" is only
+        a FAULT when there is a backend that should have opened it.
+
+        This is every CPU-only bee and every CI runner: telling them to
+        `usermod -aG render,video` would be a fix for hardware they do not
+        have, and a detector that cries wolf there gets ignored on the box
+        that really is silent-CPU (khoji, the field case)."""
+        monkeypatch.setattr(hivv, "_llama_gpu_backend_present", lambda: "")
+        out = hivv.llm_selfcheck([], gpu_open=False, scope_conflict=False)
+        assert out == [], [i["code"] for i in out]
 
     def test_an_openable_render_node_is_never_reported(self):
         """The healthy box must stay silent — a detector that cries wolf on

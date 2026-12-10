@@ -172,6 +172,39 @@ class TestRederiveLanStatus:
         hivv._rederive_lan_status(p)          # must not raise
         assert p["total"] == 4
 
+    def test_this_box_is_never_painted_offline(self, monkeypatch):
+        """THE khoji BUG (2026-12-09): "why does hivv nodes always show
+        khoji down? I'm on it right now."
+
+        The snapshot's address for the local box went stale with its DHCP
+        lease, the probe of that dead address failed, and the machine
+        RUNNING the command painted ITSELF red while its own agent
+        heartbeated seconds earlier. A bee executing this process is alive
+        by construction — identity outranks reachability here."""
+        monkeypatch.setattr(hivv, "_measure_pings", lambda n, budget=0.7: {})
+        monkeypatch.setattr(hivv, "_loopback_ping", lambda n: 3)
+        me = hivv.socket.gethostname().split(".")[0]
+        p = payload([node(me, status="online", ip="192.0.2.77"),
+                     node("stranger", status="online")])
+        hivv._rederive_lan_status(p)
+        assert p["nodes"][0]["status"] == "online", (
+            "the box you are sitting on must never read as down")
+        assert p["nodes"][1]["status"] == "offline", (
+            "the exemption is THIS box only — everyone else is still probed")
+        assert p["_pings"][me] == 3, "the self row is measured on loopback"
+        assert p["online"] == 1
+
+    def test_the_self_exemption_is_identity_not_address(self, monkeypatch):
+        """A stale registration can hand OUR address to a DIFFERENT bee, so
+        the match is on the name/id (hostname-derived), never on the IP."""
+        monkeypatch.setattr(hivv, "_measure_pings", lambda n, budget=0.7: {})
+        me = hivv.socket.gethostname().split(".")[0]
+        p = payload([node("someone-else", status="online",
+                          ip=hivv._local_ip() or "192.0.2.77")])
+        hivv._rederive_lan_status(p)
+        assert p["nodes"][0]["status"] == "offline", (
+            "sharing this box's address does not make a roster entry US")
+
 
 # ── 3. the ladder: hub → local gateway → snapshot ───────────────────────────
 class TestFetchLadder:
@@ -335,6 +368,12 @@ class TestCmdNodesOffline:
         monkeypatch.setattr(hivv, "_measure_pings",
                             (lambda n, budget=0.7: probes) if probes is not None
                             else (lambda n, budget=0.7: {}))
+        # These cases pin the TABLE, never this box's identity: a roster
+        # entry named after the machine the suite happens to run on would be
+        # exempt from the probe (see `_is_this_box`) and the expected red
+        # row would flip with the hostname. The exemption itself is pinned
+        # in TestRederiveLanStatus below.
+        monkeypatch.setattr(hivv, "_is_this_box", lambda n: False)
         monkeypatch.setattr(hivv, "http",
                             lambda m, p, **kw: hub(m, p, **kw))
         args = type("A", (), {"json_output": json_output})()
@@ -436,6 +475,29 @@ class TestProbeTargets:
 
     def test_no_targets_means_no_probe(self):
         assert hivv._probe_targets({}) == ([], [])
+
+    def test_the_tunnel_is_the_last_candidate(self, monkeypatch):
+        """A stale lan_ip must not condemn a bee whose 100.x answers.
+
+        khoji's registered 192.168.1.217 answered NOTHING after its lease
+        moved, while its tunnel answered all three llama.cpp ports in
+        5-29ms — judged by the LAN address alone, the busiest bee on the
+        hive read as dead."""
+        monkeypatch.setattr(hivv, "_tailscale_ip", lambda: "100.64.1.2")
+        ips, ports = hivv._probe_targets(
+            {"lan_ip": "192.0.2.10", "tailscale_ip": "100.99.145.121",
+             "tools_port": 18789})
+        assert ips == ["192.0.2.10", "100.99.145.121"]
+        assert ports == [18789]
+
+    def test_the_tunnel_is_skipped_when_this_box_has_none(self, monkeypatch):
+        """`_dial_ip`'s law, honoured here too: a peer's 100.x is
+        unroutable if OUR tunnel is down, so a box with no tailscale must
+        not spend its probe budget on an address it cannot reach."""
+        monkeypatch.setattr(hivv, "_tailscale_ip", lambda: "")
+        ips, _ = hivv._probe_targets(
+            {"lan_ip": "192.0.2.10", "tailscale_ip": "100.99.145.121"})
+        assert ips == ["192.0.2.10"]
 
 
 # ── 7. gateway fail-fast pins (server.js) ───────────────────────────────────

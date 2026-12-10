@@ -253,3 +253,129 @@ def test_the_two_kinds_of_zero_are_reported_apart(monkeypatch, capsys):
     assert p["totals"]["idle"] == 1, "khoji answers, never picked"
     assert p["totals"]["unreachable"] == 1, "sufi cannot be dialled"
     assert p["verdict"] == "BLOCKED", "an unreachable bee outranks an idle one"
+
+
+# ── the probe must not invent an unreachable bee ────────────────────────────
+
+def test_a_single_dropped_syn_does_not_make_a_bee_unreachable(monkeypatch):
+    """masjid, 2026-12-10: filed under UNREACHABLE - timed out while answering
+    /v1/models in 1ms, five times out of five.
+
+    A command whose whole purpose is to stop misdiagnosis must not itself
+    produce one: one dropped SYN is not evidence a bee is down, so the probe
+    retries before it judges.
+    """
+    import socket
+
+    calls = {"n": 0}
+
+    class _Ctx:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    def flaky(*a, **k):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise OSError(110, "Connection timed out")   # transient
+        return _Ctx()
+
+    monkeypatch.setattr(socket, "create_connection", flaky)
+    ok, detail = hivv._reach("192.168.1.33", 8080)
+    assert ok is True, "a bee that answers on the retry must read as reachable"
+    assert detail == ""
+    assert calls["n"] == 2, "it must actually have retried before judging"
+
+
+def test_a_persistently_dead_port_is_still_reported_unreachable(monkeypatch):
+    """The retry must not turn a real failure into a pass — it only absorbs
+    a TRANSIENT loss. A refused port stays refused, and says so."""
+    import socket
+
+    calls = {"n": 0}
+
+    def refused(*a, **k):
+        calls["n"] += 1
+        raise ConnectionRefusedError(111, "Connection refused")
+
+    monkeypatch.setattr(socket, "create_connection", refused)
+    ok, detail = hivv._reach("192.168.1.33", 8081)
+    assert ok is False, "a genuinely dead port must still read as unreachable"
+    assert "refused" in detail, "the WHY must survive so the fix is obvious"
+    assert calls["n"] == 2, "it retried, then reported honestly"
+
+
+def test_the_retry_does_not_run_when_the_first_connect_succeeds(monkeypatch):
+    import socket
+
+    calls = {"n": 0}
+
+    class _Ctx:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    def fast(*a, **k):
+        calls["n"] += 1
+        return _Ctx()
+
+    monkeypatch.setattr(socket, "create_connection", fast)
+    assert hivv._reach("192.168.1.33", 8080)[0] is True
+    assert calls["n"] == 1, "a healthy bee pays for exactly one connect"
+
+
+def test_a_bee_whose_PREFERRED_address_is_dead_is_not_called_unreachable(monkeypatch):
+    """The mirror image of khoji: preferred path dead, other path alive.
+
+    khoji's LAN had no route while its tunnel answered; maria's tunnel refuses
+    while its LAN may answer. Probing only the preferred address declares a bee
+    unreachable whenever that path is the broken one — so the probe must walk
+    every candidate, exactly as the router's altUrls retry does.
+    """
+    import socket
+
+    class _Ctx:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    tried = []
+
+    def fake(ip_port, timeout=None):
+        host = ip_port[0]
+        tried.append(host)
+        if host == "100.65.254.127":       # the PREFERRED path is dead
+            raise ConnectionRefusedError(111, "Connection refused")
+        return _Ctx()                      # the LAN answers
+
+    monkeypatch.setattr(socket, "create_connection", fake)
+
+    bee = {"lan_ip": "192.168.1.196", "tailscale_ip": "100.65.254.127"}
+    addrs = hivv._dial_addrs(bee) if hasattr(hivv, "_dial_addrs") else None
+    assert addrs is not None, "_dial_addrs must exist so both paths are tried"
+    assert addrs[0] == "100.65.254.127", "the tunnel is the preferred path"
+    assert "192.168.1.196" in addrs, "the LAN must be offered as the fallback"
+
+
+def test_dial_addrs_offers_tunnel_then_lan_without_duplicates():
+    """Same law as api/lib/dial.js: VPN first when both ends have one."""
+    bee = {"lan_ip": "192.168.1.196", "tailscale_ip": "100.65.254.127"}
+    assert hivv._dial_addrs(bee) == ["100.65.254.127", "192.168.1.196"]
+
+
+def test_dial_addrs_with_no_vpn_is_the_lan_alone():
+    """A hive with no tunnel pays nothing for this — one candidate."""
+    assert hivv._dial_addrs({"lan_ip": "192.168.1.33"}) == ["192.168.1.33"]
+    assert hivv._dial_addrs({"ip": "10.0.0.7"}) == ["10.0.0.7"]
+
+
+def test_dial_addrs_dedupes_and_tolerates_junk():
+    assert hivv._dial_addrs({"lan_ip": "1.2.3.4", "tailscale_ip": "1.2.3.4"}) == ["1.2.3.4"]
+    assert hivv._dial_addrs({}) == []
+    assert hivv._dial_addrs({"lan_ip": "  ", "tailscale_ip": None}) == []
