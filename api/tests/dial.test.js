@@ -130,17 +130,45 @@ function fakeOrch(nodes) {
 }
 
 test('getAllEndpoints dials the tunnel first for a bee whose LAN is dead', () => {
+  // The tunnel answer is INJECTED. Without it this assertion asked the
+  // machine running the suite whether it has tailscale: a GitHub-hosted
+  // runner has no 100.64/10 interface, `ourVpnIp()` read "", and the LAN
+  // won — so `unit tests (ubuntu-latest)` was red on MAIN itself with this
+  // exact line, green on any box that does have a tunnel (khoji). A test
+  // about dialling order must not depend on where it is run.
   const orch = fakeOrch([{
     ...KHOJI, status: 'online', last_heartbeat: Date.now(),
     local_models: [{ provider: 'llama.cpp:8080', model: 'gemma-4-E2B-it-Q4_K_M.gguf', port: 8080 }],
   }]);
   const r = new AIRouter();
   r.setOrchestrator(orch);
-  const eps = r.getAllEndpoints().filter((e) => e.nodeId === 'khoji');
+  const eps = r.getAllEndpoints({ haveVpn: true }).filter((e) => e.nodeId === 'khoji');
   assert.equal(eps.length, 1, 'one model → one candidate, never two');
   assert.equal(eps[0].url, 'http://100.86.132.95:8080/v1/chat/completions');
   assert.deepEqual(eps[0].altUrls, ['http://192.168.1.217:8080/v1/chat/completions'],
     'the LAN must survive as the retry, or a tunnel-down restart loses the bee again');
+});
+
+test('getAllEndpoints honours an injected NO-tunnel answer too', () => {
+  // The other half of the same injection: a box with no tunnel must dial the
+  // LAN — and it must not depend on the runner's interfaces either. This is
+  // the direction that pins the threading itself: `opts` really does reach
+  // `dialUrls`, not just the truthy branch.
+  const orch = fakeOrch([{
+    ...KHOJI, status: 'online', last_heartbeat: Date.now(),
+    local_models: [{ provider: 'llama.cpp:8080', model: 'gemma-4-E2B-it-Q4_K_M.gguf', port: 8080 }],
+  }]);
+  const r = new AIRouter();
+  r.setOrchestrator(orch);
+  const eps = r.getAllEndpoints({ haveVpn: false }).filter((e) => e.nodeId === 'khoji');
+  assert.equal(eps.length, 1);
+  assert.equal(eps[0].url, 'http://192.168.1.217:8080/v1/chat/completions');
+  // No tunnel here ⇒ no 100.x anywhere in the candidate list: a peer's
+  // tunnel address is unroutable from a box without one, so keeping it as a
+  // retry would just burn a connection attempt (dial's law, pinned by
+  // dialUrls(KHOJI, { haveVpn: false }) above).
+  assert.deepEqual(eps[0].altUrls, [],
+    'a box with no tunnel must not be handed an address it cannot route to');
 });
 
 test('the bee is attributable by EITHER address (receipts, perf, credit)', () => {

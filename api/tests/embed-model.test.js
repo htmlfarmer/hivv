@@ -357,8 +357,12 @@ describe('wiring — the guards are actually in the source', () => {
     const src = fs.readFileSync(path.join(__dirname, '..', 'lib', 'router.js'), 'utf8');
 
     it('the endpoint builder checks every model it walks', () => {
-        // match the DEFINITION, not the first call site
-        const body = src.split('getAllEndpoints() {')[1].split('\n    }')[0];
+        // match the DEFINITION, not the first call site — and match the
+        // SIGNATURE loosely: getAllEndpoints grew an optional `{ haveVpn }`
+        // (so a test can state whether this box has a tunnel instead of
+        // asking the runner's interfaces), and a literal `getAllEndpoints() {`
+        // pin turned that one-word change into a red build here.
+        const body = src.split(/getAllEndpoints\([^)]*\)\s*\{/)[1].split('\n    }')[0];
         assert.ok(body.includes('isEmbedModel'),
             'getAllEndpoints no longer filters embedders');
     });
