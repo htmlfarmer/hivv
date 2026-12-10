@@ -2442,7 +2442,12 @@ class AIRouter {
     }
 
     // Get all available LLM endpoints (env var + registered nodes)
-    getAllEndpoints() {
+    // `opts` is dial's `{ haveVpn }`, threaded through so a CALLER THAT
+    // ALREADY KNOWS (and a test) can state whether this box has a tunnel —
+    // instead of the answer depending on whether the machine running the
+    // code happens to have tailscale up. Absent ⇒ dial does its live
+    // interface scan, byte-identical to before this parameter existed.
+    getAllEndpoints(opts) {
         const endpoints = [...this.localEndpoints];
         // This box can appear TWICE: env/discovery localhost entries AND as a
         // registered node (lan_ip:port) — the same physical llama-server split
@@ -2483,7 +2488,7 @@ class AIRouter {
                     // bee with 3 models, 185 attempts, 183 failures and a
                     // structural 0 in `hivv stats`. VPN only when both ends
                     // have one; a hive with no tailscale is unchanged.
-                    const addrs = dialLib.dialUrls(node);
+                    const addrs = dialLib.dialUrls(node, opts);
                     const ip = addrs[0];
                     if (!ip) continue;
                     const port = m.port || 8080;
