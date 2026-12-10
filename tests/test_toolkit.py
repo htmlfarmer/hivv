@@ -68,7 +68,15 @@ def _node(script: str):
 
 
 def _strip_js_comments(src: str) -> str:
-    """Remove // and /* */ comments so a source scan is not fooled by prose."""
+    """Remove // and /* */ comments so a source scan is not fooled by prose.
+
+    A `/* … */` pair on ONE line must not open a block. The old version
+    truncated at `/*` and set in_block unconditionally, so the next `*/` —
+    potentially a thousand lines away — ended a phantom block and every line
+    between was SILENTLY DROPPED: server.js:528's `keys/*.json` opened one
+    that swallowed 1,537 lines, hiding the very wiring these scans look for
+    (found while pinning the tool-loop ownership law, 2026-12-08).
+    """
     out = []
     in_block = False
     for line in str(src).splitlines():
@@ -81,8 +89,16 @@ def _strip_js_comments(src: str) -> str:
         i = line.find("//")
         j = line.find("/*")
         if j != -1 and (i == -1 or j < i):
-            line = line[:j]
-            in_block = True
+            close = line.find("*/", j + 2)
+            if close != -1:
+                # a same-line pair: drop just the comment, keep the code
+                line = line[:j] + line[close + 2:]
+                i = line.find("//")
+                if i != -1:
+                    line = line[:i]
+            else:
+                line = line[:j]
+                in_block = True
         elif i != -1:
             line = line[:i]
         out.append(line)
@@ -369,6 +385,41 @@ class TestTimezone(unittest.TestCase):
         self.assertFalse(out["ok"])
         self.assertIn("not a valid IANA timezone", out["error"])
 
+    def test_to_timezone_is_accepted_as_the_target(self):
+        # Observed live: `hivv call timezone_convert --json
+        # '{...,"to_timezone":"America/Los_Angeles"}'` → HTTP 400 "a target
+        # timezone is required" while `timezone` worked. The documented
+        # parameter name must resolve to the same zone.
+        data = self._tz({"datetime": "2026-01-15T12:00:00Z",
+                         "to_timezone": "America/Los_Angeles"})
+        self.assertEqual(data["utc_offset"], "-08:00")
+
+    def test_target_timezone_is_accepted_as_the_target(self):
+        data = self._tz({"datetime": "2026-01-15T12:00:00Z",
+                         "target_timezone": "Asia/Karachi"})
+        self.assertEqual(data["utc_offset"], "+05:00")
+
+    def test_the_missing_target_validation_is_unchanged(self):
+        # With no target under ANY accepted name the refusal must be the
+        # same one as before — the aliases widen acceptance, not validation.
+        out = _node(
+            "const t=require('./lib/toolkit');"
+            "t.execute('timezone_convert',{datetime:'2026-01-15T12:00:00Z'},"
+            "{principal:'t',skipGate:true})"
+            ".then(r=>console.log(JSON.stringify(r)));"
+        )
+        self.assertFalse(out["ok"])
+        self.assertIn("a target timezone is required", out["error"])
+        # …and an unresolvable zone under an alias is refused identically
+        out2 = _node(
+            "const t=require('./lib/toolkit');"
+            "t.execute('timezone_convert',{to_timezone:'Mars/Olympus'},"
+            "{principal:'t',skipGate:true})"
+            ".then(r=>console.log(JSON.stringify(r)));"
+        )
+        self.assertFalse(out2["ok"])
+        self.assertIn("not a valid IANA timezone", out2["error"])
+
 
 # ── the SSRF guard ──────────────────────────────────────────────────────────
 class TestSsrf(unittest.TestCase):
@@ -587,6 +638,105 @@ class TestToolStream(unittest.TestCase):
         joined = "".join(out)
         self.assertIn("[DONE]", joined)
         self.assertNotIn("tool_calls", joined)
+
+    # ── THE OWNERSHIP LAW (2026-12-08) ───────────────────────────────────
+    # The hub may only execute tool calls for tools IT attached. A client
+    # that sends its own `tools` (OpenCode!) gets every tool_call frame
+    # FORWARDED untouched — before this, the hub ran them, answered
+    # `unknown tool 'execute'`, and every tool-using OpenCode session
+    # through hivv.org returned an empty answer (live, 3/3).
+
+    def test_a_client_owned_tool_frame_is_forwarded_not_executed(self):
+        out = _node(
+            "const s=require('./lib/tool-stream');"
+            "const sent=[];const fake={setHeader(){},write(x){sent.push(x);},end(){}};"
+            "const i=new s.ToolStreamInterceptor(fake,{clientOwnedTools:true});"
+            "const f=(d)=>'data: '+JSON.stringify({choices:[{delta:d}]})+'\\n\\n';"
+            "i.write(f({content:'running it'}));"
+            "i.write(f({tool_calls:[{index:0,id:'c1',"
+            "function:{name:'execute',arguments:'{}'}}]}));"
+            "i.write('data: [DONE]\\n\\n');"
+            "const before=i.passthroughRound();"
+            "i.release();"
+            "console.log(JSON.stringify({before,sent}));"
+        )
+        self.assertTrue(out["before"],
+                        "a client-supplied tool call must be a passthrough round")
+        joined = "".join(out["sent"])
+        self.assertIn("tool_calls", joined, "the client's tool frame must reach res")
+        self.assertIn("[DONE]", joined)
+        self.assertIn("running it", joined, "content must still stream live")
+        # arrival order with the terminator last (the SSE law)
+        self.assertLess(joined.index("running it"), joined.index("tool_calls"))
+        self.assertLess(joined.index("tool_calls"), joined.index("[DONE]"))
+
+    def test_a_hub_owned_tool_frame_is_still_intercepted(self):
+        out = _node(
+            "const s=require('./lib/tool-stream');"
+            "const sent=[];const fake={setHeader(){},write(x){sent.push(x);},end(){}};"
+            "const i=new s.ToolStreamInterceptor(fake,{hubToolNames:['calculator']});"
+            "i.write('data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,"
+            "\"id\":\"c2\",\"function\":{\"name\":\"calculator\",\"arguments\":\"{}\"}}]}}]}\\n\\n');"
+            "i.write('data: [DONE]\\n\\n');"
+            "const passthrough=i.passthroughRound();"
+            "i.release();"
+            "console.log(JSON.stringify({passthrough,sent}));"
+        )
+        self.assertFalse(out["passthrough"], "a hub tool is the hub's to run")
+        joined = "".join(out["sent"])
+        self.assertNotIn("tool_calls", joined, "the hub ran it — the client never sees it")
+        self.assertIn("[DONE]", joined)
+
+    def test_ownership_is_decided_from_what_the_hub_attached(self):
+        out = _node(
+            "const s=require('./lib/tool-stream');"
+            "const tk=require('./lib/toolkit');"
+            "const hub=s.toolOwnership(null,tk.openaiSchemas());"
+            "const client=s.toolOwnership([{function:{name:'execute'}}],"
+            "[{function:{name:'execute'}}]);"
+            "const off=s.toolOwnership(false,null);"
+            "console.log(JSON.stringify({"
+            "hubClientOwned:hub.clientOwned,"
+            "hubOwnsCalculator:hub.hubOwns({function:{name:'calculator'}}),"
+            "hubOwnsTzAlias:hub.hubOwns({function:{name:'tz'}}),"
+            "hubOwnsExecute:hub.hubOwns({function:{name:'execute'}}),"
+            "clientClientOwned:client.clientOwned,"
+            "clientHubOwns:client.hubOwns({function:{name:'execute'}}),"
+            "offClientOwned:off.clientOwned}));"
+        )
+        self.assertFalse(out["hubClientOwned"])
+        self.assertTrue(out["hubOwnsCalculator"])
+        self.assertTrue(out["hubOwnsTzAlias"], "an alias of an attached tool is still the hub's")
+        self.assertFalse(out["hubOwnsExecute"], "a client tool name is never the hub's")
+        self.assertTrue(out["clientClientOwned"], "client-supplied tools → client owns every call")
+        self.assertFalse(out["clientHubOwns"])
+        self.assertFalse(out["offClientOwned"], "opted-out is NOT client-owned")
+
+    def test_the_server_never_reaches_execToolCall_for_a_forwarded_round(self):
+        """Wiring by SOURCE SHAPE: both streaming loops must branch to
+        release/finish/break — with no execToolCall inside the branch — and
+        both non-streaming loops must hand client-owned tool_calls back
+        before any hub execution."""
+        src = _strip_js_comments((API / "server.js").read_text())
+        parts = src.split("if (interceptor.passthroughRound()) {")
+        self.assertEqual(len(parts), 3,
+                         "both streaming loops need the passthrough branch")
+        for part in parts[1:]:
+            block = part.split("break;", 1)[0]
+            self.assertIn("interceptor.release()", block)
+            self.assertIn("interceptor.finish()", block)
+            self.assertNotIn("execToolCall", block,
+                             "a forwarded tool call must never be executed hub-side")
+        self.assertEqual(
+            src.count("toolStreamLib.toolOwnership(tools, effectiveTools)"), 2,
+            "both /v1 and /api/chat must compute ownership from the attachment")
+        self.assertIn("if (toolCalls.some((tc) => !toolOwn.hubOwns(tc))) break;", src,
+                      "/v1 non-stream must return client-owned tool_calls untouched")
+        self.assertIn("const clientOwnedRound", src,
+                      "/api/chat non-stream must decide ownership")
+        self.assertLess(src.index("if (clientOwnedRound)"),
+                        src.index("await execToolCall(tc)"),
+                        "the ownership guard must sit before hub execution")
 
 
 # ── the bee-side tool server ────────────────────────────────────────────────

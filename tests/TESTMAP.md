@@ -111,7 +111,8 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/lib/system-metrics.js` | `api/tests/system-metrics.test.js` |
 | `api/lib/task-queue.js` | `api/tests/task-queue.test.js` |
 | `api/lib/telemetry.js` | `api/tests/edge.test.js`, `api/tests/telemetry.test.js`, `tests/test_obs_events.py` |
-| `api/lib/toolkit.js` | `api/tests/feedback-ledger.test.js`, `api/tests/mcp-tool-registration.test.js`, `api/tests/place-tz.test.js`, `api/tests/polite.test.js`, `api/tests/tool-profiles.test.js`, `api/tests/warm-cache.test.js` |
+| `api/lib/tool-stream.js` | `api/tests/tool-stream.test.js` |
+| `api/lib/toolkit.js` | `api/tests/feedback-ledger.test.js`, `api/tests/mcp-tool-registration.test.js`, `api/tests/place-tz.test.js`, `api/tests/polite.test.js`, `api/tests/tool-profiles.test.js`, `api/tests/tool-stream.test.js`, `api/tests/warm-cache.test.js` |
 | `api/lib/trust-list.js` | `api/tests/trust-list.test.js` |
 | `api/lib/trust.js` | `api/tests/trust.test.js` |
 | `api/lib/usage-shape.js` | `api/tests/usage-shape.test.js` |
@@ -362,6 +363,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/tests/telemetry.test.js` | `api/lib/telemetry.js` |
 | `api/tests/tile.test.js` | `api/routes/tile-routes.js` |
 | `api/tests/tool-profiles.test.js` | `api/lib/toolkit.js` |
+| `api/tests/tool-stream.test.js` | `api/lib/tool-stream.js`, `api/lib/toolkit.js` |
 | `api/tests/track.test.js` | *(no static source reference — part of the full suite)* |
 | `api/tests/traffic-count.test.js` | `api/lib/orchestrator.js`, `api/lib/router.js` |
 | `api/tests/trust-list.test.js` | `api/lib/trust-list.js` |
@@ -572,7 +574,6 @@ Editing one of these has no dedicated test — the full suite is your gate.
 - `api/lib/sandbox.js`
 - `api/lib/test-runner.js`
 - `api/lib/textparse.js`
-- `api/lib/tool-stream.js`
 - `api/lib/usage-tracker.js`
 - `api/routes/capability-discovery.js`
 - `api/routes/capability-routes.js`

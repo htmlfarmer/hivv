@@ -815,7 +815,13 @@ async function _textParser(args) {
 
 // 11 ─ timezone converter ────────────────────────────────────────────────────
 async function _timezoneConvert(args) {
-    const rawTo = args.timezone || args.to || args.tz;
+    // `timezone` is the schema's name; `to`/`tz` were the early aliases.
+    // `to_timezone`/`target_timezone` are what callers (and the docs) reach
+    // for — observed live: `hivv call timezone_convert --json
+    // '{...,"to_timezone":"America/Los_Angeles"}'` → 400 "a target timezone
+    // is required" while `timezone` worked. Accept them all; the validation
+    // below is unchanged.
+    const rawTo = args.timezone || args.to || args.tz || args.to_timezone || args.target_timezone;
     if (!rawTo) return { ok: false, error: 'a target timezone is required — an IANA zone like "Asia/Karachi", or a place like "Karachi".' };
 
     // Accept a PLACE as happily as a zone: models reach for "Jinja" and
