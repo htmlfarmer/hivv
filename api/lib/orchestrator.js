@@ -699,10 +699,35 @@ class Orchestrator {
       }
     }
     // Hardware/location — update if provided (some nodes get detected after registration)
-    if (data.lan_ip) node.lan_ip = data.lan_ip;
-    // Heartbeat-truth, unlike lan_ip (register-only): always assign, so a bee
-    // that logs out of tailscale CLEARS its address rather than leaving a
-    // stale 100.x for peers to dial into a hole.
+    //
+    // THE LAN ADDRESS IS THE HEARTBEAT'S TRUTH TOO (khoji, 2026-12-09 —
+    // "why does hivv nodes always show khoji down?").
+    //
+    // lan_ip used to be written ONLY by registerNode, and a bee never
+    // re-registers again: the CLI resumes from state and heartbeats forever
+    // after. So a DHCP lease change left the roster advertising an address
+    // that no longer routes — khoji moved 192.168.1.217 → 192.168.1.201 and
+    // every reader that TRUSTED the roster painted the busiest box on the
+    // hive red: the offline LAN view probed .217 and marked it offline while
+    // it heartbeated 20s ago, and `hivv balance` counted it unreachable.
+    //
+    // metrics.lan_ip has been on every heartbeat all along (CLI
+    // _collect_metrics) — it was simply never read here. Truthy-only on
+    // purpose: an empty read is a DETECTION failure, not a move, and wiping
+    // a working address for one beat would un-advertise a healthy bee.
+    const _hb_lan = (typeof m.lan_ip === 'string' && m.lan_ip)
+      ? m.lan_ip                 // heartbeat-truth: the bee reports its address every beat
+      : (data.lan_ip || '');     // ...or the explicit body field, if an agent sends one
+    if (_hb_lan && _hb_lan !== node.lan_ip) {
+      // `ip` is the register-time COPY of lan_ip (registerNode: ip || lan_ip)
+      // — move it with it, or every endpoint that reads n.ip keeps dialing
+      // the address the bee just stopped using.
+      if (!node.ip || node.ip === node.lan_ip) node.ip = _hb_lan;
+      node.lan_ip = _hb_lan;
+    }
+    // Heartbeat-truth: always assign, so a bee that logs out of tailscale
+    // CLEARS its address rather than leaving a stale 100.x for peers to dial
+    // into a hole.
     if (m.tailscale_ip !== undefined) node.tailscale_ip = m.tailscale_ip || '';
     if (data.location && Object.keys(data.location).length > 0) node.location = data.location;
     if (data.cpu_model) node.cpu_model = data.cpu_model;

@@ -13,9 +13,10 @@
 //
 //   1. ADVERTISE — register + heartbeat carry `tailscale_ip`
 //   2. CLEAR     — the heartbeat is the TRUTH, so a bee that logs out of
-//      tailscale must clear its address. If it were register-only (the way
-//      lan_ip still is) a stale 100.x would sit in the roster forever and
-//      peers would dial a hole in it.
+//      tailscale must clear its address. If it were register-only, a stale
+//      100.x would sit in the roster forever and peers would dial a hole in
+//      it. (lan_ip is heartbeat-truth now too — see lan-ip-refresh.test.js:
+//      a DHCP move made it just as stale as a logged-out tunnel.)
 //
 // This file tests the hub half: store it, refresh it, clear it, project it
 // to a peer. The CLI half (_dial_ip preferring the VPN only when both ends
@@ -74,10 +75,16 @@ test('the heartbeat REFRESHES the address', () => {
 });
 
 test('a logout CLEARS the address instead of leaving it stale', () => {
-  // THE ONE THAT MATTERS. lan_ip is register-only, which is fine for a LAN
-  // address that cannot go stale in the same way — but a 100.x CAN: the bee
-  // logs out of tailscale, the address stops routing, and every peer that
-  // trusts the roster dials a hole. Heartbeat-truth means empty clears it.
+  // THE ONE THAT MATTERS. A100.x goes stale the day the bee logs out of
+  // tailscale — the address stops routing and every peer that trusts the
+  // roster dials a hole. Heartbeat-truth means empty clears it.
+  //
+  // (A LAN address goes stale the same way, only slower: khoji's DHCP lease
+  // moved 192.168.1.217 → .201 while it kept heartbeating, and the roster
+  // advertised the dead one for days — lan_ip is heartbeat-truth now too,
+  // see lan-ip-refresh.test.js. One difference: lan_ip is refreshed only
+  // when the bee reports a NEW address, because an empty read there is a
+  // failed DETECTION, not a move.)
   const orch = freshOrchestrator();
   const id = 'ts-logout-' + Date.now();
   orch.registerNode({ id, name: 'ts-probe', hw_id: 'HW-TS-4', tailscale_ip: '100.64.244.93' });

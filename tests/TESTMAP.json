@@ -307,6 +307,7 @@
    "api/tests/quarantine-recovery.test.js",
    "api/tests/traffic-count.test.js",
    "tests/test_hw_fingerprint.py",
+   "tests/test_lan_ip_truth.py",
    "tests/test_resume_not_reregister.py",
    "tests/test_set_command.py"
   ],
@@ -822,6 +823,7 @@
    "tests/test_install_scope.py",
    "tests/test_installer_ci.py",
    "tests/test_key_encryption.py",
+   "tests/test_lan_ip_truth.py",
    "tests/test_llm_build_tools.py",
    "tests/test_llm_factory.py",
    "tests/test_llm_selfcheck.py",
@@ -1223,6 +1225,7 @@
    "api/lib/key-donation.js",
    "api/lib/router.js"
   ],
+  "api/tests/lan-ip-refresh.test.js": [],
   "api/tests/licenses.test.js": [
    "api/lib/licenses.js"
   ],
@@ -1819,6 +1822,10 @@
   ],
   "tests/test_knowledge_observatory.py": [
    "api"
+  ],
+  "tests/test_lan_ip_truth.py": [
+   "api/lib/orchestrator.js",
+   "public_html/hivv-cli.py"
   ],
   "tests/test_leaderboard.py": [
    "api",
