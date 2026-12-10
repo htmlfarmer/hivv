@@ -124,7 +124,8 @@
    "api/tests/degenerate.test.js"
   ],
   "api/lib/dial.js": [
-   "api/tests/dial.test.js"
+   "api/tests/dial.test.js",
+   "tests/test_balance_cmd.py"
   ],
   "api/lib/edge.js": [
    "api/tests/edge.test.js"
@@ -1487,6 +1488,7 @@
    "public_html/hivv-cli.py"
   ],
   "tests/test_balance_cmd.py": [
+   "api/lib/dial.js",
    "public_html/hivv-cli.py"
   ],
   "tests/test_bee_chat.py": [

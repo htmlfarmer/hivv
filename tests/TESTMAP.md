@@ -37,7 +37,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/lib/crypto/secret-store.js` | `api/tests/secret-store.test.js` |
 | `api/lib/db-analysis.js` | `tests/test_database_analysis.py` |
 | `api/lib/degenerate.js` | `api/tests/degenerate.test.js` |
-| `api/lib/dial.js` | `api/tests/dial.test.js` |
+| `api/lib/dial.js` | `api/tests/dial.test.js`, `tests/test_balance_cmd.py` |
 | `api/lib/edge.js` | `api/tests/edge.test.js` |
 | `api/lib/egress-guard.js` | `api/tests/egress-guard.test.js` |
 | `api/lib/egress-policy.js` | `api/tests/privacy-mode.test.js`, `tests/test_company_privacy.py` |
@@ -378,7 +378,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `tests/test_api_url_guard.py` | `public_html/api.html` |
 | `tests/test_ask_flags.py` | `public_html/hivv-cli.py` |
 | `tests/test_backup.py` | `public_html/hivv-cli.py` |
-| `tests/test_balance_cmd.py` | `public_html/hivv-cli.py` |
+| `tests/test_balance_cmd.py` | `api/lib/dial.js`, `public_html/hivv-cli.py` |
 | `tests/test_bee_chat.py` | `public_html/hivv-cli.py` |
 | `tests/test_binary_contract.py` | `packaging/check_deps.py` |
 | `tests/test_board.py` | `AGENTS.md`, `OWNERS.md`, `api/server.js`, `public_html/hivv-cli.py` |
