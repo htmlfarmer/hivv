@@ -645,11 +645,19 @@ class AIRouter {
         return this._rankCache.map;
     }
 
-    // Can this candidate carry OpenAI tool calls? Cloud key endpoints are assumed
-    // capable; local/peer models must match a known tool-capable family (hub-side
-    // truth: model name is all we get from llama.cpp/ollama /v1/models).
+    // Can this candidate carry OpenAI tool calls? Cloud key endpoints are
+    // assumed capable, and so is ANY loopback endpoint: llama.cpp and ollama
+    // serve the OpenAI tools API, and env-seeded local entries carry NO model
+    // field — the family regex below tested '' and rejected the FAST bee
+    // (localhost:8090) on every tools=true OpenCode turn while remote bees
+    // sailed through (measured 2026-12-10: 57.9s sufi cold vs 0.93s local
+    // for the same request; localhost:8090 proven to answer with
+    // finish_reason: tool_calls and a real calculator call). A PEER bee
+    // (nodeId) must still match a known tool-capable family — hub-side truth:
+    // model name is all we get from llama.cpp/ollama /v1/models.
     _toolCapable(t) {
-        if (!this._isLocalUrl(t.url) && !t.nodeId) return true; // cloud/provider-key target
+        if (this._isLocalUrl(t.url)) return true; // local servers serve the tools API
+        if (!t.nodeId) return true; // cloud/provider-key target
         return AIRouter.TOOL_CAPABLE_RE.test(String(t.model || ''));
     }
 
@@ -2111,6 +2119,13 @@ class AIRouter {
             const existing = this.localEndpoints.find(e => e.url === ep.url);
             if (!existing) {
                 this.localEndpoints.push(ep);
+            } else if (!existing.model && ep.model) {
+                // The CONSTRUCTOR already seeded this exact url from
+                // HIVV_LOCAL_ENDPOINTS ({url,name,provider} — no model), so
+                // the dedupe kept THAT entry and the model id we just fetched
+                // was thrown away. Attach it: routing/capability signals need
+                // it, and it costs nothing — the probe already happened.
+                existing.model = ep.model;
             }
         }
     }
