@@ -396,6 +396,192 @@ test('the dial door never returns the same endpoint twice', async () => {
   assert.deepEqual(endpoints, ['http://10.0.0.9:8080/v1/chat/completions']);
 });
 
+// ── L6: tools=true must never reject the LOCAL bee ──────────────────────────
+//
+// The 30s OpenCode reply (measured 2026-12-10): OpenCode sends `tools` on
+// every turn, and _toolCapable() ran TOOL_CAPABLE_RE over t.model — but
+// env-seeded local entries are {url,name,provider} with NO model field, so
+// the regex tested '' and rejected localhost:8090 (the FAST bee: 0.93s) while
+// remote bees sailed through (57.9s sufi cold, 27.5s masjid median). Proven
+// a FALSE NEGATIVE: localhost:8090 answers tool calls correctly —
+// finish_reason: tool_calls with a real calculator call. Local llama.cpp /
+// ollama serve the OpenAI tools API, so LOOPBACK is tool-capable by default.
+// Peer bees (nodeId) are unchanged: they must still match a known family.
+
+// Built WITHOUT the constructor (it starts a setInterval monitor that would
+// keep the test alive) — the same trick route-factors/thinking-strip use.
+function makeRouter() {
+  const r = Object.create(AIRouter.prototype);
+  r.perf = { ranking: () => [], record: () => {} };
+  r.orchestrator = null; r.relay = null; r.pool = null; r.policy = null;
+  r.caps = null; r.providers = new Map(); r.localEndpoints = [];
+  r._priceMap = new Map(); r._rankCache = { map: new Map(), at: 0 };
+  r._hubGeo = { lat: 1, lon: 1 }; r._hubGeoAt = Date.now();
+  r._sticky = new Map(); r._lastAttempt = new Map();
+  r._routeCfg = Object.assign({}, AIRouter.DEFAULT_ROUTE_CFG,
+    { jitter: 0, unknown_tps: 8, quality_weights: {} });
+  return r;
+}
+
+test('_toolCapable: a LOCAL endpoint with no model field is tool-capable', () => {
+  const r = new AIRouter();
+  // env-seeded entries carry no model and no nodeId — this is THE bug shape
+  assert.equal(r._toolCapable({
+    url: 'http://localhost:8090/v1/chat/completions',
+    name: 'local-1', provider: 'local',
+  }), true, 'loopback was rejected on tools=true — the 30s-reply bug');
+  assert.equal(r._toolCapable({ url: 'http://127.0.0.1:8080/v1/chat/completions' }), true);
+  assert.equal(r._toolCapable({ url: 'http://[::1]:8080/v1/chat/completions' }), true);
+  // with a model the family regex also accepts, the answer is the same
+  assert.equal(r._toolCapable({
+    url: 'http://localhost:8090/v1/chat/completions', model: 'gemma-4-E2B',
+  }), true);
+});
+
+test('_toolCapable: remote semantics are untouched — cloud assumed, bees gated by family', () => {
+  const r = new AIRouter();
+  // cloud/provider-key target: not loopback, no nodeId → assumed capable
+  assert.equal(r._toolCapable({ url: 'https://api.openai.com/v1/chat/completions' }), true);
+  // a PEER bee must still match a known tool-capable family
+  assert.equal(r._toolCapable({
+    url: 'http://10.0.0.9:8080/v1/chat/completions', nodeId: 'bee',
+  }), false, 'an unknown-family bee must NOT become capable by this fix');
+  assert.equal(r._toolCapable({
+    url: 'http://10.0.0.9:8080/v1/chat/completions', nodeId: 'bee', model: 'vicuna-13b',
+  }), false);
+  assert.equal(r._toolCapable({
+    url: 'http://10.0.0.9:8080/v1/chat/completions', nodeId: 'bee', model: 'gemma-4-E2B',
+  }), true);
+});
+
+// The dial door with the REAL _toolCapable (the shipped fake stubs it true,
+// which is exactly why this bug was invisible to the existing 12 tests).
+function fakeCapableDialRouter(entries) {
+  const real = new AIRouter();
+  return {
+    getAllEndpoints: () => entries,
+    _isLocalUrl: (u) => real._isLocalUrl(u),
+    _toolCapable: (t) => real._toolCapable(t),
+    _orderByMode: async (t) => t,
+    stickyKeyFor: (t) => (t.name || t.url) + '::m',
+  };
+}
+
+async function dialWithTools(entries) {
+  DialRoutes.inject(null, fakeCapableDialRouter(entries), null);
+  const res = await fetch(dialBase + '/api/route/dial', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      mode: 'balanced', prompt_est: 100, shim: 'test-shim',
+      shim_host: os.hostname(),   // same box → localhost candidates are kept
+      tools: true,                // the OpenCode-shaped request
+    }),
+  });
+  assert.equal(res.status, 200, 'the dial door must answer');
+  return res.json();
+}
+
+test('tools=true keeps the LOCAL bee in the dial candidate list', async () => {
+  // The production shape (dial.log: prompt_est=9099 tools=true): one loopback
+  // endpoint with NO model field, one tool-capable bee, one bee whose model
+  // the family regex rejects. Before the fix the capable list was non-empty
+  // (the bees), so the fail-open never fired and localhost:8090 was dropped.
+  const data = await dialWithTools([
+    { url: 'http://localhost:8090/v1/chat/completions', name: 'local-1', provider: 'local' },
+    { url: 'http://192.168.1.33:8080/v1/chat/completions', name: 'masjid', nodeId: 'masjid', model: 'gemma-4-E2B' },
+    { url: 'http://10.0.0.9:8080/v1/chat/completions', name: 'vicuna-bee', nodeId: 'vic', model: 'vicuna-13b' },
+  ]);
+  const endpoints = data.candidates
+    .filter((c) => c.transport === 'direct').map((c) => c.endpoint);
+  assert.ok(endpoints.includes('http://localhost:8090/v1/chat/completions'),
+    'tools=true rejected the LOCAL bee (the fast one): ' + JSON.stringify(endpoints));
+  assert.ok(endpoints.includes('http://192.168.1.33:8080/v1/chat/completions'),
+    'a tool-capable bee must stay in the list: ' + JSON.stringify(endpoints));
+  assert.ok(!endpoints.some((e) => e.includes('10.0.0.9')),
+    'a bee whose model is not tool-capable must still be filtered: ' + JSON.stringify(endpoints));
+});
+
+test('a tools request still fails over when the local endpoint errors', async () => {
+  // DEFENSIVE pin: loopback is now tool-capable BY DEFAULT, so the existing
+  // rotate path must still carry a tools request from a dead local endpoint
+  // to a healthy one — and the tools array must actually reach the endpoint.
+  const http = require('http');
+  const seenTools = [];
+  const failing = http.createServer((req, res) => {
+    let b = '';
+    req.on('data', (c) => b += c);
+    req.on('end', () => {
+      try { seenTools.push(JSON.parse(b).tools || null); } catch (_e) { seenTools.push(null); }
+      res.statusCode = 500;
+      res.end('{"error":"boom"}');
+    });
+  });
+  const healthy = http.createServer((req, res) => {
+    let b = '';
+    req.on('data', (c) => b += c);
+    req.on('end', () => {
+      try { seenTools.push(JSON.parse(b).tools || null); } catch (_e) { seenTools.push(null); }
+      res.setHeader('Content-Type', 'application/json');
+      res.end(JSON.stringify({
+        model: 'gemma-4-E2B',
+        choices: [{ index: 0, message: { role: 'assistant', content: 'second local answered' },
+                    finish_reason: 'stop' }],
+        usage: { completion_tokens: 4, prompt_tokens: 8 },
+      }));
+    });
+  });
+  await new Promise((r) => failing.listen(0, '127.0.0.1', r));
+  await new Promise((r) => healthy.listen(0, '127.0.0.1', r));
+  try {
+    const router = makeRouter();
+    router.localEndpoints = [
+      { url: 'http://127.0.0.1:' + failing.address().port + '/v1/chat/completions',
+        name: 'dead-local', provider: 'local' },          // no model field — the bug shape
+      { url: 'http://127.0.0.1:' + healthy.address().port + '/v1/chat/completions',
+        name: 'alive-local', provider: 'local', model: 'gemma-4-E2B' },
+    ];
+    const chunks = [];
+    const res = { setHeader() {}, write(s) { chunks.push(String(s)); }, end() {}, statusCode: 200 };
+    const tools = [{ type: 'function', function: { name: 'calculator', parameters: { type: 'object' } } }];
+    const out = await router.tryLocalAI([{ role: 'user', content: 'hi' }], res,
+                                        { stream: false, timeout: 3000, tools });
+    assert.ok(out && out.ok !== false,
+      'failover broke for a tools request: ' + JSON.stringify(out));
+    assert.ok(chunks.join('').includes('second local answered'),
+      'the healthy local never answered: ' + chunks.join(''));
+    assert.ok(seenTools.some((t) => Array.isArray(t) && t[0]?.function?.name === 'calculator'),
+      'tools never reached the endpoint: ' + JSON.stringify(seenTools));
+  } finally {
+    await new Promise((r) => failing.close(r));
+    await new Promise((r) => healthy.close(r));
+  }
+});
+
+
+test('the hub chat path (_orderByMode) keeps the local endpoint when tools are sent', async () => {
+  // The SECOND consumer (router.js _orderByMode — the filter /api/chat and
+  // routeWithFailover run through). The dial door above tests dial-routes'
+  // own copy of the filter; this pins the chat path's copy directly, with a
+  // tools ARRAY (the chat path sends the real array; the dial door sends a
+  // boolean).
+  const r = makeRouter();
+  const local = { url: 'http://localhost:8090/v1/chat/completions',
+                  name: 'local-1', provider: 'local' };   // no model field — the bug shape
+  const bee = { url: 'http://192.168.1.33:8080/v1/chat/completions',
+                name: 'masjid', nodeId: 'masjid', model: 'gemma-4-E2B' };
+  const out = await r._orderByMode([local, bee], 'balanced', {
+    tools: [{ type: 'function', function: { name: 'x', parameters: {} } }],
+    promptEst: 100,
+  });
+  assert.ok(out.some((t) => t.url.includes('localhost:8090')),
+    'the hub chat path rejected the local endpoint: '
+    + JSON.stringify(out.map((t) => t.url)));
+  assert.ok(out.some((t) => t.nodeId === 'masjid'),
+    'the tool-capable bee must survive too: ' + JSON.stringify(out.map((t) => t.url)));
+});
+
+
 test('ourVpnIp() is a string and never throws (live interface scan)', () => {
   dial._resetCache();
   const ip = dial.ourVpnIp();
