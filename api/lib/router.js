@@ -428,9 +428,27 @@ class AIRouter {
         this.keysByProvider = new Map();
         // Local endpoints from env var (comma-separated), or empty if not configured
         const envLocal = process.env.HIVV_LOCAL_ENDPOINTS || process.env.LOCAL_AI_ENDPOINTS || '';
+        // NORMALIZE AT THE SOURCE (found 2026-12-10 — the dial-shim 404).
+        // The env var is a list of SERVER urls, but every consumer of
+        // `getAllEndpoints()` (the dial door, dry-run, relay) passes
+        // `t.url` VERBATIM — so a raw `http://localhost:8090/v1/models`
+        // reached the shim as its endpoint and llama.cpp answered *File Not
+        // Found*, while discovery registered the CORRECT chat url for the
+        // same server. Both coexisted, the broken one ranked UP (a 404 was
+        // reported as a fast success), and every OpenCode request 404'd.
+        // Same rewrite discovery already does, applied here, plus a dedupe:
+        // one server must not yield two entries — discovery dedupes against
+        // this list by exact url, so normalizing HERE is what lets its
+        // `find(e => e.url === ep.url)` actually match.
+        const seenLocal = new Set();
         this.localEndpoints = envLocal.split(',')
-            .filter(Boolean)
-            .map((url, i) => ({ url: url.trim(), name: `local-${i + 1}`, provider: 'local' }));
+            .map((url) => dialLib.normalizeChatUrl(String(url).trim()))
+            .filter((url) => {
+                if (!url || seenLocal.has(url)) return false;
+                seenLocal.add(url);
+                return true;
+            })
+            .map((url, i) => ({ url, name: `local-${i + 1}`, provider: 'local' }));
         this.localProviderKeys = new Map();
         this.loadBalancingStrategy = 'priority';
         this.failoverEnabled = true;

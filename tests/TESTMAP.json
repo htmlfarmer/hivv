@@ -536,6 +536,7 @@
    "tests/test_database_analysis.py"
   ],
   "api/routes/dial-routes.js": [
+   "api/tests/dial.test.js",
    "tests/test_policy_bypass.py"
   ],
   "api/routes/dog-routes.js": [
@@ -1124,7 +1125,8 @@
   ],
   "api/tests/dial.test.js": [
    "api/lib/dial.js",
-   "api/lib/router.js"
+   "api/lib/router.js",
+   "api/routes/dial-routes.js"
   ],
   "api/tests/drawer.test.js": [],
   "api/tests/dream-routes.test.js": [

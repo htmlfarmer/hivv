@@ -46,6 +46,8 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -1086,3 +1088,284 @@ class TestLocalKeyTier:
                 proc.kill()
             prov.shutdown()
             prov.server_close()
+
+
+# ── THE DIAL-SHIM 404 (found 2026-12-10) ─────────────────────────────────────
+#
+# Every OpenCode request through the shim answered llama.cpp's
+# *File Not Found*: the hub's dial door handed out
+# http://localhost:8090/v1/models (the RAW HIVV_LOCAL_ENDPOINTS value,
+# seeded verbatim by the router's constructor while discovery registered the
+# CORRECT chat url for the same server — both coexisted), and the shim
+# passed a 404 straight through to the client, LOGGED it as ok and REPORTED
+# it as a success — so the broken endpoint accumulated perfect scores and
+# ranked UP while real endpoints with slow generations ranked DOWN.
+#
+# Three layers, each independently wrong, each pinned here:
+#   A  the constructor normalizes the env url      (api/lib/dial.js)
+#   B  the dial door refuses a non-chat candidate  (api/routes/dial-routes.js)
+#   C  the shim rotates on a path miss and never reports one as a success
+
+
+class TestDialEndpointNormalization:
+    """Layer C's half: what the SHIM does with the endpoint it was given."""
+
+    def test_a_models_path_is_rewritten_to_chat(self):
+        # The persisted last_good route file and a --pin URL both outlive
+        # the hub's fix — the shim must heal them itself, or a poisoned
+        # cache keeps 404ing after every layer above it is correct.
+        assert cli._dial_chat_path("/v1/models") == "/v1/chat/completions"
+        assert cli._dial_chat_path("/models") == "/chat/completions"
+        assert cli._dial_chat_path("/v1/") == "/v1/chat/completions"
+        assert cli._dial_chat_path("/") == "/v1/chat/completions"
+        assert cli._dial_chat_path("") == "/v1/chat/completions"
+        assert cli._dial_chat_path(
+            "/v1/chat/completions") == "/v1/chat/completions"
+        # ?delegated=1 marks a delegate — the query must survive
+        assert cli._dial_chat_path(
+            "/v1/models?delegated=1") == "/v1/chat/completions?delegated=1"
+        # an unknown path is NEVER invented into a chat path
+        assert cli._dial_chat_path("/api/tags") == "/api/tags"
+
+    def test_only_a_path_miss_rotates_and_only_when_there_is_a_next(self):
+        assert cli._dial_should_rotate(404, True) is True
+        assert cli._dial_should_rotate(405, True) is True
+        assert cli._dial_should_rotate(410, True) is True
+        # >=500 keeps rotating exactly as it always did
+        assert cli._dial_should_rotate(500, True) is True
+        assert cli._dial_should_rotate(503, False) is True
+        # a lone candidate (--pin) has nowhere to GO: its own answer is
+        # passed through, never swallowed into a vague 502
+        assert cli._dial_should_rotate(404, False) is False
+        # a bad BODY is the caller's problem — never spin the ladder
+        assert cli._dial_should_rotate(400, True) is False
+        assert cli._dial_should_rotate(401, True) is False
+        assert cli._dial_should_rotate(429, True) is False
+
+    def test_a_4xx_is_never_a_success_for_ranking(self):
+        # The poisoning: ok = status < 500 made a 404 a fast success.
+        assert cli._dial_outcome(200, None) == ("ok", True)
+        assert cli._dial_outcome(201, None) == ("ok", True)
+        assert cli._dial_outcome(404, None) == ("404", None)
+        assert cli._dial_outcome(400, None) == ("400", None)
+        assert cli._dial_outcome(429, None) == ("429", None)
+        # None = report NOTHING: the caller (or the path) was wrong, so the
+        # hub learns neither a success nor a failure about this candidate.
+        assert cli._dial_outcome(500, None) == ("fail", False)
+        assert cli._dial_outcome(503, None) == ("fail", False)
+        assert cli._dial_outcome(200, OSError("reset")) == ("fail", False)
+
+
+class TestDial404Rotation:
+    """A REAL shim, a REAL bad bee, a faked hub — rotation observed where it
+    matters: in the client's response AND in the perf report that ranks
+    candidates."""
+
+    def _spawn(self, tmp_path, candidates, hub_reports):
+        """(shim_port, hub, procs) — a shim whose dial comes from OUR fake
+        hub, which also records every /api/route/report it receives."""
+        state = tmp_path / "state"
+        state.mkdir(exist_ok=True)
+
+        class Hub(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                n = int(self.headers.get("Content-Length") or 0)
+                raw = self.rfile.read(n) if n > 0 else b""
+                if self.path == "/api/route/dial":
+                    body = json.dumps({
+                        "v": 1, "dial_id": "test-dial",
+                        "candidates": candidates}).encode()
+                    code = 200
+                elif self.path == "/api/route/report":
+                    try:
+                        hub_reports.append(json.loads(raw.decode("utf-8")))
+                    except Exception:
+                        hub_reports.append({})
+                    body = b"{}"
+                    code = 200
+                else:
+                    body = b'{"error":"nope"}'
+                    code = 404
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *a):
+                pass
+
+        hub_port = _free_port()
+        hub = http.server.HTTPServer(("127.0.0.1", hub_port), Hub)
+        threading.Thread(target=hub.serve_forever, daemon=True).start()
+
+        shim_port = _free_port()
+        log = tmp_path / "shim.log"
+        env = dict(os.environ)
+        env["PYTHONUNBUFFERED"] = "1"
+        env["HIVV_STATE_DIR"] = str(state)
+        env["HIVV_HUB"] = f"http://127.0.0.1:{hub_port}"
+        with open(log, "wb") as fh:
+            proc = subprocess.Popen(
+                [sys.executable, str(CLI), "dial", "--port", str(shim_port)],
+                stdout=fh, stderr=subprocess.STDOUT, env=env)
+        try:
+            deadline = time.time() + 10
+            while time.time() < deadline:
+                if cli._dial_health(shim_port, timeout=0.5):
+                    break
+                if proc.poll() is not None:
+                    pytest.fail(f"shim exited early rc={proc.returncode}")
+                time.sleep(0.2)
+            else:
+                proc.kill()
+                pytest.fail("shim never became healthy")
+        except Exception:
+            proc.kill()
+            hub.shutdown()
+            hub.server_close()
+            raise
+
+        def _tail():
+            try:
+                return log.read_text(encoding="utf-8",
+                                     errors="replace")[-1600:]
+            except OSError:
+                return "(no shim output captured)"
+
+        return shim_port, hub, proc, _tail, state
+
+    @staticmethod
+    def _chat(shim_port, timeout=20):
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{shim_port}/v1/chat/completions",
+            data=json.dumps({"model": "auto", "stream": False,
+                             "messages": [{"role": "user",
+                                           "content": "ping"}]}).encode(),
+            headers={"Content-Type": "application/json"},
+            method="POST")
+        return urllib.request.urlopen(req, timeout=timeout)
+
+    @staticmethod
+    def _bee(port, status, content, paths):
+        """A one-endpoint upstream that RECORDS the path it was asked for."""
+        class Bee(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                n = int(self.headers.get("Content-Length") or 0)
+                self.rfile.read(n) if n > 0 else None
+                paths.append(urllib.parse.urlparse(self.path).path)
+                if status == 200:
+                    body = json.dumps({
+                        "id": "x",
+                        "choices": [{"message": {"role": "assistant",
+                                                 "content": content}}]}).encode()
+                else:
+                    # llama.cpp's exact answer for a wrong path
+                    body = json.dumps({"error": {
+                        "message": "File Not Found"}}).encode()
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *a):
+                pass
+
+        srv = http.server.HTTPServer(("127.0.0.1", port), Bee)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        return srv
+
+    def test_a_404_candidate_rotates_and_is_not_reported_as_success(
+            self, tmp_path):
+        bad_port, good_port = _free_port(), _free_port()
+        bad_paths, hub_reports = [], []
+        bad_srv = self._bee(bad_port, 404, None, bad_paths)
+        good_srv = self._bee(good_port, 200, "from-the-second-candidate",
+                             [])
+        # A poisoned route, exactly as a pre-fix persisted last_good file
+        # carries it: a models url.
+        candidates = [
+            {"transport": "direct", "node_id": "bad-bee", "model": "m",
+             "stick_key": None, "ticket": "",
+             "endpoint": f"http://127.0.0.1:{bad_port}/v1/models"},
+            {"transport": "direct", "node_id": "good-bee", "model": "m",
+             "stick_key": None, "ticket": "",
+             "endpoint": f"http://127.0.0.1:{good_port}/v1/chat/completions"},
+        ]
+        shim_port, hub, proc, tail, _state = self._spawn(
+            tmp_path, candidates, hub_reports)
+        try:
+            with self._chat(shim_port) as resp:
+                assert resp.status == 200, (
+                    "a 404 candidate must ROTATE, not reach the client: "
+                    + tail())
+                out = json.loads(resp.read().decode("utf-8", "replace"))
+            assert out["choices"][0]["message"]["content"] == \
+                "from-the-second-candidate", tail()
+
+            # the poisoned endpoint was healed on the way out (layer C), so
+            # even a persisted pre-fix route file asks for the CHAT path
+            assert bad_paths == ["/v1/chat/completions"], (
+                "a /v1/models route must be rewritten before it is dialled, "
+                f"got {bad_paths}")
+
+            # THE RANKING: exactly one report, and it is the candidate that
+            # actually answered. The 404 must never count as a success.
+            deadline = time.time() + 6
+            while time.time() < deadline and not hub_reports:
+                time.sleep(0.1)
+            time.sleep(1.0)   # let any late (wrong) report land too
+            assert hub_reports, "the shim must report the answer it gave"
+            assert [r.get("node_id") for r in hub_reports] == ["good-bee"], (
+                "only the candidate that ANSWERED may be reported — a 404 "
+                f"must not rank anything: {hub_reports}")
+            assert hub_reports[0].get("ok") is True
+            log = tail()
+            assert "bad-bee" not in log, (
+                "the broken candidate must never be the chosen one: " + log)
+        finally:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+            bad_srv.shutdown()
+            bad_srv.server_close()
+            good_srv.shutdown()
+            good_srv.server_close()
+            hub.shutdown()
+            hub.server_close()
+
+    def test_a_lone_candidate_keeps_its_own_answer(self, tmp_path):
+        # --pin has exactly one candidate and nowhere to rotate to: its 404
+        # is what the caller asked for, and a vague 502 would hide the cause.
+        bad_port = _free_port()
+        bad_paths = []
+        bad_srv = self._bee(bad_port, 404, None, bad_paths)
+        candidates = [
+            {"transport": "direct", "node_id": "pinned-bee", "model": "m",
+             "stick_key": None, "ticket": "",
+             "endpoint": f"http://127.0.0.1:{bad_port}/v1/models"}]
+        shim_port, hub, proc, tail, _state = self._spawn(
+            tmp_path, candidates, [])
+        try:
+            try:
+                self._chat(shim_port)
+            except urllib.error.HTTPError as e:
+                assert e.code == 404, (
+                    f"a lone candidate must pass its own status through: "
+                    f"{e.code}\n{tail()}")
+            else:
+                pytest.fail("a 404 from the only candidate must not be "
+                            "rewritten into a 200\n" + tail())
+        finally:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+            bad_srv.shutdown()
+            bad_srv.server_close()
+            hub.shutdown()
+            hub.server_close()

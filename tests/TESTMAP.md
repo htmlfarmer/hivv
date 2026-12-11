@@ -139,7 +139,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/routes/coding-routes.js` | `tests/test_policy_bypass.py` |
 | `api/routes/control-routes.js` | `api/tests/control-metrics.test.js`, `api/tests/note-door-http.test.js`, `tests/test_hw_fingerprint.py`, `tests/test_llm_build_tools.py` |
 | `api/routes/database-routes.js` | `tests/test_database_analysis.py` |
-| `api/routes/dial-routes.js` | `tests/test_policy_bypass.py` |
+| `api/routes/dial-routes.js` | `api/tests/dial.test.js`, `tests/test_policy_bypass.py` |
 | `api/routes/dog-routes.js` | `tests/test_policy_bypass.py` |
 | `api/routes/eval-routes.js` | `tests/test_contribution.py`, `tests/test_eval_bench.py` |
 | `api/routes/files-routes.js` | `tests/test_policy_bypass.py` |
@@ -273,7 +273,7 @@ Full suite, always: `hivv verify` (or `python3 -m pytest tests/ -q` + `cd api &&
 | `api/tests/crypto-utils.test.js` | `api/lib/crypto-utils.js` |
 | `api/tests/dashboard.test.js` | *(no static source reference — part of the full suite)* |
 | `api/tests/degenerate.test.js` | `api/lib/degenerate.js` |
-| `api/tests/dial.test.js` | `api/lib/dial.js`, `api/lib/router.js` |
+| `api/tests/dial.test.js` | `api/lib/dial.js`, `api/lib/router.js`, `api/routes/dial-routes.js` |
 | `api/tests/drawer.test.js` | *(no static source reference — part of the full suite)* |
 | `api/tests/dream-routes.test.js` | `api/routes/party-routes.js` |
 | `api/tests/edge.test.js` | `api/lib/edge.js`, `api/lib/telemetry.js` |

@@ -17,7 +17,7 @@
 //
 // Run with:  cd api && node --test tests/dial.test.js
 
-const { test } = require('node:test');
+const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 
 const dial = require('../lib/dial');
@@ -193,6 +193,207 @@ test('a bee with no tunnel at all builds the exact pre-dial.js URL', () => {
   const eps = r.getAllEndpoints().filter((e) => e.nodeId === 'masjid');
   assert.equal(eps[0].url, 'http://192.168.1.33:8080/v1/chat/completions');
   assert.deepEqual(eps[0].altUrls, [], 'no tunnel → no second candidate');
+});
+
+
+// ── L4: HIVV_LOCAL_ENDPOINTS is NORMALIZED at the source ────────────────────
+//
+// The dial-shim 404 (found 2026-12-10): the constructor seeded the env var
+// VERBATIM while discovery rewrote it to a chat url, so BOTH lived in
+// localEndpoints and the dial door — whose consumers pass t.url verbatim —
+// could hand the shim http://localhost:8090/v1/models. llama.cpp answered
+// *File Not Found*, the shim called it ok, and the broken endpoint ranked UP.
+
+test('normalizeChatUrl rewrites a models probe url to the chat url', () => {
+  assert.equal(dial.normalizeChatUrl('http://localhost:8090/v1/models'),
+    'http://localhost:8090/v1/chat/completions');
+  assert.equal(dial.normalizeChatUrl('http://localhost:8090/models'),
+    'http://localhost:8090/chat/completions');
+});
+
+test('normalizeChatUrl appends the chat path to a bare origin', () => {
+  assert.equal(dial.normalizeChatUrl('http://localhost:8090'),
+    'http://localhost:8090/v1/chat/completions');
+  assert.equal(dial.normalizeChatUrl('http://localhost:8090/v1/'),
+    'http://localhost:8090/v1/chat/completions');
+});
+
+test('normalizeChatUrl leaves a chat url byte-identical', () => {
+  const chat = 'http://10.0.0.9:8080/v1/chat/completions';
+  assert.equal(dial.normalizeChatUrl(chat), chat);
+});
+
+test('normalizeChatUrl never invents a path it does not know', () => {
+  // ollama's probe url is /api/tags — turning it into a chat url would be
+  // a guess dressed up as a fact. isChatUrl() is what refuses it.
+  assert.equal(dial.normalizeChatUrl('http://localhost:11434/api/tags'),
+    'http://localhost:11434/api/tags');
+  assert.equal(dial.normalizeChatUrl('not a url'), 'not a url');
+  assert.equal(dial.normalizeChatUrl(''), '');
+  assert.equal(dial.normalizeChatUrl(null), null);
+});
+
+test('normalizeChatUrl preserves the query (?delegated=1)', () => {
+  // HIVV_LOCAL_ENDPOINTS marks a DELEGATED endpoint with a query flag —
+  // dropping it would silently change the endpoint's idle threshold.
+  assert.equal(dial.normalizeChatUrl('http://h:8090/v1/models?delegated=1'),
+    'http://h:8090/v1/chat/completions?delegated=1');
+});
+
+test('isChatUrl is the door: only a chat path answers a chat POST', () => {
+  assert.equal(dial.isChatUrl('http://h:8090/v1/chat/completions'), true);
+  assert.equal(dial.isChatUrl('http://h:8090/chat/completions'), true);
+  assert.equal(dial.isChatUrl('http://h:8090/v1/models'), false);
+  assert.equal(dial.isChatUrl('http://h:11434/api/tags'), false);
+  assert.equal(dial.isChatUrl('http://h/v1/chat/completions/'), true);
+  assert.equal(dial.isChatUrl('ftp://h/v1/chat/completions'), false);
+  assert.equal(dial.isChatUrl(''), false);
+  assert.equal(dial.isChatUrl(null), false);
+});
+
+test('the constructor normalizes HIVV_LOCAL_ENDPOINTS to chat urls', () => {
+  const prev = process.env.HIVV_LOCAL_ENDPOINTS;
+  process.env.HIVV_LOCAL_ENDPOINTS =
+    'http://localhost:8090/v1/models, http://localhost:8080/v1/chat/completions';
+  try {
+    const r = new AIRouter();
+    assert.deepEqual(r.localEndpoints.map((e) => e.url), [
+      'http://localhost:8090/v1/chat/completions',
+      'http://localhost:8080/v1/chat/completions',
+    ]);
+    for (const e of r.localEndpoints) {
+      assert.ok(dial.isChatUrl(e.url), e.url + ' is not a chat endpoint');
+    }
+  } finally {
+    if (prev === undefined) delete process.env.HIVV_LOCAL_ENDPOINTS;
+    else process.env.HIVV_LOCAL_ENDPOINTS = prev;
+  }
+});
+
+test('the constructor dedupes two env urls naming the SAME server', () => {
+  const prev = process.env.HIVV_LOCAL_ENDPOINTS;
+  process.env.HIVV_LOCAL_ENDPOINTS =
+    'http://localhost:8090/v1/models,http://localhost:8090/v1/chat/completions';
+  try {
+    const r = new AIRouter();
+    assert.equal(r.localEndpoints.length, 1,
+      'one server must not become two candidates (the second would win some ' +
+      'requests and 404 the others)');
+  } finally {
+    if (prev === undefined) delete process.env.HIVV_LOCAL_ENDPOINTS;
+    else process.env.HIVV_LOCAL_ENDPOINTS = prev;
+  }
+});
+
+test('the env entry and the DISCOVERY entry collapse to one', async () => {
+  // Discovery dedupes against localEndpoints by exact url
+  // (find(e => e.url === ep.url)) — it can only match when the constructor
+  // produced the SAME string discovery rewrites to.
+  const prevEnv = process.env.HIVV_LOCAL_ENDPOINTS;
+  const prevFetch = globalThis.fetch;
+  process.env.HIVV_LOCAL_ENDPOINTS = 'http://localhost:8090/v1/models';
+  globalThis.fetch = async (url) => ({
+    ok: String(url) === 'http://localhost:8090/v1/models',
+    json: async () => ({ data: [{ id: 'gemma-4-E2B' }] }),
+  });
+  try {
+    const r = new AIRouter();
+    await r.discoverLocalEndpoints();
+    const for8090 = r.localEndpoints.filter((e) => e.url.includes(':8090'));
+    assert.equal(for8090.length, 1,
+      'the constructor entry and the discovered entry must be ONE entry, got: '
+      + JSON.stringify(for8090.map((e) => e.url)));
+    assert.equal(for8090[0].url, 'http://localhost:8090/v1/chat/completions');
+  } finally {
+    globalThis.fetch = prevFetch;
+    if (prevEnv === undefined) delete process.env.HIVV_LOCAL_ENDPOINTS;
+    else process.env.HIVV_LOCAL_ENDPOINTS = prevEnv;
+  }
+});
+
+// ── L5: the dial door never hands out a non-chat endpoint ───────────────────
+
+const express = require('express');
+const os = require('os');
+const DialRoutes = require('../routes/dial-routes');
+
+let dialServer = null;
+let dialBase = '';
+
+before(async () => {
+  const app = express();
+  app.use(express.json());
+  app.use('/api/route', DialRoutes);
+  dialServer = await new Promise((resolve) => {
+    const s = app.listen(0, '127.0.0.1', () => resolve(s));
+  });
+  dialBase = 'http://127.0.0.1:' + dialServer.address().port;
+});
+
+after(() => {
+  if (dialServer) dialServer.close();
+});
+
+// A router with ONLY the parts /api/route/dial reads — ordering is the
+// identity here (the door must not re-sort), so _orderByMode returns the
+// list exactly as given.
+function fakeDialRouter(entries) {
+  return {
+    getAllEndpoints: () => entries,
+    _isLocalUrl: (u) => /localhost|127\.0\.0\.1/.test(u),
+    _toolCapable: () => true,
+    _orderByMode: async (t) => t,
+    stickyKeyFor: (t) => (t.name || t.url) + '::m',
+  };
+}
+
+async function dialOnce(entries) {
+  DialRoutes.inject(null, fakeDialRouter(entries), null);
+  const res = await fetch(dialBase + '/api/route/dial', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      mode: 'balanced', prompt_est: 100, shim: 'test-shim',
+      shim_host: os.hostname(),   // same box → localhost candidates are kept
+    }),
+  });
+  assert.equal(res.status, 200, 'the dial door must answer');
+  return res.json();
+}
+
+test('the dial door rewrites /v1/models and refuses a non-chat candidate', async () => {
+  const data = await dialOnce([
+    { url: 'http://localhost:8090/v1/models', name: 'llamacpp', provider: 'local' },
+    { url: 'http://10.0.0.9:8080/v1/chat/completions', name: 'bee', nodeId: 'bee', model: 'm' },
+    { url: 'http://localhost:11434/api/tags', name: 'ollama', provider: 'ollama' },
+  ]);
+  const direct = data.candidates.filter((c) => c.transport === 'direct');
+  const endpoints = direct.map((c) => c.endpoint);
+  assert.ok(endpoints.includes('http://localhost:8090/v1/chat/completions'),
+    'the /v1/models candidate must be rewritten, got: ' + JSON.stringify(endpoints));
+  assert.ok(!endpoints.some((e) => e.endsWith('/v1/models')),
+    'a /v1/models endpoint is a guaranteed 404 for a chat POST: '
+    + JSON.stringify(endpoints));
+  assert.ok(!endpoints.some((e) => e.includes('/api/tags')),
+    'an endpoint that cannot answer a chat POST must be dropped, not forwarded: '
+    + JSON.stringify(endpoints));
+  for (const e of endpoints) assert.ok(dial.isChatUrl(e), e);
+  // the safety net is still last, so a filtered list is never an empty one
+  assert.equal(data.candidates[data.candidates.length - 1].transport, 'hub');
+  assert.match(data.candidates[data.candidates.length - 1].endpoint,
+    /\/v1\/chat\/completions$/);
+});
+
+test('the dial door never returns the same endpoint twice', async () => {
+  // The same server named by a models url AND a chat url — one candidate,
+  // or half the requests 404 while the other half answer.
+  const data = await dialOnce([
+    { url: 'http://10.0.0.9:8080/v1/models', name: 'a', nodeId: 'a', model: 'm' },
+    { url: 'http://10.0.0.9:8080/v1/chat/completions', name: 'b', nodeId: 'a', model: 'm' },
+  ]);
+  const endpoints = data.candidates
+    .filter((c) => c.transport === 'direct').map((c) => c.endpoint);
+  assert.deepEqual(endpoints, ['http://10.0.0.9:8080/v1/chat/completions']);
 });
 
 test('ourVpnIp() is a string and never throws (live interface scan)', () => {

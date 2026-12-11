@@ -144,4 +144,64 @@ function dialUrls(node, { haveVpn } = {}) {
     return out.length ? out : [''];
 }
 
-module.exports = { isVpnAddr, ourVpnIp, dialHost, dialUrls, _resetCache, VPN_BITS };
+/**
+ * The CHAT url for a server url — one function, because three places used
+ * to disagree about it, and the disagreement cost a live defect (found
+ * 2026-12-10: every OpenCode request through the dial shim 404'd).
+ *
+ * `HIVV_LOCAL_ENDPOINTS` is a list of SERVER urls. The router's
+ * constructor seeded them verbatim, discovery rewrote them to chat urls,
+ * and BOTH then coexisted in `localEndpoints` — so `/api/route/dial`,
+ * whose consumers pass `t.url` VERBATIM, could hand the shim
+ * `http://localhost:8090/v1/models`. A chat POST there is llama.cpp's
+ * *File Not Found*.
+ *
+ *   http://h:8090/v1/models  → http://h:8090/v1/chat/completions
+ *   http://h:8090/models     → http://h:8090/chat/completions
+ *   http://h:8090/v1         → http://h:8090/v1/chat/completions
+ *   http://h:8090            → http://h:8090/v1/chat/completions
+ *   .../v1/chat/completions  → unchanged, byte for byte
+ *
+ * A path we do not recognise is returned AS IT IS (an ollama
+ * `/api/tags` is never invented into a chat url) — `isChatUrl()` is
+ * what callers use to refuse it. The query string is preserved:
+ * `?delegated=1` is how HIVV_LOCAL_ENDPOINTS marks a delegate.
+ */
+function normalizeChatUrl(url) {
+    if (typeof url !== 'string') return url;
+    const raw = url.trim();
+    if (!raw) return raw;
+    let u;
+    try { u = new URL(raw); } catch (_e) { return raw; }
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return raw;
+    const path = (u.pathname || '/').replace(/\/+$/, '');   // trailing slashes off
+    let chat;
+    if (path === '' || path === '/v1') {
+        chat = '/v1/chat/completions';
+    } else if (path.endsWith('/models')) {
+        chat = path.slice(0, -'models'.length) + 'chat/completions';
+    } else {
+        return raw;                       // not a models probe url — leave it alone
+    }
+    return u.origin + chat + u.search;
+}
+
+/**
+ * Can this url ANSWER a chat POST? The dial door refuses a candidate that
+ * cannot, rather than forwarding a guaranteed 404 to the client.
+ */
+function isChatUrl(url) {
+    if (typeof url !== 'string' || !url) return false;
+    try {
+        const u = new URL(url);
+        if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
+        return (u.pathname || '').replace(/\/+$/, '').endsWith('/chat/completions');
+    } catch (_e) {
+        return false;
+    }
+}
+
+module.exports = {
+    isVpnAddr, ourVpnIp, dialHost, dialUrls, normalizeChatUrl, isChatUrl,
+    _resetCache, VPN_BITS,
+};
