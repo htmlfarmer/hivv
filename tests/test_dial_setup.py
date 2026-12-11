@@ -46,6 +46,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -1086,3 +1087,251 @@ class TestLocalKeyTier:
                 proc.kill()
             prov.shutdown()
             prov.server_close()
+
+# ── CONTEXT OVERFLOW on the direct path (the 16k bee vs the trimming hub) ──
+#
+# The shim is a dumb forwarder: it does NOT trim, and a direct bee serves a
+# 16k context. A repo-dir run (150KB AGENTS.md + project context ≈ 52,300
+# tokens) therefore gets llama.cpp's 400
+#     {"type":"exceed_context_size_error","n_prompt_tokens":52300,"n_ctx":16384}
+# while the HUB trims the very same payload and answers in seconds. The shim
+# passed that 400 straight through ("4xx is the client's problem") even
+# though a dial ALWAYS ends with a transport:hub candidate that would have
+# served it — so every big-context run died on the shim path and lived on the
+# hub path.
+#
+# The law this pins: an OVERFLOW 4xx is a CANDIDATE problem (rotate); every
+# other 4xx stays the client's problem (pass through, never re-roll).
+
+_OVERFLOW_BODY = json.dumps({
+    "error": {"code": 400, "type": "exceed_context_size_error",
+              "message": "request (52300 tokens) exceeds the available "
+                         "context size (16384 tokens)",
+              "n_prompt_tokens": 52300, "n_ctx": 16384}}).encode()
+
+
+class _Bee400:
+    """A bee that answers EVERY chat POST with a fixed 4xx body."""
+
+    def __init__(self, body: bytes = _OVERFLOW_BODY, status: int = 400):
+        self.body = body
+        self.status = status
+        self.hits = 0
+        self.port = _free_port()
+        owner = self
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def do_POST(h_self):
+                owner.hits += 1
+                n = int(h_self.headers.get("content-length") or 0)
+                h_self.rfile.read(n)
+                h_self.send_response(owner.status)
+                h_self.send_header("Content-Type", "application/json")
+                h_self.send_header("Content-Length", str(len(owner.body)))
+                h_self.end_headers()
+                h_self.wfile.write(owner.body)
+
+            def log_message(h_self, *a):
+                pass
+
+        self.srv = http.server.HTTPServer(("127.0.0.1", self.port), H)
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+
+    @property
+    def endpoint(self) -> str:
+        return f"http://127.0.0.1:{self.port}/v1/chat/completions"
+
+    def close(self):
+        self.srv.shutdown()
+        self.srv.server_close()
+
+
+class _FakeHub:
+    """The hub half of the dial: /api/route/dial 404s (the routes are
+    SEEDED on disk, exactly like the persisted-last_good tests) and
+    /v1/chat/completions answers — the trimming fallback that has to catch
+    the overflow."""
+
+    def __init__(self):
+        self.hits = 0
+        self.port = _free_port()
+        owner = self
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def do_POST(h_self):
+                n = int(h_self.headers.get("content-length") or 0)
+                h_self.rfile.read(n)
+                if not h_self.path.startswith("/v1/chat/completions"):
+                    h_self.send_response(404)
+                    h_self.send_header("Content-Length", "0")
+                    h_self.end_headers()
+                    return
+                owner.hits += 1
+                body = json.dumps({"choices": [{"message": {
+                    "role": "assistant",
+                    "content": "trimmed-by-the-hub"}}]}).encode()
+                h_self.send_response(200)
+                h_self.send_header("Content-Type", "application/json")
+                h_self.send_header("Content-Length", str(len(body)))
+                h_self.end_headers()
+                h_self.wfile.write(body)
+
+            def log_message(h_self, *a):
+                pass
+
+        self.srv = http.server.HTTPServer(("127.0.0.1", self.port), H)
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+
+    @property
+    def url(self) -> str:
+        return f"http://127.0.0.1:{self.port}"
+
+    def close(self):
+        self.srv.shutdown()
+        self.srv.server_close()
+
+
+def _spawn_shim(state, hub_url, tmp_path):
+    """A REAL shim on a free port with seeded state and captured output."""
+    port = _free_port()
+    log = tmp_path / "shim.log"
+    env = dict(os.environ)
+    env["PYTHONUNBUFFERED"] = "1"      # a block-buffered log is an empty log
+    env["HIVV_STATE_DIR"] = str(state)
+    env["HIVV_HUB"] = hub_url
+    fh = open(log, "wb")
+    proc = subprocess.Popen(
+        [sys.executable, str(CLI), "dial", "--port", str(port)],
+        stdout=fh, stderr=subprocess.STDOUT, env=env)
+
+    def tail():
+        try:
+            return log.read_text(encoding="utf-8",
+                                 errors="replace")[-2000:]
+        except OSError:
+            return "(no shim output captured)"
+
+    deadline = time.time() + 10
+    while time.time() < deadline:
+        if cli._dial_health(port, timeout=0.5):
+            break
+        if proc.poll() is not None:
+            pytest.fail(f"shim exited early rc={proc.returncode}\n"
+                        f"--- shim output ---\n{tail()}")
+        time.sleep(0.2)
+    else:
+        pytest.fail("shim never became healthy\n"
+                    f"--- shim output ---\n{tail()}")
+    return proc, port, tail, fh
+
+
+def _stop_shim(proc, fh):
+    proc.terminate()
+    try:
+        proc.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+    fh.close()
+
+
+def _post(port):
+    req = urllib.request.Request(
+        f"http://127.0.0.1:{port}/v1/chat/completions",
+        data=json.dumps({"model": "auto", "stream": False,
+                         "messages": [{"role": "user",
+                                       "content": "big"}]}).encode(),
+        headers={"Content-Type": "application/json"}, method="POST")
+    return urllib.request.urlopen(req, timeout=25)
+
+
+def _seed_routes(state, candidates):
+    state.mkdir(parents=True, exist_ok=True)
+    (state / "dial-routes.json").write_text(json.dumps({
+        "saved_at": int(time.time()), "dial_id": "seeded",
+        "candidates": candidates}), encoding="utf-8")
+
+
+def _direct(endpoint, node="bee-16k", model="m"):
+    return {"transport": "direct", "node_id": node, "model": model,
+            "stick_key": None, "ticket": "", "endpoint": endpoint}
+
+
+class TestContextOverflowRotation:
+    def test_detector_matches_the_hubs_regex(self):
+        # the exact body llama.cpp produced on this box (2026-12-10 run)
+        assert cli._is_context_overflow(400, _OVERFLOW_BODY)
+        assert cli._is_context_overflow(413, b"prompt exceeds context size")
+        assert cli._is_context_overflow(422, b"n_ctx is 16384")
+        # a 4xx that is NOT an overflow keeps passing through untouched
+        assert not cli._is_context_overflow(
+            400, b'{"error":{"message":"invalid json"}}')
+        assert not cli._is_context_overflow(
+            401, b"unauthorized exceed_context_size")
+        assert not cli._is_context_overflow(500, b"exceed_context_size")
+        assert not cli._is_context_overflow(400, b"")
+        assert not cli._is_context_overflow(400, None)
+
+    def test_overflow_rotates_to_the_hub_candidate(self, tmp_path):
+        """THE fix: a 16k bee 400s → the always-last hub candidate trims."""
+        bee = _Bee400()
+        hub = _FakeHub()
+        state = tmp_path / "state"
+        _seed_routes(state, [_direct(bee.endpoint),
+                             {"transport": "hub", "node_id": "hub",
+                              "model": "auto", "stick_key": None,
+                              "ticket": ""}])
+        proc, port, tail, fh = _spawn_shim(state, hub.url, tmp_path)
+        try:
+            with _post(port) as resp:
+                assert resp.status == 200, tail()
+                out = json.loads(resp.read().decode("utf-8", "replace"))
+            assert out["choices"][0]["message"]["content"] == \
+                "trimmed-by-the-hub"
+            assert bee.hits == 1, "the overflowing bee is asked exactly once"
+            assert hub.hits == 1, "the hub candidate must have served it"
+            assert "context overflow" in tail(), tail()
+        finally:
+            _stop_shim(proc, fh)
+            bee.close()
+            hub.close()
+
+    def test_one_candidate_keeps_the_truthful_400(self, tmp_path):
+        """A --pin / a lone candidate has nowhere to rotate: the ORIGINAL
+        400 reaches the client — a specific error never becomes a 502."""
+        bee = _Bee400()
+        state = tmp_path / "state"
+        _seed_routes(state, [_direct(bee.endpoint)])
+        dead_hub = f"http://127.0.0.1:{_free_port()}"
+        proc, port, tail, fh = _spawn_shim(state, dead_hub, tmp_path)
+        try:
+            with pytest.raises(urllib.error.HTTPError) as ei:
+                _post(port)
+            assert ei.value.code == 400, tail()
+            assert b"exceed_context_size_error" in ei.value.read()
+            assert bee.hits == 1
+        finally:
+            _stop_shim(proc, fh)
+            bee.close()
+
+    def test_a_plain_400_still_passes_through(self, tmp_path):
+        """The rotation is for OVERFLOW only: a bad body must not re-roll
+        the ladder (a client error would be asked of every candidate)."""
+        bee = _Bee400(body=b'{"error":{"message":"invalid request"}}')
+        hub = _FakeHub()
+        state = tmp_path / "state"
+        _seed_routes(state, [_direct(bee.endpoint),
+                             {"transport": "hub", "node_id": "hub",
+                              "model": "auto", "stick_key": None,
+                              "ticket": ""}])
+        proc, port, tail, fh = _spawn_shim(state, hub.url, tmp_path)
+        try:
+            with pytest.raises(urllib.error.HTTPError) as ei:
+                _post(port)
+            assert ei.value.code == 400, tail()
+            assert b"invalid request" in ei.value.read()
+            assert bee.hits == 1
+            assert hub.hits == 0, "a client error must not reach the hub"
+        finally:
+            _stop_shim(proc, fh)
+            bee.close()
+            hub.close()
