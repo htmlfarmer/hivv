@@ -321,6 +321,12 @@ def _fake_bin(tmp_path: Path, psql: str, *, python_gate: bool = False):
     (bin_ / "pm2").write_text(f'#!/bin/sh\necho "pm2 $*" >> "{log}"\nexit 0\n')
     (bin_ / "curl").write_text(f'#!/bin/sh\necho "curl $*" >> "{log}"\nexit 0\n')
     (bin_ / "psql").write_text(psql)
+    # systemctl: the deploy restarts the user-scope dial service best-effort.
+    # The fake reports "no unit / no user systemd" so a test run NEVER
+    # restarts the REAL hivv-dial on this box (same law as the fake pm2:
+    # none of these fixtures may touch the live gateway — or the live shim).
+    (bin_ / "systemctl").write_text(
+        f'#!/bin/sh\necho "systemctl $*" >> "{log}"\nexit 1\n')
     if python_gate:
         (bin_ / "python3").write_text(
             f'#!/bin/sh\necho "python3 $*" >> "{log}"\nexit 0\n')
@@ -627,6 +633,39 @@ def test_a_fast_deploy_does_not_record_a_gate_that_never_ran(tmp_path):
     assert "test gate:" in out2, "a fast deploy must not satisfy the next full one"
     assert "python3" in log.read_text(), "the gate must actually run now"
     assert f"sha={head}" in (prod / ".hivv-production").read_text()
+
+
+def test_deploy_restarts_the_dial_service_best_effort(tmp_path):
+    """The shim loads hivv-cli.py from disk at spawn, so a shim-side fix
+    sat UNLOADED after every deploy (a Nov-24 PID still serving after the
+    84a49ad deploy). deploy.sh bounces the user-scope dial service after
+    the gateway restart + health check — NON-FATALLY: a box without user
+    systemd (CI) or without the unit must still finish the deploy green.
+    """
+    prod, _origin, _base = _deploy_fixture(tmp_path)
+    env, log = _fake_bin(tmp_path, "#!/bin/sh\nexit 0\n", python_gate=True)
+    bin_ = Path(env["PATH"].split(os.pathsep)[0])
+    script = prod / "scripts" / "deploy.sh"
+
+    # Run 1 — no user systemd / no unit: skipped, deploy still green.
+    # (--fast reaches the dial step — it sits right after health — and
+    # leaves NO marker, so run 2 below still runs the full path.)
+    proc = run([script, "--fast"], prod, env=env, check=False)
+    out = proc.stdout + proc.stderr
+    assert proc.returncode == 0, out
+    assert "dial service: not present \u2014 skipped" in out, out
+    assert "deploy: OK" in out, out
+
+    # Run 2 — the unit exists: the restart must actually be attempted.
+    (bin_ / "systemctl").write_text(
+        f'#!/bin/sh\necho "systemctl $*" >> "{log}"\nexit 0\n')
+    (bin_ / "systemctl").chmod(0o755)
+    proc2 = run([script], prod, env=env, check=False)
+    out2 = proc2.stdout + proc2.stderr
+    assert proc2.returncode == 0, out2
+    assert "dial service: restarted" in out2, out2
+    calls = log.read_text()
+    assert "systemctl --user restart hivv-dial" in calls, calls
 
 
 def _dead_pid() -> str:
