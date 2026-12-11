@@ -26,6 +26,14 @@ EVERY push. `git pull` delivers it, exactly like MOVES.
 
 ## Entries (newest first)
 
+
+### 2026-12-11 — ai-local-tools (tools=true no longer rejects the LOCAL bee — the 30s OpenCode reply)
+
+- **Shipping:** `api/lib/router.js` `_toolCapable` is local-always-true — a `tools: true` request (what OpenCode sends) used to filter out every localhost candidate because `TOOL_CAPABLE_RE.test('')` is false, so the request fell through to a remote bee and OpenCode sat ~30s before answering. Plus: discovery dedupe now ATTACHES the fetched model instead of dropping the duplicate endpoint (`api/tests/dial.test.js` pins both).
+- **Touching:** `api/lib/router.js` · `api/tests/dial.test.js`. Rebase before editing.
+- **Heads-up:** pairs with `ai-overflow-hop` (merge both; PUSHLOG conflict expected — keep BOTH entries, newest-first). No migration. The `routing.weights` row was rekeyed SEPARATELY in the DB to `{balanced:{speed,latency}}` (was `tps` — not a FACTORS key, so that half was inert); config loads at boot, so the deploy's pm2 restart is what makes `speed 0.6` live.
+- **Learned:** `TOOL_CAPABLE_RE.test('')` false-negatived EVERY local endpoint (an empty string is in every regex), and the existing test fakes stubbed `_toolCapable: () => true` — which is exactly why 12 tests missed it: the suite tested a function the real code never called.
+
 ### 2026-12-11 — merge-session (merge: ai-dial-404 + ai-think-display land together — deploy is running)
 
 - **Shipping:** both dial branches merged into main as `8b3e94e` + `5268022` — endpoint normalization + rotate-on-404/405/410 + `_dial_outcome` reporting (`api/lib/dial.js`, `api/lib/router.js` constructor, `api/routes/dial-routes.js`, shim rotate/report) and the context-overflow rotation (`_is_context_overflow`, replay-the-original-400) + the four-copy opencode config law + the thinking-law docs. **The expected `public_html/hivv-cli.py` rotate hunk conflict was reconciled, not overwritten**: `_dial_should_rotate(status, has_more)` still owns ≥500 and 404/405/410 (next-candidate-guarded); a 400/413/422 then has its BODY peeked — context-overflow → rotate (first overflow kept for a truthful replay if nothing later serves it), any other 4xx passes through; outcome reporting stays `_dial_outcome` (only 2xx = ok, 4xx = nothing, ≥5xx = fail). `tests/test_dial_setup.py` conflict kept BOTH appended suites; PUSHLOG conflict kept BOTH branch entries.
