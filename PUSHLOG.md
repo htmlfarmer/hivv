@@ -26,6 +26,14 @@ EVERY push. `git pull` delivers it, exactly like MOVES.
 
 ## Entries (newest first)
 
+
+### 2026-12-11 — merge-session (merge: ai-local-tools + ai-overflow-hop land together — deploy is running)
+
+- **Shipping:** both gate-green branches merged into main as `d0ce29a` + `b8910f3` — `_toolCapable` local-always-true so `tools: true` never rejects the localhost bee (the 30s OpenCode reply) + discovery dedupe attaching the fetched model (`api/lib/router.js` · `api/tests/dial.test.js`), and the multi-hop context-overflow rotation + `deploy.sh` bouncing the user-scope `hivv-dial` service after pm2+health AND from `rollback()` (`public_html/hivv-cli.py` · `scripts/deploy.sh` · two test files). **PUSHLOG conflict resolved by hand: BOTH branch entries kept, newest-first, plus the existing ones; no markers.** `2b49af3` refreshed TESTMAP + data catalog (the merge changed test→source references; no files were ADDED by either branch).
+- **Touching:** `PUSHLOG.md` · `api/lib/router.js` · `api/tests/dial.test.js` · `public_html/hivv-cli.py` · `scripts/deploy.sh` · `tests/test_dial_setup.py` · `tests/test_repo_scripts.py` · generated artifacts — all landed, rebase before editing.
+- **Heads-up:** **DEPLOY: `scripts/deploy.sh` run by this session** — no migrations. Sanity gates post-merge: 32 (testmap+pushlog) · 115 py (78 dial-setup + 37 repo-scripts) · 34 JS (dial.test.js). `routing.weights` in the DB was rekeyed separately `{balanced:{tps→speed:0.6, latency:0.4}}` (`tps` is not a FACTORS key, so that half was inert); config loads at BOOT, so this deploy's pm2 restart is what makes `speed 0.6` live — the dry-run showed `speed 1 · latency 0.4` beforehand (boot config), overrides `['balanced']`, no unapplied warning either way.
+- **Learned:** `TOOL_CAPABLE_RE.test('')` is false for EVERY endpoint (an empty string matches no regex), and the old fakes stubbed `_toolCapable: () => true` — the suite tested a function production never called, which is how 12 tests missed the bug; TESTMAP went stale across a merge even with ZERO added files (new test REFERENCES to `public_html/hivv-cli.py` + `tests/test_repo_scripts.py`), so `scripts/refresh-generated.sh` belongs in the merge checklist, not just the new-file checklist.
+
 ### 2026-12-11 — ai-local-tools (tools=true no longer rejects the LOCAL bee — the 30s OpenCode reply)
 
 - **Shipping:** `api/lib/router.js` `_toolCapable` is local-always-true — a `tools: true` request (what OpenCode sends) used to filter out every localhost candidate because `TOOL_CAPABLE_RE.test('')` is false, so the request fell through to a remote bee and OpenCode sat ~30s before answering. Plus: discovery dedupe now ATTACHES the fetched model instead of dropping the duplicate endpoint (`api/tests/dial.test.js` pins both).
