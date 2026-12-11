@@ -5227,6 +5227,176 @@ def _gpu_nodes_openable() -> bool:
             continue
     return False
 
+def _nvidia_nodes_openable(nodes: list[str] | None = None) -> bool:
+    """True when THIS process can open an NVIDIA device node.
+
+    The CUDA half of the probe (masjid 2026-12-10): the self-check judged
+    a CUDA build by /dev/dri — a file CUDA never opens — so a box whose
+    llama-server held 21 open /dev/nvidia0 fds was told "every model runs
+    on the CPU". CUDA needs /dev/nvidia*, not render nodes.
+
+    Same laws as the render probe: one open() per node, no subprocess
+    (heartbeat), and NO nodes at all → True — no NVIDIA hardware is not
+    this fault's business. Honest limit, stated because it is a real
+    gap: a CUDA build whose driver never loaded also has no nodes, and
+    this probe stays silent about it (distinguishing "no GPU" from
+    "driver not loaded" needs a PCI walk, too heavy for the heartbeat).
+    The version check below catches the OTHER silent case — a loaded
+    module split from its userspace libraries.
+    """
+    import glob as _g
+    if nodes is None:
+        nodes = sorted(_g.glob("/dev/nvidia[0-9]*"))
+    if not nodes:
+        return True
+    for n in nodes:
+        try:
+            fd = os.open(n, os.O_RDWR)
+            os.close(fd)
+            return True
+        except OSError:
+            continue
+    return False
+
+
+def _gpu_device_openable(backend: str = "") -> bool:
+    """True when THIS process can open the device THIS backend needs.
+
+    cuda → /dev/nvidia*; vulkan/hip (and anything else) → the /dev/dri
+    render nodes. metal has no /dev nodes to open, so it falls through
+    to the render probe, which returns True when there are none — the
+    same "no hardware, not this business" law. Injectable per probe in
+    the tests; this dispatcher is pure selection.
+    """
+    if backend == "cuda":
+        return _nvidia_nodes_openable()
+    return _gpu_nodes_openable()
+
+
+def _gpu_group_state(backend: str = "") -> str:
+    """'missing' | 'stale' | 'ok' | 'unknown' — WHY the device won't open.
+
+    Reads the GROUP DATABASE fresh (os.getgrouplist re-reads /etc/group)
+    beside THIS process's groups (os.getgroups — fixed at spawn), because
+    the two answers differ exactly when it matters:
+
+      stale — the account IS in render/video but this process is NOT:
+              the grant landed after the process started (usermod never
+              touches running processes). masjid, 2026-12-10: usermod ran
+              Dec 9 15:26, the agent has been up since Nov 27 — every
+              heartbeat re-probed with the old groups and re-reported a
+              fault the box had already fixed for new logins. The fix is a
+              re-login, NOT another usermod.
+      missing — the account lacks the group → usermod is the fix (khoji,
+              the field case this whole feature was built on).
+      acl     — the group is NOT the lever: either the device is
+              root-owned (no usermod grants group 0) or this process
+              already HAS the group and the device still denies it —
+              the device's own mode/ACL → setfacl.
+      unknown — no device node to stat / not Unix / group db unreadable.
+
+    Never spawns a subprocess: runs inside the 60-second heartbeat.
+    """
+    import glob as _g
+    pat = "/dev/nvidia[0-9]*" if backend == "cuda" else "/dev/dri/renderD*"
+    nodes = sorted(_g.glob(pat))
+    if not nodes:
+        return "unknown"
+    try:
+        import pwd                 # Unix-only: degrade to "unknown" elsewhere
+        gid = os.stat(nodes[0]).st_gid
+        acct = set(os.getgrouplist(pwd.getpwuid(os.getuid()).pw_name,
+                                   os.getgid()))
+    except (OSError, AttributeError, ImportError, ValueError):
+        return "unknown"
+    return _gpu_group_verdict(gid, acct, set(os.getgroups()))
+
+
+def _gpu_group_verdict(gid, acct_gids, proc_gids) -> str:
+    """Pure decision: which fix applies, given the device gid and both
+    group sets. Split out of _gpu_group_state so the STALE case — the
+    one masjid hit — is testable without a box that is actually sick
+    (the law of this file: machine state is injected, never read live
+    in a pinned test).
+
+    gid 0 (root-owned): no usermod can ever grant group 0, so a
+    "missing" verdict would prescribe a fix that cannot work — the
+    device mode is what denies it, hence "acl". Same verdict when the
+    process HAS the group and the device still won't open: the group is
+    not the lever there either.
+    """
+    if gid is None:
+        return "unknown"
+    if gid == 0:
+        return "acl"
+    if gid not in acct_gids:
+        return "missing"
+    if gid not in proc_gids:
+        return "stale"
+    # process HAS the group and the device still won't open: the group is
+    # not the lever, the device's own mode/ACL is — same fix as gid 0.
+    return "acl"
+
+
+def _nvidia_versions(nv_path="/proc/driver/nvidia/version",
+                     lib_globs=("/usr/lib/*/libcuda.so.1",
+                                "/usr/lib64/libcuda.so.1",
+                                "/usr/local/cuda/lib64/libcuda.so.1")
+                     ) -> tuple[str, str] | None:
+    """(kernel_module, userspace) NVIDIA driver versions — file reads only.
+
+    THE MASJID FAULT (2026-12-10): userspace upgraded to 580.196.07 on
+    Dec 5 without a reboot, kernel module still 580.178.04 — nvidia-smi
+    dies with "Driver/library version mismatch" and cuInit() fails in
+    every NEW process, while the llama-server that started Nov 18 keeps
+    working on the libraries it mapped at start. The device node still
+    opens, so the open() probe calls the box healthy — and the next
+    restart silently drops to CPU.
+
+    Reads /proc/driver/nvidia/version and the libcuda.so symlink target.
+    Either half unknown (no driver loaded, no CUDA userspace) → None: a
+    fact we do not have is never a claim. The CALLER reports only when the
+    two disagree — this half just reads. No subprocess: heartbeat law.
+    """
+    import glob as _g
+    try:
+        with open(nv_path, encoding="utf-8", errors="replace") as f:
+            # Anchor on the NVRM line: the module version is the first
+            # dotted number after it, and requiring the anchor keeps the
+            # lazy scan from stopping at "x86_64" (no dot → no match) or
+            # the GCC line below. Both real spellings match: "…Kernel
+            # Module  580.178.04…" and "…Open Kernel Module for x86_64
+            #  620.70.06…".
+            # No re.S: the version is always on THIS line, and `.` staying
+            # line-bound keeps a missing version from leaking into the GCC
+            # line below and reporting the compiler as the driver.
+            m = re.search(r"NVRM version:.*?(\d+\.\d+(?:\.\d+)?)", f.read())
+        if not m:
+            return None
+        kv = m.group(1)
+    except OSError:
+        return None                      # no NVIDIA kernel module at all
+    uv = None
+    for pat in lib_globs:
+        hits = _g.glob(pat)
+        if not hits:
+            continue
+        for h in hits:
+            try:
+                tgt = os.readlink(h)
+            except OSError:
+                continue      # not a symlink → no version in the name
+            m2 = re.search(r"libcuda\.so\.(\d+\.\d+(?:\.\d+)?)",
+                           os.path.basename(tgt))
+            if m2:
+                uv = m2.group(1)
+                break
+        if uv:
+            break
+    if not uv:
+        return None
+    return (kv, uv)
+
 
 def _agent_scope_conflict(sys_want: Path | None = None,
                           usr_want: Path | None = None) -> bool:
@@ -5253,7 +5423,8 @@ def _agent_scope_conflict(sys_want: Path | None = None,
 
 
 def llm_selfcheck(models=None, *, bind_probe=None, floor=None,
-                  gpu_open=None, scope_conflict=None) -> list:
+                  gpu_open=None, scope_conflict=None,
+                  gpu_group=None, nvidia_versions=None) -> list:
     """THE SENTENCE AN OPERATOR SHOULD NEVER HAVE TO ASK AN AI FOR.
 
     Detect the two faults that make an ADVERTISED LLM unusable to the hive —
@@ -5272,7 +5443,8 @@ def llm_selfcheck(models=None, *, bind_probe=None, floor=None,
     network call (the heartbeat runs this every 60s), and an unknown bind
     reports NOTHING rather than a false alarm.
 
-    `bind_probe` and `floor` are injectable for the tests.
+    Machine state is injectable for the tests: `bind_probe`, `floor`,
+    `gpu_open`, `scope_conflict`, `gpu_group`, `nvidia_versions`.
     """
     issues: list = []
 
@@ -5366,17 +5538,58 @@ def llm_selfcheck(models=None, *, bind_probe=None, floor=None,
     #    root:render 0660 and nobody had said the word "group". llama.cpp
     #    enumerates 0 devices and falls back WITHOUT failing, so the hive
     #    was told this node had a GPU while it did not. The probe is one
-    #    open() per render node — cheap enough for the heartbeat — and it is
-    #    injectable because it describes THIS box, not the model.
+    #    open() per device node — cheap enough for the heartbeat — it is
+    #    injectable because it describes THIS box, not the model, and it
+    #    asks the device the BACKEND actually uses (masjid 2026-12-10:
+    #    a CUDA build judged by /dev/dri — a file CUDA never opens — while
+    #    the model sat on /dev/nvidia0 the whole time). WHY it won't open
+    #    picks the fix: usermod, a re-login, or the ACL.
     try:
-        _gpu_ok = gpu_open if gpu_open is not None else _gpu_nodes_openable()
-        if _gpu_ok is False and _llama_gpu_backend_present():
-            _add("llm_gpu_no_device", "medium",
-                 "GPU backend present but /dev/dri will not open — every "
-                 "model runs on the CPU while the node advertises a GPU",
-                 f"sudo usermod -aG render,video $USER  (re-login applies it) — "
-                 f"{APP} doctor --fix applies group + ACL, and the ACL works "
-                 f"immediately")
+        _backend = _llama_gpu_backend_present()
+        _gpu_ok = (gpu_open if gpu_open is not None
+                   else _gpu_device_openable(_backend))
+        if _gpu_ok is False and _backend:
+            _dev = "/dev/nvidia*" if _backend == "cuda" else "/dev/dri"
+            _grp = gpu_group if gpu_group is not None else _gpu_group_state(_backend)
+            if _grp == "stale":
+                _add("llm_gpu_group_stale", "medium",
+                     f"{_dev} will not open in THIS process, but the account "
+                     f"is already in the device's group — the grant landed "
+                     f"after this process started (usermod never touches "
+                     f"running processes), so only new sessions get it",
+                     f"log out and back in (or reboot) so the agent restarts "
+                     f"with the group — usermod is already done; {APP} doctor "
+                     f"--fix applies the ACL, which works immediately")
+            elif _grp == "acl":
+                _add("llm_gpu_no_device", "medium",
+                     f"GPU device {_dev} will not open — the device's own "
+                     f"permissions deny it, not the group",
+                     f"{APP} doctor --fix re-applies the ACL on the device "
+                     f"nodes — works immediately, no re-login")
+            else:
+                _add("llm_gpu_no_device", "medium",
+                     f"GPU backend present but {_dev} will not open — every "
+                     f"model runs on the CPU while the node advertises a GPU",
+                     f"sudo usermod -aG render,video $USER  (re-login applies it) — "
+                     f"{APP} doctor --fix applies group + ACL, and the ACL works "
+                     f"immediately")
+        # 3b. DRIVER SPLIT IN HALF — the device OPENS (so check 3 is silent)
+        #     yet cuInit() fails in every NEW process: the kernel module
+        #     predates the userspace upgrade (masjid 2026-12-10: module
+        #     580.178.04, libcuda 580.196.07, upgraded Dec 5 without a
+        #     reboot). The running server works only because it mapped the
+        #     old libraries at start — the next restart silently drops to
+        #     CPU. File reads only, and only when a GPU build is claimed.
+        if _backend:
+            _nv = (nvidia_versions if nvidia_versions is not None
+                   else _nvidia_versions())
+            if _nv and _nv[0] != _nv[1]:
+                _add("llm_nvidia_version_mismatch", "medium",
+                     f"NVIDIA kernel module {_nv[0]} vs userspace {_nv[1]} — "
+                     f"nvidia-smi fails and cuInit fails in every new process; "
+                     f"the running server works only until it restarts",
+                     "reboot to load the new kernel module — until then any "
+                     "llama-server restart silently drops to CPU")
     except Exception:
         pass
 
@@ -16567,7 +16780,7 @@ def _loopback_ping(n: dict) -> int | None:
 
 
 def _rederive_lan_status(payload: dict) -> None:
-    """Re-derive status + pings of a SNAPSHOT by probing the LAN right now.
+    """Re-derive status, pings and heartbeat age of a SNAPSHOT right now.
 
     Only bees with something probeable (an IP and a tools/model port) get
     their status overwritten — a bee with no open port from here keeps its
@@ -16599,6 +16812,20 @@ def _rederive_lan_status(payload: dict) -> None:
     payload["total"] = len(nodes)
     payload["online"] = sum(1 for n in nodes
                             if isinstance(n, dict) and n.get("status") != "offline")
+
+    # heartbeat_age_s was computed by the hub when the snapshot was SAVED —
+    # on a 17h-old cache it renders "32s ago" for a heartbeat that stopped
+    # yesterday (masjid 2026-12-10: "snapshot saved 17h ago" over
+    # "heartbeat: 32s ago"). last_heartbeat is an ABSOLUTE timestamp, so
+    # re-derive the age against THIS clock — the exact formula the
+    # renderers already use when the field is absent. No heartbeat → None
+    # (renderers say "never"), never a frozen number.
+    _now = time.time()
+    for n in nodes:
+        if not isinstance(n, dict):
+            continue
+        _hb = n.get("last_heartbeat") or 0
+        n["heartbeat_age_s"] = (max(0, int(_now - _hb / 1000)) if _hb else None)
 
 _LOCAL_GW = "http://127.0.0.1:3011"
 
@@ -17174,6 +17401,21 @@ def cmd_node(args) -> None:
             # _measured_perf for both row shapes and the zero-success law.
             _mine = {str(_nid), str(match.get("name") or "")}
             perf_rows = _measured_perf(_pp.get("samples"), _mine)
+            # The perf ledger is HISTORY (node::model, kept forever) while
+            # local_models is NOW — masjid served Qwen until Dec 9 and its
+            # 73.7 tok/s row outranked the model the box actually runs, so
+            # the card read "models (1)" above two different model names
+            # (asked 2026-12-10). Tag every row: still advertised? An EMPTY
+            # advertisement is no data → null, never a claim (null ≠ 0).
+            # only real names count: an advertised entry with no model
+            # field yields an empty stem, and an empty stem must not make
+            # every named row look retired (no data → no claim).
+            _adv = {_model_key(m.get("model"))
+                    for m in (match.get("local_models") or [])
+                    if isinstance(m, dict) and m.get("model")}
+            for _r in perf_rows:
+                _r["_advertised"] = (None if not _adv else
+                                     _model_key(_r.get("model")) in _adv)
     except Exception:
         perf_rows = None
     try:
@@ -17384,6 +17626,13 @@ def cmd_node(args) -> None:
             if isinstance(_s.get("_n"), (int, float)):
                 _sb.append(f"n={int(_s.get('_n'))}")   # successes, not attempts
             _line = " · ".join(_sb)
+            # A speed row for a model the bee no longer advertises is
+            # HISTORY, not a second live model — say so on the line
+            # instead of letting "models (1)" contradict two model names
+            # (masjid, 2026-12-10). null = no advertisement to compare
+            # against → no label (no data is not a claim).
+            if _s.get("_advertised") is False:
+                _line += " \033[2m· not advertised now\033[0m"
             print(f"  speed       {_line}")
 
     loc = n.get("location", {})
@@ -24116,6 +24365,29 @@ def _prov_numbers(rows: list) -> list:
                 except ValueError:
                     r[k] = None
     return rows
+
+
+def _model_key(name) -> str:
+    """Normalize a model name to the stem two sources can disagree about.
+
+    The roster advertises the HF repo id (`unsloth/gemma-4-E2B-it-GGUF`)
+    while the perf ledger records whatever string the request carried —
+    the FILE name (`gemma-4-E2B-it-Q4_K_M`), the repo id, or a lowercased
+    variant. One model, many spellings: basename, drop `.gguf`/`-gguf`,
+    drop a trailing quant tag (`-q4_k_m`, `-iq4_xs`, `-f16`) so both sides
+    reduce to the same stem — `gemma-4-e2b-it` for all three above.
+
+    Used by `hivv details` to say which speed rows the bee no longer
+    serves: the ledger is history, `local_models` is now (masjid,
+    2026-12-10: a retired Qwen row outranked the model actually running).
+    """
+    s = str(name or "").split("/")[-1].lower()
+    if s.endswith(".gguf"):
+        s = s[:-5]
+    if s.endswith("-gguf"):
+        s = s[:-5]
+    s = re.sub(r"[-_](?:i?q\d+|f\d+)(?:[-_][a-z0-9]+)*$", "", s)
+    return s
 
 
 def _measured_perf(samples, mine) -> list:

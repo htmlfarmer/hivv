@@ -30,6 +30,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 import pytest
@@ -165,6 +166,44 @@ class TestRederiveLanStatus:
         p = payload([node("up"), node("down", status="online")])
         hivv._rederive_lan_status(p)
         assert p["online"] == 1 and p["total"] == 2
+
+    def test_the_snapshot_frozen_heartbeat_age_is_recomputed(
+            self, monkeypatch):
+        """THE masjid banner contradiction (2026-12-10): "snapshot saved
+        17h ago" printed directly above "heartbeat: 32s ago" — the age was
+        computed by the hub when the snapshot was SAVED and never touched
+        again. last_heartbeat is an absolute timestamp, so re-deriving it
+        against THIS clock turns the frozen number into a true one."""
+        monkeypatch.setattr(hivv, "_measure_pings", lambda n, budget=0.7: {})
+        bee = node("a")
+        bee["heartbeat_age_s"] = 32                    # frozen at save time
+        bee["last_heartbeat"] = int((time.time() - 17 * 3600) * 1000)
+        p = payload([bee])
+        hivv._rederive_lan_status(p)
+        age = p["nodes"][0]["heartbeat_age_s"]
+        assert 17 * 3600 - 60 <= age <= 17 * 3600 + 60, age
+
+    def test_a_snapshot_with_no_heartbeat_says_none_not_a_frozen_number(
+            self, monkeypatch):
+        monkeypatch.setattr(hivv, "_measure_pings", lambda n, budget=0.7: {})
+        bee = node("a")
+        bee.pop("last_heartbeat", None)
+        bee["heartbeat_age_s"] = 32                   # stale claim, no proof
+        p = payload([bee])
+        hivv._rederive_lan_status(p)
+        assert p["nodes"][0]["heartbeat_age_s"] is None, (
+            "no absolute timestamp → no age: the renderers say 'never', "
+            "never a frozen 32s")
+
+    def test_a_heartbeat_in_the_future_clamps_to_zero(self, monkeypatch):
+        """Clock skew between hub and this box must not render a negative
+        age — the same clamp every renderer applies (the 56-years law)."""
+        monkeypatch.setattr(hivv, "_measure_pings", lambda n, budget=0.7: {})
+        bee = node("a")
+        bee["last_heartbeat"] = int((time.time() + 300) * 1000)
+        p = payload([bee])
+        hivv._rederive_lan_status(p)
+        assert p["nodes"][0]["heartbeat_age_s"] == 0
 
     def test_none_and_junk_nodes_do_not_crash(self, monkeypatch):
         monkeypatch.setattr(hivv, "_measure_pings", lambda n, budget=0.7: {})

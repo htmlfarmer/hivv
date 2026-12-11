@@ -64,7 +64,8 @@ def _codes(issues):
     # pinned-shape assertions below for being sick. They are filtered here
     # and each one has its own INJECTED test (gpu_open=/scope_conflict=),
     # which is how machine state gets tested without a broken machine.
-    _machine = {"llm_gpu_no_device", "agent_scope_conflict"}
+    _machine = {"llm_gpu_no_device", "llm_gpu_group_stale",
+                "llm_nvidia_version_mismatch", "agent_scope_conflict"}
     return [i["code"] for i in issues if i["code"] not in _machine]
 
 
@@ -196,8 +197,12 @@ class TestMachineStateIssuesAreInjected:
         # named for was incomplete, and `unit tests (ubuntu-latest)` was
         # red on main with `assert 'llm_gpu_no_device' in []`.
         monkeypatch.setattr(hivv, "_llama_gpu_backend_present", lambda: "vulkan")
+        # gpu_group pinned too: the verdict depends on THIS box's group
+        # database, and a dev box where the user IS in render would report
+        # the stale fix instead (the law above: machine state is injected).
         out = hivv.llm_selfcheck([], bind_probe=lambda p: ["0.0.0.0"],
-                                 gpu_open=False, scope_conflict=False)
+                                 gpu_open=False, gpu_group="missing",
+                                 scope_conflict=False)
         # RAW codes here on purpose: _codes() filters machine-state issues
         # out of the pinned-shape assertions, and this class tests exactly
         # those — so it reads the list the filter excludes.
@@ -222,8 +227,13 @@ class TestMachineStateIssuesAreInjected:
 
     def test_an_openable_render_node_is_never_reported(self):
         """The healthy box must stay silent — a detector that cries wolf on
-        every correctly-configured machine gets ignored on the sick one."""
-        out = hivv.llm_selfcheck([], gpu_open=True, scope_conflict=False)
+        every correctly-configured machine gets ignored on the sick one.
+
+        nvidia_versions injected (equal halves) because the driver check
+        reads THIS box's /proc: a bee with a split driver is not healthy,
+        but it is also not what this test is about."""
+        out = hivv.llm_selfcheck([], gpu_open=True, scope_conflict=False,
+                                 nvidia_versions=("0.0.0", "0.0.0"))
         assert out == []
 
     def test_both_agent_units_armed_is_reported_with_the_disarm_fix(self):
@@ -233,6 +243,155 @@ class TestMachineStateIssuesAreInjected:
         hit = [i for i in out if i["code"] == "agent_scope_conflict"][0]
         assert "disable --now hivv-agent.service" in hit["fix"]
         assert "two agents heartbeat as one node" in hit["evidence"]
+
+    # -- the 2026-12-10 masjid pair: a probe aimed at the wrong device, and
+    #    a fix prescribed for a group the account already had --
+
+    def test_the_probe_asks_the_device_the_BACKEND_uses(self, monkeypatch):
+        """masjid 2026-12-10: a CUDA build was judged by /dev/dri — a file
+        CUDA never opens — so a box whose llama-server held 21 open
+        /dev/nvidia0 fds was told "every model runs on the CPU". The
+        dispatcher must select the probe by backend, not probe dri always."""
+        seen = {}
+        monkeypatch.setattr(hivv, "_gpu_nodes_openable",
+                            lambda: seen.setdefault("dri", True))
+        monkeypatch.setattr(hivv, "_nvidia_nodes_openable",
+                            lambda: seen.setdefault("nvidia", True))
+        hivv._gpu_device_openable("cuda")
+        hivv._gpu_device_openable("vulkan")
+        hivv._gpu_device_openable("")
+        assert seen == {"nvidia": True, "dri": True}, (
+            "cuda must probe /dev/nvidia*, everything else the render nodes")
+
+    def test_no_nvidia_nodes_is_not_this_faults_business(self):
+        """Same law as the render probe: no nodes at all → True. A driver
+        that never loaded has nothing to open, and a build directory full
+        of libggml-cuda.so is not proof of hardware — crying wolf there
+        gets the detector ignored on the box that is really sick."""
+        assert hivv._nvidia_nodes_openable(nodes=[]) is True
+
+    def test_an_unopenable_nvidia_node_is_reported(self, tmp_path):
+        """Injected node list, real open() — a directory refuses O_RDWR
+        (EISDIR), which is the honest False case without needing a device."""
+        d = tmp_path / "nvidia-dir"
+        d.mkdir()
+        assert hivv._nvidia_nodes_openable(nodes=[str(d)]) is False
+        # a plain writable file opens — one openable node is enough
+        p = tmp_path / "nvidia0"
+        p.write_text("")
+        assert hivv._nvidia_nodes_openable(nodes=[str(p)]) is True
+
+    def test_a_group_granted_after_spawn_is_stale_not_usermod(self):
+        """THE masjid case (2026-12-10): usermod ran Dec 9 15:26, the agent
+        has been up since Nov 27, so /etc/group says render+video while the
+        process's own group set does not. Every heartbeat re-probed with the
+        old groups and re-reported a fault the box had already fixed for
+        new logins — and the printed fix (usermod) was work already done.
+
+        The verdict is pure (gid + both group sets), so the stale case is
+        testable without a box that is actually sick."""
+        render_gid, video_gid = 990, 44
+        # account has it, process does not → stale
+        assert hivv._gpu_group_verdict(render_gid, {1000, render_gid},
+                                       {1000}) == "stale"
+        # account lacks it → usermod is the fix (khoji, the field case)
+        assert hivv._gpu_group_verdict(render_gid, {1000},
+                                       {1000}) == "missing"
+        # process has it and the device still won't open → ACL, not group
+        assert hivv._gpu_group_verdict(render_gid, {1000, render_gid},
+                                       {1000, render_gid}) == "acl"
+        # root-owned device: no usermod grants group 0 → ACL
+        assert hivv._gpu_group_verdict(0, {1000}, {1000}) == "acl"
+        assert hivv._gpu_group_verdict(None, set(), set()) == "unknown"
+        # root-owned device: no usermod grants group 0 → ACL
+        assert hivv._gpu_group_verdict(0, {1000}, {1000}) == "acl"
+        assert hivv._gpu_group_verdict(None, set(), set()) == "unknown"
+
+    def test_the_stale_group_fix_is_a_relogin_not_another_usermod(self):
+        """The fix text must match the verdict: telling masjid's operator
+        to re-run usermod sends them to redo work that is already done —
+        the exact complaint this whole change answers."""
+        out = hivv.llm_selfcheck([], gpu_open=False, gpu_group="stale",
+                                 scope_conflict=False,
+                                 nvidia_versions=("0.0.0", "0.0.0"))
+        raw = [i["code"] for i in out]
+        assert "llm_gpu_group_stale" in raw
+        hit = [i for i in out if i["code"] == "llm_gpu_group_stale"][0]
+        assert "usermod -aG" not in hit["fix"], hit["fix"]
+        assert "log out" in hit["fix"], hit["fix"]
+        assert "already done" in hit["fix"], hit["fix"]
+        # and the account-has-it fact must be in the evidence
+        assert "already" in hit["evidence"]
+
+    def test_a_split_nvidia_driver_is_reported_with_a_reboot_fix(self):
+        """masjid 2026-12-10: kernel module 580.178.04 (loaded at boot)
+        vs libcuda 580.196.07 (dpkg upgrade Dec 5, no reboot) — the device
+        node still opens so the open() probe calls the box healthy, while
+        nvidia-smi is dead and cuInit fails in every NEW process. The next
+        llama-server restart silently drops to CPU."""
+        out = hivv.llm_selfcheck([], gpu_open=True, scope_conflict=False,
+                                 nvidia_versions=("580.178.04", "580.196.07"))
+        raw = [i["code"] for i in out]
+        assert "llm_nvidia_version_mismatch" in raw
+        hit = [i for i in out
+               if i["code"] == "llm_nvidia_version_mismatch"][0]
+        assert "580.178.04" in hit["evidence"]
+        assert "580.196.07" in hit["evidence"]
+        assert "reboot" in hit["fix"]
+        assert "restart" in hit["fix"]
+
+    def test_matching_nvidia_versions_are_never_reported(self):
+        out = hivv.llm_selfcheck([], gpu_open=True, scope_conflict=False,
+                                 nvidia_versions=("620.70.06", "620.70.06"))
+        assert "llm_nvidia_version_mismatch" not in [i["code"] for i in out]
+
+    def test_nvidia_versions_reads_the_two_halves_from_files(self, tmp_path):
+        """Both halves come from FILES (heartbeat law: no subprocess), and
+        either half unreadable → None: a fact we do not have is never a
+        claim. The NVRM line has two real spellings — masjid's plain
+        "Kernel Module  580.178.04" and ashy's "Open Kernel Module for
+        x86_64  620.70.06" — both must parse."""
+        nv = tmp_path / "version"
+        lib = tmp_path / "libcuda.so.1"
+        nv.write_text("NVRM version: NVIDIA UNIX x86_64 Kernel Module  "
+                      "580.178.04  Tue Jul 7 12:38:21 UTC 2026\n"
+                      "GCC version:  gcc version 12.2.0\n")
+        lib.symlink_to("libcuda.so.580.196.07")
+        got = hivv._nvidia_versions(str(nv), (str(lib),))
+        assert got == ("580.178.04", "580.196.07"), got
+        # the Open spelling (ashy)
+        nv.write_text("NVRM version: NVIDIA UNIX Open Kernel Module for "
+                      "x86_64  620.70.06  Release Build\n")
+        lib.unlink()
+        lib.symlink_to("libcuda.so.620.70.06")
+        got = hivv._nvidia_versions(str(nv), (str(lib),))
+        assert got == ("620.70.06", "620.70.06"), got
+        # no driver file → None, never a guess
+        assert hivv._nvidia_versions(str(tmp_path / "absent"),
+                                     (str(lib),)) is None
+        # no userspace half → None too
+        lib.unlink()
+        assert hivv._nvidia_versions(str(nv), (str(lib),)) is None
+
+    def test_the_new_probes_never_spawn_a_subprocess(self):
+        """Same law as the old probe test: llm_selfcheck runs inside the
+        60-second heartbeat, so a fork there is a self-inflicted denial of
+        service. Assertions on executable lines only (docstrings in these
+        functions PROMISE the word)."""
+        def _code(fn):
+            body = SRC.split("def " + fn + "(")[1].split(NL + "def ")[0]
+            return NL.join(l for l in body.split(NL)
+                           if not l.strip().startswith(("#", '"""', "'''"))
+                           and '"""' not in l)
+        for fn in ("_nvidia_nodes_openable", "_gpu_device_openable",
+                   "_gpu_group_state", "_gpu_group_verdict",
+                   "_nvidia_versions"):
+            body = _code(fn)
+            assert "import subprocess" not in body, fn
+            assert "subprocess.run" not in body, fn
+        assert "os.open(" in _code("_nvidia_nodes_openable")
+        assert "os.getgrouplist" in _code("_gpu_group_state")
+        assert "open(" in _code("_nvidia_versions")
 
     def test_the_gpu_probe_is_one_open_call_and_the_scope_probe_is_stat(self):
         """No subprocess in either probe: llm_selfcheck runs inside the

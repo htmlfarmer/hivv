@@ -702,6 +702,79 @@ class TestNodeCardDetails:
         assert "n=42" in out
         assert "99.9" not in out, "another bee's row must never land here"
 
+    # -- the 2026-12-10 masjid ask: "one line shows only 1 model then the
+    #    other shows 2 models" — the ledger is history, local_models is now.
+
+    def test_a_speed_row_for_a_retired_model_is_labelled(
+            self, monkeypatch, capsys, tmp_path):
+        """masjid served Qwen until Dec 9; its 73.7 tok/s row outranked
+        the model the box actually runs, so the card read "models (1)"
+        above two different model names. The retired row must say so."""
+        retired = {"node_id": "yalla",
+                   "model": "Qwen2.5-0.5B-Instruct-GGUF",
+                   "ewma_tps": 99.9, "ewma_ttfb_ms": 100, "samples": 7}
+        routes = _routes(**{"/api/hive/perf":
+                            (200, {"samples": [dict(_PERF_MINE),
+                                                retired]})})
+        cli, out = _card(monkeypatch, capsys, tmp_path, routes=routes)
+        lines = [l for l in out.splitlines() if l.strip().startswith("speed")]
+        assert len(lines) == 2, out
+        by_model = {("Qwen" if "Qwen" in l else "gemma"): l for l in lines}
+        assert "not advertised now" in by_model["Qwen"], by_model
+        assert "not advertised now" not in by_model["gemma"], by_model
+
+    def test_the_advertised_row_never_carries_the_retired_label(
+            self, monkeypatch, capsys, tmp_path):
+        """The label must not cry wolf: the bee's own model, spelled the
+        SAME way in both sources, is advertised → no marker."""
+        cli, out = _card(monkeypatch, capsys, tmp_path)
+        speed = [l for l in out.splitlines() if l.strip().startswith("speed")]
+        assert speed, out
+        assert all("not advertised now" not in l for l in speed), speed
+
+    def test_no_advertisement_data_means_no_label_never_a_claim(
+            self, monkeypatch, capsys, tmp_path):
+        """local_models absent → _advertised is null → no label. Absence
+        of advertisement data is not proof a model was retired (the
+        null != 0 law, applied to a boolean)."""
+        bee = dict(_BEE)
+        bee.pop("local_models", None)
+        retired = {"node_id": "yalla", "model": "Qwen2.5-0.5B-Instruct-GGUF",
+                   "ewma_tps": 99.9, "ewma_ttfb_ms": 100, "samples": 7}
+        routes = _routes(**{"/api/control/nodes": (200, {"nodes": [bee]}),
+                            "/api/hive/perf":
+                            (200, {"samples": [retired]})})
+        cli, out = _card(monkeypatch, capsys, tmp_path, routes=routes)
+        assert "not advertised now" not in out, out
+
+    def test_json_carries_the_advertised_flag_per_row(
+            self, monkeypatch, capsys, tmp_path):
+        retired = {"node_id": "yalla", "model": "Qwen2.5-0.5B-Instruct-GGUF",
+                   "ewma_tps": 99.9, "ewma_ttfb_ms": 100, "samples": 7}
+        routes = _routes(**{"/api/hive/perf":
+                            (200, {"samples": [dict(_PERF_MINE),
+                                                retired]})})
+        cli, out = _card(monkeypatch, capsys, tmp_path, routes=routes,
+                         json_mode=True)
+        card = json.loads(out)
+        flags = {r["model"]: r.get("_advertised") for r in card["speed"]}
+        assert flags["Qwen2.5-0.5B-Instruct-GGUF"] is False, flags
+        assert flags["google_gemma-3-4b-it-Q4_K_M.gguf"] is True, flags
+
+    def test_model_key_collapses_the_three_spellings(self, monkeypatch,
+                                                     tmp_path):
+        """The roster advertises the HF repo id, the ledger records the
+        FILE name or a lowercased variant — one model, three spellings,
+        one stem (or the label would cry wolf on the served model)."""
+        cli = _load(monkeypatch, tmp_path)
+        k = cli._model_key
+        assert k("unsloth/gemma-4-E2B-it-GGUF") == "gemma-4-e2b-it"
+        assert k("gemma-4-E2B-it-Q4_K_M") == "gemma-4-e2b-it"
+        assert k("gemma-4-E2B-it-GGUF") == "gemma-4-e2b-it"
+        # a genuinely different model keeps a different stem
+        assert k("Qwen2.5-0.5B-Instruct-GGUF") == "qwen2.5-0.5b-instruct"
+        assert k("Qwen/Qwen2.5-0.5B-Instruct-GGUF") == "qwen2.5-0.5b-instruct"
+
     def test_no_stats_yields_no_honey_line_never_a_fake_zero(
             self, monkeypatch, capsys, tmp_path):
         """A 404 means 'never earned' — print nothing. Printing 0 would be
