@@ -1616,3 +1616,104 @@ class TestContextOverflowRotation:
             _stop_shim(proc, fh)
             bee.close()
             hub.close()
+
+    def test_overflow_rotates_past_every_16k_bee_to_the_hub(self, tmp_path):
+        """MULTI-HOP (the production shape): the ladder is 6 directs (all
+        8k/16k ctx) + hub LAST, so a big prompt overflows EVERY direct.
+        EVERY overflow must rotate while a later dialable candidate exists
+        — not just the first one — or candidate #2's truthful 400 is
+        surfaced and the trimming hub is never reached."""
+        bee_a = _Bee400()
+        bee_b = _Bee400()
+        hub = _FakeHub()
+        state = tmp_path / "state"
+        _seed_routes(state, [_direct(bee_a.endpoint, node="beeA16k"),
+                             _direct(bee_b.endpoint, node="beeB16k"),
+                             {"transport": "hub", "node_id": "hub",
+                              "model": "auto", "stick_key": None,
+                              "ticket": ""}])
+        proc, port, tail, fh = _spawn_shim(state, hub.url, tmp_path)
+        try:
+            with _post(port) as resp:
+                assert resp.status == 200, tail()
+                out = json.loads(resp.read().decode("utf-8", "replace"))
+            assert out["choices"][0]["message"]["content"] == \
+                "trimmed-by-the-hub"
+            assert bee_a.hits == 1, "the first overflowing bee is asked once"
+            assert bee_b.hits == 1, "the SECOND overflow must also rotate"
+            assert hub.hits == 1, "the hub candidate must have served it"
+            log = tail()
+            assert log.count("context overflow") >= 2, log
+            assert "beeA16k" in log, log
+            assert "beeB16k" in log, log
+        finally:
+            _stop_shim(proc, fh)
+            bee_a.close()
+            bee_b.close()
+            hub.close()
+
+    def test_all_overflowing_replay_the_FIRST_truthful_400(self, tmp_path):
+        """No hub candidate: after rotating through every overflow the
+        client gets the FIRST overflow's truthful 400 — never a later
+        candidate's body, never a vague 502."""
+        first = _Bee400(body=b'{"error":{"type":"exceed_context_size_error",'
+                              b'"who":"FIRST"}}')
+        second = _Bee400(body=b'{"error":{"type":"exceed_context_size_error",'
+                               b'"who":"SECOND"}}')
+        third = _Bee400(body=b'{"error":{"type":"exceed_context_size_error",'
+                              b'"who":"THIRD"}}')
+        state = tmp_path / "state"
+        _seed_routes(state, [_direct(first.endpoint, node="beeA"),
+                             _direct(second.endpoint, node="beeB"),
+                             _direct(third.endpoint, node="beeC")])
+        dead_hub = f"http://127.0.0.1:{_free_port()}"
+        proc, port, tail, fh = _spawn_shim(state, dead_hub, tmp_path)
+        try:
+            with pytest.raises(urllib.error.HTTPError) as ei:
+                _post(port)
+            assert ei.value.code == 400, tail()
+            body = ei.value.read()
+            assert b'"who":"FIRST"' in body, body
+            assert b'"who":"SECOND"' not in body, body
+            assert b'"who":"THIRD"' not in body, body
+            assert first.hits == 1, tail()
+            assert second.hits == 1, tail()
+            assert third.hits == 1, tail()
+            assert "rotated; nothing else served it" in tail(), tail()
+        finally:
+            _stop_shim(proc, fh)
+            first.close()
+            second.close()
+            third.close()
+
+    def test_overflow_then_plain_400_passes_through_untouched(
+            self, tmp_path):
+        """THE LAW, pinned so nobody 'fixes' it wrong later: an overflow
+        rotates (any overflow, every hop), a NON-overflow 400 passes
+        through — [overflow-bee, plain-400-bee, hub] surfaces the plain
+        400 and the hub stays untouched (a client error is never re-rolled
+        to every candidate)."""
+        over = _Bee400()                       # overflow body
+        plain = _Bee400(body=b'{"error":{"message":"invalid request"}}')
+        hub = _FakeHub()
+        state = tmp_path / "state"
+        _seed_routes(state, [_direct(over.endpoint, node="bee-overflow"),
+                             _direct(plain.endpoint, node="bee-plain"),
+                             {"transport": "hub", "node_id": "hub",
+                              "model": "auto", "stick_key": None,
+                              "ticket": ""}])
+        proc, port, tail, fh = _spawn_shim(state, hub.url, tmp_path)
+        try:
+            with pytest.raises(urllib.error.HTTPError) as ei:
+                _post(port)
+            assert ei.value.code == 400, tail()
+            assert b"invalid request" in ei.value.read(), tail()
+            assert over.hits == 1, tail()
+            assert plain.hits == 1, tail()
+            assert hub.hits == 0, "a client error must not reach the hub"
+        finally:
+            _stop_shim(proc, fh)
+            over.close()
+            plain.close()
+            hub.close()
+

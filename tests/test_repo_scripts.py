@@ -321,6 +321,12 @@ def _fake_bin(tmp_path: Path, psql: str, *, python_gate: bool = False):
     (bin_ / "pm2").write_text(f'#!/bin/sh\necho "pm2 $*" >> "{log}"\nexit 0\n')
     (bin_ / "curl").write_text(f'#!/bin/sh\necho "curl $*" >> "{log}"\nexit 0\n')
     (bin_ / "psql").write_text(psql)
+    # systemctl: the deploy restarts the user-scope dial service best-effort.
+    # The fake reports "no unit / no user systemd" so a test run NEVER
+    # restarts the REAL hivv-dial on this box (same law as the fake pm2:
+    # none of these fixtures may touch the live gateway — or the live shim).
+    (bin_ / "systemctl").write_text(
+        f'#!/bin/sh\necho "systemctl $*" >> "{log}"\nexit 1\n')
     if python_gate:
         (bin_ / "python3").write_text(
             f'#!/bin/sh\necho "python3 $*" >> "{log}"\nexit 0\n')
@@ -627,6 +633,81 @@ def test_a_fast_deploy_does_not_record_a_gate_that_never_ran(tmp_path):
     assert "test gate:" in out2, "a fast deploy must not satisfy the next full one"
     assert "python3" in log.read_text(), "the gate must actually run now"
     assert f"sha={head}" in (prod / ".hivv-production").read_text()
+
+
+def test_deploy_restarts_the_dial_service_best_effort(tmp_path):
+    """The shim loads hivv-cli.py from disk at spawn, so a shim-side fix
+    sat UNLOADED after every deploy (a Nov-24 PID still serving after the
+    84a49ad deploy). deploy.sh bounces the user-scope dial service after
+    the gateway restart + health check — NON-FATALLY: a box without user
+    systemd (CI) or without the unit must still finish the deploy green.
+    """
+    prod, _origin, _base = _deploy_fixture(tmp_path)
+    env, log = _fake_bin(tmp_path, "#!/bin/sh\nexit 0\n", python_gate=True)
+    bin_ = Path(env["PATH"].split(os.pathsep)[0])
+    script = prod / "scripts" / "deploy.sh"
+
+    # Run 1 — no user systemd / no unit: skipped, deploy still green.
+    # (--fast reaches the dial step — it sits right after health — and
+    # leaves NO marker, so run 2 below still runs the full path.)
+    proc = run([script, "--fast"], prod, env=env, check=False)
+    out = proc.stdout + proc.stderr
+    assert proc.returncode == 0, out
+    assert "dial service: not present \u2014 skipped" in out, out
+    assert "deploy: OK" in out, out
+
+    # Run 2 — the unit exists: the restart must actually be attempted.
+    (bin_ / "systemctl").write_text(
+        f'#!/bin/sh\necho "systemctl $*" >> "{log}"\nexit 0\n')
+    (bin_ / "systemctl").chmod(0o755)
+    proc2 = run([script], prod, env=env, check=False)
+    out2 = proc2.stdout + proc2.stderr
+    assert proc2.returncode == 0, out2
+    assert "dial service: restarted" in out2, out2
+    calls = log.read_text()
+    assert "systemctl --user restart hivv-dial" in calls, calls
+
+
+def test_deploy_restarts_the_dial_service_on_rollback_too(tmp_path):
+    """rollback() must bounce hivv-dial TOO — symmetry with the forward path.
+
+    A failed gate reverts the GATEWAY to the old code, but the shim loads
+    public_html/hivv-cli.py from disk at spawn: without the same restart
+    the rollback would leave the shim serving NEW code while the gateway
+    served OLD — a half-rolled-back box, which is worse than either state.
+
+    The migration-failure path triggers rollback BEFORE the forward dial
+    block ever runs, so the "dial service: restarted" line seen here can
+    only have come from rollback() itself.
+    """
+    prod, _origin, _base = _deploy_fixture(tmp_path, with_migration=True)
+    env, log = _fake_bin(tmp_path, "#!/bin/sh\nexit 1\n")
+    # A password is REQUIRED to reach the migration itself — same law as
+    # the lock-release rollback test above.
+    env["HIVV_DB_PASSWORD"] = "dummy"
+    # systemctl SUCCEEDS here (the forward test's run 2 shape): the unit
+    # exists, so rollback must actually ATTEMPT the restart — the default
+    # fake reports "no unit" and would only prove the skipped branch.
+    bin_ = Path(env["PATH"].split(os.pathsep)[0])
+    (bin_ / "systemctl").write_text(
+        f'#!/bin/sh\necho "systemctl $*" >> "{log}"\nexit 0\n')
+    (bin_ / "systemctl").chmod(0o755)
+    script = prod / "scripts" / "deploy.sh"
+
+    proc = run([script], prod, env=env, check=False)
+    out = proc.stdout + proc.stderr
+    assert proc.returncode != 0, out
+    assert "MIGRATION FAILED" in out, out
+    assert "rolling back to" in out, out
+    # The forward dial block never ran (rollback exits first), so this line
+    # is rollback's — that is the whole assertion.
+    assert out.count("dial service: restarted") == 1, (
+        "the dial restart must come from rollback(), once: " + out)
+    assert "dial service: restarted" in out, (
+        "rollback must bounce hivv-dial too — otherwise the shim keeps "
+        "serving the NEW code while the gateway reverts: " + out)
+    calls = log.read_text()
+    assert "systemctl --user restart hivv-dial" in calls, calls
 
 
 def _dead_pid() -> str:

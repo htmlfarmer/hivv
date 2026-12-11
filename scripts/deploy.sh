@@ -237,6 +237,23 @@ rollback() {
   echo "deploy: rolling back to $old_sha..." >&2
   git reset --hard "$old_sha" >/dev/null
   pm2 restart hivv-ai-gateway >/dev/null 2>&1 || true
+  # ── dial shim (user-scope service, best-effort) — SYMMETRY ────────────────
+  # The forward path bounces hivv-dial after the gateway restart; rollback
+  # has to do the SAME, or a failed gate reverts the gateway to old code
+  # while the shim — which loads public_html/hivv-cli.py from disk at
+  # spawn — keeps serving the NEW code. Half-rolled-back box. Same block,
+  # same style, NON-FATAL: a box without user systemd must still be able
+  # to roll back.
+  if command -v systemctl >/dev/null 2>&1 \
+          && systemctl --user is-enabled hivv-dial >/dev/null 2>&1; then
+    if systemctl --user restart hivv-dial >/dev/null 2>&1; then
+      echo "    dial service: restarted" >&2
+    else
+      echo "    dial service: restart FAILED (best-effort, continuing)" >&2
+    fi
+  else
+    echo "    dial service: not present — skipped" >&2
+  fi
   sleep 2
   if curl -fsS -m 3 http://localhost:3011/api/health >/dev/null 2>&1; then
     echo "deploy: rolled back — gateway healthy on the previous code." >&2
@@ -392,6 +409,22 @@ if [ "$healthy" != 1 ]; then
   rollback
 fi
 echo "    healthy."
+
+# ── dial shim (user-scope service, best-effort) ───────────────────────────────
+# The shim loads public_html/hivv-cli.py from disk at spawn, so a shim-side
+# fix sits UNLOADED until the service restarts (proven: a Nov-24 PID still
+# serving after the 84a49ad deploy). NON-FATAL by design — a box without
+# user systemd (CI) or without the unit must still finish the deploy.
+if command -v systemctl >/dev/null 2>&1 \
+        && systemctl --user is-enabled hivv-dial >/dev/null 2>&1; then
+  if systemctl --user restart hivv-dial >/dev/null 2>&1; then
+    echo "    dial service: restarted"
+  else
+    echo "    dial service: restart FAILED (best-effort, continuing)"
+  fi
+else
+  echo "    dial service: not present — skipped"
+fi
 
 if [ "$FAST" = 1 ]; then
   echo "==> test gate SKIPPED (--fast)."
