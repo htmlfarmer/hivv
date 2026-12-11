@@ -41879,6 +41879,72 @@ _DIAL_ALIAS_MODELS = {"auto", "smart", "fast", "cheap", "private",
                       "local", "pinned"}
 
 
+# A status that says "THIS CANDIDATE cannot serve this path/method" — the
+# endpoint is wrong, not the client (found 2026-12-10: the hub handed out
+# http://localhost:8090/v1/models, and llama.cpp's 404 *File Not Found*
+# passed straight through to OpenCode). 400/401/403/409/422 stay with the
+# caller: a bad BODY must never spin the ladder.
+_DIAL_ROTATE_STATUS = (404, 405, 410)
+
+
+def _dial_should_rotate(status: int, has_more: bool) -> bool:
+    """Rotate to the next candidate?
+
+    >=500 keeps rotating exactly as before (bee-side failure). A path/method
+    miss rotates ONLY when there IS a next candidate: a `--pin` has one, its
+    answer is what the caller asked for, and rotating it would turn a
+    specific 404 into a vague 502.
+    """
+    if status >= 500:
+        return True
+    if status in _DIAL_ROTATE_STATUS:
+        return has_more
+    return False
+
+
+def _dial_outcome(status: int, stream_err) -> tuple:
+    """(label, ok_to_report) for the answer we are about to pass through.
+
+    2xx             -> ("ok", True)    the ONLY thing that may rank a
+                                        candidate UP.
+    >=5xx / broken  -> ("fail", False) a real failure.
+    anything else   -> (str(status), None) the CLIENT (or the path) was
+                                        wrong, not the bee: report NOTHING.
+
+    The old code did `ok = status < 500`, so a llama.cpp 404 counted as a
+    FAST SUCCESS: the broken endpoint accumulated perfect scores and ranked
+    UP while real endpoints with slow generations ranked DOWN — a
+    self-reinforcing poisoning of the dial ranking.
+    """
+    if stream_err is not None:
+        return "fail", False
+    if 200 <= status < 300:
+        return "ok", True
+    if status >= 500:
+        return "fail", False
+    return str(status), None
+
+
+def _dial_chat_path(path: str) -> str:
+    """The CHAT path for an upstream path — the shim's own last line of
+    defence.
+
+    The hub's dial door normalizes too, but a persisted `last_good` route
+    file (written BEFORE the fix) and a `--pin URL` still carry probe urls,
+    and a chat POST must never be sent to /v1/models. Same rewrite as
+    api/lib/dial.js normalizeChatUrl(), so the two cannot drift.
+    """
+    base, sep, query = (path or "").partition("?")
+    tail = base.rstrip("/")
+    if tail.endswith("/models"):
+        tail = tail[: -len("models")] + "chat/completions"
+    elif tail in ("", "/v1"):
+        tail = "/v1/chat/completions"
+    else:
+        return path
+    return tail + (sep + query if sep else "")
+
+
 def _fwd_payload(raw: bytes, body: dict, cand: dict) -> bytes:
     """The bytes to forward for THIS candidate. Verbatim by default; a DIRECT
     candidate with a real model name gets the model field rewritten to it —
@@ -42071,7 +42137,10 @@ def cmd_dial(args) -> None:
         path = u.path or "/v1/chat/completions"
         if u.query:
             path += "?" + u.query
-        return u.hostname, pnum, path, u.scheme == "https"
+        # A probe url (a persisted last_good route written before the fix, or
+        # a --pin URL) must not receive a chat POST: rewrite it here, so even
+        # a poisoned cache self-heals on the next request.
+        return u.hostname, pnum, _dial_chat_path(path), u.scheme == "https"
 
     def _report(cand, ok, latency_ms):
         """Fire-and-forget: tell the hub how the forwarded request went."""
@@ -42235,11 +42304,16 @@ def cmd_dial(args) -> None:
                     key_recs = {str(r.get("name") or ""): r
                                 for r in _key_list()}
 
+                # Which candidates could even be dialled: a rotate must have
+                # somewhere to LAND (a --pin has exactly one, so its answer
+                # passes through unchanged instead of becoming a vague 502).
+                dialable = [bool(isinstance(c, dict) and _target(c))
+                            for c in cands]
                 chosen = None
                 status = 0
                 stream_err = None    # upstream transport error (no rotation once committed)
                 client_gone = False  # caller hung up mid-stream — perfectly normal
-                for cand in cands:
+                for i, cand in enumerate(cands):
                     if not isinstance(cand, dict):
                         continue
                     tgt = _target(cand)
@@ -42274,9 +42348,13 @@ def cmd_dial(args) -> None:
                             conn.sock.settimeout(300)   # read timeout (spec: min(300000 ms, …))
                         conn.request("POST", upath, body=payload, headers=fwd)
                         resp = conn.getresponse()
-                        if resp.status >= 500:
-                            continue   # bee-side failure → rotate to next candidate
-                        # ── PASS THROUGH (<500: 4xx is the client's problem) ──
+                        if _dial_should_rotate(resp.status,
+                                                any(dialable[i + 1:])):
+                            # wrong endpoint (404/405/410) or bee-side failure
+                            # (>=500) → the NEXT candidate gets the request.
+                            continue
+                        # ── PASS THROUGH (everything else: a 400 is the
+                        #    client's problem, not a reason to re-roll) ──
                         chosen = cand
                         status = resp.status
                         try:
@@ -42348,15 +42426,19 @@ def cmd_dial(args) -> None:
                         "message": "hivv dial: all candidates failed",
                         "type": "server_error"}})
                     return
-                ok = status < 500 and stream_err is None
+                label, report_ok = _dial_outcome(status, stream_err)
                 transport = chosen.get("transport")
                 if transport not in ("direct", "hub", "relay", "local-key"):
                     transport = "direct"
                 print(f"[DIAL] {time.strftime('%H:%M:%S')} "
                       f"{chosen.get('node_id') or '?'} {chosen.get('model') or '?'} "
-                      f"({transport}) {elapsed}ms {'ok' if ok else 'fail'}",
+                      f"({transport}) {elapsed}ms {label}",
                       flush=True)
-                _report(chosen, ok, elapsed)
+                # report_ok is None for a 4xx: the client (or the path) was
+                # wrong, so the hub learns NOTHING about this candidate's
+                # health — neither a success nor a failure.
+                if report_ok is not None:
+                    _report(chosen, report_ok, elapsed)
             except (BrokenPipeError, ConnectionResetError):
                 self.close_connection = True
             except Exception as e:

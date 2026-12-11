@@ -12,6 +12,7 @@
 const express = require('express');
 const crypto = require('crypto');
 const os = require('os');
+const dialLib = require('../lib/dial');   // normalizeChatUrl / isChatUrl (the dial-shim 404)
 
 const router = express.Router();
 
@@ -88,14 +89,31 @@ router.post('/dial', async (req, res) => {
       promptEst, tools, principal,
     });
 
-    const candidates = ordered.slice(0, 6).map(t => ({
-      transport: 'direct',
-      endpoint: t.url,
-      node_id: t.nodeId || 'localhost',
-      model: t.model || 'local',
-      stick_key: aiRouter.stickyKeyFor(t),
-      ticket: _mintTicket(t.nodeId || 'localhost'),
-    }));
+    // THE ENDPOINT THE SHIM WILL ACTUALLY POST TO (found 2026-12-10).
+    // `t.url` used to be handed out VERBATIM, and an env-seeded
+    // `http://localhost:8090/v1/models` is not a slower candidate — it is
+    // a GUARANTEED 404 that llama.cpp answers with *File Not Found*, which
+    // the shim passed straight through to OpenCode. Rewrite it to the chat
+    // url, REFUSE one that still is not a chat path (an ollama
+    // `/api/tags` can never answer this POST — drop it and let the next
+    // candidate, and always the hub, take its place), and never hand out
+    // the same endpoint twice.
+    const seenEndpoints = new Set();
+    const candidates = [];
+    for (const t of ordered) {
+      if (candidates.length >= 6) break;
+      const endpoint = dialLib.normalizeChatUrl(t.url);
+      if (!dialLib.isChatUrl(endpoint) || seenEndpoints.has(endpoint)) continue;
+      seenEndpoints.add(endpoint);
+      candidates.push({
+        transport: 'direct',
+        endpoint,
+        node_id: t.nodeId || 'localhost',
+        model: t.model || 'local',
+        stick_key: aiRouter.stickyKeyFor(t),
+        ticket: _mintTicket(t.nodeId || 'localhost'),
+      });
+    }
     // Always-present safety net: relay/NAT/direct-fail all land here, which is
     // exactly today's hub path — the shim degrades to status quo, never dead.
     candidates.push({
