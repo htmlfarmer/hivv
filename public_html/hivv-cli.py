@@ -42347,7 +42347,10 @@ def cmd_dial(args) -> None:
                 client_gone = False  # caller hung up mid-stream — perfectly normal
                 # (status, headers, body) of the FIRST context-overflow 4xx we
                 # rotated away from — kept so that if nothing after it works
-                # the client still gets the TRUTHFUL error, not a 502.
+                # the client still gets the TRUTHFUL error, not a 502. We
+                # rotate on EVERY overflow (the production ladder is 6 directs
+                # + hub LAST), but only ever RECORD the first one: a later
+                # candidate's body must never mask it.
                 overflow = None
                 for idx, cand in enumerate(cands):
                     if not isinstance(cand, dict):
@@ -42391,8 +42394,10 @@ def cmd_dial(args) -> None:
                         #                      own answer is never swallowed)
                         #   400/413/422      → inspect the BODY: a context
                         #                      overflow is the CANDIDATE's fault
-                        #                      → rotate; any other 4xx passes
-                        #                      through untouched
+                        #                      → rotate on EVERY overflow while
+                        #                      a later candidate exists; any
+                        #                      other 4xx passes through
+                        #                      untouched
                         has_more = any(dialable[idx + 1:])
                         if _dial_should_rotate(resp.status, has_more):
                             continue
@@ -42401,21 +42406,42 @@ def cmd_dial(args) -> None:
                         # bee serves 16k; the HUB trims the same payload and
                         # answers in seconds). Peek the body first: a 4xx that
                         # is NOT an overflow still passes through untouched.
+                        # Rotate while has_more on EVERY overflow — the ladder
+                        # is 6 directs (all 8k/16k) + hub LAST, so a big prompt
+                        # overflows EVERY direct and a single hop surfaced
+                        # candidate #2's 400 with the trimming hub never
+                        # reached. Only the FIRST overflow is recorded, for the
+                        # truthful replay when nothing later serves it.
                         pre = b""
                         if resp.status in (400, 413, 422):
                             try:
                                 pre = resp.read(8192) or b""
                             except Exception:
                                 pre = b""
-                            if (overflow is None and len(pre) < 8192
-                                    and _is_context_overflow(resp.status, pre)
-                                    and has_more):
-                                overflow = (resp.status, resp.getheaders(), pre)
-                                print(f"[DIAL] {time.strftime('%H:%M:%S')} "
-                                      f"context overflow on "
-                                      f"{cand.get('node_id') or '?'} "
-                                      f"→ rotating", flush=True)
-                                continue
+                            if (len(pre) < 8192
+                                    and _is_context_overflow(resp.status, pre)):
+                                first_overflow = overflow is None
+                                if first_overflow:
+                                    overflow = (resp.status,
+                                                resp.getheaders(), pre)
+                                if has_more or not first_overflow:
+                                    # Rotate while a later dialable candidate
+                                    # exists (a --pin has none and still
+                                    # surfaces its own 400 — first_overflow
+                                    # and nowhere to go falls through below).
+                                    # With nowhere to go but an earlier
+                                    # overflow already recorded, SKIP: this
+                                    # candidate's body must not mask the first
+                                    # truthful one the replay path below
+                                    # surfaces.
+                                    where = ("→ rotating" if has_more else
+                                             "→ no later candidate; keeping "
+                                             "the first truthful 400")
+                                    print(f"[DIAL] {time.strftime('%H:%M:%S')} "
+                                          f"context overflow on "
+                                          f"{cand.get('node_id') or '?'} "
+                                          f"{where}", flush=True)
+                                    continue
                         # ── PASS THROUGH (a 400 that is not an overflow is the
                         #    client's problem, not a reason to re-roll) ──
                         chosen = cand
