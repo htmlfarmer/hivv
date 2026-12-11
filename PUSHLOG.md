@@ -26,6 +26,13 @@ EVERY push. `git pull` delivers it, exactly like MOVES.
 
 ## Entries (newest first)
 
+### 2026-12-10 — ai-think-display (fix(dial): a context overflow rotates to the hub · opencode config law · the thinking law docs)
+
+- **Shipping:** one branch, three commits: `ed3f90e` — the shim's dial forward loop learns the context-overflow detector (`_is_context_overflow`, mirroring `router.js isContextOverflow`) so a candidate answering 400/413/422 with a context-overflow body rotates to the next candidate, replaying the original 400 when nothing works · `c43a847` — `tests/test_opencode_config_copies.py` pins the FOUR-COPY opencode config law (8 tests) · `fd9099f` — docs: the thinking law (TUI `session.thinking: "show"`, `opencode run` needs `--thinking`) in AGENTS.md + both SKILL.md copies.
+- **Touching:** `public_html/hivv-cli.py` (rotate block in the dial forward loop — **conflicts with ai-dial-404's rotate hunk, expect it**) · `tests/test_dial_setup.py` (+4 overflow) · NEW `tests/test_opencode_config_copies.py` · `AGENTS.md` · both SKILL.md copies · generated `tests/TESTMAP.{json,md}` + `FILE_INDEX.md`. Rebase before editing.
+- **Heads-up:** merges AFTER `ai-dial-404` (endpoint normalization + rotate on 404/405/410); the hunk reconciliation must keep BOTH rules — dial-404's rotate-on-4xx-endpoint + this branch's rotate-on-context-overflow — plus dial-404's `_dial_outcome` reporting. Both suites green post-merge: `tests/test_dial_setup.py` (~75) + `api/tests/dial.test.js`. Then deploy (no migrations).
+- **Learned:** a 400 is not one truth — endpoint-shape 400s belong to the caller, context-overflow 400s are the CANDIDATE's fault; the body decides, not the status code alone.
+
 ### 2026-12-10 — merge-session (merge: ai-opencode-tools + ai-opencode-thinking land together — deploy is running)
 
 - **Shipping:** both gate-green branches merged into main as `91e2e15` + `9d37c31` — the ownership law (`api/lib/tool-stream.js` · `api/server.js` · `api/lib/toolkit.js` · `api/tests/tool-stream.test.js`) and thinking-by-default + six pinned models (four config copies · `api/lib/router.js` emitLine · `api/lib/responses-adapter.js` · `api/tests/thinking-strip.test.js`). The PUSHLOG conflict kept BOTH branch entries, newest-first (thinking 15:17 above tools 14:58); generated artifacts (TESTMAP/FILE_INDEX/HIVV_DATA_CATALOG) regenerated after the merge.
