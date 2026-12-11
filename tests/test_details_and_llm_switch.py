@@ -653,9 +653,22 @@ def _fake_http(routes, raise_on=()):
     return http
 
 
+def _bee():
+    """A FRESH _BEE every time.
+
+    cmd_node annotates the payload's own model dicts in place (the JSON
+    path prints them inside match["local_models"]) — correct against a live
+    HTTP payload, one command per process, but a shared module-level fixture
+    would carry a previous test's annotations into the next one.
+    """
+    b = dict(_BEE)
+    b["local_models"] = [dict(m) for m in _BEE["local_models"]]
+    return b
+
+
 def _routes(**over):
     r = {
-        "/api/control/nodes": (200, {"nodes": [dict(_BEE)]}),
+        "/api/control/nodes": (200, {"nodes": [_bee()]}),
         "/api/identity/trust": (200, {"known": True, "score": 5,
                                       "overall": "good", "dimensions": {}}),
         "/api/identity/": (200, {"principal": "hivv_deadbeef",
@@ -737,7 +750,7 @@ class TestNodeCardDetails:
         """local_models absent → _advertised is null → no label. Absence
         of advertisement data is not proof a model was retired (the
         null != 0 law, applied to a boolean)."""
-        bee = dict(_BEE)
+        bee = _bee()
         bee.pop("local_models", None)
         retired = {"node_id": "yalla", "model": "Qwen2.5-0.5B-Instruct-GGUF",
                    "ewma_tps": 99.9, "ewma_ttfb_ms": 100, "samples": 7}
@@ -868,7 +881,7 @@ class TestNodeCardDetails:
 class TestHeartbeatIsNeverANever:
     def test_measured_zero_from_the_hub_is_data_not_absence(
             self, monkeypatch, capsys, tmp_path):
-        bee = dict(_BEE)
+        bee = _bee()
         bee["heartbeat_age_s"] = 0          # the hub's own measurement
         routes = _routes(**{"/api/control/nodes": (200, {"nodes": [bee]})})
         cli, out = _card(monkeypatch, capsys, tmp_path, routes=routes)
@@ -882,7 +895,7 @@ class TestHeartbeatIsNeverANever:
         cli = _load(monkeypatch, tmp_path)
         now = 1764700000.0
         monkeypatch.setattr(cli.time, "time", lambda: now)
-        bee = dict(_BEE)
+        bee = _bee()
         bee.pop("heartbeat_age_s", None)
         bee["last_heartbeat"] = int((now - 0.4) * 1000)      # 400ms ago
         routes = _routes(**{"/api/control/nodes": (200, {"nodes": [bee]})})
@@ -895,7 +908,7 @@ class TestHeartbeatIsNeverANever:
     def test_an_absent_heartbeat_still_says_never(self, monkeypatch, capsys,
                                                   tmp_path):
         """The OTHER direction must stay honest: no heartbeat is not 'now'."""
-        bee = dict(_BEE)
+        bee = _bee()
         bee.pop("heartbeat_age_s", None)
         bee["last_heartbeat"] = 0
         routes = _routes(**{"/api/control/nodes": (200, {"nodes": [bee]})})
@@ -1020,3 +1033,184 @@ class TestNumbersAreNumbers:
         assert "42.0 tok/s" in out, out
         assert "0.30s first token" in out, out
         assert "n=9" in out, out
+
+# ── 8. expected tok/s per hosted model + a node total (asked 2026-12-11) ────
+class TestExpectedSpeeds:
+    """"the tokens/second we might expect for each model they are hosting,
+    and also a total tokens per second that node can output".
+
+    The helper must keep three truths apart, always: measured HERE (this
+    bee's own perf row), typical from OTHER bees (an EXPECTATION, printed
+    "~"), and no data (null, never 0). And only HOSTED models count — the
+    ledger is history, the roster is now (the masjid retired-Qwen lesson,
+    one day earlier: a 73.7 tok/s row for a model the box no longer runs
+    must never inflate what the box can output).
+    """
+
+    def test_a_repo_id_and_a_file_name_are_one_model(self, monkeypatch, tmp_path):
+        """This bee's row is recorded under the FILE name; the roster
+        advertises the REPO id. Different spellings, one measurement."""
+        cli = _load(monkeypatch, tmp_path)
+        samples = [{"node_id": "yalla", "model": "gemma-4-E2B-it-Q4_K_M",
+                    "ewma_tps": 33.3, "ok_count": 500}]
+        models = [{"model": "unsloth/gemma-4-E2B-it-GGUF"}]
+        rows, total = cli._expected_speeds(samples, models, {"yalla"})
+        assert rows[0]["kind"] == "measured"
+        assert rows[0]["tps"] == 33.3
+        assert rows[0]["n"] == 500, "n = SUCCESSES, the backing of the number"
+        assert total["kind"] == "measured" and total["tps"] == 33.3
+
+    def test_a_model_only_others_served_is_an_expectation(self, monkeypatch,
+                                                          tmp_path):
+        """Never measured here, measured on two other bees: a MEDIAN of
+        their EWMAs — an expectation for this box, never a measurement of
+        it (kind "typical"; printers mark it ~)."""
+        cli = _load(monkeypatch, tmp_path)
+        samples = [
+            {"node_id": "ishq", "model": "qwen2.5:0.5b", "ewma_tps": 40.0,
+             "ok_count": 10},
+            {"node_id": "khoji", "model": "qwen2.5:0.5b", "ewma_tps": 20.0,
+             "ok_count": 5},
+        ]
+        rows, total = cli._expected_speeds(samples, [{"model": "qwen2.5:0.5b"}],
+                                           {"yalla"})
+        assert rows[0]["kind"] == "typical"
+        assert rows[0]["tps"] == 30.0, "median of 40 and 20"
+        assert rows[0]["n"] == 2, "n = the OTHER bees that said so"
+        assert total["kind"] == "expected"
+
+    def test_no_data_is_null_never_zero(self, monkeypatch, tmp_path):
+        """The door answered and the ledger has nothing: tps None, total
+        None. A 0 here would read as "this model outputs nothing"."""
+        cli = _load(monkeypatch, tmp_path)
+        rows, total = cli._expected_speeds([], [{"model": "m.gguf"}], {"yalla"})
+        assert rows[0]["tps"] is None and rows[0]["kind"] is None
+        assert total is None, "no data -> no claim, not a combined 0.0"
+
+    def test_a_row_that_never_succeeded_is_not_a_measurement(self, monkeypatch,
+                                                             tmp_path):
+        """ok_count 0 = every attempt FAILED (khoji's 2026-12-03 lesson:
+        0 tok/s was 25 failures). Alone it is no data; when a healthy bee
+        has the model it becomes the expectation instead."""
+        cli = _load(monkeypatch, tmp_path)
+        dead = {"node_id": "yalla", "model": "m.gguf", "ewma_tps": 99.9,
+                "ok_count": 0}
+        rows, total = cli._expected_speeds([dead], [{"model": "m.gguf"}],
+                                           {"yalla"})
+        assert rows[0]["tps"] is None and total is None
+        healthy = {"node_id": "ishq", "model": "m.gguf", "ewma_tps": 12.0,
+                   "ok_count": 7}
+        rows, total = cli._expected_speeds([dead, healthy],
+                                           [{"model": "m.gguf"}], {"yalla"})
+        assert rows[0]["kind"] == "typical" and rows[0]["tps"] == 12.0
+
+    def test_a_retired_model_never_inflates_the_total(self, monkeypatch,
+                                                      tmp_path):
+        """THE masjid case, one day after it shipped: the ledger holds a
+        73.7 tok/s row for the Qwen the box stopped running — the total
+        must count only what the box HOSTS now."""
+        cli = _load(monkeypatch, tmp_path)
+        samples = [
+            {"node_id": "masjid", "model": "Qwen2.5-0.5B-Instruct-GGUF",
+             "ewma_tps": 73.7, "ok_count": 11712},
+            {"node_id": "masjid", "model": "gemma-4-E2B-it-GGUF",
+             "ewma_tps": 33.5, "ok_count": 5452},
+        ]
+        rows, total = cli._expected_speeds(samples,
+                                           [{"model": "gemma-4-E2B-it-GGUF"}],
+                                           {"masjid"})
+        assert len(rows) == 1, "only hosted models are even asked about"
+        assert total["tps"] == 33.5, "the Qwen's 73.7 must not appear"
+
+    def test_the_total_says_when_it_is_only_expected(self, monkeypatch,
+                                                     tmp_path):
+        """Mixed data -> kind "expected" and the coverage is counted, so a
+        printer can say 2/3 instead of pretending the sum is complete."""
+        cli = _load(monkeypatch, tmp_path)
+        samples = [
+            {"node_id": "yalla", "model": "gemma", "ewma_tps": 30.0,
+             "ok_count": 5},
+            {"node_id": "ishq", "model": "qwen", "ewma_tps": 20.0,
+             "ok_count": 9},
+        ]
+        models = [{"model": "gemma"}, {"model": "qwen"},
+                  {"model": "never-seen"}]
+        rows, total = cli._expected_speeds(samples, models, {"yalla"})
+        assert total["tps"] == 50.0
+        assert total["kind"] == "expected", "one of the two is typical"
+        assert total["with_data"] == 2 and total["count"] == 3
+
+
+class TestCardShowsExpectedSpeed:
+    """The card surface of the same ask: one line per hosted model, plus
+    the combined output — and NOTHING when the perf door never answered."""
+
+    def test_each_hosted_model_gets_its_line_and_a_total(self, monkeypatch,
+                                                         capsys, tmp_path):
+        _, out = _card(monkeypatch, capsys, tmp_path)
+        # _BEE hosts the gemma; _PERF_MINE measured it on this bee.
+        assert "11.1 tok/s measured (n=42)" in out, out
+        assert "total:      11.1 tok/s — measured here" in out, out
+
+    def test_a_model_the_ledger_never_said_anything_about_says_so(
+            self, monkeypatch, capsys, tmp_path):
+        # perf answers, but only about a model this bee does not host.
+        routes = _routes(**{"/api/hive/perf": (200, {"samples": [
+            dict(_PERF_OTHER)]})})
+        _, out = _card(monkeypatch, capsys, tmp_path, routes=routes)
+        assert "no speed data" in out, "asked, answered, nothing — say it"
+        assert "0.0 tok/s" not in out, "no data is never a zero"
+        assert "total:" not in out, "a combined number over no data is a lie"
+
+    def test_a_dead_perf_door_adds_no_speed_claims_at_all(self, monkeypatch,
+                                                          capsys, tmp_path):
+        """Door down = absent keys and absent claims — not 'no speed data'
+        (which would claim we ASKED successfully)."""
+        _, out = _card(monkeypatch, capsys, tmp_path,
+                       raise_on=("/api/hive/perf",))
+        assert "measured here" not in out
+        assert "no speed data" not in out
+        assert "expected (hive-typical" not in out
+
+    def test_json_carries_the_per_model_label_and_the_total(self, monkeypatch,
+                                                            capsys, tmp_path):
+        two = _bee()
+        two["local_models"] = [
+            {"model": "google_gemma-3-4b-it-Q4_K_M.gguf",
+             "provider": "llama.cpp", "port": 8080},
+            {"model": "qwen2.5:0.5b", "provider": "ollama", "port": 11434},
+        ]
+        routes = _routes(**{
+            "/api/control/nodes": (200, {"nodes": [two]}),
+            "/api/hive/perf": (200, {"samples": [
+                dict(_PERF_MINE),
+                {"node_id": "ishq", "model": "qwen2.5:0.5b",
+                 "ewma_tps": 40.0, "ok_count": 10},
+                {"node_id": "khoji", "model": "qwen2.5:0.5b",
+                 "ewma_tps": 20.0, "ok_count": 5},
+            ]}),
+        })
+        _, out = _card(monkeypatch, capsys, tmp_path, routes=routes,
+                       json_mode=True)
+        payload = json.loads(out)
+        by_model = {m["model"]: m for m in payload["local_models"]}
+        gemma = by_model["google_gemma-3-4b-it-Q4_K_M.gguf"]
+        assert gemma["expected_kind"] == "measured"
+        assert gemma["expected_tps"] == 11.1 and gemma["expected_n"] == 42
+        qwen = by_model["qwen2.5:0.5b"]
+        assert qwen["expected_kind"] == "typical"
+        assert qwen["expected_tps"] == 30.0 and qwen["expected_n"] == 2
+        total = payload["expected_total"]
+        assert total["kind"] == "expected"
+        assert total["with_data"] == 2 and total["count"] == 2
+
+    def test_json_says_nothing_when_the_door_never_answered(self, monkeypatch,
+                                                            capsys, tmp_path):
+        """Absent key = could not ask; a null key would mean asked-and-empty.
+        The two absences must never look alike."""
+        _, out = _card(monkeypatch, capsys, tmp_path,
+                       raise_on=("/api/hive/perf",), json_mode=True)
+        payload = json.loads(out)
+        assert "expected_total" not in payload
+        assert "expected_tps" not in payload["local_models"][0]
+

@@ -379,3 +379,183 @@ def test_dial_addrs_dedupes_and_tolerates_junk():
     assert hivv._dial_addrs({"lan_ip": "1.2.3.4", "tailscale_ip": "1.2.3.4"}) == ["1.2.3.4"]
     assert hivv._dial_addrs({}) == []
     assert hivv._dial_addrs({"lan_ip": "  ", "tailscale_ip": None}) == []
+
+# ── the two columns asked 2026-12-11: TOK/S and IN/OUT per bee ──────────────
+
+_BAL_NODES = {"nodes": [
+    {"id": "masjid", "name": "masjid", "status": "online",
+     "lan_ip": "192.168.1.33",
+     "local_models": [{"port": 8080, "model": "gemma-4-E2B-it-GGUF"}]},
+    {"id": "yalla", "name": "yalla", "status": "online",
+     "lan_ip": "192.168.1.187",
+     "local_models": [{"port": 8080, "model": "qwen2.5:0.5b"}]},
+]}
+
+_BAL_LIFE = {"nodes": [
+    {"id": "masjid", "requests": 3934, "tokens": 298486,
+     "last_served_s": 6443},
+    {"id": "yalla", "requests": 145, "tokens": 3506, "last_served_s": 7274},
+]}
+
+_BAL_WINDOW = {
+    "window": {"since": "2026-12-04T00:00:00Z"},
+    "window_detail": [
+        {"node_id": "masjid", "requests": 1354, "tokens": "277149",
+         "input_tokens": "2222284"},
+        # the hub's own endpoint answers under a HOSTNAME label — not a
+        # roster bee, and it must be shown rather than merged by guesswork
+        {"node_id": "localhost", "requests": 1525, "tokens": "196335",
+         "input_tokens": "2530351"},
+    ],
+    "window_overall": {"input_tokens": "4752635", "output_tokens": "473484"},
+}
+
+_BAL_PERF = {"samples": [
+    {"node_id": "masjid", "model": "gemma-4-E2B-it-GGUF",
+     "ewma_tps": 33.46, "ewma_ttfb_ms": 778, "ok_count": 5452},
+    # yalla HOSTS qwen but never served it — the expectation comes from
+    # two other bees (median of 40 and 20 -> 30.0, printed with a ~)
+    {"node_id": "ishq", "model": "qwen2.5:0.5b", "ewma_tps": 40.0,
+     "ok_count": 10},
+    {"node_id": "khoji", "model": "qwen2.5:0.5b", "ewma_tps": 20.0,
+     "ok_count": 5},
+]}
+
+
+def _fake_full(perf=(200, _BAL_PERF), window=(200, _BAL_WINDOW),
+               life=(200, _BAL_LIFE), nodes=(200, _BAL_NODES)):
+    """Every door balance reads, each independently killable."""
+    def fake_http(method, path, **kw):
+        p = str(path)
+        if p.startswith("/api/hive/perf"):
+            return perf
+        if "since=" in p:                       # the windowed twin
+            return window
+        if "stats" in p:
+            return life
+        if "nodes" in p:
+            return nodes
+        return 404, {"error": "no such door"}
+    return fake_http
+
+
+def _balance(monkeypatch, capsys, *, json_mode=False, args=(), **doors):
+    monkeypatch.setattr(hivv, "http", _fake_full(**doors))
+    monkeypatch.setattr(hivv, "_reach",
+                        lambda ip, port, timeout=0.6: (True, ""))
+    monkeypatch.setattr(hivv, "_tcp_ok", lambda *a, **k: True)
+    ns = hivv.build_parser().parse_args(
+        ["balance", *(["--json"] if json_mode else ()), *args])
+    if json_mode:
+        with pytest.raises(SystemExit):
+            hivv.cmd_balance(ns)
+        return json.loads(capsys.readouterr().out)
+    hivv.cmd_balance(ns)
+    return capsys.readouterr().out
+
+
+def test_tok_s_column_reads_the_perf_ledger(monkeypatch, capsys):
+    """Bare = measured on that bee; ~ = hive-typical (its own ledger has
+    never seen the model, other bees have). Both are labelled on screen."""
+    out = _balance(monkeypatch, capsys)
+    assert "TOK/S" in out, "the column asked for must be in the header"
+    assert "33.5" in out, "masjid's own measurement, no tilde"
+    assert "~30.0" in out, "yalla's expectation wears the ~"
+    assert "TOK/S = that bee's hosted models" in out, "and says what it is"
+
+
+def test_in_out_columns_read_the_window(monkeypatch, capsys):
+    """IN/OUT come from the WINDOWED control door (the provenance door is
+    operator-gated off-hub), compacted but real: 2222284 -> 2.2M."""
+    out = _balance(monkeypatch, capsys)
+    assert "2.2M" in out and "277.1K" in out, out
+    assert "IN" in out and "OUT" in out
+
+
+def test_a_dead_window_is_named_never_zeroed(monkeypatch, capsys):
+    """The law the load ledger already keeps: a dead door renders — and
+    says WHY, not a column of 0s."""
+    out = _balance(monkeypatch, capsys, window=(500, None))
+    assert "token window" in out and "not zero" in out
+    assert "500" in out
+    assert "2.2M" not in out, "no window -> no token numbers at all"
+
+
+def test_a_dead_speed_ledger_is_named_never_zeroed(monkeypatch, capsys):
+    out = _balance(monkeypatch, capsys, perf=(500, None))
+    assert "speed ledger" in out and "not zero" in out
+    assert "33.5" not in out and "~30.0" not in out
+
+
+def test_json_keeps_every_absence_distinct(monkeypatch, capsys):
+    """Three doors, three independent truths: absent key = could not ask;
+    token_window.unavailable says which door and why; totals omit the
+    numbers rather than publishing 0 for a window that never answered."""
+    p = _balance(monkeypatch, capsys, json_mode=True,
+                 perf=(500, None), window=(500, None))
+    assert "500" in p["speed_source"]
+    assert p["token_window"]["since"] is None
+    assert "500" in p["token_window"]["unavailable"]
+    assert "tokens_in" not in p["totals"]
+    for row in p["nodes"]:
+        assert "expected_total" not in row, "perf down -> key absent"
+        assert "tokens_in" not in row and "tokens_out" not in row
+    assert "outside_roster" not in p
+
+
+def test_a_measured_zero_is_still_a_zero(monkeypatch, capsys):
+    """Door answered, bee absent from the window: it served NOTHING then —
+    a measured 0 (the control door's own comment), not 'no data'."""
+    p = _balance(monkeypatch, capsys, json_mode=True)
+    yalla = next(n for n in p["nodes"] if n["name"] == "yalla")
+    assert yalla["tokens_in"] == 0 and yalla["tokens_out"] == 0
+    out = _balance(monkeypatch, capsys)
+    assert "0" in out
+
+
+def test_json_carries_the_expected_total_per_bee(monkeypatch, capsys):
+    """The SAME shape the details card publishes — one consumer contract
+    for 'how fast is this bee's model', measured or expected."""
+    p = _balance(monkeypatch, capsys, json_mode=True)
+    masjid = next(n for n in p["nodes"] if n["name"] == "masjid")
+    assert masjid["expected_total"]["kind"] == "measured"
+    assert masjid["expected_total"]["tps"] == 33.46
+    yalla = next(n for n in p["nodes"] if n["name"] == "yalla")
+    assert yalla["expected_total"]["kind"] == "expected"
+    assert yalla["expected_total"]["tps"] == 30.0
+
+
+def test_outside_roster_labels_are_footnoted_not_merged(monkeypatch, capsys):
+    """The hub's box serves under 'localhost'. Merging it into a bee would
+    be a guess; dropping it would hide 2.5M tokens. It gets its own
+    footnote with its real numbers, and no bee's cell is inflated."""
+    out = _balance(monkeypatch, capsys)
+    assert "outside the roster" in out
+    assert "localhost" in out
+    assert "2.5M" in out, "the label's OWN numbers must be visible"
+    p = _balance(monkeypatch, capsys, json_mode=True)
+    masjid = next(n for n in p["nodes"] if n["name"] == "masjid")
+    assert masjid["tokens_in"] == 2222284, "never absorb another label"
+    labels = [o["label"] for o in p["outside_roster"]]
+    assert "localhost" in labels, "the footnote must be machine-readable too"
+
+
+def test_the_fleet_total_counts_every_label(monkeypatch, capsys):
+    """totals = the window's own overall (roster + localhost + cloud), so
+    the fleet number never silently excludes the hub's own endpoint."""
+    p = _balance(monkeypatch, capsys, json_mode=True)
+    assert p["totals"]["tokens_in"] == 4752635
+    assert p["totals"]["tokens_out"] == 473484
+    roster_sum = sum(n["tokens_in"] for n in p["nodes"])
+    assert roster_sum < p["totals"]["tokens_in"], (
+        "the roster alone must NOT sum to the fleet total here — "
+        "localhost's 2.5M is the difference")
+
+
+def test_days_is_parseable_and_reaches_the_window(monkeypatch, capsys):
+    ns = hivv.build_parser().parse_args(["balance", "--days", "30"])
+    assert ns.days == 30
+    p = _balance(monkeypatch, capsys, json_mode=True)
+    assert p["token_window"]["days"] == 7, "the default window is 7 days"
+    assert p["token_window"]["since"], "and it names the instant it covers"
+

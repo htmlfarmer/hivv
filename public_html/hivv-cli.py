@@ -17388,6 +17388,14 @@ def cmd_node(args) -> None:
     # OMITTED, never printed as 0 (null ≠ 0; a measured 0 still prints 0).
     honey = perf_rows = recent_rows = None
     recent_note = None
+    # Per-model EXPECTED tok/s + the node's combined output (asked
+    # 2026-12-11). _speed_ok separates the two absences: False = the perf
+    # door never answered (say nothing at all), True = it answered and some
+    # model simply has no row (the line says "no speed data" — asked, no
+    # data, never a 0).
+    _speed_ok = False
+    _speeds = _speed_total = None
+    _dict_models = []
     try:
         _hc, _hp = http("GET", f"/api/hive/honey/{_nid}", timeout=6)
         if _hc == 200 and isinstance(_hp, dict):
@@ -17400,7 +17408,24 @@ def cmd_node(args) -> None:
             # ONE reader for every surface (card · brain · wow) — see
             # _measured_perf for both row shapes and the zero-success law.
             _mine = {str(_nid), str(match.get("name") or "")}
-            perf_rows = _measured_perf(_pp.get("samples"), _mine)
+            _samples = _pp.get("samples")
+            perf_rows = _measured_perf(_samples, _mine)
+            # What each HOSTED model should deliver: measured here when
+            # this bee has a row, hive-typical when only other bees do
+            # (asked 2026-12-11: "tokens/second we might expect for each
+            # model + a total"). Only hosted models count, so the retired
+            # Qwen row can never inflate masjid's total.
+            _dict_models = [m for m in (match.get("local_models") or [])
+                            if isinstance(m, dict)]
+            _speeds, _speed_total = _expected_speeds(_samples, _dict_models,
+                                                     _mine)
+            _speed_ok = True
+            for _m, _s in zip(_dict_models, _speeds):
+                # annotate for --json: null = asked, no data (the key is
+                # ABSENT entirely when the door never answered — _speed_ok)
+                _m["expected_tps"] = _s["tps"]
+                _m["expected_kind"] = _s["kind"]
+                _m["expected_n"] = _s["n"]
             # The perf ledger is HISTORY (node::model, kept forever) while
             # local_models is NOW — masjid served Qwen until Dec 9 and its
             # 73.7 tok/s row outranked the model the box actually runs, so
@@ -17445,6 +17470,11 @@ def cmd_node(args) -> None:
             match["honey"] = honey
         if perf_rows is not None:
             match["speed"] = perf_rows
+        if _speed_ok:
+            # Asked AND answered: the total may still be null (no hosted
+            # model has any row) — null != 0. An ABSENT key would mean the
+            # door never answered, which is exactly what _speed_ok marks.
+            match["expected_total"] = _speed_total
         if recent_rows is not None:
             # [] means the door ANSWERED with no rows (measured-empty); an
             # absent key means we could not ask at all (403 / offline).
@@ -17574,9 +17604,33 @@ def cmd_node(args) -> None:
 
     if models:
         print(f"\n\033[1mmodels\033[0m ({len(models)})")
+        _sp = iter(_speeds or [])     # one row per dict model, in order
         for m in models:
             name_str = m.get("model", "?").split("/")[-1].replace(".gguf", "")[:50]
-            print(f"  {m.get('provider', '?')}: {name_str} (:{m.get('port', '?')})")
+            _line = (f"  {m.get('provider', '?')}: {name_str} "
+                     f"(:{m.get('port', '?')})")
+            if _speed_ok:
+                _s = next(_sp, None)
+                if _s is not None:
+                    # measured = plain (the hive measured this box),
+                    # typical/no-data = dim (an expectation, or its absence)
+                    _line += (" \033[2m· " + _fmt_model_tps(_s) + "\033[0m"
+                              if _s.get("kind") != "measured"
+                              else " \u00b7 " + _fmt_model_tps(_s))
+            print(_line)
+        # THE TOTAL (asked 2026-12-11): what this node can put out. Only
+        # printed when at least one hosted model has data — a combined
+        # number over zero measurements would be a fabrication.
+        if _speed_ok and _speed_total:
+            _t = _speed_total
+            _mark = "" if _t["kind"] == "measured" else "~"
+            _kind = ("measured here"
+                     if _t["kind"] == "measured"
+                     else "expected (hive-typical where this bee has no row)")
+            _cov = ("" if _t["with_data"] == _t["count"]
+                    else " \u00b7 %d/%d with data"
+                         % (_t["with_data"], _t["count"]))
+            print(f"  total:      {_mark}{_t['tps']:.1f} tok/s \u2014 {_kind}{_cov}")
 
     # What is WRONG with those models — the whole point of the feature. The
     # operator asking "why isn't ishq's LLM being used?" gets the sentence
@@ -24428,6 +24482,110 @@ def _measured_perf(samples, mine) -> list:
         rows.append(s)
     rows.sort(key=lambda r: r["_tps"], reverse=True)
     return rows
+
+
+def _expected_speeds(perf_samples, models, mine):
+    """How fast SHOULD each hosted model go on THIS bee? (asked 2026-12-11:
+    "the tokens/second we might expect for each model they are hosting, and
+    also a total tokens per second that node can output").
+
+    One number per hosted model, always labelled with where it came from:
+
+      measured — THIS bee served that model: its own perf EWMA
+                 (n = successes). The hive's measurement of this box.
+      typical  — this bee never served it, other bees have: the MEDIAN of
+                 their EWMAs (n = distinct bees). An EXPECTATION for this
+                 box, never a measurement of it — printers mark it "~".
+      None     — the ledger has nothing: no data -> no claim, NEVER 0
+                 (the null != 0 law).
+
+    Only HOSTED models are asked about (callers pass the roster's
+    `local_models`, the NOW), so a retired row can never inflate a total
+    (masjid's 73.7 tok/s Qwen while the box runs gemma at 33.5 — history
+    stays in the hive section, this is capacity). Zero-success rows never
+    reach here: _measured_perf drops them hive-wide.
+
+    Returns (rows, total): `rows` is one dict per dict-model in `models`,
+    in order — {"model", "tps", "kind", "n"}; `total` sums the rows WITH
+    data: {"tps", "kind" ("measured" only when every row with data was
+    measured HERE, else "expected"), "with_data", "count"} — or None when
+    no hosted model has any data at all (no data -> no claim).
+    `mine` = the bee's id/name spellings (roster id and name both).
+    """
+    mine = {str(x) for x in (mine or set())}
+    by_key = {}
+    for r in _measured_perf(perf_samples, None):     # every bee, resolved
+        k = _model_key(r.get("model"))
+        if not k:
+            continue
+        d = by_key.setdefault(k, {"mine": [], "hive": []})
+        who = str(r.get("node_id") or r.get("node") or "")
+        d["mine" if who in mine else "hive"].append(r)
+    rows = []
+    for m in models or []:
+        if not isinstance(m, dict):
+            continue
+        name = m.get("model")
+        d = by_key.get(_model_key(name)) or {"mine": [], "hive": []}
+        row = {"model": name, "tps": None, "kind": None, "n": None}
+        if d["mine"]:
+            # several rows for one model (direct + relay, later retries):
+            # the one with the most SUCCESSES is the best-backed number.
+            best = max(d["mine"], key=lambda r: (r.get("_n") or 0))
+            row["tps"] = float(best["_tps"])
+            row["kind"] = "measured"
+            _n = best.get("_n")
+            row["n"] = int(_n) if isinstance(_n, (int, float)) else None
+        elif d["hive"]:
+            vals = sorted(float(r["_tps"]) for r in d["hive"])
+            mid = len(vals) // 2
+            row["tps"] = (vals[mid] if len(vals) % 2
+                          else (vals[mid - 1] + vals[mid]) / 2.0)
+            row["kind"] = "typical"
+            row["n"] = len({str(r.get("node_id") or r.get("node") or "")
+                            for r in d["hive"]})
+        rows.append(row)
+    with_data = [r for r in rows if r["tps"] is not None]
+    total = None
+    if with_data:
+        total = {
+            "tps": sum(r["tps"] for r in with_data),
+            "kind": ("expected"
+                     if any(r["kind"] == "typical" for r in with_data)
+                     else "measured"),
+            "with_data": len(with_data),
+            "count": len(rows),
+        }
+    return rows, total
+
+
+def _fmt_model_tps(row):
+    """The card's per-model speed fragment.
+
+    Bare = measured on this box, "~" = hive-typical expectation, dim text =
+    the door answered and had nothing (never a 0, never silence either —
+    "why is there no number?" deserves an answer on the line itself).
+    """
+    if not row or row.get("tps") is None:
+        # plain text: the CALLER dims it (one dim, not a nested pair)
+        return "no speed data"
+    if row.get("kind") == "measured":
+        s = "%.1f tok/s measured" % row["tps"]
+        if row.get("n"):
+            s += " (n=%d)" % row["n"]
+        return s
+    s = "~%.1f tok/s typical" % row["tps"]
+    if row.get("n"):
+        s += " (other bees n=%d)" % row["n"]
+    return s
+
+
+def _tps_cell(total):
+    """One balance cell: 33.5 (measured here) / ~21.0 (expected) / — (no
+    data). The tilde IS the honesty mark — a mixed total wears it too."""
+    if not total or total.get("tps") is None:
+        return "\u2014"
+    return ("~" if total.get("kind") == "expected" else "") + "%.1f" % total["tps"]
 
 
 def cmd_history(args) -> None:
@@ -31346,6 +31504,46 @@ def cmd_balance(args) -> None:
         # column is unavailable and carry on with the roster.
         stats_state = "unavailable (HTTP %s)" % code2
 
+    # ── speed + tokens: the two columns asked for 2026-12-11 ───────────────
+    # TOK/S from the perf ledger (public, EWMA per node::model); IN/OUT from
+    # the SAME control/stats door the load ledger uses, WINDOWED — the
+    # provenance door has the same numbers but is operator-gated, and this
+    # CLI reaches the hub over the public domain where the localhost bypass
+    # never applies (403 without a token; control-routes.js says exactly
+    # this, which is why the window rides on /api/control/stats?since=).
+    # Each door degrades on its own: dead -> a note naming it, cells "—",
+    # keys ABSENT in JSON. Never a column of zeros (the null != 0 law).
+    days = max(1, min(365, int(getattr(args, "days", 7) or 7)))
+    since = time.strftime("%Y-%m-%dT%H:%M:%SZ",
+                          time.gmtime(time.time() - days * 86400))
+
+    perf_state, perf_samples = "ok", None
+    try:
+        _fc, _fp = http("GET", "/api/hive/perf", timeout=6)
+        if _fc == 200 and isinstance(_fp, dict):
+            perf_samples = _fp.get("samples")
+        else:
+            perf_state = "unavailable (HTTP %s)" % _fc
+    except Exception as e:
+        perf_state = "unavailable (%s)" % type(e).__name__
+
+    win_state, win_by, win_overall = "ok", {}, None
+    try:
+        _wc, _wp = http("GET", "/api/control/stats?since=" + since, timeout=8)
+        if _wc == 200 and isinstance(_wp, dict) and _wp.get("window"):
+            for _row in (_wp.get("window_detail") or []):
+                if isinstance(_row, dict) and _row.get("node_id") is not None:
+                    win_by[str(_row["node_id"]).lower()] = _row
+            win_overall = _wp.get("window_overall")
+        elif _wc == 200:
+            # 200 but window=null: the ledger could not be read — "no data
+            # for this window", which is NOT a window full of zeros.
+            win_state = "unavailable (the ledger did not answer)"
+        else:
+            win_state = "unavailable (HTTP %s)" % _wc
+    except Exception as e:
+        win_state = "unavailable (%s)" % type(e).__name__
+
     # ── probe every ONLINE bee: can we dial it at all? ──────────────────────
     # Probed in parallel: one 0.6s timeout per bee, serially, is what made
     # older probes take a minute on a hive with a few sick bees.
@@ -31412,7 +31610,7 @@ def cmd_balance(args) -> None:
         last_served = st.get("last_served_s")
         r = reach.get(key)
         is_online = str(n.get("status") or "") == "online"
-        rows.append({
+        row = {
             "name": str(n.get("name") or n.get("id") or "?"),
             "status": "online" if is_online else str(n.get("status") or "?"),
             "models": int(n.get("models") if n.get("models") is not None
@@ -31425,7 +31623,47 @@ def cmd_balance(args) -> None:
             "dial_port": r[2] if r else None,
             "why": (r[3] or "") if r else "",
             "stats_source": "ledger" if st else "no row",
-        })
+        }
+        # TOK/S: the SAME helper the details card uses, so the two screens
+        # can never disagree about one bee — measured here when this bee has
+        # a perf row for a hosted model, hive-typical otherwise (kind
+        # "expected", printed with a "~"). Perf door dead -> key ABSENT.
+        if perf_state == "ok":
+            _mine = {str(n.get("id") or ""), str(n.get("name") or "")} - {""}
+            row["expected_total"] = _expected_speeds(
+                perf_samples,
+                [x for x in (n.get("local_models") or [])
+                 if isinstance(x, dict)],
+                _mine)[1]
+        # IN/OUT for the window: the hub's own rule — indexed by node id,
+        # else by name. Door answered + no row = the bee served nothing in
+        # the window (a measured 0, the control door's own comment); a DEAD
+        # door leaves both keys ABSENT (no data is not zero).
+        if win_state == "ok":
+            _w = (win_by.get(str(n.get("id") or "").lower())
+                  or win_by.get(str(n.get("name") or "").lower()))
+            row["tokens_in"] = int(_w.get("input_tokens") or 0) if _w else 0
+            row["tokens_out"] = int(_w.get("tokens") or 0) if _w else 0
+        rows.append(row)
+
+    # Window rows no roster bee can claim: the hub's own local endpoint
+    # answers under a HOSTNAME label ("localhost" — the hub box carries that
+    # traffic) and cloud answers under the provider's name. Neither is a
+    # roster bee and neither may be dropped silently — guessing which bee
+    # owns a label would be worse than showing the label, so these get a
+    # footnote with their REAL numbers instead of a made-up row assignment.
+    outside = []
+    if win_state == "ok":
+        _claimed = set()
+        for n in nodes:
+            _claimed.add(str(n.get("id") or "").lower())
+            _claimed.add(str(n.get("name") or "").lower())
+        outside = [{"label": k,
+                    "requests": int(v.get("requests") or 0),
+                    "tokens_in": int(v.get("input_tokens") or 0),
+                    "tokens_out": int(v.get("tokens") or 0)}
+                   for k, v in win_by.items() if k and k not in _claimed]
+        outside.sort(key=lambda x: -x["requests"])
 
     served = [r for r in rows if r["status"] == "online" and (r["requests"] or 0) > 0]
     idle = [r for r in rows if r["status"] == "online" and r["reachable"]
@@ -31458,29 +31696,68 @@ def cmd_balance(args) -> None:
     if not served and not dead:
         verdict = "NO TRAFFIC"
 
+    # Fleet token truth: the window's OWN overall — it spans every route
+    # label (roster + localhost + cloud), so it is the honest fleet number
+    # even though the visible rows only sum the roster (outside_roster says
+    # exactly what the difference is).
+    fleet_in = fleet_out = None
+    if win_state == "ok":
+        if isinstance(win_overall, dict):
+            fleet_in = int(win_overall.get("input_tokens") or 0)
+            fleet_out = int(win_overall.get("output_tokens") or 0)
+        else:
+            fleet_in = sum(r.get("tokens_in") or 0 for r in rows)
+            fleet_out = sum(r.get("tokens_out") or 0 for r in rows)
+
     if as_json:
-        print(json.dumps({
+        _totals = {"requests": total_reqs, "online": len(online),
+                   "serving": len(served), "idle": len(idle),
+                   "unreachable": len(dead), "offline": len(offline)}
+        if win_state == "ok":
+            _totals["tokens_in"] = fleet_in
+            _totals["tokens_out"] = fleet_out
+        _payload = {
             "ok": True, "verdict": verdict, "problems": problems,
             "stats_source": stats_state,
-            "totals": {"requests": total_reqs, "online": len(online),
-                       "serving": len(served), "idle": len(idle),
-                       "unreachable": len(dead), "offline": len(offline)},
+            "speed_source": perf_state,
+            # since: null + a reason = asked, could not answer; a number of
+            # days with no key at all would read as "all time".
+            "token_window": ({"days": days, "since": since}
+                             if win_state == "ok" else
+                             {"days": days, "since": None,
+                              "unavailable": win_state}),
+            "totals": _totals,
             "concentration": ({"node": top["name"], "share": round(top["share"], 1),
                                "limit": CONCENTRATION_LIMIT} if concentrated else None),
             "nodes": rows,
-        }, indent=2, default=str))
+        }
+        if win_state == "ok":
+            _payload["outside_roster"] = outside
+        print(json.dumps(_payload, indent=2, default=str))
         sys.exit(0)
 
     _say("")
     _say("\033[1mhivv balance\033[0m — who is carrying the work, who is idle, "
          "who is unreachable")
     _say("  \033[2mroster: /api/control/nodes · load: /api/control/stats"
+         " · speed: /api/hive/perf (EWMA) · tokens: last %dd" % days
          + (" · REACH: probed from THIS box (routing happens at the hub)"
             if stats_state == "ok" else "")
          + "\033[0m")
     if stats_state != "ok":
         _say("  \033[33m! load ledger %s — REQS/TOKENS columns unavailable, "
              "not zero\033[0m" % stats_state)
+    if perf_state != "ok":
+        _say("  \033[33m! speed ledger %s — TOK/S column unavailable, "
+             "not zero\033[0m" % perf_state)
+    if win_state != "ok":
+        _say("  \033[33m! token window (last %dd) %s — IN/OUT unavailable, "
+             "not zero\033[0m" % (days, win_state))
+    # The legend for the NEW columns, on screen not in a doc: what a bare
+    # number means, what "~" means, and that IN/OUT is a WINDOW.
+    _say("  \033[2mTOK/S = that bee's hosted models (measured here; "
+         "~ = hive-typical expectation) · IN/OUT = tokens, last %dd\033[0m"
+         % days)
     _say("")
 
     def _age(sec):
@@ -31488,10 +31765,12 @@ def cmd_balance(args) -> None:
             return "—"
         return _span(int(sec))
 
-    _say("  %-14s %-8s %-7s %-8s %-8s %-11s %s"
-         % ("NODE", "STATUS", "MODELS", "REQS", "SHARE", "LAST SERVED", "REACH"))
-    _say("  %-14s %-8s %-7s %-8s %-8s %-11s %s"
-         % ("─────", "──────", "──────", "────", "─────", "──────────", "────"))
+    _say("  %-14s %-8s %-7s %-8s %-8s %-7s %-7s %-7s %-11s %s"
+         % ("NODE", "STATUS", "MODELS", "REQS", "SHARE", "TOK/S", "IN", "OUT",
+            "LAST SERVED", "REACH"))
+    _say("  %-14s %-8s %-7s %-8s %-8s %-7s %-7s %-7s %-11s %s"
+         % ("─────", "──────", "──────", "────", "─────", "─────", "───",
+            "───", "──────────", "────"))
     for r in sorted(rows, key=lambda x: (-(x["requests"] or 0), x["name"])):
         st_col = ("\033[32m%s\033[0m" % r["status"]) if r["status"] == "online" \
             else ("\033[2m%s\033[0m" % r["status"])
@@ -31507,15 +31786,40 @@ def cmd_balance(args) -> None:
         # legible rather than letting it read as "no data".
         if r["status"] == "online" and r["reachable"] and not (r["requests"] or 0):
             reqs = "\033[33m0\033[0m"
-        _say("  %-14s %-17s %-7s %-8s %-8s %-11s %s"
-             % (r["name"][:14], st_col, r["models"], reqs, share,
-                _age(r["last_served_s"]), reach_col))
+        # TOK/S: bare = measured on that bee, ~ = hive-typical, — = no
+        # data (the door answered and had nothing, or it is down — the
+        # note above says which). IN/OUT: — only when the window is dead;
+        # a measured 0 prints 0.
+        tps = _tps_cell(r.get("expected_total"))
+        tin = "—" if r.get("tokens_in") is None else _tok(r["tokens_in"])
+        tout = "—" if r.get("tokens_out") is None else _tok(r["tokens_out"])
+        _say("  %-14s %-17s %-7s %-8s %-8s %-7s %-7s %-7s %-11s %s"
+             % (r["name"][:14], st_col, r["models"], reqs, share, tps, tin,
+                tout, _age(r["last_served_s"]), reach_col))
     _say("")
 
     _say("  %d online · \033[1m%d serving\033[0m · %d idle · %d unreachable · %d offline"
          % (len(online), len(served), len(idle), len(dead), len(offline)))
     if total_reqs:
         _say("  %s requests total across the fleet" % _tok(total_reqs))
+    if fleet_in is not None:
+        _say("  %s in · %s out tokens across the fleet (last %dd)"
+             % (_tok(fleet_in), _tok(fleet_out), days))
+    if outside:
+        # Traffic the roster cannot claim, with its REAL numbers — the hub's
+        # own endpoint answers as "localhost" (that box's tokens are here,
+        # not under a bee name) and cloud answers as the provider's name.
+        # Never merged into a bee by guesswork; never dropped either.
+        _bits = []
+        for _o in outside[:4]:
+            _bits.append("%s %s req · %s in / %s out"
+                         % (_o["label"], _tok(_o["requests"]),
+                            _tok(_o["tokens_in"]), _tok(_o["tokens_out"])))
+        if len(outside) > 4:
+            _bits.append("+%d more" % (len(outside) - 4))
+        _say("  \u00b7 outside the roster: %s" % " \u00b7 ".join(_bits))
+        _say("    (route labels, not bees — the hub's own endpoint and "
+             "cloud providers; already in the fleet total above)")
     _say("")
 
     # ── say the diagnosis out loud ──────────────────────────────────────────
@@ -43761,6 +44065,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp_bal = sub.add_parser("balance", help="who is carrying the load? idle? unreachable? — the diagnosis behind a 0")
     sp_bal.add_argument("--json", dest="json_output", action="store_true",
                         help="machine-readable output (pure JSON on stdout)")
+    sp_bal.add_argument("--days", type=int, default=7,
+                        help="window for the IN/OUT token columns (default 7)")
 
     # TARGETED NOTES — a plain sentence to whoever runs ONE box. The receiver
     # half is _notes_nudge(), which prints on that box before its next command.
