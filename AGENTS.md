@@ -1631,6 +1631,9 @@ enum). `X-Hivv-Plain: 1` on a request suppresses hivv's custom frames entirely.
 **opencode-run law:** spawned `opencode run` must get `PWD=<worktree>` in its env — opencode
 resolves the project root from inherited `$PWD`, not the real cwd (else files land in whatever
 directory started the agent).
+**thinking law:** the interactive TUI shows the model's reasoning by default when
+`session.thinking: "show"` is set in `~/.config/opencode/cli.json` (operator-global);
+`opencode run` is hardwired to `--thinking` in OpenCode v2.5.1, so there the flag is required.
 
 ### Deeper telemetry, the task foundation, and MCP/A2A interoperability
 
