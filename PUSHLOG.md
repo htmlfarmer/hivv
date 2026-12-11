@@ -26,6 +26,14 @@ EVERY push. `git pull` delivers it, exactly like MOVES.
 
 ## Entries (newest first)
 
+
+### 2026-12-11 — ai-overflow-hop (multi-hop overflow rotation + deploy.sh bounces hivv-dial — forward AND rollback)
+
+- **Shipping:** `a1abfd9` — the shim rotates on EVERY context overflow, not just the first (multi-hop; the original 400 is replayed only when no later candidate serves it) · `4814cd9` — `scripts/deploy.sh` restarts the user-scope `hivv-dial` service after the pm2 restart + health check, best-effort · `00d8d1e` — the SAME block added to `rollback()`, so a failed gate can't leave the shim serving NEW code while the gateway reverts to old (symmetry; canary-proven: the new rollback test goes red without the deploy.sh hunk).
+- **Touching:** `public_html/hivv-cli.py` · `scripts/deploy.sh` · `tests/test_dial_setup.py` · `tests/test_repo_scripts.py` (+1 → 37). Rebase before editing.
+- **Heads-up:** pairs with `ai-local-tools` (merge both; PUSHLOG conflict expected — keep BOTH entries, newest-first). No migration. **DEPLOY needed** — it prints "dial service: restarted" on the forward path and now on rollback too. Gates: 133 py (78 dial-setup + 18 direct-messaging + 37 repo-scripts) + `py_compile hivv-cli.py` green.
+- **Learned:** deploy.sh NEVER restarted the dial — the shim loads `hivv-cli.py` from disk at spawn, so a Nov-24 PID kept serving pre-fix code for 2 weeks after every "successful" deploy; rollback needed the same bounce for the same reason.
+
 ### 2026-12-11 — merge-session (merge: ai-dial-404 + ai-think-display land together — deploy is running)
 
 - **Shipping:** both dial branches merged into main as `8b3e94e` + `5268022` — endpoint normalization + rotate-on-404/405/410 + `_dial_outcome` reporting (`api/lib/dial.js`, `api/lib/router.js` constructor, `api/routes/dial-routes.js`, shim rotate/report) and the context-overflow rotation (`_is_context_overflow`, replay-the-original-400) + the four-copy opencode config law + the thinking-law docs. **The expected `public_html/hivv-cli.py` rotate hunk conflict was reconciled, not overwritten**: `_dial_should_rotate(status, has_more)` still owns ≥500 and 404/405/410 (next-candidate-guarded); a 400/413/422 then has its BODY peeked — context-overflow → rotate (first overflow kept for a truthful replay if nothing later serves it), any other 4xx passes through; outcome reporting stays `_dial_outcome` (only 2xx = ok, 4xx = nothing, ≥5xx = fail). `tests/test_dial_setup.py` conflict kept BOTH appended suites; PUSHLOG conflict kept BOTH branch entries.
