@@ -41945,6 +41945,38 @@ def _dial_chat_path(path: str) -> str:
     return tail + (sep + query if sep else "")
 
 
+# ── CONTEXT OVERFLOW IS NOT THIS CANDIDATE'S FAULT ──────────────────────
+# llama.cpp answers a prompt bigger than its n_ctx with a 400 and a body of
+#     {"error":{"code":400,"type":"exceed_context_size_error",
+#               "n_prompt_tokens":52300,"n_ctx":16384}}
+# A direct bee serves 16k; the HUB trims the very same payload
+# (api/lib/router.js _budgetTokens) and answers in seconds. A 4xx is
+# normally "the client's problem" and passes through — but an OVERFLOW is a
+# CANDIDATE problem: the shim must rotate to the next candidate (the dial
+# always ends with transport:hub) instead of surfacing an error the next
+# candidate would have handled. Same statuses, same detector, as the hub's
+# isContextOverflow() — the two must not drift.
+_CTX_OVERFLOW_RE = re.compile(
+    r"exceed_context_size|context size|n_ctx|too many tokens|maximum context",
+    re.I)
+
+
+def _is_context_overflow(status, body) -> bool:
+    """True when a 400/413/422 body says THE PROMPT was too big.
+
+    Any other 4xx (bad JSON, bad model, auth) is the client's problem and
+    must keep passing through untouched — rotating it would turn a specific
+    error into a vague 502.
+    """
+    if status not in (400, 413, 422):
+        return False
+    if not body:
+        return False
+    if isinstance(body, (bytes, bytearray)):
+        body = bytes(body).decode("utf-8", "replace")
+    return bool(_CTX_OVERFLOW_RE.search(str(body)))
+
+
 def _fwd_payload(raw: bytes, body: dict, cand: dict) -> bytes:
     """The bytes to forward for THIS candidate. Verbatim by default; a DIRECT
     candidate with a real model name gets the model field rewritten to it —
@@ -42313,7 +42345,11 @@ def cmd_dial(args) -> None:
                 status = 0
                 stream_err = None    # upstream transport error (no rotation once committed)
                 client_gone = False  # caller hung up mid-stream — perfectly normal
-                for i, cand in enumerate(cands):
+                # (status, headers, body) of the FIRST context-overflow 4xx we
+                # rotated away from — kept so that if nothing after it works
+                # the client still gets the TRUTHFUL error, not a 502.
+                overflow = None
+                for idx, cand in enumerate(cands):
                     if not isinstance(cand, dict):
                         continue
                     tgt = _target(cand)
@@ -42348,12 +42384,39 @@ def cmd_dial(args) -> None:
                             conn.sock.settimeout(300)   # read timeout (spec: min(300000 ms, …))
                         conn.request("POST", upath, body=payload, headers=fwd)
                         resp = conn.getresponse()
-                        if _dial_should_rotate(resp.status,
-                                                any(dialable[i + 1:])):
-                            # wrong endpoint (404/405/410) or bee-side failure
-                            # (>=500) → the NEXT candidate gets the request.
+                        # ROTATE DECISION — both laws, in order:
+                        #   >=500            → always (bee-side failure)
+                        #   404/405/410      → wrong ENDPOINT, and only when a
+                        #                      later candidate exists (a --pin's
+                        #                      own answer is never swallowed)
+                        #   400/413/422      → inspect the BODY: a context
+                        #                      overflow is the CANDIDATE's fault
+                        #                      → rotate; any other 4xx passes
+                        #                      through untouched
+                        has_more = any(dialable[idx + 1:])
+                        if _dial_should_rotate(resp.status, has_more):
                             continue
-                        # ── PASS THROUGH (everything else: a 400 is the
+                        # ── CONTEXT OVERFLOW: ROTATE, don't surface ──────────
+                        # This bee's n_ctx is smaller than the prompt (a direct
+                        # bee serves 16k; the HUB trims the same payload and
+                        # answers in seconds). Peek the body first: a 4xx that
+                        # is NOT an overflow still passes through untouched.
+                        pre = b""
+                        if resp.status in (400, 413, 422):
+                            try:
+                                pre = resp.read(8192) or b""
+                            except Exception:
+                                pre = b""
+                            if (overflow is None and len(pre) < 8192
+                                    and _is_context_overflow(resp.status, pre)
+                                    and has_more):
+                                overflow = (resp.status, resp.getheaders(), pre)
+                                print(f"[DIAL] {time.strftime('%H:%M:%S')} "
+                                      f"context overflow on "
+                                      f"{cand.get('node_id') or '?'} "
+                                      f"→ rotating", flush=True)
+                                continue
+                        # ── PASS THROUGH (a 400 that is not an overflow is the
                         #    client's problem, not a reason to re-roll) ──
                         chosen = cand
                         status = resp.status
@@ -42385,6 +42448,18 @@ def cmd_dial(args) -> None:
                         except OSError as e:
                             stream_err = e
                             break
+                        if pre:
+                            # we already read (part of) the body above — it has
+                            # to go out before the rest of the stream does
+                            try:
+                                self.wfile.write(pre)
+                                self.wfile.flush()
+                            except (BrokenPipeError, ConnectionResetError):
+                                client_gone = True
+                                break
+                            except OSError as e:
+                                stream_err = e
+                                break
                         # EOF-framed body: stream until upstream closes
                         while True:
                             try:
@@ -42412,6 +42487,39 @@ def cmd_dial(args) -> None:
                 # ── 4. log + async report ─────────────────────────
                 elapsed = int((time.time() - t0) * 1000)
                 if chosen is None:
+                    if overflow is not None:
+                        # We rotated away from a candidate that answered with a
+                        # truthful 400 and nothing after it worked: replay THAT
+                        # instead of a generic 502. A misleading failure is the
+                        # one thing this shim must not produce.
+                        o_status, o_headers, o_body = overflow
+                        try:
+                            self.send_response_only(o_status)
+                            for hk, hv in o_headers:
+                                if hk.lower() in ("content-length",
+                                                  "transfer-encoding",
+                                                  "connection"):
+                                    continue
+                                try:
+                                    self.send_header(
+                                        hk, hv.replace("\r", " ")
+                                        .replace("\n", " "))
+                                except Exception:
+                                    pass
+                            self.send_header("Cache-Control", "no-cache")
+                            self.send_header("Connection", "close")
+                            self.end_headers()
+                            if o_body:
+                                self.wfile.write(o_body)
+                                self.wfile.flush()
+                            committed = True
+                        except (BrokenPipeError, ConnectionResetError):
+                            self.close_connection = True
+                        print(f"[DIAL] {time.strftime('%H:%M:%S')} "
+                              f"context-overflow {o_status} passed through "
+                              f"{elapsed}ms (rotated; nothing else served it)",
+                              flush=True)
+                        return
                     print(f"[DIAL] {time.strftime('%H:%M:%S')} no-route "
                           f"{elapsed}ms fail", flush=True)
                     # heal: force a background re-dial so the NEXT request

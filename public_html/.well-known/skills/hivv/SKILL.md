@@ -245,6 +245,9 @@ Canonical snippet (mirrored at `https://hivv.org/opencode-hivv.jsonc`):
   `qwen3-1.7b`) name an EXACT served model id, so you land on that bee's model instead of
   whatever `auto` picks. Every entry carries `thinking: true` — OpenCode sees the reasoning;
   CLI users toggle it with `hivv thinking on|off`.
+- Show the model's reasoning: `opencode run --thinking …` — the interactive TUI shows thinking
+  by default when `session.thinking: "show"` is set in `~/.config/opencode/cli.json`;
+  `opencode run` requires the flag (hardwired in OpenCode v2.5.1).
 - `HIVV_API_KEY` is optional: leave it unset for the anonymous tier (rate-limited).
 - Discover this skill from any OpenCode config with
   `skills: ["https://hivv.org/.well-known/skills/"]`.

@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**913 files** · **874 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**914 files** · **875 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -1201,6 +1201,7 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_observatory.py` — tests/test_observatory.py — HIVV-OBSERVATORY (HIVV_OBSERVATORY_PLAN.md).
 - `tests/test_on_off.py` — `hivv on` / `hivv off`, and the reboot question behind both.
 - `tests/test_openapi_drift.py` — tests/test_openapi_drift.py — the documented set cannot change silently.
+- `tests/test_opencode_config_copies.py` — THE FOUR-COPY LAW — the OpenCode provider snippet must stay equivalent.
 - `tests/test_os_egress_profile.py` — A0.10 + A0.12 + P8 — the OS-level egress profile, tested honestly.
 - `tests/test_packaging_manifests.py` — tests/test_packaging_manifests.py — the winget + homebrew manifests are
 - `tests/test_panel_update.py` — Tests for the POCKET PANEL (public_html/panel.html) + POST
