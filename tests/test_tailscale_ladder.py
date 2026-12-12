@@ -277,10 +277,16 @@ class TestTailscaleLadder:
         assert out.split("next:")[1].strip().startswith("hivv install tailscale")
 
     def test_every_step_line_is_followed_by_its_command(self):
-        """A marker with no command under it is a dead end."""
+        """A marker with no command under it is a dead end.
+
+        The ladder that gets PRINTED is the OS-selected one, so assert
+        against _tailscale_steps(): on macOS that is _TAILSCALE_STEPS_MAC
+        (step 2 is "open -a Tailscale", never "sudo tailscale up") — and
+        this suite runs on a macos-latest leg.
+        """
         mod = _load_cli()
         out = _ladder(mod, [False] * 4)
-        for _, cmd in mod._TAILSCALE_STEPS:
+        for _, cmd in mod._tailscale_steps():
             assert cmd in out
 
     def test_progress_is_all_false_when_tailscale_is_absent(self, monkeypatch):
@@ -431,6 +437,35 @@ class TestApplyHonesty:
         # the reminder after the step: what to do NEXT, and after that
         assert "next:" in out or "then" in out
         assert "hivv reach" in out
+    def test_apply_never_claims_a_pf_rule_it_only_printed(self, monkeypatch,
+                                                       capsys):
+        """hivv firewall --apply --mode tailscale on a Mac used to print
+        the pf rule, write NOTHING, and then say "firewall configured!" —
+        and the ladder marked step 4 done behind it."""
+        mod = _load_cli()
+        monkeypatch.setattr(platform, "system", lambda: "Darwin")
+        monkeypatch.setattr(
+            mod, "_detect_local_ai",
+            lambda: [{"port": 8080, "model": "gemma.gguf",
+                      "provider": "llama.cpp"}])
+        routes = dict(_ROUTES)
+        routes["pfctl -s info"] = _R(0, "Enabled\n")
+        routes["pfctl -sr"] = _R(0, "")          # our rule is not there yet
+        monkeypatch.setattr(real_subprocess, "run", _fake_run_factory(routes))
+        monkeypatch.setattr(mod.shutil, "which",
+                            lambda n: "/usr/sbin/pfctl" if n == "pfctl" else None)
+        monkeypatch.setattr(mod, "_fw_root_prefix", lambda **kw: "sudo -n ")
+
+        mod.cmd_firewall(argparse.Namespace(apply=True, mode="tailscale"))
+        out = _strip_ansi(capsys.readouterr().out)
+        assert "pf: add to /etc/pf.conf:" in out, out
+        assert "NOT applied" in out, "a printed rule is not an applied one"
+        assert "firewall NOT configured" in out
+        claimed = out.replace("firewall NOT configured", "")
+        assert "firewall configured!" not in claimed, (
+            "a run that wrote no pf rule must not claim success")
+        # and the ladder behind it must not mark step 4 done
+        assert "firewall --apply --mode tailscale" in out
 
 
 # ── 5. the ladder is actually wired into the surfaces ──────────────────────
@@ -680,3 +715,116 @@ class TestTailscaleInstallerLadder:
         src = TS_INSTALLER.read_text(encoding="utf-8")
         i = src.index("tailscale setup \u2014 four steps")
         assert "hivv install tailscale" in src[i:i + 1400]
+# ------------------------------------------------------------------
+# 8. macOS — a Mac must never be told "sudo tailscale up"
+class TestMacOSLadder:
+    """Stuarts-iMac-Pro, 2026-12-11.
+
+    Every ladder in this repo pointed a Mac at "sudo tailscale up". On a
+    Mac the standalone app must be OPENED and its system extension
+    approved before anything else can happen — no CLI can approve an
+    extension for you — so that step cannot do what it claims there.
+    Same four steps, different step 2.
+    """
+
+    @staticmethod
+    def _mac_progress(monkeypatch, mod, pf_result):
+        """A box where tailscale is installed, nothing is logged in, and
+        pf reports pf_result (None = unreadable without root)."""
+        monkeypatch.setattr(platform, "system", lambda: "Darwin")
+        monkeypatch.setattr(mod.shutil, "which",
+                            lambda n: "/usr/bin/tailscale" if n == "tailscale" else None)
+        monkeypatch.setattr(mod.subprocess, "run",
+                            lambda *a, **k: _R(1, "", "denied"))
+        monkeypatch.setattr(mod, "_pf_rule_present", pf_result)
+        return mod._tailscale_progress()
+
+    def test_only_step_two_changes(self, monkeypatch):
+        mod = _load_cli()
+        monkeypatch.setattr(platform, "system", lambda: "Darwin")
+        steps = mod._tailscale_steps()
+        assert len(steps) == 4, "the ladder is still four steps"
+        assert steps[0] == mod._TAILSCALE_STEPS[0]
+        assert steps[2] == mod._TAILSCALE_STEPS[2]
+        assert steps[3] == mod._TAILSCALE_STEPS[3]
+        assert "open -a Tailscale" in steps[1][1]
+        assert "approve the extension" in steps[1][1]
+        assert "sudo tailscale up" not in steps[1][1]
+    def test_the_printed_ladder_uses_the_macos_step(self, monkeypatch):
+        mod = _load_cli()
+        monkeypatch.setattr(platform, "system", lambda: "Darwin")
+        out = _ladder(mod, [False] * 4)
+        assert "open -a Tailscale" in out
+        assert "approve the extension" in out
+        assert "sudo tailscale up" not in out, (
+            "the Linux step on a Mac is a command that cannot work")
+        # the other three steps are untouched
+        assert "hivv install tailscale" in out
+        assert "tailscale ip -4" in out
+        assert "firewall --apply" in out
+
+    def test_step_four_reads_pf_not_ufw(self, monkeypatch):
+        """The absence of ufw is NOT the absence of a firewall rule on
+        macOS — the pf ruleset is a real, separate step, and an
+        unreadable one is UNKNOWN (rendered as a question mark), never
+        done."""
+        mod = _load_cli()
+        assert self._mac_progress(monkeypatch, mod, lambda n: None)[3] is None
+        assert self._mac_progress(monkeypatch, mod, lambda n: True)[3] is True
+        assert self._mac_progress(monkeypatch, mod, lambda n: False)[3] is False
+
+    def test_the_pf_reader_never_prompts(self, monkeypatch):
+        """A status REPORT must never stop for a password — and it must
+        not report "no rule" because it could not read the ruleset."""
+        mod = _load_cli()
+        calls = []
+
+        def fake_run(argv, *a, **k):
+            calls.append(argv)
+            return _R(1, "", "permission denied")
+
+        monkeypatch.setattr(mod.subprocess, "run", fake_run)
+        monkeypatch.setattr(mod.shutil, "which", lambda n: "/usr/bin/sudo")
+        assert mod._pf_rule_present("100.64.0.0/10") is None, (
+            "unreadable must be None, never False")
+        # it escalates silently at most: sudo -n, never a prompting sudo
+        assert calls and calls[0][0] == "pfctl"
+        assert all(a[0] != "sudo" or "-n" in a for a in calls), calls
+
+# ------------------------------------------------------------------
+# 9. doctor --fix actually does step 1
+class TestDoctorFixDoesTailscale:
+
+    def test_the_repair_is_called_by_the_fix_block(self):
+        """The report prints the four-step ladder every time the VPN is
+        missing; --fix used to stop at printing it."""
+        src = CLI.read_text(encoding="utf-8")
+        tree = ast.parse(src)
+        fn = next(n for n in ast.walk(tree)
+                  if isinstance(n, ast.FunctionDef) and n.name == "cmd_doctor")
+        body = ast.get_source_segment(src, fn) or ""
+        assert "_fix_tailscale()" in body, (
+            "doctor --fix must actually attempt the tailscale install")
+
+    def test_the_repair_is_module_level(self):
+        """A nested def is invisible to cmd_doctor — the landmine that
+        broke _fix_llama_script and this very command."""
+        src = CLI.read_text(encoding="utf-8")
+        assert "\ndef _fix_tailscale(" in src or src.startswith("def _fix_tailscale(")
+
+    def test_a_working_box_is_left_alone(self, monkeypatch):
+        mod = _load_cli()
+        monkeypatch.setattr(mod.shutil, "which",
+                            lambda n: "/usr/bin/tailscale" if n == "tailscale" else None)
+        assert mod._fix_tailscale() == [], "never touch a working install"
+
+    def test_it_refuses_where_nobody_can_answer(self, monkeypatch, capsys):
+        """CI, cron and a piped run get the exact command — never a
+        download and a sudo prompt (the installer script's own law)."""
+        mod = _load_cli()
+        monkeypatch.setenv("CI", "1")
+        monkeypatch.setattr(mod.shutil, "which", lambda n: None)
+        got = mod._fix_tailscale()
+        assert got and got[0][0] is False
+        assert "hivv install tailscale" in got[0][1], got
+        assert capsys.readouterr().out == "", "it must print nothing itself"

@@ -131,7 +131,7 @@ install keeps working with its own models.
 │   ├── hivv-cli.py         # CLI client (downloaded by nodes)
 │   ├── hivv                # Bash wrapper (launcher)
 │   ├── install-hivv.sh     # One-line install script
-│   ├── install-tailscale.sh # 3-tier Tailscale installer (official → apt → static)
+│   ├── install-tailscale.sh # Tailscale installer — macOS: official .pkg → app → CLI launcher; Linux: 3 tiers (official → apt → static)
 │   ├── api.html            # API documentation
 │   ├── docs.html           # Swagger UI
 │   ├── openapi.yaml        # OpenAPI spec

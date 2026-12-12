@@ -395,7 +395,11 @@ experiment() {
         if [[ -n "$ts_ip" ]]; then
             _pass "tailscale active (VPN IP: $ts_ip)"
         else
-            _warn "tailscale installed but not logged in — run: sudo tailscale up"
+            if [ "$(uname -s 2>/dev/null)" = "Darwin" ]; then
+                _warn "tailscale installed but not logged in — run: open -a Tailscale"
+            else
+                _warn "tailscale installed but not logged in — run: sudo tailscale up"
+            fi
         fi
     else
         _warn "tailscale not installed (optional — for cross-network nodes)"
@@ -501,6 +505,12 @@ _ts_next_step() {
     if command -v ufw >/dev/null 2>&1; then
         rules=$(ufw status 2>/dev/null || true)
         [[ -n "$rules" ]] || rules=$(sudo -n ufw status 2>/dev/null || true)
+    elif command -v pfctl >/dev/null 2>&1; then
+        # macOS has pf, not ufw — without this branch a configured Mac is
+        # told to redo step 4 forever (and step 4 is the LAST step, so the
+        # ladder never reaches "all four done").
+        rules=$(pfctl -sr 2>/dev/null || true)
+        [[ -n "$rules" ]] || rules=$(sudo -n pfctl -sr 2>/dev/null || true)
     fi
     if [[ -n "$rules" && "$rules" == *"100.64.0.0/10"* ]]; then
         printf '5'
@@ -515,7 +525,14 @@ _ts_ladder() {
     while [ "$i" -le 4 ]; do
         case "$i" in
             1) line="hivv install tailscale" ;;
-            2) line="sudo tailscale up   (then OPEN the URL it prints)" ;;
+            2) if [ "$(uname -s 2>/dev/null)" = "Darwin" ]; then
+                   # macOS: the app must be OPENED and its system extension
+                   # approved before anything else can happen — no CLI can
+                   # approve an extension for you.
+                   line="open -a Tailscale   (then LOG IN — approve the extension)"
+               else
+                   line="sudo tailscale up   (then OPEN the URL it prints)"
+               fi ;;
             3) line="tailscale ip -4     (expect a 100.x.x.x address)" ;;
             4) line="hivv firewall --apply --mode tailscale" ;;
         esac

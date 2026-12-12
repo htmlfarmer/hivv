@@ -39,7 +39,9 @@ Run:
 from __future__ import annotations
 
 import os
+import platform
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -59,6 +61,13 @@ PIPE_TO_SHELL = re.compile(r"(?:curl|wget)[^|;\n]*\|\s*(?:sudo\s+)?(?:ba|z|fi|da
 
 def read(p: Path) -> str:
     return p.read_text(encoding="utf-8", errors="replace")
+
+
+def on_mac() -> bool:
+    """The plan is OS-shaped — a Mac is shown the macOS route, so an
+    assertion that demands "tier 3" (the Linux static tier) is a Linux
+    assertion wearing a CI matrix's clothes."""
+    return platform.system() == "Darwin"
 
 
 def run(args, *, env=None, timeout=120):
@@ -120,14 +129,21 @@ class TestInstallTailscaleDoor:
         out = r.stdout + r.stderr
         assert "what do you want to install" not in out, (
             "install tailscale fell into the chooser instead of the installer")
-        # The three-tier script ran — either it walked the tiers (a box with
-        # no tailscale) or reported there is nothing to do (a box that has
-        # one). Both prove the RIGHT door was reached; only the chooser would
-        # print neither. Before this, the assertion demanded the tier walk, so
-        # it passed only on machines that happen to have no tailscale (ubuntu
-        # CI) and failed on any box that does.
-        assert ("tier 1" in out and "tier 3" in out) or "already installed" in out, (
-            f"the three-tier script did not run:\n{out}")
+        # The installer ran — either it walked ITS route (a box with no
+        # tailscale) or reported there is nothing to do (a box that has
+        # one). Both prove the RIGHT door was reached; only the chooser
+        # would print neither. Before this, the assertion demanded the tier
+        # walk, so it passed only on machines that happen to have no
+        # tailscale (ubuntu CI) and failed on any box that does.
+        # The route is OS-shaped: macOS has no tier 3 (see on_mac()).
+        if "already installed" not in out:
+            assert "tier 1" in out, f"the installer did not run:\n{out}"
+            if on_mac():
+                assert "tier 2" in out, out
+                assert "tier 3" not in out, (
+                    "the Linux tiers are never offered on a Mac")
+            else:
+                assert "tier 3" in out, f"the three-tier script did not run:\n{out}"
         assert r.returncode == 0, out
 
     def test_dry_run_changes_nothing_and_needs_no_root(self):
@@ -140,9 +156,12 @@ class TestInstallTailscaleDoor:
         out = r.stdout
         assert "dry run" in out or "already installed" in out, out
         if "already installed" not in out:
-            # all three tiers are shown, not just the first (fresh-box path —
-            # the one CI exercises)
-            assert "tier 1" in out and "tier 2" in out and "tier 3" in out, out
+            # the whole route is shown, not just the first step (fresh-box
+            # path — the one CI exercises). On macOS that route is
+            # tier 1 (.pkg) + tier 2 (.app), and tier 3 must be ABSENT:
+            # its tarballs are Linux ELF.
+            assert "tier 1" in out and "tier 2" in out, out
+            assert ("tier 3" not in out) if on_mac() else ("tier 3" in out), out
 
     def test_help_is_clean(self):
         r = run([sys.executable, str(CLI), "install", "tailscale", "--help"])
@@ -266,6 +285,219 @@ class TestHelpers:
         r = run(["/bin/sh", "-c", f'. "{SCRIPT}"; echo LOADED'],
                 env={"HIVV_TS_SOURCED": "1", "PATH": "/nonexistent"})
         assert r.stdout.strip().endswith("LOADED"), r.stdout + r.stderr
+
+
+# ── 5. macOS — the box this script could not help (2026-12-11) ───────────
+class TestMacOSRoute:
+    """Stuarts-iMac-Pro (Intel x86_64, Homebrew Tier 3):
+
+        $ sudo brew install tailscale
+        Error: Running Homebrew as root is extremely dangerous and no
+        longer supported.
+        $ brew install tailscale
+        Warning: You are using macOS on Intel x86_64. ... Error: The
+        following directories are not writable by your user:
+          /usr/local/share/fish
+
+    Homebrew is a dead end on that box — and OUR script had no macOS
+    route at all. Tier 1 (the official installer) only OPENS the App
+    Store, tier 2 has no apt, and tier 3 installed Linux ELF binaries
+    into /usr/local/bin/tailscale, found no systemd, and then reported
+    "Tailscale installed" because "command -v tailscale" had become
+    true: a binary that cannot execute, reported as a success.
+
+    What ships instead: the official .pkg (ONE universal binary — x86_64
+    and arm64, so no architecture guessing), the standalone .app as a
+    fallback, and the CLI launcher that puts "tailscale" on PATH.
+    """
+
+    @staticmethod
+    def _shim(tmp_path, *extra):
+        """A PATH with the tools the script needs and NO tailscale, NO
+        curl/wget — so any download attempted during a test fails fast,
+        offline, and visibly.
+
+        The fake sudo is passwordless AND actually runs its command (a
+        no-op sudo would make every privileged step look successful).
+        """
+        d = tmp_path / "shim"
+        d.mkdir(parents=True, exist_ok=True)
+        for t in ("sh", "true", "uname", "cat", "cp", "chmod", "rm",
+                  "mktemp", "od", "tr", "sed", "grep", "head", "dirname",
+                  *extra):
+            src = shutil.which(t)
+            if src:
+                (d / t).symlink_to(src)
+        sudo = d / "sudo"
+        sudo.write_text("#!/bin/sh\n"
+                        'while [ "$1" = -n ] || [ "$1" = -s ]; do shift; done\n'
+                        'exec "$@"\n')
+        sudo.chmod(0o755)
+        return d
+
+    def test_dry_run_plans_the_macos_route(self, tmp_path):
+        """A plan for a Mac must show the Mac route — and ONLY it."""
+        r = run(["sh", str(SCRIPT), "--dry-run"],
+                env={"HIVV_TS_OS": "Darwin", "PATH": str(self._shim(tmp_path))})
+        out = r.stdout + r.stderr
+        assert r.returncode == 0, out
+        assert "macOS (Darwin)" in out
+        assert "Tailscale-latest-macos.pkg" in out
+        assert "installer -pkg" in out
+        # both macOS tiers are shown — a plan that stops at the first one
+        # leaves the reader wondering what happens if it fails
+        assert "Tailscale-latest-macos.zip" in out
+        assert "/usr/local/bin/tailscale" in out, "the CLI launcher is the point"
+        # and the Linux tiers are never offered on a Mac
+        assert "tier 2 — apt" not in out
+        assert "systemd" not in out
+
+    def test_the_static_tier_refuses_off_linux(self, tmp_path):
+        """THE GUARD: these tarballs are ELF. Installing them onto a Mac
+        is how a box ends up with a tailscale that cannot execute."""
+        r = run(["sh", "-c", f'. "{SCRIPT}"; tier_static; echo rc=$?'],
+                env={"HIVV_TS_SOURCED": "1", "HIVV_TS_OS": "Darwin",
+                     "PATH": str(self._shim(tmp_path))})
+        assert "rc=1" in r.stdout, r.stdout
+        assert "not Linux" in r.stdout, r.stdout
+
+    def test_the_macos_route_refuses_off_macos(self, tmp_path):
+        """The mirror: a Linux box must not be handed a .pkg plan."""
+        r = run(["sh", "-c", f'. "{SCRIPT}"; tier_macos; echo rc=$?'],
+                env={"HIVV_TS_SOURCED": "1", "HIVV_TS_OS": "Linux",
+                     "PATH": str(self._shim(tmp_path))})
+        assert "rc=1" in r.stdout, r.stdout
+        assert "not macOS" in r.stdout, r.stdout
+
+    def test_the_pkg_tier_looks_for_installer_before_it_downloads(self, tmp_path):
+        """22 MB and then "I cannot install a .pkg" would be rude — and in
+        a test it would be a NETWORK call, which this suite never makes."""
+        r = run(["sh", "-c", f'. "{SCRIPT}"; macos_pkg; echo rc=$?'],
+                env={"HIVV_TS_SOURCED": "1", "HIVV_TS_OS": "Darwin",
+                     "PATH": str(self._shim(tmp_path))})
+        assert "rc=1" in r.stdout, r.stdout
+        assert "no installer(8)" in r.stdout, r.stdout
+        assert "could not download" not in r.stdout, (
+            "it must fail BEFORE fetching anything")
+
+    def test_the_archive_magic_check_reads_the_real_headers(self, tmp_path):
+        """od -c renders control bytes as 003/004, and a ZIP's magic is
+        PK\\x03\\x04 — so reading FOUR bytes yields "PK003004", which never
+        equals "PK", and the check rejects EVERY valid archive.
+
+        Found by pointing the check at the live files on
+        pkgs.tailscale.com (2026-12-12): the .pkg is "xar!" at 4 bytes
+        (all printable, so that half was already right) and the .zip is
+        PK at 2 bytes only.
+        """
+        zipf = tmp_path / "a.zip"
+        zipf.write_bytes(b"PK\x03\x04" + b"\x00" * 60)
+        pkg = tmp_path / "a.pkg"
+        pkg.write_bytes(b"xar!" + b"\x00" * 60)
+
+        def magic(path, n):
+            r = run(["sh", "-c", f'. "{SCRIPT}"; file_magic "{path}" {n}'],
+                    env={"HIVV_TS_SOURCED": "1", "PATH": os.environ["PATH"]})
+            assert r.returncode == 0, r.stdout + r.stderr
+            return r.stdout.strip()
+
+        assert magic(zipf, 2) == "PK", "the zip check must ask for 2 bytes"
+        assert magic(pkg, 4) == "xar!", "the pkg check must ask for 4"
+        # The trap itself, pinned so nobody "simplifies" it back — but
+        # asserted as a DIFFERENCE, not a literal: GNU od prints 003 004
+        # and BSD od (the macOS leg) prints \003 \004, so only "is not PK"
+        # is true on both.
+        assert magic(zipf, 4) != "PK", (
+            "four bytes of a ZIP header are NOT 'PK' — this is why")
+
+    def test_the_cli_launcher_is_a_script_not_a_symlink(self):
+        """Tailscale's own "Install CLI" button writes a script, and the
+        app CRASHES on its bundle identifier when invoked under another
+        name — so a symlink here would look right and break at first use."""
+        r = run(["sh", "-c", f'. "{SCRIPT}"; ts_cli_launcher_text'],
+                env={"HIVV_TS_SOURCED": "1", "HIVV_TS_OS": "Darwin",
+                     "PATH": os.environ["PATH"]})
+        out = r.stdout
+        assert r.returncode == 0, r.stderr
+        assert out.startswith("#!/bin/sh"), out
+        assert 'exec "/Applications/Tailscale.app/Contents/MacOS/Tailscale" "$@"' in out
+        assert "TAILSCALE_BE_CLI=1" in out, (
+            "a script/cron caller must not open the GUI instead")
+        assert "ln -s" not in out, "never a symlink"
+
+    def test_homebrew_is_never_run(self):
+        """Comments and printed prose may NAME brew; no line may RUN it.
+        It refuses root outright and is Tier 3 on Intel (no bottles), so
+        it is a dead end on exactly the box that reported this."""
+        src = read(SCRIPT)
+        # comments explain WHY brew is not used; they may quote it freely
+        live = [(i, l) for i, l in enumerate(src.splitlines(), 1)
+                if not l.lstrip().startswith("#")]
+        assert not [l for _, l in live if "sudo brew" in l], (
+            "Homebrew refuses to run as root")
+        offenders = [(i, l) for i, l in live
+                     if "brew" in l
+                     and not re.search(r"\b(say|ok|warn|fail|printf)\b", l)]
+        assert not offenders, f"a line of the installer runs brew: {offenders}"
+
+    def test_an_installed_app_only_gets_a_launcher(self, tmp_path):
+        """The state a Mac is in right after a .pkg install (or the App
+        Store): Tailscale.app present, tailscale NOT on PATH. That used to
+        dead-end every hint in this repo."""
+        shim = self._shim(tmp_path)
+        apps = tmp_path / "apps"
+        binary = apps / "Tailscale.app" / "Contents" / "MacOS" / "Tailscale"
+        binary.parent.mkdir(parents=True)
+        binary.write_text("#!/bin/sh\necho 1.106.5\n")
+        binary.chmod(0o755)
+        out_dir = tmp_path / "out"
+        out_dir.mkdir()
+        r = run(["sh", str(SCRIPT)],
+                env={"HIVV_TS_OS": "Darwin", "HIVV_TS_MAC_APPS": str(apps),
+                     "HIVV_TS_MAC_CLI": str(out_dir / "tailscale"),
+                     "PATH": f"{out_dir}:{shim}"})
+        out = r.stdout + r.stderr
+        assert r.returncode == 0, out
+        assert "Tailscale.app is already in" in out
+        assert "could not download" not in out, (
+            "an installed app needs no download at all")
+        launcher = out_dir / "tailscale"
+        assert launcher.is_file(), out
+        assert os.access(launcher, os.X_OK), "the launcher must be executable"
+        assert launcher.read_text().startswith("#!/bin/sh")
+        # and the ladder names what a Mac actually does next
+        assert "open -a Tailscale" in out
+        assert "sudo systemctl" not in out, "no systemd on a Mac"
+
+    def test_installed_but_not_on_path_names_the_export(self, tmp_path):
+        """Success is the FILE; PATH is the caller's business. Reporting a
+        finished install as a failure would be a lie in the other
+        direction — so name the line that fixes it instead."""
+        shim = self._shim(tmp_path)
+        apps = tmp_path / "apps"
+        binary = apps / "Tailscale.app" / "Contents" / "MacOS" / "Tailscale"
+        binary.parent.mkdir(parents=True)
+        binary.write_text("#!/bin/sh\necho 1.106.5\n")
+        binary.chmod(0o755)
+        out_dir = tmp_path / "out"
+        out_dir.mkdir()
+        r = run(["sh", str(SCRIPT)],
+                env={"HIVV_TS_OS": "Darwin", "HIVV_TS_MAC_APPS": str(apps),
+                     "HIVV_TS_MAC_CLI": str(out_dir / "tailscale"),
+                     "PATH": str(shim)})          # out_dir deliberately NOT on PATH
+        out = r.stdout + r.stderr
+        assert r.returncode == 0, out
+        assert "is not on your PATH" in out, out
+        assert str(out_dir) in out, "it must name the directory to add"
+        assert "open -a Tailscale" in out
+
+    def test_the_cascade_asks_which_os_before_the_tiers(self):
+        src = read(SCRIPT)
+        i_mac = src.index("if tier_macos; then _done=1; fi")
+        i_apt = src.index('if [ "$_done" = 0 ] && tier_apt; then')
+        i_st = src.index('if [ "$_done" = 0 ] && tier_static; then')
+        # the macOS route comes FIRST; the Linux tiers sit behind it
+        assert i_mac < i_apt < i_st
 
 
 if __name__ == "__main__":
