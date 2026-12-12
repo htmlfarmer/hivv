@@ -12,7 +12,21 @@
 # system wearing an ID the installer never heard of, and their script has
 # no env override to opt out of detection.
 #
-# THREE TIERS — first one that wins:
+# TWO ROUTES, chosen by OS (ts_os). The tiers inside each are
+# first-one-that-wins:
+#
+#   macOS (Darwin)
+#   1. the OFFICIAL .pkg from pkgs.tailscale.com — ONE universal binary
+#      (x86_64 + arm64), so the same file serves an Intel iMac and any
+#      Apple Silicon Mac. No Homebrew, no Apple ID, no App Store.
+#   2. the standalone .app (.zip) unpacked into /Applications — the same
+#      build, for a box where installer(8) is unavailable.
+#   then the CLI launcher at /usr/local/bin/tailscale, which is what puts
+#   "tailscale" on PATH (a SCRIPT, never a symlink — Tailscale's own
+#   "Install CLI" button writes this file; the app exits on its bundle
+#   identifier when invoked under another name).
+#
+#   Linux
 #   1. the OFFICIAL installer — still the right answer on every OS it
 #      recognizes; it exits fast and harmlessly on the ones it does not.
 #   2. APT — when this really is Debian-family: either a tailscale repo is
@@ -20,6 +34,15 @@
 #      pkgs.tailscale.com actually serves.
 #   3. the STATIC tarball + a systemd unit — no distro knowledge at all.
 #      This is the tier that saves BOSS and every other unknown ID.
+#
+# WHY NOT HOMEBREW ON A MAC (Stuarts-iMac-Pro, 2026-12-11)
+#   "sudo brew" is refused by Homebrew outright ("Running Homebrew as root
+#   is extremely dangerous"), and on an Intel Mac Homebrew is Tier 3 — no
+#   bottles are built for that configuration, so a brew install means
+#   building Tailscale from source; and any unwritable directory under
+#   /usr/local (fish completions, on that box) aborts the whole run before
+#   it starts. None of that is Tailscale's problem and none of it is ours
+#   to fix: the .pkg above installs on both architectures.
 #
 # LAWS THIS SCRIPT KEEPS
 #   * A download is written to a FILE and the file is run. Never pipe a
@@ -29,6 +52,10 @@
 #     piped download): print the exact command instead.
 #   * Idempotent: already installed -> say so, change nothing.
 #   * --dry-run prints the plan and touches nothing (and needs no root).
+#   * Never run Homebrew. It refuses root, and it is Tier 3 on Intel.
+#   * A tier only runs on the OS it belongs to: the static tarballs are
+#     Linux ELF, and installing them onto a Mac (this script did) leaves a
+#     "tailscale" on PATH that cannot execute — reported as a success.
 #
 # USAGE
 #   sh install-tailscale.sh              install
@@ -55,6 +82,21 @@ ok()   { printf '  \033[32m\342\234\223\033[0m %s\n' "$*"; }
 warn() { printf '  \033[33m!\033[0m %s\n' "$*"; }
 fail() { printf '  \033[31m\342\234\227\033[0m %s\n' "$*"; }
 have() { command -v "$1" >/dev/null 2>&1; }
+
+# --- which OS? (HIVV_TS_OS forces it — the tests run on Linux) ----------
+# One question, asked in one place. A tier that does not know which OS it
+# is on will happily install Linux ELF binaries onto a Mac.
+ts_os() {
+    if [ -n "$HIVV_TS_OS" ]; then
+        printf '%s\n' "$HIVV_TS_OS"
+    elif command -v uname >/dev/null 2>&1; then
+        uname -s 2>/dev/null || printf 'unknown\n'
+    else
+        printf 'unknown\n'
+    fi
+}
+ts_is_macos() { [ "$(ts_os)" = "Darwin" ]; }
+ts_is_linux() { [ "$(ts_os)" = "Linux" ]; }
 
 # --- download to a FILE, never into a shell ----------------------------
 fetch() {
@@ -280,6 +322,14 @@ tier_apt() {
 tier_static() {
     say ""
     say "tier 3 — static binaries (works on any Linux)"
+    # THE GUARD. These tarballs are Linux ELF binaries. Without this the
+    # tier installed them onto a Mac, found no systemd, and then reported
+    # success because "command -v tailscale" was true — an unexecutable
+    # binary, reported as an install (found 2026-12-11).
+    if ! ts_is_linux; then
+        warn "$(ts_os) is not Linux — these tarballs are Linux binaries. skipping"
+        return 1
+    fi
     if ! have tar; then
         warn "tar is not available — skipping"
         return 1
@@ -364,6 +414,197 @@ tier_static() {
     have tailscale
 }
 
+# --- macOS: the official .app + the CLI launcher ------------------------
+# The app bundle and the launcher path are overridable so a test on Linux
+# can exercise every branch without a Mac (HIVV_TS_MAC_APPS / HIVV_TS_MAC_CLI).
+ts_apps_dir() {
+    if [ -n "$HIVV_TS_MAC_APPS" ]; then
+        printf '%s\n' "$HIVV_TS_MAC_APPS"
+    else
+        printf '/Applications\n'
+    fi
+}
+ts_cli_path() {
+    if [ -n "$HIVV_TS_MAC_CLI" ]; then
+        printf '%s\n' "$HIVV_TS_MAC_CLI"
+    else
+        printf '/usr/local/bin/tailscale\n'
+    fi
+}
+# The exact path the launcher must exec — never a symlink to it.
+ts_app_binary() { printf '%s/Tailscale.app/Contents/MacOS/Tailscale\n' "$(ts_apps_dir)"; }
+
+# First N bytes of a file, as text, spaces stripped.
+# TRAP, found against the live files 2026-12-12: od -c renders control
+# bytes as 003/004, and a ZIP's magic is PK\003\004 — so asking for FOUR
+# bytes yields "PK003004", which never equals "PK", and the check rejects
+# every valid archive. Ask for the printable prefix only (2 for a zip).
+file_magic() { od -An -c -N "$2" "$1" 2>/dev/null | tr -d ' \n'; }
+
+# The launcher, as text: a pure function so a test can read it without a
+# Mac. Tailscale's own "Install CLI" button writes this same file.
+ts_cli_launcher_text() {
+    cat <<EOF
+#!/bin/sh
+# hivv: Tailscale macOS CLI launcher. A SCRIPT, never a symlink — the app
+# exits on its bundle identifier when invoked under another name.
+# TAILSCALE_BE_CLI keeps a script/cron caller from opening the GUI app
+# (tailscale's own docs name this variable for exactly that case).
+TAILSCALE_BE_CLI=1
+exec "$(ts_app_binary)" "\$@"
+EOF
+}
+
+# Put "tailscale" on PATH. One file, no download.
+install_ts_cli() {
+    _bin="$(ts_cli_path)"
+    _dir="${_bin%/*}"
+    if [ "$DRY" = 1 ]; then
+        printf '    would write: %s   (launcher -> %s)\n' "$_bin" "$(ts_app_binary)"
+        return 0
+    fi
+    if [ ! -x "$(ts_app_binary)" ]; then
+        warn "no Tailscale app binary at $(ts_app_binary)"
+        return 1
+    fi
+    _tmp="$(tmpfile cli)"
+    if ! ts_cli_launcher_text > "$_tmp"; then
+        rm -f "$_tmp"
+        return 1
+    fi
+    if [ -d "$_dir" ] && [ -w "$_dir" ]; then
+        # writable already — no reason to ask for root
+        cp "$_tmp" "$_bin" && chmod 0755 "$_bin"
+        _rc=$?
+    else
+        priv mkdir -p "$_dir" && priv cp "$_tmp" "$_bin" && priv chmod 0755 "$_bin"
+        _rc=$?
+    fi
+    rm -f "$_tmp"
+    [ "$_rc" = 0 ]
+}
+
+# tier M1 — the official .pkg. Universal binary: one file for Intel and
+# Apple Silicon, so no architecture guessing and no source build.
+macos_pkg() {
+    if [ "$DRY" = 1 ]; then
+        printf '    would fetch: pkgs.tailscale.com/%s/Tailscale-latest-macos.pkg\n' "$TRACK"
+        printf '    would run:   installer -pkg <file> -target /\n'
+        return 0
+    fi
+    # Look for installer(8) BEFORE the 22 MB download.
+    if ! have installer; then
+        warn "no installer(8) here — cannot install a .pkg"
+        return 1
+    fi
+    _pkg="$(tmpfile pkg)"
+    if ! fetch "https://pkgs.tailscale.com/$TRACK/Tailscale-latest-macos.pkg" "$_pkg"; then
+        warn "could not download the Tailscale package"
+        rm -f "$_pkg"
+        return 1
+    fi
+    # A proxy's error page is HTML, not a xar archive. Check the magic
+    # before handing it to installer(8), whose own error is unhelpful.
+    if [ "$(file_magic "$_pkg" 4)" != "xar!" ]; then
+        warn "the download is not a macOS package (a proxy error page?)"
+        rm -f "$_pkg"
+        return 1
+    fi
+    if ! priv installer -pkg "$_pkg" -target /; then
+        warn "installer(8) failed"
+        rm -f "$_pkg"
+        return 1
+    fi
+    rm -f "$_pkg"
+    [ -d "$(ts_apps_dir)/Tailscale.app" ]
+}
+
+# tier M2 — the same build as a .zip, unpacked into /Applications. The app
+# must live there (it carries a system extension), which is what unzip -d
+# does for us.
+macos_zip() {
+    if [ "$DRY" = 1 ]; then
+        printf '    would fetch: pkgs.tailscale.com/%s/Tailscale-latest-macos.zip\n' "$TRACK"
+        printf '    would run:   unzip -o -d %s\n' "$(ts_apps_dir)"
+        return 0
+    fi
+    if ! have unzip; then
+        warn "no unzip — cannot unpack the app"
+        return 1
+    fi
+    _zip="$(tmpfile zip)"
+    if ! fetch "https://pkgs.tailscale.com/$TRACK/Tailscale-latest-macos.zip" "$_zip"; then
+        warn "could not download the Tailscale app"
+        rm -f "$_zip"
+        return 1
+    fi
+    # 2 bytes, not 4 — see the TRAP note on file_magic().
+    if [ "$(file_magic "$_zip" 2)" != "PK" ]; then
+        warn "the download is not a zip archive"
+        rm -f "$_zip"
+        return 1
+    fi
+    if ! priv mkdir -p "$(ts_apps_dir)"; then
+        rm -f "$_zip"
+        return 1
+    fi
+    if ! priv unzip -o -q "$_zip" -d "$(ts_apps_dir)"; then
+        warn "could not unpack the app into $(ts_apps_dir)"
+        rm -f "$_zip"
+        return 1
+    fi
+    rm -f "$_zip"
+    [ -d "$(ts_apps_dir)/Tailscale.app" ]
+}
+
+# The macOS route. Announces tier 1, and — in a dry run — prints the whole
+# cascade so a plan never silently omits a tier.
+tier_macos() {
+    say ""
+    say "tier 1 — the official macOS package (.pkg, universal binary)"
+    if ! ts_is_macos; then
+        warn "not macOS ($(ts_os)) — skipping"
+        return 1
+    fi
+    _app="$(ts_apps_dir)/Tailscale.app"
+
+    if [ "$DRY" = 1 ]; then
+        if [ -d "$_app" ]; then
+            ok "Tailscale.app is already in $(ts_apps_dir)"
+        fi
+        macos_pkg
+        say ""
+        say "tier 2 — the standalone app (.zip) into $(ts_apps_dir)"
+        macos_zip
+        install_ts_cli
+        return 0
+    fi
+
+    if [ -d "$_app" ]; then
+        # Present but perhaps NOT on PATH — the state a Mac is in right
+        # after a .pkg install or an App Store install, and the reason
+        # every hint in this repo used to dead-end there.
+        ok "Tailscale.app is already in $(ts_apps_dir)"
+    elif macos_pkg; then
+        ok "installed: $_app"
+    else
+        say ""
+        say "tier 2 — the standalone app (.zip) into $(ts_apps_dir)"
+        macos_zip || return 1
+    fi
+
+    if install_ts_cli; then
+        ok "CLI launcher: $(ts_cli_path)"
+    else
+        return 1
+    fi
+    # Success is the FILE on disk. Whether /usr/local/bin is on THIS
+    # caller's PATH is their shell's business — reporting an installed
+    # launcher as a failure just because PATH is minimal is a lie in the
+    # other direction (main() says so separately).
+    [ -x "$(ts_cli_path)" ]
+}
+
 # --- main ---------------------------------------------------------------
 main() {
     for _a in "$@"; do
@@ -396,16 +637,26 @@ main() {
         fi
         say ""
         say "hivv — installing Tailscale (plan)"
-        if [ -r /etc/os-release ]; then
+        if ts_is_macos; then
+            say "  os: macOS (Darwin) — the app route, no Homebrew"
+        elif [ -r /etc/os-release ]; then
             # shellcheck disable=SC1091
             . /etc/os-release 2>/dev/null
             say "  os: $PRETTY_NAME  (id=$ID)"
+        else
+            say "  os: $(ts_os)"
         fi
         setup_priv
         say ""
-        tier_official || true
-        tier_apt || true
-        tier_static || true
+        if ts_is_macos; then
+            # macOS has no apt and no systemd, and the Linux tiers would
+            # install ELF binaries here — show the route that belongs to it
+            tier_macos || true
+        else
+            tier_official || true
+            tier_apt || true
+            tier_static || true
+        fi
         say ""
         say "dry run — nothing was changed. Re-run without --dry-run to install."
         return 0
@@ -416,6 +667,17 @@ main() {
         ok "tailscale is already installed: $(tailscale version 2>/dev/null | head -1)"
         if have systemctl && systemctl is-active --quiet tailscaled 2>/dev/null; then
             ok "tailscaled is running: $(tailscale ip -4 2>/dev/null)"
+        elif ts_is_macos; then
+            # systemctl does not exist on macOS — naming it here is the
+            # same dead-end this script exists to close, one surface over.
+            _ip="$(tailscale ip -4 2>/dev/null)"
+            if [ -n "$_ip" ]; then
+                ok "tailscale is running: $_ip"
+            elif [ -d "$(ts_apps_dir)/Tailscale.app" ]; then
+                ok "the Tailscale app is installed — start it: open -a Tailscale"
+            else
+                warn "the Tailscale app is missing — run: hivv install tailscale"
+            fi
         else
             warn "tailscaled is not running — start it with: sudo systemctl start tailscaled"
         fi
@@ -431,18 +693,33 @@ main() {
         say "  tailscale setup — four steps, in order:"
         if [ "$_next" -le 2 ]; then
             say "    1. hivv install tailscale"
-            say "  -> 2. sudo tailscale up             — then OPEN the URL it prints"
+            if ts_is_macos; then
+                # On macOS the app must be OPENED and its system extension
+                # approved before anything else can happen — no CLI can
+                # approve an extension for you.
+                say "  -> 2. open -a Tailscale             — then LOG IN (approve the extension)"
+            else
+                say "  -> 2. sudo tailscale up             — then OPEN the URL it prints"
+            fi
             say "    3. tailscale ip -4               — expect a 100.x.x.x address"
             say "    4. hivv firewall --apply --mode tailscale"
         else
             say "    1. hivv install tailscale              done"
-            say "    2. sudo tailscale up                   done"
+            if ts_is_macos; then
+                say "    2. open -a Tailscale                   done"
+            else
+                say "    2. sudo tailscale up                   done"
+            fi
             say "    3. tailscale ip -4                     done"
             say "  -> 4. hivv firewall --apply --mode tailscale"
         fi
         say ""
         if [ "$_next" -le 2 ]; then
-            say "  next:  sudo tailscale up"
+            if ts_is_macos; then
+                say "  next:  open -a Tailscale"
+            else
+                say "  next:  sudo tailscale up"
+            fi
         else
             say "  next:  hivv firewall --apply --mode tailscale"
             say "  then:  hivv reach <this-bee>   (from ANOTHER machine)"
@@ -474,18 +751,50 @@ main() {
     # idempotent early-return, or its output depends on the host's state.)
 
     _done=0
-    if tier_official; then _done=1; fi
-    if [ "$_done" = 0 ] && tier_apt; then _done=1; fi
-    if [ "$_done" = 0 ] && tier_static; then _done=1; fi
+    if ts_is_macos; then
+        # macOS: no apt, no systemd — and the Linux tiers would leave an
+        # unexecutable ELF binary on PATH and call it a success.
+        if tier_macos; then _done=1; fi
+    else
+        if tier_official; then _done=1; fi
+        if [ "$_done" = 0 ] && tier_apt; then _done=1; fi
+        if [ "$_done" = 0 ] && tier_static; then _done=1; fi
+    fi
 
     say ""
     if have tailscale; then
         ok "Tailscale installed"
         say ""
         say "  next:"
-        say "      sudo tailscale up              — log in (it prints a URL)"
+        if ts_is_macos; then
+            say "      open -a Tailscale             — log in, approve the extension"
+        else
+            say "      sudo tailscale up              — log in (it prints a URL)"
+        fi
         say "      hivv firewall --apply --mode tailscale"
         return 0
+    fi
+    if ts_is_macos && [ -x "$(ts_cli_path)" ]; then
+        # installed, but this shell cannot see it — say WHICH line to add
+        # instead of reporting a failure the user cannot act on
+        _bindir="$(ts_cli_path)"
+        _bindir="${_bindir%/*}"
+        ok "Tailscale installed — but $_bindir is not on your PATH"
+        say ""
+        say "  add it to this shell:"
+        say "      export PATH=\"$_bindir:\$PATH\""
+        say ""
+        say "  then:  open -a Tailscale   — log in, approve the extension"
+        return 0
+    fi
+    if ts_is_macos; then
+        fail "the macOS install failed"
+        say ""
+        say "  the manual fallback — no admin, no Homebrew:"
+        say "      open https://apps.apple.com/us/app/tailscale/id1475387142"
+        say "  (the App Store variant's CLI lives inside the app:)"
+        say "      /Applications/Tailscale.app/Contents/MacOS/Tailscale status"
+        return 1
     fi
     fail "all three tiers failed"
     say ""

@@ -14422,7 +14422,13 @@ def _run_health_checks():
 
     # Helpful sudo reminders
     print(f"\n\033[1msudo commands you may need\033[0m")
-    print(f"  sudo tailscale up                          — start VPN")
+    if platform.system() == "Darwin":
+        # macOS: the standalone app is the way in, and no sudo is needed
+        # to start it — naming a systemctl/sudo tailscale line here is the
+        # dead-end this repo keeps closing one surface at a time.
+        print(f"  open -a Tailscale                          — start VPN, then log in")
+    else:
+        print(f"  sudo tailscale up                          — start VPN")
     print(f"  sudo systemctl restart llama               — restart LLM servers")
     print(f"  sudo systemctl restart ollama              — restart ollama")
     print(f"  {APP} firewall --apply --mode lan          — open ports for LAN")
@@ -24005,6 +24011,29 @@ def _ufw_status_text(*, allow_prompt: bool = False) -> str | None:
     return None
 
 
+def _pf_rule_present(needle: str) -> bool | None:
+    """Does pf (macOS) hold this rule? True / False / None — never a guess.
+
+    Same honesty law as _ufw_status_text(): a status REPORT must never
+    stop and ask for a password, and a ruleset we cannot read is UNKNOWN
+    (None) — never "not configured". The ladder renders None as "?".
+    """
+    def _try(argv):
+        try:
+            r = subprocess.run(argv, capture_output=True, text=True, timeout=8)
+        except Exception:
+            return None
+        return (r.stdout or "") if r.returncode == 0 else None
+
+    got = _try(["pfctl", "-sr"])
+    if got is None and shutil.which("sudo"):
+        # reading pf needs root on macOS; escalate silently, never prompt
+        got = _try(["sudo", "-n", "pfctl", "-sr"])
+    if got is None:
+        return None
+    return needle in got
+
+
 def _ufw_port_open(status_text: str, port) -> bool:
     """True when `port` really has a rule in `ufw status` output.
 
@@ -27142,6 +27171,16 @@ def cmd_doctor(args) -> None:
             else:
                 print(f"  \033[33m!\033[0m {str(_m)[1:].lstrip()}")
 
+        # TAILSCALE — the one repair --fix never offered. The report above
+        # prints the four-step ladder every time the VPN is missing; this
+        # is the half that ACTUALLY does step 1 (on macOS: the official
+        # .pkg + the CLI launcher; on Linux: the three tiers). Blanket
+        # consent, same as every other fix here — and never where nobody
+        # can answer for it.
+        for _okb, _txt in _fix_tailscale():
+            _c = "32" if _okb else "33"
+            print(f"  \033[{_c}m{'✓' if _okb else '!'}\033[0m {_txt}")
+
         # Fix broken scripts
         import glob as _glob
         for pattern in ["/home/*/llama.cpp/servers/start-*.sh"]:
@@ -27309,16 +27348,38 @@ _TAILSCALE_STEPS = (
 _TAILSCALE_FINAL = ("check it from another machine",
                     "hivv reach <this-bee>   (or: curl http://<100.x>:8080/health)")
 
+# macOS needs a DIFFERENT step 2 (Stuarts-iMac-Pro, 2026-12-11). The
+# standalone app must be OPENED and its system extension approved before
+# anything else can happen — no CLI can approve an extension for you, so
+# "sudo tailscale up" is a command that cannot do what it claims there.
+# The other three steps are identical; only step 2 moves.
+_TAILSCALE_STEPS_MAC = (
+    ("install the client",
+     "hivv install tailscale"),
+    ("start it and log in",
+     "open -a Tailscale    — then LOG IN (approve the extension)"),
+    ("confirm your VPN address",
+     "tailscale ip -4     (expect a 100.x.x.x address)"),
+    ("open your LLMs to the tailnet",
+     "hivv firewall --apply --mode tailscale"),
+)
+
+
+def _tailscale_steps() -> tuple:
+    """The four steps as THIS OS knows them."""
+    return _TAILSCALE_STEPS_MAC if platform.system() == "Darwin" else _TAILSCALE_STEPS
+
 
 def _tailscale_progress() -> list:
-    """How far through _TAILSCALE_STEPS this box is.
+    """How far through _tailscale_steps() this box is (OS-selected).
 
     Returns a list of True (done) / False (not done) / None (cannot tell
     from here). None is NOT False: the firewall rule needs root to read,
     and an unknown must never be shown as "not done" — that is what made
     the old output keep nagging a user who had already finished.
     """
-    out = [False] * len(_TAILSCALE_STEPS)
+    steps = _tailscale_steps()
+    out = [False] * len(steps)
     have = bool(shutil.which("tailscale"))
     out[0] = have
     if not have:
@@ -27350,6 +27411,13 @@ def _tailscale_progress() -> list:
     # told to confirm.
     out[2] = bool(ip) and running
     # step 4 needs root to verify; ask, never guess.
+    if platform.system() == "Darwin":
+        # pf, not ufw — and "no ufw at all" is NOT "nothing to open" here:
+        # the macOS firewall is a real, separate step, and reporting it
+        # done because ufw is absent is the exact false confidence this
+        # whole ladder exists to prevent.
+        out[3] = _pf_rule_present("100.64.0.0/10")
+        return out
     rules = _ufw_status_text()
     if rules is None and shutil.which("ufw"):
         out[3] = None
@@ -27370,15 +27438,16 @@ def _print_tailscale_ladder(progress=None, *, indent="   ") -> None:
     unfinished step is marked and named, and once every step is done the
     final cross-machine check is named too.
     """
+    steps = _tailscale_steps()
     st = list(progress) if progress is not None else _tailscale_progress()
-    if len(st) < len(_TAILSCALE_STEPS):
-        st = st + [None] * (len(_TAILSCALE_STEPS) - len(st))
+    if len(st) < len(steps):
+        st = st + [None] * (len(steps) - len(st))
     marks = {True: "\033[32mdone\033[0m", False: "\033[2m\u00b7\033[0m",
              None: "\033[33m?\033[0m"}
     nxt = next((i for i, v in enumerate(st) if v is not True), None)
     print(f"{indent}\033[1mtailscale setup \u2014 {sum(1 for v in st if v is True)}"
-          f"/{len(_TAILSCALE_STEPS)} steps\033[0m")
-    for i, (label, cmd) in enumerate(_TAILSCALE_STEPS):
+          f"/{len(steps)} steps\033[0m")
+    for i, (label, cmd) in enumerate(steps):
         arrow = "\033[1;33m\u2192\033[0m" if i == nxt else " "
         print(f"{indent} {arrow} {i + 1}. {label:<30} {marks[st[i]]}")
         print(f"{indent}      {cmd}")
@@ -27740,6 +27809,11 @@ def cmd_firewall(args) -> None:
                 rule = f"pass in proto tcp from {source or 'any'} to any port {port}"
                 print(f"   {warn} pf: add to /etc/pf.conf: {rule}")
                 print(f"   then: sudo pfctl -f /etc/pf.conf")
+                # This PRINTS a rule, it does not write one — so it must
+                # land in manual[]. Before it did not, rules_ok stayed
+                # True, and a Mac was told "firewall configured!" (and the
+                # ladder marked step 4 done) with no pf rule written at all.
+                manual.append(f"# /etc/pf.conf: {rule}")
 
             elif fw_tool == "windows":
                 rule = (f'netsh advfirewall firewall add rule name="hivv {port} {label}" dir=in action=allow protocol=TCP localport={port} remoteip={source}'
@@ -27772,7 +27846,10 @@ def cmd_firewall(args) -> None:
             print(f"   {ok} gateway port 3011 configured")
 
     if manual:
-        print(f"\n   {warn} {len(manual)} rule(s) NOT applied — no root. Run these:")
+        # The reason is NOT always root: pf rules are handed over as
+        # edits to /etc/pf.conf, which this command deliberately does not
+        # make. Say only what is true for every caller.
+        print(f"\n   {warn} {len(manual)} rule(s) NOT applied — run these:")
         for m in manual:
             print(f"      {m}")
 
@@ -48377,6 +48454,33 @@ def _is_stray_command_word(argv) -> bool:
         return False                       # a phrase, or an explicit question
     return cmd.lower() not in _CHAT_WORDS  # a lone greeting still chats
 
+
+def _fix_tailscale() -> list:
+    """Install or repair Tailscale — the one thing `doctor --fix` never did.
+
+    Returns [(ok, message), ...] in the shape cmd_doctor's --fix loop
+    prints (the same shape _fix_gpu_access and _fix_agent_scope use).
+
+    ONE implementation, many surfaces: this runs the same door
+    `hivv install tailscale` runs (install-tailscale.sh), so a Mac gets
+    its .pkg route and a Linux box its three tiers with no second copy of
+    either — and the "app installed but no CLI on PATH" state, which only
+    ever showed up as a dead-end hint, is fixed by the same run.
+
+    It installs NOTHING where nobody can answer for it: CI, cron and a
+    piped run get the exact command instead of a download and a sudo
+    prompt (the installer script's own law, kept here).
+    """
+    if shutil.which("tailscale"):
+        return []                       # nothing to repair — already up
+    if os.environ.get("CI") or os.environ.get("HIVV_NO_SUDO_PROMPT"):
+        return [(False, f"tailscale not installed — run: {APP} install tailscale")]
+    _run_install_tailscale([])
+    if shutil.which("tailscale"):
+        return [(True, "tailscale installed")]
+    return [(False, f"could not install it automatically — run: {APP} install tailscale")]
+
+
 def _run_install_tailscale(extra: list[str]) -> None:
     """Install Tailscale via public_html/install-tailscale.sh.
 
@@ -48415,7 +48519,12 @@ def _run_install_tailscale(extra: list[str]) -> None:
             return
         script = Path(name)
 
-    print(f"\n\033[1m{APP} install tailscale\033[0m — three tiers: official -> apt -> static")
+    # The route is OS-shaped: on macOS the three Linux tiers cannot run
+    # (apt, systemd, ELF tarballs), so do not advertise them.
+    _route = ("the official .pkg -> the standalone app (no Homebrew)"
+              if platform.system() == "Darwin"
+              else "three tiers: official -> apt -> static")
+    print(f"\n\033[1m{APP} install tailscale\033[0m — {_route}")
     print(f"  script: {script}")
     try:
         rc = subprocess.call(["sh", str(script), *extra])
@@ -49005,7 +49114,7 @@ Tip: every subcommand accepts --help (e.g. `hivv logs --help`).
 # command the four hints tell you to run (2026-11-28).
 DISPATCH_ONLY_HELP = (
     ("install", "choose what to install: llm (llama.cpp) - ollama [family] - tailscale, the VPN for cross-network nodes (works on distros tailscale.com refuses)"),
-    ("install tailscale", "install Tailscale in three tiers: official - apt - static; for boxes the official installer exits 1 on"),
+    ("install tailscale", "install Tailscale: macOS gets the official .pkg (no Homebrew), Linux three tiers (official - apt - static) — for boxes the official installer exits 1 on"),
 )
 
 
