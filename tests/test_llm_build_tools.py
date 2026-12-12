@@ -2795,7 +2795,14 @@ class TestDpkgLockWait:
             if os.path.exists(path):
                 return True
             time.sleep(0.05)
-        return False
+        # ONE more look after the deadline. The holder writes in ~20ms on
+        # an idle box, but this suite runs 28 minutes and writes thousands
+        # of files: a parent stalled past the window (dirty-page writeback
+        # on a loaded box) used to report "the holder never took the lock"
+        # for a file that was already sitting there — and that false
+        # negative rolled a GREEN merge back out of production
+        # (2026-12-12). A stall must not invent a failure.
+        return os.path.exists(path)
 
     # ── reading the lock ──────────────────────────────────────────────────
 
@@ -2827,8 +2834,16 @@ class TestDpkgLockWait:
             assert self._wait_for(ready), "the holder never took the lock"
             held, who = mod._pkg_lock_state([str(lock)])
             assert held is True, "a POSIX lock on the file went unseen"
-            assert str(proc.pid) in who, f"the holder was not named: {who!r}"
-            assert "pid" in who
+            if sys.platform.startswith("linux"):
+                assert str(proc.pid) in who, f"the holder was not named: {who!r}"
+                assert "pid" in who
+            else:
+                # /proc does not exist off-Linux, so _pkg_lock_holder
+                # returns "" BY DESIGN. The law is that it never names a
+                # holder it could not read — so assert exactly that,
+                # instead of demanding Linux's answer from a Mac (the
+                # macos-latest leg was red on this line).
+                assert who == "", f"a fabricated holder name: {who!r}"
         finally:
             proc.terminate()
             proc.wait(timeout=10)
