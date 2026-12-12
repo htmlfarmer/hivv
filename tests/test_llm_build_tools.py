@@ -2788,6 +2788,33 @@ class TestDpkgLockWait:
                                  str(ready)])
 
     @staticmethod
+    def _spy_sleeps(monkeypatch, mod) -> list:
+        """Record every time.sleep() the code asks for; refuse the long ones.
+
+        WHY NOT A CLOCK. Both "never waits" tests used to assert
+        `elapsed < 2s`, and this box stalls for seconds at a time under a
+        full suite — a green merge was rolled back out of production on
+        2026-12-12 by exactly that false negative, while the thing it was
+        really measuring (the /proc scan) takes 25ms.
+
+        The LAW is "never sleep while the suite runs", so watch sleep()
+        itself: a stalled clock cannot fool it, and a real wait raises on
+        the spot instead of hanging the gate for five minutes.
+        """
+        real_sleep = mod.time.sleep
+        asked: list = []
+
+        def spy(s):
+            asked.append(s)
+            if s >= 1:
+                raise AssertionError(
+                    f"the wait asked to sleep {s}s under the test suite")
+            return real_sleep(s)
+
+        monkeypatch.setattr(mod.time, "sleep", spy)
+        return asked
+
+    @staticmethod
     def _wait_for(path, timeout=15.0):
         import time
         deadline = time.time() + timeout
@@ -2860,10 +2887,9 @@ class TestDpkgLockWait:
         try:
             assert self._wait_for(ready)
             monkeypatch.setenv("PYTEST_CURRENT_TEST", "x")
-            import time
-            t0 = time.time()
+            asked = self._spy_sleeps(monkeypatch, mod)
             assert mod._pkg_lock_wait([str(lock)]) is False
-            assert time.time() - t0 < 2, "the wait slept under the suite"
+            assert asked == [], f"the wait slept under the suite: {asked}"
         finally:
             proc.terminate()
             proc.wait(timeout=10)
@@ -2908,10 +2934,9 @@ class TestDpkgLockWait:
         try:
             assert self._wait_for(ready)
             monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
-            import time
-            t0 = time.time()
+            asked = self._spy_sleeps(monkeypatch, mod)
             assert mod._pkg_lock_wait([str(lock)]) is False
-            assert time.time() - t0 < 2
+            assert asked == [], f"a zero budget still slept: {asked}"
         finally:
             proc.terminate()
             proc.wait(timeout=10)
