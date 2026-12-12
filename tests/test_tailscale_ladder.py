@@ -277,10 +277,16 @@ class TestTailscaleLadder:
         assert out.split("next:")[1].strip().startswith("hivv install tailscale")
 
     def test_every_step_line_is_followed_by_its_command(self):
-        """A marker with no command under it is a dead end."""
+        """A marker with no command under it is a dead end.
+
+        The ladder that gets PRINTED is the OS-selected one, so assert
+        against _tailscale_steps(): on macOS that is _TAILSCALE_STEPS_MAC
+        (step 2 is "open -a Tailscale", never "sudo tailscale up") — and
+        this suite runs on a macos-latest leg.
+        """
         mod = _load_cli()
         out = _ladder(mod, [False] * 4)
-        for _, cmd in mod._TAILSCALE_STEPS:
+        for _, cmd in mod._tailscale_steps():
             assert cmd in out
 
     def test_progress_is_all_false_when_tailscale_is_absent(self, monkeypatch):

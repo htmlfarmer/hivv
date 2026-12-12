@@ -39,6 +39,7 @@ Run:
 from __future__ import annotations
 
 import os
+import platform
 import re
 import shutil
 import subprocess
@@ -60,6 +61,13 @@ PIPE_TO_SHELL = re.compile(r"(?:curl|wget)[^|;\n]*\|\s*(?:sudo\s+)?(?:ba|z|fi|da
 
 def read(p: Path) -> str:
     return p.read_text(encoding="utf-8", errors="replace")
+
+
+def on_mac() -> bool:
+    """The plan is OS-shaped — a Mac is shown the macOS route, so an
+    assertion that demands "tier 3" (the Linux static tier) is a Linux
+    assertion wearing a CI matrix's clothes."""
+    return platform.system() == "Darwin"
 
 
 def run(args, *, env=None, timeout=120):
@@ -121,14 +129,21 @@ class TestInstallTailscaleDoor:
         out = r.stdout + r.stderr
         assert "what do you want to install" not in out, (
             "install tailscale fell into the chooser instead of the installer")
-        # The three-tier script ran — either it walked the tiers (a box with
-        # no tailscale) or reported there is nothing to do (a box that has
-        # one). Both prove the RIGHT door was reached; only the chooser would
-        # print neither. Before this, the assertion demanded the tier walk, so
-        # it passed only on machines that happen to have no tailscale (ubuntu
-        # CI) and failed on any box that does.
-        assert ("tier 1" in out and "tier 3" in out) or "already installed" in out, (
-            f"the three-tier script did not run:\n{out}")
+        # The installer ran — either it walked ITS route (a box with no
+        # tailscale) or reported there is nothing to do (a box that has
+        # one). Both prove the RIGHT door was reached; only the chooser
+        # would print neither. Before this, the assertion demanded the tier
+        # walk, so it passed only on machines that happen to have no
+        # tailscale (ubuntu CI) and failed on any box that does.
+        # The route is OS-shaped: macOS has no tier 3 (see on_mac()).
+        if "already installed" not in out:
+            assert "tier 1" in out, f"the installer did not run:\n{out}"
+            if on_mac():
+                assert "tier 2" in out, out
+                assert "tier 3" not in out, (
+                    "the Linux tiers are never offered on a Mac")
+            else:
+                assert "tier 3" in out, f"the three-tier script did not run:\n{out}"
         assert r.returncode == 0, out
 
     def test_dry_run_changes_nothing_and_needs_no_root(self):
@@ -141,9 +156,12 @@ class TestInstallTailscaleDoor:
         out = r.stdout
         assert "dry run" in out or "already installed" in out, out
         if "already installed" not in out:
-            # all three tiers are shown, not just the first (fresh-box path —
-            # the one CI exercises)
-            assert "tier 1" in out and "tier 2" in out and "tier 3" in out, out
+            # the whole route is shown, not just the first step (fresh-box
+            # path — the one CI exercises). On macOS that route is
+            # tier 1 (.pkg) + tier 2 (.app), and tier 3 must be ABSENT:
+            # its tarballs are Linux ELF.
+            assert "tier 1" in out and "tier 2" in out, out
+            assert ("tier 3" not in out) if on_mac() else ("tier 3" in out), out
 
     def test_help_is_clean(self):
         r = run([sys.executable, str(CLI), "install", "tailscale", "--help"])
@@ -385,8 +403,11 @@ class TestMacOSRoute:
 
         assert magic(zipf, 2) == "PK", "the zip check must ask for 2 bytes"
         assert magic(pkg, 4) == "xar!", "the pkg check must ask for 4"
-        # the trap itself, pinned so nobody "simplifies" it back
-        assert magic(zipf, 4) == "PK003004", (
+        # The trap itself, pinned so nobody "simplifies" it back — but
+        # asserted as a DIFFERENCE, not a literal: GNU od prints 003 004
+        # and BSD od (the macOS leg) prints \003 \004, so only "is not PK"
+        # is true on both.
+        assert magic(zipf, 4) != "PK", (
             "four bytes of a ZIP header are NOT 'PK' — this is why")
 
     def test_the_cli_launcher_is_a_script_not_a_symlink(self):
