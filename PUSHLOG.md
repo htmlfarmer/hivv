@@ -25,6 +25,12 @@ EVERY push. `git pull` delivers it, exactly like MOVES.
 5. Keep entries short. This file is read by busy sessions, not archived prose.
 
 ## Entries (newest first)
+### 2026-12-12 — fix/dpkg-lock-flake-2 (test(dpkg-lock): replace the clock with the law)
+
+- **Shipping:** the two remaining `elapsed < 2s` assertions in `TestDpkgLockWait` are now behavioural — `_spy_sleeps()` records every `time.sleep()` the code asks for and **raises immediately on any request ≥ 1s** (so a regression fails fast instead of hanging the gate for five minutes). A stalled clock cannot produce a false negative any more. `_wait_for`'s post-deadline re-check (previous entry) held up: that failure is gone.
+- **Touching:** `tests/test_llm_build_tools.py` only. **Rebase before editing.**
+- **Heads-up:** **DEPLOY needed after merge — no migration.** This unblocks `scripts/deploy.sh` a SECOND time (it rolled back `5da4947`, then `e6ec14f`, on two different wall-clock flakes in this one class). The other 13 macOS / 4 Ubuntu CI reds are pre-existing on main and untouched.
+- **Learned:** **every deploy runs two full suites at once** — `test_verify_drift` shells out to `hivv verify`, which runs the suite AGAIN inside the gate's own suite. That is the exact condition this file's own PUSHLOG warned about ("never run two full suites concurrently"), and it is why flakes only appear during a deploy and never in an isolated run. Worth a follow-up: make `hivv verify` cheap enough to call from a test, or stop the inner run when `PYTEST_CURRENT_TEST` is set. Measured here: the /proc scan these tests probe is 25ms — the seconds were all stall.
 ### 2026-12-12 — fix/dpkg-lock-flake (test(dpkg-lock): a stalled parent must not invent a failure)
 
 - **Shipping:** `_wait_for()` in `tests/test_llm_build_tools.py` takes ONE more look after its deadline — the holder writes in ~20ms, but a parent stalled by the suite's own 28-minute I/O was reporting "the holder never took the lock" for a file already on disk, **and that false negative rolled a green merge back out of production today**. The holder-naming assertion is now OS-aware too: Linux asserts the pid, everything else asserts the honest `""` that `_pkg_lock_holder()` returns off-Linux by design (the macos-latest leg was red on that line).
