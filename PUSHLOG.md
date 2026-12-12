@@ -25,6 +25,12 @@ EVERY push. `git pull` delivers it, exactly like MOVES.
 5. Keep entries short. This file is read by busy sessions, not archived prose.
 
 ## Entries (newest first)
+### 2026-12-12 — fix/dpkg-lock-flake (test(dpkg-lock): a stalled parent must not invent a failure)
+
+- **Shipping:** `_wait_for()` in `tests/test_llm_build_tools.py` takes ONE more look after its deadline — the holder writes in ~20ms, but a parent stalled by the suite's own 28-minute I/O was reporting "the holder never took the lock" for a file already on disk, **and that false negative rolled a green merge back out of production today**. The holder-naming assertion is now OS-aware too: Linux asserts the pid, everything else asserts the honest `""` that `_pkg_lock_holder()` returns off-Linux by design (the macos-latest leg was red on that line).
+- **Touching:** `tests/test_llm_build_tools.py` only. **Rebase before editing.**
+- **Heads-up:** **DEPLOY needed after merge — no migration.** This unblocks `scripts/deploy.sh`'s gate, which rolled back the ai-macos-tailscale merge (`5da4947`) on this exact flake. The other 13 macOS / 4 Ubuntu CI reds are pre-existing on main and untouched here.
+- **Learned:** a gate that rolls back on a flake is doing its job — but this flake was in the TEST, not the code. When a test fails only inside a long suite and passes 3/3 in isolation, look for a wall-clock assumption before blaming the change: `_wait_for` had no post-deadline check, so ANY stall past 15s became a false negative.
 
 ### 2026-12-12 — ai/macos-tailscale (fix(tailscale): a real macOS route — official .pkg, no Homebrew, never Linux ELF on a Mac)
 
