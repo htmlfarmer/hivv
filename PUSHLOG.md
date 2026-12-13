@@ -25,6 +25,12 @@ EVERY push. `git pull` delivers it, exactly like MOVES.
 5. Keep entries short. This file is read by busy sessions, not archived prose.
 
 ## Entries (newest first)
+### 2026-12-13 — ai-overflow-fast (dial door: an oversized prompt never dials a bee that cannot hold it)
+
+- **Shipping:** context fast-reject on the dial door — `_candidateCtx` + `dialLib.skipOversized` refuse `prompt_est > ctx * 0.8` before dialing. A candidate whose ctx is UNKNOWN is never skipped, so the ladder always comes back with at least one direct candidate (never-empty law).
+- **Touching:** `api/routes/dial-routes.js` · `api/lib/dial.js` · `api/tests/dial.test.js` (42/42). **Rebase before editing.**
+- **Heads-up:** pairs with `ai-coldpath` — ship both, no migration, no generated-file regen on this branch. Probes: 346 JS, 78 py.
+- **Learned:** a candidate's ctx comes from the heartbeat `ctx_slot`; with no heartbeat data the ladder falls back to 16384, so the skip line reads `prompt_est > 0.8 * ctx` against that fallback.
 ### 2026-12-13 — ai-relay-pickup (the 30s relay pickup: the agent stamped its inbox clock AFTER the poll)
 
 - **Shipping:** the agent loop stamped `last_inbox_at` AFTER the long-poll returned, so the empty-cycle sleep (`HEARTBEAT_S - elapsed`) never counted the ~50s on the wire — a 50s poll + 58s sleep = **~110s cycle, inbox duty 45%**. Any relay job landing in the sleep gap waited up to 58s just to be PICKED UP (measured live on stuarts-imac-pro: heartbeat advanced 111s; relay jobs bimodal — 46s vs 0.8-2.8s). The stamp now precedes the call: ~60s cycle, duty ~83%, worst-case pickup ~10s. New test `test_the_inbox_clock_starts_before_the_poll` in `tests/test_relay_liveness.py` **fails against origin/main** (stamp after poll) and passes here.
