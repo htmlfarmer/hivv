@@ -25,6 +25,12 @@ EVERY push. `git pull` delivers it, exactly like MOVES.
 5. Keep entries short. This file is read by busy sessions, not archived prose.
 
 ## Entries (newest first)
+### 2026-12-13 — ai-overflow-fast + ai-coldpath (dial context fast-reject · never end a stream bare)
+
+- **Shipping:** the dial door refuses a prompt too big for the candidate (`prompt_est > 0.8 * ctx` — unknown ctx never skipped, so the ladder is never empty) AND the router fails over instantly on a dead stream: lazy response open, ONE `_closeStream` exit that always synthesizes `finish_reason` + `[DONE]`, and a 30s first-frame cold budget. Two branches, one deploy, no migration.
+- **Touching:** `api/lib/router.js` · `api/routes/dial-routes.js` · `api/lib/dial.js` · `api/tests/{dial,stream-termination,route-factors}.test.js` · regenerated `tests/TESTMAP*` · `FILE_INDEX.md` · `HIVV_DATA_CATALOG.md`.
+- **Heads-up:** **DEPLOY — no migration.** Merge-result gates all green: maps/pushlog/file_index 41 · dial_setup 78 · thinking 30 · JS 110/110 (42+6+62) · `test_scan_secrets` 29/29 (the kwaai-fixture history red was fixed on main by its owner in `9c02a67` — ignore glob `10*`→`1*`).
+- **Learned:** PUSHLOG conflicts resolve keep-both-newest-first; `FILE_INDEX`/`HIVV_DATA_CATALOG` conflicts = `git checkout --ours` + `scripts/refresh-generated.sh`. `HIVV_DATA_CATALOG.md` carries LIVE row counts, so a refresh dirties it within a minute — restore or commit it right before the deploy rail checks a clean tree.
 ### 2026-12-13 — ai-coldpath (router: never end a stream bare — dead streams fail over instead of hanging)
 
 - **Shipping:** dead-stream instant failover + lazy response open + ONE `_closeStream` exit that always synthesizes `finish_reason` and terminates with `[DONE]` + a 30s first-frame cold budget — a stream that dies before its first frame rotates to the next candidate instead of leaving the client hanging on an unclosed body.
