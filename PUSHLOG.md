@@ -25,6 +25,12 @@ EVERY push. `git pull` delivers it, exactly like MOVES.
 5. Keep entries short. This file is read by busy sessions, not archived prose.
 
 ## Entries (newest first)
+### 2026-12-13 — ai-coldpath (router: never end a stream bare — dead streams fail over instead of hanging)
+
+- **Shipping:** dead-stream instant failover + lazy response open + ONE `_closeStream` exit that always synthesizes `finish_reason` and terminates with `[DONE]` + a 30s first-frame cold budget — a stream that dies before its first frame rotates to the next candidate instead of leaving the client hanging on an unclosed body.
+- **Touching:** `api/lib/router.js` · `api/tests/stream-termination.test.js` (NEW, 6 tests) · `api/tests/route-factors.test.js` (stall phase B) · regenerated `tests/TESTMAP.json|md`, `FILE_INDEX.md`, `HIVV_DATA_CATALOG.md`. **Rebase before editing.**
+- **Heads-up:** pairs with `ai-overflow-fast` — no migration. Expect PUSHLOG/FILE_INDEX/DATA_CATALOG conflicts when merging after the other branch: regenerate via `scripts/refresh-generated.sh`, keep both PUSHLOG entries newest-first.
+- **Learned:** OpenCode hard-fails a stream with no `finish_reason` (the literal string is in its binary); three bare-end routes existed in router.js; `warmer.js` already exists, so the 30s first-frame budget was the only cold lever left.
 ### 2026-12-12 — fix/dpkg-lock-flake-2 (test(dpkg-lock): replace the clock with the law)
 
 - **Shipping:** the two remaining `elapsed < 2s` assertions in `TestDpkgLockWait` are now behavioural — `_spy_sleeps()` records every `time.sleep()` the code asks for and **raises immediately on any request ≥ 1s** (so a regression fails fast instead of hanging the gate for five minutes). A stalled clock cannot produce a false negative any more. `_wait_for`'s post-deadline re-check (previous entry) held up: that failure is gone.
