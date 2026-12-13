@@ -7189,7 +7189,11 @@ def _notes_nudge() -> None:
 # are validated against closed sets, so a compromised hub (or a forged plan)
 # can never become arbitrary code execution on the fleet.
 REPAIR_OPS = {"cli_update", "agent_restart", "reap_duplicates", "service_restart", "selftest",
-              "bootstrap_user_install", "llm_config"}
+              "bootstrap_user_install", "llm_config", "kwaai"}
+# `kwaai` — start/stop/restart the KwaaiNet node + its shard-api, optionally
+# fixing the boot unit. Carries ONLY `{action, boot}`: an action outside
+# {start,stop,restart} is refused on both sides, so a forged or stale plan
+# cannot become an arbitrary daemon command. See _kwaai_do().
 # `hivv-agent.service` is deliberately absent — restarting the unit we are
 # running inside, from inside that process, is how you build a restart loop.
 # Use `agent_restart` instead.
@@ -7446,6 +7450,15 @@ def _apply_repair(payload: dict, log_path) -> None:
             _err = _repair_llm_config_validate(op)
             if _err:
                 return _done(False, _err)
+        if op["op"] == "kwaai":
+            # Closed vocabulary on purpose: an action the CLI does not
+            # implement would be silently dropped on the bee, and the caller
+            # would believe a daemon was stopped when it was not.
+            if str(op.get("action") or "") not in ("start", "stop", "restart"):
+                return _done(False,
+                             f"kwaai action not allowed: {str(op.get('action'))!r}")
+            if "boot" in op and not isinstance(op.get("boot"), bool):
+                return _done(False, "kwaai boot must be true or false")
 
     # Record the nonce first — several ops execv into a new process.
     if plan_id != "?":
@@ -7510,6 +7523,18 @@ def _apply_repair(payload: dict, log_path) -> None:
             else:
                 results.append(f"llm_config {_saved} saved; llm not running "
                                f"— applies on its next start")
+        elif name == "kwaai":
+            # Both halves, in the order that works — the same code path the
+            # local `hivv kwaai start` takes, so a remote instruction cannot
+            # drift into behaving differently from a local one.
+            _act = str(op.get("action") or "")
+            _k_ok, _k_msg = _kwaai_do(_act)
+            results.append(f"kwaai {_act}: {_k_msg}")
+            # `boot` is optional: absent means "do not touch the boot config",
+            # which is what a plain start/stop should do on someone else's box.
+            if _k_ok and isinstance(op.get("boot"), bool):
+                _b_ok, _b_msg = _kwaai_boot_set(op["boot"])
+                results.append("boot: " + _b_msg)
     _done(True, "; ".join(results) or "ok")
 
 
@@ -31930,6 +31955,402 @@ def cmd_balance(args) -> None:
     _say("")
 
 
+# ── hivv kwaai — the KwaaiNet node + shard-api ──────────────────────────────
+#
+# WHY THIS EXISTS (2026-12-13): masjid rebooted and came back with a working
+# GPU and a DEAD mesh door. `kwaainet-shard-api.service` is enabled, so it
+# auto-started — but it is a CLIENT of the KwaaiNet NODE, and the node has no
+# unit at all: kwaainet manages it itself (`kwaainet start --daemon`) with
+# nothing to run it at boot. So shard-api came up, could not reach the node,
+# and failed three times into systemd's rate limiter.
+#
+# So this command does two things the box could not do for itself:
+#   1. start/stop/restart BOTH, in the order that works (node first on start,
+#      shard-api first on stop — it depends on the node);
+#   2. ASK whether to persist it, writing the boot unit the node never had.
+#
+# The node's own verbs are used for the node. kwaainet already knows how to
+# start/stop/restart itself — reimplementing that would be a second, drifting
+# copy. We only add the half it lacks: coming back after a reboot.
+
+KWAAI_NODE_UNIT = "kwaainet-node.service"
+KWAAI_SHARD_UNIT = "kwaainet-shard-api.service"
+KWAAI_ACTIONS = ("start", "stop", "restart", "status")
+
+# Written by this command, never hand-edited. Type=oneshot + RemainAfterExit
+# because `kwaainet start --daemon` FORKS: systemd waits for the parent to
+# return and then considers the unit active, which is exactly right for a
+# daemon it does not supervise. Type=forking would need a PIDFile we do not
+# have, and Type=simple would see the parent exit and declare failure.
+KWAAI_UNIT_TEMPLATE = """# Written by `{app} kwaai` — do not hand-edit (the command rewrites it).
+# kwaainet has no built-in autostart, and kwaainet-shard-api.service is a
+# CLIENT of this node: without this unit a reboot brings up shard-api alone,
+# which then fails with "KwaaiNet node is not running".
+[Unit]
+Description=KwaaiNet node (started by {app})
+After=network-online.target
+Wants=network-online.target
+# Order shard-api AFTER us so it can never come up first — that is the exact
+# failure this unit exists to prevent (masjid, 2026-12-13).
+Before={shard_unit}
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart={bin} start --daemon
+ExecStopPost={bin} stop
+
+[Install]
+WantedBy=default.target
+"""
+
+
+def _kwaai_bin() -> str:
+    """The kwaainet binary on THIS box, or "" when it is not installed.
+
+    Checked in the order the installers actually use: the cargo home (the
+    release binary), the user-local bin, then PATH. KWAAINET_BIN overrides
+    everything for a box that keeps it somewhere unusual.
+    """
+    env = os.environ.get("KWAAINET_BIN", "").strip()
+    if env and os.access(env, os.X_OK):
+        return env
+    for cand in (Path.home() / ".cargo" / "bin" / "kwaainet",
+                 Path.home() / ".local" / "bin" / "kwaainet",
+                 Path.home() / "bin" / "kwaainet"):
+        if cand.is_file() and os.access(cand, os.X_OK):
+            return str(cand)
+    return shutil.which("kwaainet") or ""
+
+
+def _kwaai_unit_file() -> Path:
+    return Path.home() / ".config" / "systemd" / "user" / KWAAI_NODE_UNIT
+
+
+def _kwaai_shard_unit_file() -> Path:
+    return Path.home() / ".config" / "systemd" / "user" / KWAAI_SHARD_UNIT
+
+
+def _kwaai_boot_state() -> str:
+    """enabled | disabled | unsupported (no systemd / not linux).
+
+    The unit FILE existing is not the answer — only whether systemd will run
+    it at boot is, and `is-enabled` is the only thing that says so.
+    """
+    if not sys.platform.startswith("linux") or not shutil.which("systemctl"):
+        return "unsupported"
+    try:
+        r = subprocess.run(["systemctl", "--user", "is-enabled", KWAAI_NODE_UNIT],
+                           capture_output=True, text=True, timeout=15)
+    except Exception:
+        return "unsupported"
+    out = (r.stdout or "").strip().splitlines()
+    out = out[-1].strip() if out else ""
+    return out if out in ("enabled", "disabled") else "disabled"
+
+
+def _kwaai_probe() -> dict:
+    """What is actually running: node (via kwaainet status) + shard-api (unit).
+
+    `kwaainet status` is the source of truth for the node — the same command
+    an operator would type, so we can never report a state it would disagree
+    with. "Not running" is checked BEFORE "Running", because the former
+    contains the latter.
+    """
+    info = {"bin": _kwaai_bin(), "node_running": False, "node_pid": None,
+            "shard_running": False, "boot": _kwaai_boot_state(),
+            "unit_written": _kwaai_unit_file().exists(),
+            "shard_unit_exists": _kwaai_shard_unit_file().exists()}
+    if not info["bin"]:
+        return info
+    try:
+        r = subprocess.run([info["bin"], "status"], capture_output=True,
+                           text=True, timeout=30)
+        out = (r.stdout or "") + (r.stderr or "")
+    except Exception as e:
+        info["error"] = str(e)
+        return info
+    first = out.split("Shard:")[0] if "Shard:" in out else out
+    if "Not running" in first:
+        info["node_running"] = False
+    elif "Running" in first:
+        info["node_running"] = True
+    m = re.search(r"PID:\s*(\d+)", first)
+    if m:
+        info["node_pid"] = int(m.group(1))
+    # The shard line is separate from the node line — a node can be up with
+    # its shard down, and reporting one as the other hides the real problem.
+    if "Shard:" in out:
+        shard_line = out.split("Shard:", 1)[1].split("\n")[0]
+        if "Not running" not in shard_line:
+            info["shard_running"] = "Running" in shard_line
+    if info["shard_unit_exists"] and shutil.which("systemctl"):
+        try:
+            r2 = subprocess.run(["systemctl", "--user", "is-active", KWAAI_SHARD_UNIT],
+                                capture_output=True, text=True, timeout=15)
+            info["shard_unit_active"] = (r2.stdout or "").strip() == "active"
+        except Exception:
+            pass
+    return info
+
+
+def _kwaai_shard_ctl(action: str) -> tuple[bool, str]:
+    """start/stop/restart the shard-api unit — or skip it honestly.
+
+    A box with no shard-api unit is NOT a failure: plenty of boxes run the
+    node alone. And a unit left in `failed` by three rapid crashes is
+    RATE-LIMITED — systemd refuses the next start until `reset-failed`, which
+    is precisely the state masjid was in after its reboot.
+    """
+    if not sys.platform.startswith("linux") or not shutil.which("systemctl"):
+        return True, "shard-api: no systemd here — skipped"
+    if not _kwaai_shard_unit_file().exists():
+        return True, "shard-api: not installed on this box — skipped"
+    try:
+        if action in ("start", "restart"):
+            # Clear a rate-limit from an earlier crash loop FIRST, or the start
+            # is refused with "repeated too quickly" and reads as a NEW failure
+            # rather than the tail of an old one (masjid, 2026-12-13).
+            subprocess.run(["systemctl", "--user", "reset-failed", KWAAI_SHARD_UNIT],
+                           capture_output=True, timeout=15)
+        r = subprocess.run(["systemctl", "--user", action, KWAAI_SHARD_UNIT],
+                           capture_output=True, text=True, timeout=60)
+    except Exception as e:
+        return False, f"shard-api: {e}"
+    if r.returncode == 0:
+        return True, f"shard-api {action}ed"
+    err = ((r.stderr or r.stdout or "").strip().splitlines() or [""])[-1]
+    return False, f"shard-api {action} failed: {err[:120]}"
+
+
+def _kwaai_do(action: str) -> tuple[bool, str]:
+    """Run one verb against BOTH halves, in the order that works.
+
+    start/restart → NODE first (shard-api is its client and would fail
+                    immediately if it came up first);
+    stop          → SHARD-API first (it depends on the node being there).
+    """
+    info = _kwaai_probe()
+    if not info["bin"]:
+        return False, ("kwaainet not found on this box — install it first "
+                       "(or set KWAAINET_BIN)")
+    parts, ok_all = [], True
+    order = ("node", "shard") if action in ("start", "restart") else ("shard", "node")
+    for half in order:
+        if half == "node":
+            argv = [info["bin"]] + (["start", "--daemon"] if action == "start"
+                                    else [action])
+            try:
+                r = subprocess.run(argv, capture_output=True, text=True, timeout=180)
+            except Exception as e:
+                ok_all = False
+                parts.append(f"node {action} failed: {e}")
+                continue
+            if r.returncode == 0:
+                if action == "start":
+                    m = re.search(r"PID\s*[:=]?\s*(\d+)",
+                                  (r.stdout or "") + (r.stderr or ""))
+                    parts.append("node started" + (f" (PID {m.group(1)})" if m else ""))
+                else:
+                    parts.append(f"node {action}ed")
+            else:
+                ok_all = False
+                err = ((r.stderr or r.stdout or "").strip().splitlines() or [""])[-1]
+                parts.append(f"node {action} failed: {err[:140]}")
+        else:
+            sok, smsg = _kwaai_shard_ctl(action)
+            if not sok:
+                ok_all = False
+            parts.append(smsg)
+    return ok_all, " · ".join(parts)
+
+
+def _kwaai_boot_set(enable: bool) -> tuple[bool, str]:
+    """Write/enable (or disable) the boot unit for the KwaaiNet node."""
+    if not sys.platform.startswith("linux") or not shutil.which("systemctl"):
+        return False, "boot auto-start needs systemd (linux) — not available here"
+    bin_path = _kwaai_bin()
+    if enable and not bin_path:
+        return False, "kwaainet not found — nothing to start at boot"
+    unit = _kwaai_unit_file()
+    try:
+        if enable:
+            unit.parent.mkdir(parents=True, exist_ok=True)
+            unit.write_text(KWAAI_UNIT_TEMPLATE.format(
+                app=APP, bin=bin_path, shard_unit=KWAAI_SHARD_UNIT))
+            subprocess.run(["systemctl", "--user", "daemon-reload"],
+                           capture_output=True, timeout=30)
+            r = subprocess.run(["systemctl", "--user", "enable", KWAAI_NODE_UNIT],
+                               capture_output=True, text=True, timeout=30)
+            if r.returncode != 0:
+                err = ((r.stderr or r.stdout or "").strip().splitlines() or [""])[-1]
+                return False, f"enable failed: {err[:140]}"
+            return True, (f"will start at boot ({unit.name}) — and shard-api "
+                          f"is ordered after it")
+        if not unit.exists():
+            return True, "already not set to start at boot"
+        subprocess.run(["systemctl", "--user", "disable", KWAAI_NODE_UNIT],
+                       capture_output=True, text=True, timeout=30)
+        return True, ("will NOT start at boot — the unit file is kept, "
+                      "so re-enabling is one command")
+    except Exception as e:
+        return False, f"boot config failed: {e}"
+
+
+def _kwaai_ask_boot(action: str, explicit: str = "") -> bool | None:
+    """Ask whether to persist this at boot. None = leave the config alone.
+
+    Three laws, from the setup-script rules:
+      · `--boot yes|no` answers without asking (scripts, CI, "just do it");
+      · no TTY takes the DEFAULT silently — a prompt must never hang a pipe;
+      · a TTY gets the question.
+    The default follows the verb: you just STARTED it → yes; you just
+    STOPPED it → no. Asking "start at boot?" after a stop, with Y as the
+    default, would silently undo the stop at the next reboot.
+    """
+    e = str(explicit or "").strip().lower()
+    if e in ("yes", "y", "true", "1", "on"):
+        return True
+    if e in ("no", "n", "false", "0", "off"):
+        return False
+    default = action != "stop"
+    if not sys.stdin.isatty():
+        return default
+    print()
+    print("  Start KwaaiNet automatically at boot? "
+          "\033[2m(" + ("Y/n" if default else "y/N") + ")\033[0m")
+    try:
+        raw = input("  > ").strip().lower()
+    except EOFError:
+        return default
+    if not raw:
+        return default
+    return raw in ("y", "yes")
+
+
+def _kwaai_print_status(info: dict, as_json: bool) -> None:
+    if as_json:
+        print(json.dumps({"ok": True, **info}, indent=2, default=str))
+        return
+    if not info.get("bin"):
+        print(f"  \033[33m!\033[0m kwaainet is not installed on this box")
+        return
+    print(f"\n\033[1m{APP} kwaai\033[0m — KwaaiNet node + shard-api\n")
+    node = ("\033[32mrunning\033[0m" if info["node_running"]
+            else "\033[31mnot running\033[0m")
+    pid = f"  (PID {info['node_pid']})" if info.get("node_pid") else ""
+    print(f"  node       {node}{pid}")
+    if info.get("shard_running"):
+        print("  shard      \033[32mrunning\033[0m")
+    elif info.get("shard_unit_exists"):
+        active = ("\033[32mactive\033[0m" if info.get("shard_unit_active")
+                  else "\033[31minactive\033[0m")
+        print(f"  shard-api  {active} (unit installed)")
+    else:
+        print("  shard-api  \033[2mnot installed on this box\033[0m")
+    boot = info.get("boot", "disabled")
+    colour = {"enabled": "\033[32m", "disabled": "\033[2m"}.get(boot, "\033[2m")
+    print(f"  at boot    {colour}{boot}\033[0m"
+          + ("   ← written by this command" if info.get("unit_written") else ""))
+    print()
+    if info.get("error"):
+        print(f"  \033[33m!\033[0m status failed: {info['error']}")
+
+
+def cmd_kwaai(args) -> None:
+    """hivv kwaai [start|stop|restart|status] — the node AND its shard-api.
+
+    Local by default (this box). `--node <bee>` drives a REMOTE box through
+    the signed repair channel — the same door `hivv repair` uses, so it gets
+    the HMAC, ttl, nonce and op-allowlist gates for free instead of opening a
+    second, weaker way to push instructions at a bee.
+    """
+    action = str(getattr(args, "action", None) or "status").strip().lower()
+    if action not in KWAAI_ACTIONS:
+        die(f"unrecognised action {action!r} — use {' / '.join(KWAAI_ACTIONS)}")
+    as_json = bool(getattr(args, "json_output", False))
+    target = str(getattr(args, "node", "") or "").strip()
+    boot_arg = str(getattr(args, "boot", "") or "")
+
+    if target:
+        _kwaai_remote(target, action, boot_arg, as_json)
+        return
+
+    if action == "status":
+        _kwaai_print_status(_kwaai_probe(), as_json)
+        return
+
+    ok, msg = _kwaai_do(action)
+    if as_json:
+        if ok and not getattr(args, "no_boot", False):
+            boot = _kwaai_ask_boot(action, boot_arg)
+            if boot is not None:
+                _kwaai_boot_set(boot)
+        print(json.dumps({"ok": ok, "action": action, "message": msg,
+                          "state": _kwaai_probe()}, indent=2, default=str))
+        sys.exit(0 if ok else 1)
+
+    print(("  \033[32m✓\033[0m " if ok else "  \033[31m✗\033[0m ") + msg)
+    if not ok:
+        sys.exit(1)
+    # The ASK — the whole reason this command exists. Only after a SUCCESSFUL
+    # verb: offering to persist a change that did not happen is how a box ends
+    # up configured for a state it is not in.
+    if getattr(args, "no_boot", False):
+        return
+    boot = _kwaai_ask_boot(action, boot_arg)
+    if boot is None:
+        return
+    bok, bmsg = _kwaai_boot_set(boot)
+    print(("  \033[32m✓\033[0m " if bok else "  \033[31m✗\033[0m ") + bmsg)
+
+
+def _kwaai_remote(target: str, action: str, boot_arg: str, as_json: bool) -> None:
+    """Drive another bee's kwaainet over the signed repair channel.
+
+    Deliberately the SAME door `hivv repair` uses: it already carries the
+    node-secret HMAC, the ±300s freshness window, the one-shot nonce and the
+    op allowlist on BOTH sides. A bespoke door for "please start a daemon"
+    would be a strictly weaker path to the same effect.
+    """
+    if action == "status":
+        die(f"{APP} kwaai status reads THIS box — for a remote one: "
+            f"{APP} node {target}, or ssh in and run {APP} kwaai status there")
+    ops = [{"op": "kwaai", "action": action}]
+    if boot_arg:
+        ops[0]["boot"] = _kwaai_ask_boot(action, boot_arg) is True
+    body = json.dumps({"ops": ops, "ttl_s": 300,
+                       "reason": f"{APP} kwaai {action}"}).encode()
+    req = urllib.request.Request(
+        f"{HUB.rstrip('/')}/api/control/agents/{urllib.parse.quote(target)}/repair",
+        data=body, method="POST",
+        headers={"content-type": "application/json",
+                 "user-agent": f"{APP}/{VERSION}",
+                 "accept": "application/json"})
+    tok = _control_token()
+    if tok:
+        req.add_header("x-control-token", tok)
+    try:
+        with urllib.request.urlopen(req, timeout=25) as r:
+            out = json.loads(r.read() or b"{}")
+    except urllib.error.HTTPError as e:
+        detail = (e.read().decode(errors="replace") or "").strip()[:300]
+        if e.code in (401, 403):
+            die("control auth required — run from the hub host, or export "
+                "HIVV_CONTROL_TOKEN=<hub token>")
+        die(f"rejected (HTTP {e.code}): {detail}")
+    except Exception as e:
+        die(f"could not reach the hub: {e}")
+    if as_json:
+        print(json.dumps({"ok": True, "node": target, "action": action,
+                          "plan_id": out.get("plan_id"), "ops": out.get("ops")},
+                         indent=2))
+        return
+    ok(f"kwaai {action} queued for {target} (plan {out.get('plan_id')})")
+    print(f"  \033[2mit runs on that bee's next inbox poll — check: "
+          f"{APP} node {target}\033[0m")
+
+
 def cmd_hi(args) -> None:
     """Friendly greeter — quick chat round-trip."""
     print(f"\033[1m{APP}\033[0m hi! 👋  trying a quick round-trip...\n")
@@ -44166,6 +44587,23 @@ def build_parser() -> argparse.ArgumentParser:
     sp_nts.add_argument("--json", dest="json_output", action="store_true",
                         help="machine-readable output (pure JSON on stdout)")
 
+    # KwaaiNet — the node AND its shard-api, plus the boot unit neither has.
+    # The ASK about autostart is the point: kwaainet manages its own daemon
+    # but has no way to come back after a reboot, which is how masjid woke up
+    # with a working GPU and a dead mesh door (2026-12-13).
+    sp_kw = sub.add_parser("kwaai", help="start/stop/restart KwaaiNet — then ask whether to boot it automatically")
+    sp_kw.add_argument("action", nargs="?", default="status",
+                       choices=["start", "stop", "restart", "status"],
+                       help="what to do (default: status)")
+    sp_kw.add_argument("--node", default=None, metavar="BEE",
+                       help="drive a REMOTE bee over the signed repair channel")
+    sp_kw.add_argument("--boot", default="", choices=["", "yes", "no"],
+                       help="answer the autostart question without being asked")
+    sp_kw.add_argument("--no-boot", dest="no_boot", action="store_true",
+                       help="never touch the boot config")
+    sp_kw.add_argument("--json", dest="json_output", action="store_true",
+                       help="machine-readable output (pure JSON on stdout)")
+
     sp_cmds = sub.add_parser("commands",
                              help="self-describing index of every command + flags (AI fast path: --json)")
     sp_cmds.add_argument("--json", dest="json_output", action="store_true",
@@ -48393,6 +48831,7 @@ COMMANDS = _resolve_cmds({
     "balance":         "cmd_balance",
     "note":            "cmd_note",
     "notes":           "cmd_notes",
+    "kwaai":           "cmd_kwaai",
     "hi":              "cmd_hi",
     "thanks":          "cmd_thanks",
     "support":         "cmd_support",
@@ -49303,6 +49742,20 @@ def _print_sub_help(cmd: str) -> None:
                      "  notes arrive from an operator via: hivv note <bee> \"<message>\"\n"
                      "  they also print automatically before your next command (stderr only,\n"
                      "  so a --json run stays parseable) · clear dismisses them all",
+        "kwaai":    "start/stop/restart KwaaiNet — AND ask whether to boot it automatically\n"
+                     "  usage: hivv kwaai [start|stop|restart|status] [--node <bee>] [--boot yes|no] [--json]\n"
+                     "  e.g.  hivv kwaai start            start the node + shard-api, then ask about boot\n"
+                     "        hivv kwaai start --boot yes do it AND persist, no question (scripts)\n"
+                     "        hivv kwaai stop --boot no    stop it and keep it stopped after reboot\n"
+                     "        hivv kwaai start --node masjid   drive ANOTHER bee over the signed repair channel\n"
+                     "  it manages BOTH halves: the node (via kwaainet's own verbs) and\n"
+                     "  kwaainet-shard-api.service — in the order that works (node first on\n"
+                     "  start, shard-api first on stop, because it is the node's client).\n"
+                     "  the ASK writes the boot unit the node never had: kwaainet manages its\n"
+                     "  own daemon but has no autostart, so a reboot brings up shard-api alone\n"
+                     "  and it fails with 'node is not running' (masjid, 2026-12-13).\n"
+                     "  no TTY takes the default silently · --boot answers without asking ·\n"
+                     "  --no-boot never touches the boot config",
         "bees":      "table view of all bees in the hive 🐝\n  alias: nodes\n  flag: --json   output raw JSON",
         "bee":       "inspect a specific bee (hardware, models, location)\n  usage: hivv bee <name> [--json]\n  alias: node",
         "swarm":     "swarm a question to multiple models + bee-judge synthesis 🧠\n  usage: hivv swarm <question>\n  alias: hive-mind\n  flag: --json   full JSON output\n  flag: --quiet  verdict only",

@@ -656,7 +656,10 @@ const REPAIR_LLM_HOSTS = new Set(['0.0.0.0', '127.0.0.1']);
 // never be signed.
 const REPAIR_LLM_MIN = { threads: 0, np: 1, ctx: 1, ngl: 0 };
 const REPAIR_OPS = new Set(['cli_update', 'agent_restart', 'reap_duplicates', 'service_restart', 'selftest', 'llm_config',
-                            'bootstrap_user_install']);
+                            'bootstrap_user_install', 'kwaai']);
+// The ONE action a kwaai plan may carry. Closed on this side as well as the
+// bee's: a plan the hub can already see is bogus should never be signed.
+const KWAAI_ACTIONS = new Set(['start', 'stop', 'restart']);
 const REPAIR_UNITS = new Set(['llama.service', 'llama-server.service', 'ollama.service',
                               'mcp-bridge.service', 'mcp-web-server.service',
                               'kokoro-tts-server.service', 'whisper-stt-server.service']);
@@ -685,6 +688,21 @@ router.post('/agents/:nodeId/repair', express.json(), (req, res) => {
     // `force` is the operator's explicit, signature-covered authorization to
     // apply an update whose review verdict was "suspicious". Boolean only.
     if (name === 'cli_update') return { op: name, force: o.force === true };
+    // kwaai carries a closed action vocabulary plus an optional boot flag.
+    // This branch is NOT optional: without it the op falls through to
+    // `return { op: name }` below, which STRIPS `action` — the bee would then
+    // refuse its own plan for having no action, and the operator would see a
+    // failure they caused nowhere.
+    if (name === 'kwaai') {
+      const action = String(o.action || '');
+      if (!KWAAI_ACTIONS.has(action)) return null;
+      const out = { op: name, action: action };
+      if (o.boot !== undefined) {
+        if (typeof o.boot !== 'boolean') return null;
+        out.boot = o.boot;
+      }
+      return out;
+    }
     // llm_config carries its payload — the RESOURCE knobs only (see the
     // bee's REPAIR_LLM_KEYS). The bee re-validates every key/value with
     // the same _llm_config_coerce the local CLI uses; this gate just

@@ -587,10 +587,16 @@ class TestRepairAllowlist:
         # too old to update itself: it writes the CURRENT client into the
         # USER's own install (~/.local), never the root-owned one, and never
         # escalates privilege.
+        # kwaai = start/stop/restart the KwaaiNet daemon, carrying ONLY
+        # {action ∈ {start,stop,restart}, boot?: bool} — no argv, no shell,
+        # no unit name. It is the same class as selftest: a fixed effect the
+        # hub can name in advance, so a signed plan still cannot become a
+        # command. The closed action set is asserted on BOTH sides
+        # (test_kwaai_cmd.py + the hub's KWAAI_ACTIONS).
         assert hivv.REPAIR_OPS == {"cli_update", "agent_restart",
                                    "reap_duplicates", "service_restart",
                                    "selftest", "bootstrap_user_install",
-                                   "llm_config"}
+                                   "llm_config", "kwaai"}
 
     def test_the_hub_signs_the_same_allowlist(self):
         # The hub is what signs the plans — if its allowlist and the bee's

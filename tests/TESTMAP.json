@@ -529,6 +529,7 @@
   ],
   "api/routes/control-routes.js": [
    "api/tests/control-metrics.test.js",
+   "api/tests/kwaai-repair.test.js",
    "api/tests/note-door-http.test.js",
    "tests/test_hw_fingerprint.py",
    "tests/test_llm_build_tools.py"
@@ -833,6 +834,7 @@
    "tests/test_install_scope.py",
    "tests/test_installer_ci.py",
    "tests/test_key_encryption.py",
+   "tests/test_kwaai_cmd.py",
    "tests/test_lan_ip_truth.py",
    "tests/test_llm_build_tools.py",
    "tests/test_llm_factory.py",
@@ -1242,6 +1244,9 @@
   "api/tests/key-spend.test.js": [
    "api/lib/key-donation.js",
    "api/lib/router.js"
+  ],
+  "api/tests/kwaai-repair.test.js": [
+   "api/routes/control-routes.js"
   ],
   "api/tests/lan-ip-refresh.test.js": [],
   "api/tests/licenses.test.js": [
@@ -1848,6 +1853,9 @@
   ],
   "tests/test_knowledge_observatory.py": [
    "api"
+  ],
+  "tests/test_kwaai_cmd.py": [
+   "public_html/hivv-cli.py"
   ],
   "tests/test_lan_ip_truth.py": [
    "api/lib/orchestrator.js",
