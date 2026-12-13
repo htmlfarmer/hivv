@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**914 files** · **875 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**915 files** · **876 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -530,6 +530,7 @@ _live-gateway test suite (node:test — needs a running gateway)_
 - `api/tests/salah.test.js` — api/tests/salah.test.js — the salah SURFACE: attendance math + the route.
 - `api/tests/secret-store.test.js` — api/tests/secret-store.test.js — C2 secure secret storage.
 - `api/tests/share-card.test.js` — api/tests/share-card.test.js — C5: consent + markup, offline.
+- `api/tests/stream-termination.test.js` — api/tests/stream-termination.test.js — a stream must never end bare, and a
 - `api/tests/stream-usage.test.js` — api/tests/stream-usage.test.js — a STREAM that reports its usage.
 - `api/tests/suggestions.test.js` — api/tests/suggestions.test.js — pins the ONE suggestions engine.
 - `api/tests/system-metrics.test.js` — api/tests/system-metrics.test.js — the hub box's own metric history.

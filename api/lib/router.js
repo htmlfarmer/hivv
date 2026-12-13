@@ -764,6 +764,15 @@ class AIRouter {
 
     static LOCAL_TIMEOUT_MAX_MS = 45000;
     static LOCAL_TIMEOUT_GEN_MS = 15000;
+    // COLD FIRST FRAME — what the FIRST frame of the FIRST request this boot
+    // to a pair is held to. A cold bee pays its model load (llama.cpp /
+    // ollama layers to GPU: 20.7s measured on the serve, 2026-12-13 retest)
+    // BEFORE the first token, and the plain 15s generation budget kills
+    // exactly that load — the request dies, gets recorded as a timeout, and
+    // only the retry (rung 1 of the ladder, also 30s) survives it. Granted
+    // up front instead: the same 30s the ladder would buy anyway, on the
+    // one attempt that legitimately needs it.
+    static LOCAL_TIMEOUT_COLD_MS = 30000;
 
     _localTimeoutMs(options, st) {
         const base = options.timeout || 15000;
@@ -819,6 +828,36 @@ class AIRouter {
             if (rungs === 0) return base;
             return Math.min(base * Math.pow(2, rungs), AIRouter.LOCAL_TIMEOUT_MAX_MS);
         } catch (_e) { return base; }
+    }
+
+    // ── COLD FIRST FRAME ──────────────────────────────────────────────────────
+    // The budget up to the FIRST upstream frame, for the first request this
+    // boot to a pair. _localTimeoutMs is deliberately untouched: the ladder,
+    // the prompt sizing and every warm-cache pin stay exactly as they were —
+    // only the pre-first-frame deadline of a NEVER-ATTEMPTED pair grows.
+    //
+    // Why here and not in _localTimeoutMs: a cold load costs time between
+    // "request sent" and "first frame" (the header timer and the body
+    // deadline below), and NOTHING after it — once words are flowing the
+    // model is loaded, so the per-chunk idle deadline keeps its normal
+    // budget. And why never-attempted: after a gateway boot the perf map is
+    // rehydrated from the DB, so yesterday's warm numbers cannot tell us the
+    // model on the bee is loaded RIGHT NOW. _lastAttempt can — this process
+    // has never put a request on this pair.
+    //
+    // Three laws it keeps:
+    //   · only the PLAIN generation budget (15000) is extended — a caller
+    //     that asked for its own tighter leash (250ms in tests, pinned
+    //     calls) keeps it verbatim;
+    //   · a ladder rung (30000+) already carries its own history and is
+    //     returned untouched — never shrunk, never double-extended;
+    //   · bounded: once per pair per boot, then _noteAttempt marks it.
+    _firstFrameMs(budgetMs, pairKey) {
+        try {
+            if (budgetMs !== AIRouter.LOCAL_TIMEOUT_GEN_MS) return budgetMs;
+            if (this._lastAttempt && this._lastAttempt.get(pairKey)) return budgetMs;
+            return AIRouter.LOCAL_TIMEOUT_COLD_MS;
+        } catch (_e) { return budgetMs; }
     }
 
     // ── STARVATION FLOOR — how long since anyone tried this pair? ────────────
@@ -2662,6 +2701,54 @@ class AIRouter {
             // handler threw a ReferenceError, so the very record that would
             // have shown "our budget expired" was the one that got lost.
             let budgetMs = options.timeout || 15000;
+            // STREAM-TERMINATION STATE for THIS candidate — declared OUTSIDE
+            // the try for the same reason as budgetMs: the catch must be able
+            // to close a stream the try opened, and a `const` inside the try
+            // is not in scope there.
+            //
+            // clientOpen is the line in the sand: once ANY byte has been
+            // written to the client the response is committed (headers are
+            // on the wire) and failover can only mash a second bee's answer
+            // onto a half-delivered one — on a raw response it cannot even
+            // do that (setHeader-after-send throws). Until then, rotation is
+            // free.
+            let clientOpen = false;
+            let sawFinishReason = false;
+            // The deadline the FIRST frame is held to (the cold extension
+            // lives here, not in _localTimeoutMs, so every existing budget
+            // pin — the ladder, the prompt sizing, the warm cache — stays
+            // exactly as it was).
+            let firstFrameMs = budgetMs;
+            // Whether an upstream frame ever ARRIVED (even one this loop
+            // dropped): it says which deadline was armed when an abort fired
+            // — the first-frame timers before it, the per-chunk idle timer
+            // after it — so the recorded latency names the wait we actually
+            // made.
+            let firstChunkSeen = false;
+            // THE ONE EXIT for a stream that has opened: whatever the client
+            // needs to see the answer as COMPLETE — the optional stats frame,
+            // a finish_reason frame synthesized when the upstream died
+            // without ever sending one, then `data: [DONE]`, then end. A
+            // stream that ends bare is a stream a strict client (OpenCode)
+            // rejects and retries: "OpenAI Chat stream ended without
+            // finish_reason" — the retry that cost the cold run ~20s
+            // (2026-12-13 retest).
+            const _closeStream = (statsLine) => {
+                if (!clientOpen) return;
+                try {
+                    // stats first, then the finish, then [DONE] — the same
+                    // order a HEALTHY upstream produces (its finish frame is
+                    // forwarded during the loop, stats and [DONE] follow), so
+                    // a client cannot tell a synthesized terminator from a
+                    // real one by position.
+                    if (statsLine) streamToRes.write(statsLine + '\n\n');
+                    if (!sawFinishReason) {
+                        streamToRes.write('data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\n');
+                    }
+                    streamToRes.write('data: [DONE]\n\n');
+                    streamToRes.end();
+                } catch (_e) { /* client already gone */ }
+            };
             try {
                 const controller = new AbortController();
                 // Per-candidate budget. _statFor reads the SAME map the ranking
@@ -2670,11 +2757,14 @@ class AIRouter {
                 const pairKey = this.stickyKeyFor(local);
                 const st = this._statFor(measured, this._routeLabel(local), pairKey);
                 budgetMs = this._localTimeoutMs(options, st);
+                // COLD FIRST FRAME — read BEFORE _noteAttempt, which is what
+                // marks this pair as attempted for the rest of the boot.
+                firstFrameMs = this._firstFrameMs(budgetMs, pairKey);
                 // BEFORE the fetch: a timeout, a refusal and a success all reset
                 // the starvation clock, so a candidate that cannot answer waits
                 // its turn like any other instead of monopolising every request.
                 this._noteAttempt(pairKey);
-                const timer = setTimeout(() => controller.abort(), budgetMs);
+                const timer = setTimeout(() => controller.abort(), firstFrameMs);
 
                 const lastUserMessage = messages.filter(m => m.role === 'user').pop();
                 const messageText = lastUserMessage?.content || '';
@@ -2819,7 +2909,10 @@ class AIRouter {
                 // 2026-12-05 — provider frame received, then 45s of silence,
                 // client hung). NOTHING has been written to the client yet,
                 // so a stall here can still fail over to the next candidate.
-                const bodyTimer = setTimeout(() => controller.abort(), budgetMs);
+                // Held to firstFrameMs: this is where a cold model load
+                // lives (request → first frame), and it must not be cut off
+                // at the plain generation budget.
+                const bodyTimer = setTimeout(() => controller.abort(), firstFrameMs);
                 const reader = response.body.getReader();
                 let firstChunk;
                 try {
@@ -2830,10 +2923,11 @@ class AIRouter {
                 if (!firstChunk || firstChunk.done) {
                     // 200 with an empty body is not an answer either.
                     this.perf?.record({ node: this._routeLabel(local), model: AIRouter._prettyModel(local.model),
-                                        ok: false, timeout: true, latencyMs: budgetMs });
+                                        ok: false, timeout: true, latencyMs: firstFrameMs });
                     console.log(`Local ${local.name} (${local.url}) sent headers then no data — failing over`);
                     continue;
                 }
+                firstChunkSeen = true;
 
                 const routeNode = this._routeLabel(local);
                 const routeModel = AIRouter._prettyModel(modelName || local.model || 'local');
@@ -2845,41 +2939,56 @@ class AIRouter {
                     attrs: { via: 'direct', node: routeNode, model: routeModel, route_mode: (options.route && options.route.mode) || undefined },
                 });
 
-                streamToRes.setHeader('X-AI-Provider', local.model || local.name);
-                streamToRes.setHeader('X-Hivv-Answered-By', `${routeNode}/${routeModel} (direct)`);
-                // The physical-horizon verdict (the edge/horizon problem):
-                // warn whenever this answer leaves walkable, verifiable space.
-                const hor1 = horizonLib.classify({
-                    isLocal: this._isLocalUrl(local.url),
-                    isPeer: !!local.nodeId,
-                    isPrivatePath: this._isPrivateAddress(this._addressOf(local, this._nodeForTarget(local))),
-                    nodeLoc: (this._nodeForTarget(local) || {}).location || null,
-                    hubLoc: this._hubLocation(),
-                });
-                try { streamToRes.setHeader('X-Hivv-Horizon', horizonLib.header(hor1)); } catch (_e) {}
-                // Signed route receipt (Phase 6): attribution only — the
-                // stream has not produced an answer body yet. The horizon
-                // verdict is INSIDE the signature — unstrippable.
-                try {
-                    const rcpt = identityLib.routeReceiptHeader({
-                        answeredBy: `${routeNode}/${routeModel} (direct)`,
-                        transport: 'direct',
-                        horizon: hor1,
-                    });
-                    if (rcpt) streamToRes.setHeader('X-Hivv-Receipt', rcpt);
-                } catch (_e) {}
-                if (options.policyReceipt) { try { streamToRes.setHeader('X-Hivv-Policy', options.policyReceipt); } catch (_e) {} }
-                streamToRes.setHeader('Content-Type', 'text/event-stream');
-                streamToRes.setHeader('Cache-Control', 'no-cache');
-                streamToRes.setHeader('Connection', 'keep-alive');
-                streamToRes.setHeader('X-Accel-Buffering', 'no'); // Disable nginx buffering
-
-                // Send provider info as first SSE event (so client knows which node is responding).
-                // X-Hivv-Plain:1 suppresses custom frames for strict OpenAI clients (OpenCode).
+                // THE RESPONSE COMMITS HERE — and only here. Everything
+                // (headers, the provider marker, the receipt) used to be
+                // written the moment the FIRST upstream chunk arrived, which
+                // committed the response before the stream had proven it could
+                // answer: a bee that then died with no frames left the client
+                // with a bare stream (the provider frame was the only thing it
+                // ever saw), and every later candidate threw on
+                // setHeader-after-send, so failover was structurally unable to
+                // save it. Lazy opening keeps rotation free until a REAL frame
+                // reaches for the wire.
                 const providerName = local.name || local.model || 'unknown';
-                if (!options.plainStream) {
-                    streamToRes.write(`data: {"hivv_provider":"${providerName}"}\n\n`);
-                }
+                const openClient = () => {
+                    if (clientOpen) return;
+                    clientOpen = true;
+                    streamToRes.setHeader('X-AI-Provider', local.model || local.name);
+                    streamToRes.setHeader('X-Hivv-Answered-By', `${routeNode}/${routeModel} (direct)`);
+                    // The physical-horizon verdict (the edge/horizon problem):
+                    // warn whenever this answer leaves walkable, verifiable space.
+                    const hor1 = horizonLib.classify({
+                        isLocal: this._isLocalUrl(local.url),
+                        isPeer: !!local.nodeId,
+                        isPrivatePath: this._isPrivateAddress(this._addressOf(local, this._nodeForTarget(local))),
+                        nodeLoc: (this._nodeForTarget(local) || {}).location || null,
+                        hubLoc: this._hubLocation(),
+                    });
+                    try { streamToRes.setHeader('X-Hivv-Horizon', horizonLib.header(hor1)); } catch (_e) {}
+                    // Signed route receipt (Phase 6): attribution only — the
+                    // stream has not produced an answer body yet. The horizon
+                    // verdict is INSIDE the signature — unstrippable.
+                    try {
+                        const rcpt = identityLib.routeReceiptHeader({
+                            answeredBy: `${routeNode}/${routeModel} (direct)`,
+                            transport: 'direct',
+                            horizon: hor1,
+                        });
+                        if (rcpt) streamToRes.setHeader('X-Hivv-Receipt', rcpt);
+                    } catch (_e) {}
+                    if (options.policyReceipt) { try { streamToRes.setHeader('X-Hivv-Policy', options.policyReceipt); } catch (_e) {} }
+                    streamToRes.setHeader('Content-Type', 'text/event-stream');
+                    streamToRes.setHeader('Cache-Control', 'no-cache');
+                    streamToRes.setHeader('Connection', 'keep-alive');
+                    streamToRes.setHeader('X-Accel-Buffering', 'no'); // Disable nginx buffering
+
+                    // Provider info as the FIRST SSE event (so the client knows
+                    // which node is responding).
+                    // X-Hivv-Plain:1 suppresses custom frames for strict OpenAI clients (OpenCode).
+                    if (!options.plainStream) {
+                        streamToRes.write(`data: {"hivv_provider":"${providerName}"}\n\n`);
+                    }
+                };
 
                 const decoder = new TextDecoder();
                 let totalTokens = 0;
@@ -3008,6 +3117,14 @@ class AIRouter {
                                 }
                             }
 
+                            // THE FINISH — counted only now, AFTER the drop
+                            // above: a frame this loop throws away must not
+                            // claim the stream terminated for the client, and a
+                            // stream that never carries a forwarded finish frame
+                            // is the one strict clients (OpenCode) reject as
+                            // "ended without finish_reason".
+                            if (choice?.finish_reason) sawFinishReason = true;
+
                             // Stringify LAST: every mutation above (model-name
                             // sanitize, the reasoning strip) has to happen before
                             // this line, or the frame written to the client is the
@@ -3023,6 +3140,9 @@ class AIRouter {
                         // Non-SSE line — could be a complete JSON response (tool_calls come in non-streaming)
                         try {
                             const parsed = JSON.parse(line);
+                            // Non-streaming body: the finish lives on choices[0]
+                            // of the message shape — same law as the delta shape.
+                            if (parsed.choices?.[0]?.finish_reason) sawFinishReason = true;
                             if (parsed.choices?.[0]?.delta?.content) {
                                 totalTokens++;
                                 if (!firstTokenAt) firstTokenAt = Date.now();
@@ -3061,6 +3181,10 @@ class AIRouter {
                             }
                         } catch {}
                     }
+                    // THE FIRST REAL FRAME opens the response (headers +
+                    // provider marker — see openClient). Until this line the
+                    // candidate can still be rotated away from.
+                    openClient();
                     // SSE events are separated by a BLANK line — spec-compliant
                     // decoders (OpenCode, OpenAI SDKs) treat the whole stream as one
                     // event otherwise, concatenating every JSON payload.
@@ -3090,6 +3214,24 @@ class AIRouter {
                 // thinking phase here or the feed would show a bee still thinking
                 // forever. No-op when content already closed it.
                 _emitThinkDone();
+
+                // THE DEAD-STREAM LAW — a stream that produced NOTHING never
+                // opened the client (openClient is lazy), so the response is
+                // still un-committed and the NEXT candidate can take the
+                // request. This is the fast fail: the upstream has already
+                // closed, so rotation costs no budget at all — and the client
+                // never sees a bare stream end. Before this, the provider
+                // marker alone committed the response, this loop wrote
+                // [DONE] regardless of finish_reason, and a strict client
+                // read the result as "stream ended without finish_reason"
+                // and retried the whole request (~20s, 2026-12-13 retest).
+                if (!clientOpen) {
+                    const deadMs = Math.round(Date.now() - startTime);
+                    this.perf?.record({ node: routeNode, model: routeModel,
+                                        ok: false, latencyMs: deadMs });
+                    console.log(`Local ${local.name} (${local.url}): stream ended with no frames — rotating to the next candidate`);
+                    continue;
+                }
 
                 // Calculate tokens/sec
                 const elapsed = (Date.now() - startTime) / 1000;
@@ -3146,14 +3288,13 @@ class AIRouter {
                 this._creditAnswer(local, { tokens: totalTokens, transport: 'direct', model: routeModel });
                 this._stickySet(options, `${routeNode}::${AIRouter._prettyModel(local.model || 'local')}`);
 
-                // Send stats as a final SSE event before [DONE]
-                if (!options.plainStream) {
-                    streamToRes.write(`data: {"hivv_stats":{"tokens_per_sec":${tokensPerSec},"total_tokens":${totalTokens},"elapsed_ms":${Math.round(elapsed * 1000)}}}\n\n`);
-                }
-                // Standard OpenAI terminator — strict clients (OpenCode) need it
-                streamToRes.write('data: [DONE]\n\n');
-
-                streamToRes.end();
+                // THE TERMINATOR, through the ONE exit: the stats frame
+                // (custom, suppressed by X-Hivv-Plain), a finish_reason frame
+                // synthesized when the upstream closed cleanly without one
+                // (mid-answer death), then the standard OpenAI `data: [DONE]`
+                // — strict clients (OpenCode) need all of it.
+                _closeStream(options.plainStream ? null
+                    : `data: {"hivv_stats":{"tokens_per_sec":${tokensPerSec},"total_tokens":${totalTokens},"elapsed_ms":${Math.round(elapsed * 1000)}}}`);
 
                 return { ok: true, provider: local.model || local.name, tokensPerSec, totalTokens,
                          servedModel: routeModel,
@@ -3166,6 +3307,31 @@ class AIRouter {
                 // (see perf.record). Node names the abort "This operation was
                 // aborted"; a signal from AbortSignal.timeout says "aborted".
                 const timedOut = /abort/i.test(msg);
+
+                // THE CLIENT ALREADY HAS BYTES — the response committed the
+                // moment the first real frame was forwarded (openClient), so
+                // rotation is no longer available: another candidate's
+                // setHeader throws on a raw response, and even where it does
+                // not (the tool-stream interceptor swallows it) a second
+                // bee's answer would be MASHED onto a half-delivered one.
+                // So: terminate instead — a synthesized finish_reason, [DONE],
+                // end — and report the interruption so routeWithFailover does
+                // not hand this client to yet another transport. This is the
+                // exact shape that used to end the stream bare and make
+                // OpenCode retry: "stream ended without finish_reason".
+                if (clientOpen) {
+                    console.log(`Local ${local.name} (${local.url}) stream interrupted mid-answer: ${msg}`);
+                    this.perf?.record({ node: this._routeLabel(local), model: AIRouter._prettyModel(local.model),
+                                        ok: false, timeout: timedOut,
+                                        // After the first frame the only deadline
+                                        // still armed is the per-chunk idle timer,
+                                        // which fires at budgetMs.
+                                        latencyMs: timedOut ? budgetMs : 0 });
+                    _closeStream(null);
+                    return { ok: false, interrupted: true,
+                             error: `stream interrupted: ${msg}`,
+                             provider: local.model || local.name };
+                }
 
                 // CONNECTION-LEVEL and we still have an address to try: retry
                 // THIS bee on its other address rather than moving on. Cheap
@@ -3193,10 +3359,14 @@ class AIRouter {
                 // optimistic number for a pair whose actual behaviour is
                 // "exceeds the cap" (yalla: lat 3967ms while every real
                 // attempt ran past 15s).
+                // Which deadline was armed: the first-frame timers (header +
+                // body) before any frame arrived, the per-chunk idle timer
+                // after — the number recorded is the wait we actually made.
+                const cutAtMs = firstChunkSeen ? budgetMs : firstFrameMs;
                 this.perf?.record({ node: this._routeLabel(local), model: AIRouter._prettyModel(local.model),
-                                    ok: false, timeout: timedOut, latencyMs: timedOut ? budgetMs : 0 });
+                                    ok: false, timeout: timedOut, latencyMs: timedOut ? cutAtMs : 0 });
                 if (timedOut) {
-                    console.log(`[ROUTE] ${local.name} exceeded its ${budgetMs}ms budget for a ~${options.promptEst || 0}-token prompt`);
+                    console.log(`[ROUTE] ${local.name} exceeded its ${cutAtMs}ms deadline for a ~${options.promptEst || 0}-token prompt`);
                 }
             }
         }
@@ -3908,6 +4078,12 @@ class AIRouter {
                 trace: options.trace,
             });
             if (localRes.ok) {return localRes;}
+            // A stream that ALREADY STARTED (partial content reached the
+            // client) was closed by tryLocalAI with a proper terminator —
+            // it must NOT be handed to another transport, which would write
+            // into a half-answered stream (and on a raw response, throw on
+            // setHeader-after-send and leave the client with a bare end).
+            if (localRes.interrupted) {return localRes;}
 
             const localKeyRes = await this.tryLocalProviderKeys(messages, streamToRes);
             if (localKeyRes.ok) {return localKeyRes;}
