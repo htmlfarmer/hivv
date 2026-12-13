@@ -201,7 +201,53 @@ function isChatUrl(url) {
     }
 }
 
+// ── CONTEXT FAST-REJECT (the 15-minute 35k-prompt retest) ───────────────────
+//
+// A ~35k-token prompt through the dial shim took ~15 MINUTES end-to-end:
+// every small-ctx candidate was DIALLED and timed out before the hub — which
+// TRIMS and answered in ~2.2s — was finally reached. Multi-hop rotation
+// (a1abfd9) works, but nothing on the ladder could fast-reject a prompt it
+// provably cannot hold. The estimate ALREADY rides this door (`prompt_est`,
+// the shim's len(raw)//4 of the whole body — tools schemas included), so the
+// ladder can know BEFORE dialling.
+//
+// THE RULE: skip a direct candidate when `prompt_est > ctx * 0.8` — the 20%
+// is the room the chat template, the system preamble and the answer itself
+// still need after the prompt (the OpenCode payload measured 3474
+// prompt_tokens for a trivial ask).
+//
+// THREE LAWS, all fail-safe:
+//   · ctx === 0 is UNKNOWN, never SMALL: an unknown candidate is KEPT.
+//     Skipping every unknown would empty the ladder — and "skip everything"
+//     is how a fast-reject turns into an outage.
+//   · with NO fallback to answer with (hasFallback !== true), an all-skipped
+//     ladder returns the ORIGINAL list: never hand back zero candidates.
+//   · the caller decides what "fallback" means; at the dial door the hub
+//     candidate is appended UNCONDITIONALLY, so all-directs-skipped → hub
+//     alone is CORRECT (the hub trims — proven 200 in ~2.2s).
+//
+// Returns { kept, skipped: [{ target, ctx }] } — skipped is for the log line
+// and the summary count, never silent.
+function skipOversized(targets, promptEst, ctxOf, opts = {}) {
+    const est = Number(promptEst) || 0;
+    if (!(est > 0) || !Array.isArray(targets) || !targets.length) {
+        return { kept: targets, skipped: [] };
+    }
+    const kept = [];
+    const skipped = [];
+    for (const t of targets) {
+        let ctx = 0;
+        try { ctx = Number(ctxOf(t)) || 0; } catch (_e) { ctx = 0; }
+        if (ctx > 0 && est > ctx * 0.8) skipped.push({ target: t, ctx });
+        else kept.push(t);
+    }
+    if (!kept.length && skipped.length && opts.hasFallback !== true) {
+        return { kept: targets, skipped: [] };   // never an empty ladder
+    }
+    return { kept, skipped };
+}
+
 module.exports = {
     isVpnAddr, ourVpnIp, dialHost, dialUrls, normalizeChatUrl, isChatUrl,
-    _resetCache, VPN_BITS,
+    skipOversized, _resetCache, VPN_BITS,
 };

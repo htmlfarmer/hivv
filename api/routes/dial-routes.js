@@ -43,6 +43,41 @@ function _mintTicket(nodeId) {
   return Buffer.from(JSON.stringify({ n: nodeId, e: exp, s: sig })).toString('base64url');
 }
 
+// The context window a DIRECT candidate can actually hold — cheapest truth
+// first, 0 = UNKNOWN (an unknown candidate is NEVER skipped; see
+// dial.skipOversized). The 15-minute 35k-prompt retest: every small-ctx
+// candidate used to be dialled and timed out before the hub (which trims)
+// was reached, and this door already RECEIVES prompt_est — the ladder can
+// know before it dials.
+const LOCAL_CTX_FALLBACK = 16384; // the measured common case for a hub-local
+                                 // llama.cpp slot when nothing publishes one
+function _candidateCtx(t) {
+  if (!t) return 0;
+  // 1. the endpoint row's own hint, if discovery/ops ever attached one.
+  const row = Number(t.ctx ?? t.n_ctx ?? t.context_length ?? 0) || 0;
+  if (row > 0) return row;
+  // 2. the PUBLISHED window (heartbeat local_models[].ctx_slot): the bee's
+  //    real slot size, which a model NAME cannot tell you — "-c 4096 -np 4"
+  //    is four 1024-token slots behind a name the table calls 32768. Works
+  //    for peers AND for hub-local targets once this box is a registered bee.
+  try {
+    if (typeof aiRouter?._publishedCtxSlot === 'function') {
+      const pub = Number(aiRouter._publishedCtxSlot(t)) || 0;
+      if (pub > 0) return pub;
+    }
+  } catch (_e) { /* unknown, not small */ }
+  // 3. a HUB-LOCAL endpoint with nothing published: the conservative default
+  //    (the measured common case). Only loopback gets this — a remote/peer
+  //    candidate with no published ctx stays UNKNOWN (never skipped: skipping
+  //    every unknown would empty the ladder).
+  try {
+    if (typeof aiRouter?._isLocalUrl === 'function' && aiRouter._isLocalUrl(t.url)) {
+      return LOCAL_CTX_FALLBACK;
+    }
+  } catch (_e) { /* fall through */ }
+  return 0;
+}
+
 // Bearer → user principal (same contract as /v1/chat/completions A2 auth).
 async function _principal(req) {
   const h = req.headers.authorization || '';
@@ -89,6 +124,23 @@ router.post('/dial', async (req, res) => {
       promptEst, tools, principal,
     });
 
+    // ── CONTEXT FAST-REJECT (the 15-minute 35k-prompt retest) ───────────
+    // prompt_est is the shim's len(raw)//4 of the WHOLE body (tools
+    // included), so a direct candidate whose window provably cannot hold it
+    // is SKIPPED here — not dialled, timed out and only then rotated past
+    // (the ~10 extra peer hops before the hub, which trims, was reached at
+    // 23:56). Unknown ctx is never skipped, and the hub below is appended
+    // UNCONDITIONALLY (hasFallback: true) — all directs skipped ⇒ the
+    // ladder IS the hub, which is exactly correct.
+    const dialId = crypto.randomBytes(8).toString('hex');
+    const { kept: orderKept, skipped } = dialLib.skipOversized(
+      ordered, promptEst, _candidateCtx, { hasFallback: true });
+    for (const s of skipped) {
+      const t = s.target;
+      const label = t.name || t.nodeId || t.url || 'candidate';
+      console.log(`[DIAL] ${dialId} prompt_est=${promptEst} > ${label} ctx=${s.ctx} → skipping`);
+    }
+
     // THE ENDPOINT THE SHIM WILL ACTUALLY POST TO (found 2026-12-10).
     // `t.url` used to be handed out VERBATIM, and an env-seeded
     // `http://localhost:8090/v1/models` is not a slower candidate — it is
@@ -100,7 +152,7 @@ router.post('/dial', async (req, res) => {
     // the same endpoint twice.
     const seenEndpoints = new Set();
     const candidates = [];
-    for (const t of ordered) {
+    for (const t of orderKept) {
       if (candidates.length >= 6) break;
       const endpoint = dialLib.normalizeChatUrl(t.url);
       if (!dialLib.isChatUrl(endpoint) || seenEndpoints.has(endpoint)) continue;
@@ -125,10 +177,12 @@ router.post('/dial', async (req, res) => {
       ticket: _mintTicket('hub'),
     });
 
-    const dialId = crypto.randomBytes(8).toString('hex');
     console.log(`[DIAL] ${dialId} shim=${shim} mode=${mode} prompt_est=${promptEst} `
       + `tools=${tools} → ${candidates.length} candidate(s) `
-      + `(${candidates.map(c => c.transport === 'hub' ? 'hub' : c.node_id).join(',')})`);
+      + `(${candidates.map(c => c.transport === 'hub' ? 'hub' : c.node_id).join(',')})`
+      + (skipped.length
+        ? ` · skipped ${skipped.length} oversized (ctx < ${Math.ceil(promptEst / 0.8)})`
+        : ''));
     res.json({ v: 1, dial_id: dialId, candidates });
   } catch (e) {
     console.log(`[DIAL] dial failed: ${e.message}`);

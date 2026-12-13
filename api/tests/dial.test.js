@@ -590,3 +590,161 @@ test('ourVpnIp() is a string and never throws (live interface scan)', () => {
   // second call is served from cache and agrees
   assert.equal(dial.ourVpnIp(), ip);
 });
+
+// ── L7: CONTEXT FAST-REJECT — an oversized prompt never dials a bee that
+//        cannot hold it (the 15-minute 35k-prompt retest, 2026-12-13) ────
+//
+// A ~35k-token prompt through the shim took ~15 minutes end-to-end: every
+// small-ctx candidate was dialled and timed out before the hub — which
+// TRIMS and answers in ~2.2s — was reached. `prompt_est` already rides this
+// door (the shim's len(raw)//4 of the WHOLE body), so the ladder can know
+// BEFORE dialling. THE RULE: skip a direct candidate when
+// prompt_est > ctx * 0.8. Unknown ctx is never skipped; the hub is always
+// appended, so an all-skipped ladder is the hub alone — correct.
+
+// The door with a CONFIGURABLE prompt_est (dialOnce above hardcodes 100).
+async function dialWithEst(entries, promptEst, extra = {}) {
+  DialRoutes.inject(null, fakeDialRouter(entries), null);
+  const res = await fetch(dialBase + '/api/route/dial', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      mode: 'balanced', prompt_est: promptEst, shim: 'test-shim',
+      shim_host: os.hostname(),   // same box → localhost candidates are kept
+      ...extra,
+    }),
+  });
+  assert.equal(res.status, 200, 'the dial door must answer');
+  return res.json();
+}
+
+const directsOf = (data) =>
+  data.candidates.filter((c) => c.transport === 'direct').map((c) => c.endpoint);
+const hubLast = (data) => data.candidates[data.candidates.length - 1];
+
+test('(a) prompt_est small → every candidate present, hub last (unchanged)', async () => {
+  const data = await dialWithEst([
+    { url: 'http://localhost:8090/v1/chat/completions', name: 'local-1', provider: 'local' },
+    { url: 'http://192.168.1.33:8080/v1/chat/completions', name: 'masjid', nodeId: 'masjid', model: 'gemma-4-E2B' },
+    { url: 'http://100.86.132.95:8080/v1/chat/completions', name: 'yalla', nodeId: 'yalla', model: 'gemma-4-E2B' },
+  ], 100);
+  assert.equal(directsOf(data).length, 3,
+    'a small prompt must keep the whole ladder: ' + JSON.stringify(directsOf(data)));
+  assert.equal(hubLast(data).transport, 'hub');
+});
+
+test('(b) prompt_est=25000 skips small-ctx directs, keeps a 32768 one, hub last', async () => {
+  const data = await dialWithEst([
+    // no ctx anywhere → the LOCAL default (16384) → 25000 > 13107 → skip
+    { url: 'http://localhost:8090/v1/chat/completions', name: 'local-1', provider: 'local' },
+    // a local that PUBLISHES a window big enough → kept
+    { url: 'http://localhost:9090/v1/chat/completions', name: 'big-local', provider: 'local', ctx: 32768 },
+    // a peer that publishes ctx_slot=16384 → skip
+    { url: 'http://192.168.1.33:8080/v1/chat/completions', name: 'masjid', nodeId: 'masjid', model: 'gemma-4-E2B', ctx: 16384 },
+    // a peer with NO published ctx → unknown → NEVER skipped (law 1)
+    { url: 'http://100.86.132.95:8080/v1/chat/completions', name: 'yalla', nodeId: 'yalla', model: 'gemma-4-E2B' },
+  ], 25000);
+  const eps = directsOf(data);
+  assert.ok(!eps.includes('http://localhost:8090/v1/chat/completions'),
+    'a 16384 local must not be dialled for a 25k prompt: ' + JSON.stringify(eps));
+  assert.ok(!eps.includes('http://192.168.1.33:8080/v1/chat/completions'),
+    'a peer publishing ctx_slot=16384 must be skipped too: ' + JSON.stringify(eps));
+  assert.ok(eps.includes('http://localhost:9090/v1/chat/completions'),
+    'a localhost with ctx=32768 CAN hold 25000 (0.8×32768=26214) and must stay: '
+    + JSON.stringify(eps));
+  assert.ok(eps.includes('http://100.86.132.95:8080/v1/chat/completions'),
+    'a ctx-unknown peer must NOT be skipped (skipping unknowns empties the ladder): '
+    + JSON.stringify(eps));
+  assert.equal(hubLast(data).transport, 'hub', 'the hub must stay LAST');
+});
+
+test('(b2) prompt_est=35000 — even a 32768 window cannot hold it, so it goes too', async () => {
+  // The measured case. NOTE: a 32768 window cannot hold a 35k prompt
+  // OUTRIGHT (35000 > 32768), so under the rule (prompt_est > ctx*0.8)
+  // it is skipped as well — keeping it would dial a guaranteed overflow.
+  const data = await dialWithEst([
+    { url: 'http://localhost:8090/v1/chat/completions', name: 'local-1', provider: 'local' },
+    { url: 'http://localhost:9090/v1/chat/completions', name: 'big-local', provider: 'local', ctx: 32768 },
+    { url: 'http://192.168.1.33:8080/v1/chat/completions', name: 'masjid', nodeId: 'masjid', model: 'gemma-4-E2B', ctx: 16384 },
+  ], 35000);
+  assert.deepEqual(directsOf(data), [],
+    'nothing on this box can hold 35k: ' + JSON.stringify(directsOf(data)));
+  assert.equal(data.candidates.length, 1, 'the ladder must be the hub alone');
+  assert.equal(hubLast(data).transport, 'hub');
+});
+
+test('(c) prompt_est huge → ONLY the hub survives (all known-ctx directs skipped)', async () => {
+  const data = await dialWithEst([
+    { url: 'http://localhost:8090/v1/chat/completions', name: 'local-1', provider: 'local' },
+    { url: 'http://localhost:9090/v1/chat/completions', name: 'big-local', provider: 'local', ctx: 32768 },
+    { url: 'http://192.168.1.33:8080/v1/chat/completions', name: 'masjid', nodeId: 'masjid', model: 'gemma-4-E2B', ctx: 16384 },
+  ], 47250);   // the audited prompt_est from the 15-minute retest
+  assert.deepEqual(directsOf(data), [],
+    'every direct is too small for 47250: ' + JSON.stringify(directsOf(data)));
+  assert.equal(data.candidates.length, 1);
+  assert.equal(data.candidates[0].transport, 'hub');
+});
+
+test('(c2) a large-ctx candidate survives the huge prompt — only the small go', async () => {
+  const data = await dialWithEst([
+    { url: 'http://localhost:9090/v1/chat/completions', name: 'huge-local', provider: 'local', ctx: 131072 },
+    { url: 'http://localhost:8090/v1/chat/completions', name: 'local-1', provider: 'local' },
+    { url: 'http://192.168.1.33:8080/v1/chat/completions', name: 'masjid', nodeId: 'masjid', model: 'gemma-4-E2B', ctx: 16384 },
+  ], 47250);
+  const eps = directsOf(data);
+  assert.deepEqual(eps, ['http://localhost:9090/v1/chat/completions'],
+    'a 131072 window holds 47250; the 16384s do not: ' + JSON.stringify(eps));
+  assert.equal(hubLast(data).transport, 'hub');
+});
+
+test('(d) never-zero: with NO fallback configured, skipping does not empty the list', async () => {
+  // The door appends the hub UNCONDITIONALLY (hasFallback: true → all
+  // skipped ⇒ hub alone is correct). The never-empty law lives in the
+  // helper for the path where no fallback exists: all-too-small + no
+  // fallback ⇒ the ORIGINAL ladder comes back, never [].
+  const tooSmall = [{ url: 'http://a/v1/chat/completions' }, { url: 'http://b/v1/chat/completions' }];
+  const noFallback = dial.skipOversized(tooSmall, 35000, () => 16384, { hasFallback: false });
+  assert.equal(noFallback.kept.length, 2,
+    'an all-skipped ladder with no fallback must return the original: '
+    + JSON.stringify(noFallback));
+  assert.equal(noFallback.skipped.length, 0);
+  // and the door-side half: all directs skipped ⇒ exactly ONE candidate
+  // (the hub), never zero.
+  const data = await dialWithEst([
+    { url: 'http://localhost:8090/v1/chat/completions', name: 'local-1', provider: 'local' },
+    { url: 'http://192.168.1.33:8080/v1/chat/completions', name: 'masjid', nodeId: 'masjid', model: 'gemma-4-E2B', ctx: 16384 },
+  ], 999999);
+  assert.equal(data.candidates.length, 1, 'never zero candidates: '
+    + JSON.stringify(data.candidates));
+  assert.equal(data.candidates[0].transport, 'hub');
+});
+
+test('(e) ctx-unknown candidates are NOT skipped — at any size', async () => {
+  const data = await dialWithEst([
+    { url: 'http://100.86.132.95:8080/v1/chat/completions', name: 'yalla', nodeId: 'yalla', model: 'gemma-4-E2B' },
+    { url: 'http://192.168.1.33:8080/v1/chat/completions', name: 'masjid', nodeId: 'masjid', model: 'gemma-4-E2B' },
+  ], 500000);
+  assert.equal(directsOf(data).length, 2,
+    'an unknown ctx must never be treated as small: ' + JSON.stringify(directsOf(data)));
+  assert.equal(hubLast(data).transport, 'hub');
+});
+
+test('the skip is LOGGED with prompt_est, candidate and ctx', async () => {
+  const lines = [];
+  const orig = console.log;
+  console.log = (...a) => { lines.push(a.join(' ')); orig(...a); };
+  try {
+    await dialWithEst([
+      { url: 'http://localhost:8090/v1/chat/completions', name: 'local-1', provider: 'local' },
+      { url: 'http://192.168.1.33:8080/v1/chat/completions', name: 'masjid', nodeId: 'masjid', model: 'gemma-4-E2B', ctx: 16384 },
+    ], 35000);
+  } finally {
+    console.log = orig;
+  }
+  const skipLine = lines.find((l) => l.includes('→ skipping'));
+  assert.ok(skipLine, 'a skipped candidate must be logged, got: ' + JSON.stringify(lines));
+  assert.match(skipLine, /\[DIAL\] .*prompt_est=35000 > local-1 ctx=16384 → skipping/);
+  const summary = lines.find((l) => l.includes('candidate(s)'));
+  assert.ok(summary && summary.includes('skipped 2 oversized'),
+    'the summary must count the skips: ' + JSON.stringify(summary));
+});
