@@ -2815,12 +2815,25 @@ class TestDpkgLockWait:
         return asked
 
     @staticmethod
-    def _wait_for(path, timeout=15.0):
+    def _wait_for(path, timeout=60.0, proc=None):
+        """Wait for the holder to say it has the lock.
+
+        60s, not 15: under the page-in storm a deploy used to cause (two
+        suites at once — fixed in test_verify_drift) a fresh python -c
+        could take longer than the old budget, and a GREEN merge was rolled
+        back for it. And if the child is not merely slow but DEAD, say so
+        immediately with its exit code instead of waiting out the budget
+        and reporting a mystery.
+        """
         import time
         deadline = time.time() + timeout
         while time.time() < deadline:
             if os.path.exists(path):
                 return True
+            if proc is not None and proc.poll() is not None:
+                raise AssertionError(
+                    f"the holder exited (code {proc.returncode}) without "
+                    f"taking the lock — the child never got to run")
             time.sleep(0.05)
         # ONE more look after the deadline. The holder writes in ~20ms on
         # an idle box, but this suite runs 28 minutes and writes thousands
@@ -2858,7 +2871,8 @@ class TestDpkgLockWait:
         ready = tmp_path / "ready"
         proc = self._holder(lock, ready)
         try:
-            assert self._wait_for(ready), "the holder never took the lock"
+            assert self._wait_for(ready, proc=proc), (
+                "the holder never took the lock")
             held, who = mod._pkg_lock_state([str(lock)])
             assert held is True, "a POSIX lock on the file went unseen"
             if sys.platform.startswith("linux"):
@@ -2885,7 +2899,7 @@ class TestDpkgLockWait:
         ready = tmp_path / "ready"
         proc = self._holder(lock, ready)
         try:
-            assert self._wait_for(ready)
+            assert self._wait_for(ready, proc=proc)
             monkeypatch.setenv("PYTEST_CURRENT_TEST", "x")
             asked = self._spy_sleeps(monkeypatch, mod)
             assert mod._pkg_lock_wait([str(lock)]) is False
@@ -2911,7 +2925,7 @@ class TestDpkgLockWait:
             real_sleep(0.05)
 
         try:
-            assert self._wait_for(ready)
+            assert self._wait_for(ready, proc=proc)
             monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
             monkeypatch.setenv("HIVV_PKG_LOCK_TIMEOUT", "30")
             monkeypatch.setattr(mod.time, "sleep", sleep_then_release)
@@ -2932,7 +2946,7 @@ class TestDpkgLockWait:
         ready = tmp_path / "ready"
         proc = self._holder(lock, ready)
         try:
-            assert self._wait_for(ready)
+            assert self._wait_for(ready, proc=proc)
             monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
             asked = self._spy_sleeps(monkeypatch, mod)
             assert mod._pkg_lock_wait([str(lock)]) is False
