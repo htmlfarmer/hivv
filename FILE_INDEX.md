@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**914 files** · **875 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**916 files** · **877 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -477,6 +477,7 @@ _live-gateway test suite (node:test — needs a running gateway)_
 - `api/tests/key-share.test.js` — api/tests/key-share.test.js — THE SHARE: how much of the owner's key the
 - `api/tests/key-spend-counters.test.js` — api/tests/key-spend-counters.test.js — the durable spend counters.
 - `api/tests/key-spend.test.js` — S7 — donor spend controls (HIVV_BACKLOG §S7): the monthly cap, the deny
+- `api/tests/kwaai-repair.test.js` — api/tests/kwaai-repair.test.js — the `kwaai` op on the SIGNED repair channel.
 - `api/tests/lan-ip-refresh.test.js` — api/tests/lan-ip-refresh.test.js — the LAN address is the HEARTBEAT'S TRUTH.
 - `api/tests/licenses.test.js` — api/tests/licenses.test.js — the open-model preference.
 - `api/tests/live-numbers.test.js` — api/tests/live-numbers.test.js — the site must never lie about the hive.
@@ -1177,6 +1178,7 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_key_encryption.py` — P7 — keys AT REST: sealed records, one envelope, two languages.
 - `tests/test_key_spend_controls.py` — S7 — donor spend controls (HIVV_BACKLOG §S7): pins for what the node
 - `tests/test_knowledge_observatory.py` — tests/test_knowledge_observatory.py — the CROSS-CUTTING laws of
+- `tests/test_kwaai_cmd.py` — Tests for `hivv kwaai` — start/stop/restart KwaaiNet, and ASK about boot.
 - `tests/test_lan_ip_truth.py` — The LAN address is the HEARTBEAT'S TRUTH — on both sides of the wire.
 - `tests/test_leaderboard.py` — tests/test_leaderboard.py — THE AI LEADERBOARD (hivv.org/leaderboard/).
 - `tests/test_llm_build_tools.py` — Regression tests: installing the local LLM must NEVER dead-end.
