@@ -6842,9 +6842,20 @@ def cmd_agent(stop_event) -> None:
         #    without opening an inbound port.
         if inbox_supported and node_id and code == 200:
             wait_s = max(2, HEARTBEAT_S - 5)  # long-poll for up to HB-5 seconds
+            # STAMP BEFORE THE CALL — the sleep at step 6 computes
+            # `HEARTBEAT_S - elapsed` from this stamp, and elapsed must
+            # include the ~50s the long-poll spends ON THE WIRE. Stamped
+            # after http() returned it only ever counted dispatch time
+            # (~2s), so an empty cycle slept a FULL heartbeat ON TOP of
+            # the poll: a ~110s cycle (measured live 2026-12-13: the
+            # iMac's heartbeat advanced 111s), inbox duty 45%, and a
+            # relay job landing in the gap waited up to 58s for pickup
+            # (measured: 46s; jobs landing DURING a poll: 0.8-2.8s).
+            # The comment at step 6 — "the poll has ALREADY waited" —
+            # is only true from this side of the call.
+            last_inbox_at = int(time.time())
             ic, ipayload = http("GET", f"/api/agents/{node_id}/inbox?wait={wait_s}",
                                 timeout=wait_s + 10)
-            last_inbox_at = int(time.time())
             if ic == 404:
                 # hub doesn't have this endpoint yet → graceful degrade
                 inbox_supported = False

@@ -119,6 +119,29 @@ class TestSleepAfterWork:
         assert reset != -1 and poll != -1
         assert reset < poll, "got_msgs must be cleared before the poll runs"
 
+    def test_the_inbox_clock_starts_before_the_poll(self):
+        """THE 30-SECOND RELAY (2026-12-13): last_inbox_at was stamped
+        AFTER http() returned, so the empty-cycle sleep computed
+        HEARTBEAT_S - elapsed from the moment dispatch FINISHED — never
+        counting the ~50s the long-poll spent on the wire. The result was
+        a 50s poll + 58s sleep = ~110s cycle (measured live: the iMac's
+        heartbeat advanced 111s), an inbox duty cycle of 45%, and every
+        relay job that landed in the sleep gap waiting up to ~60s just to
+        be PICKED UP (measured: 46s vs 0.8-2.8s when the agent was already
+        polling). Stamping before the call makes elapsed include the poll
+        hold: 50s poll + ~8s sleep = ~60s cycle, duty ~83%, pickup gap
+        <= ~10s.
+        """
+        body = _agent_loop_body()
+        stamp = body.find("last_inbox_at = int(time.time())")
+        poll = body.find('inbox?wait=')
+        assert stamp != -1, "the inbox clock must be stamped somewhere in the loop"
+        assert poll != -1, "the long-poll must exist in the loop"
+        assert stamp < poll, (
+            "last_inbox_at must be stamped BEFORE the long-poll starts — "
+            "stamped after it returns, the empty-cycle sleep never counts "
+            "the poll's own hold and the agent goes dark for ~58s each cycle")
+
     def test_an_empty_poll_keeps_the_heartbeat_cadence(self):
         """The sleep must still exist for the no-work case — otherwise an idle
         bee spins on a long-poll that returns instantly."""
