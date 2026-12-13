@@ -75,6 +75,8 @@ SOURCED="$HIVV_TS_SOURCED"
 [ -n "$SOURCED" ] || SOURCED=0
 TRACK="$HIVV_TS_TRACK"
 [ -n "$TRACK" ] || TRACK=stable
+# set by tier_macos when the app cannot run on THIS macOS
+MACOS_UNSUPPORTED=0
 
 # --- output -------------------------------------------------------------
 say()  { printf '%s\n' "$*"; }
@@ -455,6 +457,42 @@ exec "$(ts_app_binary)" "\$@"
 EOF
 }
 
+# --- can this macOS RUN the app? ---------------------------------------
+# The shipped Info.plist declares LSMinimumSystemVersion (13.0 for every
+# current build — read out of the real app, not remembered). A box below
+# it gets an app the OS will refuse to open: unzip always succeeds, the
+# launcher always writes, and the install would report SUCCESS for
+# software that cannot launch (eden: 2011 iMac, macOS 10.13.6).
+# 0 = supported, 1 = too old, 2 = cannot tell (never block on "unknown").
+_ver_at_least() {
+    _h="$1"; _n="$2"
+    while :; do
+        _hp="${_h%%.*}"; _np="${_n%%.*}"
+        case "${_hp}${_np}" in *[!0-9]*) return 2 ;; esac
+        [ "$_hp" -gt "$_np" ] 2>/dev/null && return 0
+        [ "$_hp" -lt "$_np" ] 2>/dev/null && return 1
+        case "$_h" in *.*) _h="${_h#*.}" ;; *) _h="" ;; esac
+        case "$_n" in *.*) _n="${_n#*.}" ;; *) _n="" ;; esac
+        [ -z "$_h" ] || [ -z "$_n" ] || continue
+        if [ -z "$_h" ] && [ -z "$_n" ]; then return 0; fi
+        [ -z "$_h" ] && _h=0
+        [ -z "$_n" ] && _n=0
+        [ "$_h" = "0" ] && [ "$_n" = "0" ] && return 0
+    done
+}
+# The minimum this app asks for, or "" when it does not say.
+macos_app_min() {
+    sed -n 's#.*<key>LSMinimumSystemVersion</key>[[:space:]]*<string>\([^<]*\)</string>.*#\1#p' \
+        "$1/Contents/Info.plist" 2>/dev/null | head -1
+}
+macos_app_supported() {
+    _min="$(macos_app_min "$1")"
+    [ -n "$_min" ] || return 2
+    _now="$(sw_vers -productVersion 2>/dev/null || true)"
+    [ -n "$_now" ] || return 2
+    _ver_at_least "$_now" "$_min"
+}
+
 # Put "tailscale" on PATH. One file, no download.
 install_ts_cli() {
     _bin="$(ts_cli_path)"
@@ -593,6 +631,20 @@ tier_macos() {
         macos_zip || return 1
     fi
 
+    # BEFORE anything is claimed: can this OS run it? unzip always
+    # succeeds and the launcher always writes, so without this check a
+    # macOS below the app's minimum is told "installed" for software the
+    # OS will refuse to open (eden: 2011 iMac, macOS 10.13.6).
+    macos_app_supported "$_app"
+    if [ "$?" = 1 ]; then
+        MACOS_UNSUPPORTED=1
+        fail "Tailscale needs macOS $(macos_app_min "$_app") or later — this box is $(sw_vers -productVersion 2>/dev/null)"
+        say "  the app is on disk but will not open here; remove it with:"
+        say "      sudo rm -rf $_app"
+        say "  no supported Tailscale build exists for this macOS"
+        return 1
+    fi
+
     if install_ts_cli; then
         ok "CLI launcher: $(ts_cli_path)"
     else
@@ -663,6 +715,20 @@ main() {
     fi
 
     if have tailscale; then
+        # A launcher can outlive the reason it exists: an app installed by
+        # an older copy of this script, or by hand, on an OS too old to
+        # run it. Never report that as healthy.
+        if ts_is_macos; then
+            _oldapp="$(ts_apps_dir)/Tailscale.app"
+            macos_app_supported "$_oldapp"
+            if [ "$?" = 1 ]; then
+                say ""
+                fail "Tailscale needs macOS $(macos_app_min "$_oldapp") or later — this box is $(sw_vers -productVersion 2>/dev/null)"
+                say "  the app on disk will not open here; remove it with:"
+                say "      sudo rm -rf $_oldapp"
+                return 1
+            fi
+        fi
         say ""
         ok "tailscale is already installed: $(tailscale version 2>/dev/null | head -1)"
         if have systemctl && systemctl is-active --quiet tailscaled 2>/dev/null; then
@@ -790,10 +856,16 @@ main() {
     if ts_is_macos; then
         fail "the macOS install failed"
         say ""
-        say "  the manual fallback — no admin, no Homebrew:"
-        say "      open https://apps.apple.com/us/app/tailscale/id1475387142"
-        say "  (the App Store variant's CLI lives inside the app:)"
-        say "      /Applications/Tailscale.app/Contents/MacOS/Tailscale status"
+        if [ "$MACOS_UNSUPPORTED" = 1 ]; then
+            say "  this macOS is too old for ANY Tailscale build:"
+            say "      current releases need macOS 13.0 (Ventura) or later,"
+            say "      and no App Store or .pkg fallback would run here either."
+        else
+            say "  the manual fallback — no admin, no Homebrew:"
+            say "      open https://apps.apple.com/us/app/tailscale/id1475387142"
+            say "  (the App Store variant's CLI lives inside the app:)"
+            say "      /Applications/Tailscale.app/Contents/MacOS/Tailscale status"
+        fi
         return 1
     fi
     fail "all three tiers failed"

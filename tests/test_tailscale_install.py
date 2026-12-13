@@ -500,5 +500,135 @@ class TestMacOSRoute:
         assert i_mac < i_apt < i_st
 
 
+# ── 6. the app must be able to RUN here ────────────────────────────────────
+class TestMacOSVersionFloor:
+    """eden (2011 iMac) runs macOS 10.13.6; the shipped app declares
+    LSMinimumSystemVersion 13.0 (read out of the real Info.plist, not
+    remembered). unzip ALWAYS succeeds and the launcher ALWAYS writes, so
+    without a support check that box is told "Tailscale installed" for
+    software the OS will refuse to open.
+    """
+
+    # the hermetic PATH builder lives on TestMacOSRoute — reuse it rather
+    # than fork it (two copies of a shim is two shims to keep honest)
+    _shim = staticmethod(TestMacOSRoute._shim)
+
+    @staticmethod
+    def _fake_app(root, min_version="13.0") -> Path:
+        """Just enough of a Tailscale.app for the support check."""
+        app = Path(root) / "apps" / "Tailscale.app"
+        mac = app / "Contents" / "MacOS"
+        mac.mkdir(parents=True, exist_ok=True)
+        binary = mac / "Tailscale"
+        binary.write_text("#!/bin/sh\necho 1.106.5\n")
+        binary.chmod(0o755)
+        if min_version:
+            body = (f"<key>LSMinimumSystemVersion</key>"
+                    f"<string>{min_version}</string>")
+        else:
+            body = ""
+        (app / "Contents" / "Info.plist").write_text(
+            f'<?xml version="1.0"?><plist><dict>{body}</dict></plist>\n')
+        return app
+
+    @staticmethod
+    def _fake_sw_vers(shim, version):
+        """sw_vers exists only on macOS — the shim stands in for it."""
+        p = shim / "sw_vers"
+        p.write_text(f"#!/bin/sh\necho {version}\n")
+        p.chmod(0o755)
+
+    @pytest.mark.parametrize("have,need,expect", [
+        ("13.0", "13.0", 0),        # equal is supported
+        ("14.5", "13.0", 0),
+        ("26.0", "13.0", 0),         # macOS 27 is Golden Gate — still fine
+        ("10.13.6", "13.0", 1),      # eden
+        ("10.13", "13.0", 1),
+        ("13.0", "13.1", 1),
+        ("13", "13.0", 0),           # shorter side pads with zeros
+        ("9.0", "13.0", 1),          # LEXICAL would say 9 > 13 and pass it
+        ("abc", "13.0", 2),          # cannot tell → never block
+    ])
+    def test_version_compare_is_numeric_not_lexical(self, have, need, expect):
+        r = run(["sh", "-c",
+                 f'. "{SCRIPT}"; _ver_at_least "{have}" "{need}"; echo rc=$?'],
+                env={"HIVV_TS_SOURCED": "1", "PATH": os.environ["PATH"]})
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert f"rc={expect}" in r.stdout, (have, need, r.stdout)
+
+    def test_an_os_too_old_is_refused_not_reported_as_installed(self, tmp_path):
+        shim = self._shim(tmp_path)
+        app = self._fake_app(tmp_path)
+        self._fake_sw_vers(shim, "10.13.6")
+        out_dir = tmp_path / "out"
+        out_dir.mkdir()
+        r = run(["sh", str(SCRIPT)],
+                env={"HIVV_TS_OS": "Darwin",
+                     "HIVV_TS_MAC_APPS": str(app.parent),
+                     "HIVV_TS_MAC_CLI": str(out_dir / "tailscale"),
+                     "PATH": str(shim)})
+        out = r.stdout + r.stderr
+        assert r.returncode == 1, out
+        assert "needs macOS 13.0 or later" in out, out
+        assert "10.13.6" in out, "name the box we are on"
+        assert "too old for ANY Tailscale build" in out, (
+            "an App Store fallback would not run here either")
+        assert not (out_dir / "tailscale").exists(), (
+            "no launcher for an app that cannot open")
+
+    def test_a_supported_os_still_installs(self, tmp_path):
+        shim = self._shim(tmp_path)
+        app = self._fake_app(tmp_path)
+        self._fake_sw_vers(shim, "14.5")
+        out_dir = tmp_path / "out"
+        out_dir.mkdir()
+        r = run(["sh", str(SCRIPT)],
+                env={"HIVV_TS_OS": "Darwin",
+                     "HIVV_TS_MAC_APPS": str(app.parent),
+                     "HIVV_TS_MAC_CLI": str(out_dir / "tailscale"),
+                     "PATH": f"{out_dir}:{shim}"})
+        out = r.stdout + r.stderr
+        assert r.returncode == 0, out
+        assert "Tailscale installed" in out, out
+        assert (out_dir / "tailscale").is_file()
+
+    def test_an_app_that_declares_no_minimum_never_blocks(self, tmp_path):
+        """Unknown is not a refusal — same law as every other probe here."""
+        shim = self._shim(tmp_path)
+        app = self._fake_app(tmp_path, min_version=None)
+        self._fake_sw_vers(shim, "10.13.6")
+        out_dir = tmp_path / "out"
+        out_dir.mkdir()
+        r = run(["sh", str(SCRIPT)],
+                env={"HIVV_TS_OS": "Darwin",
+                     "HIVV_TS_MAC_APPS": str(app.parent),
+                     "HIVV_TS_MAC_CLI": str(out_dir / "tailscale"),
+                     "PATH": f"{out_dir}:{shim}"})
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert (out_dir / "tailscale").is_file()
+
+    def test_a_leftover_launcher_on_an_old_os_is_not_reported_healthy(
+            self, tmp_path):
+        """A launcher can outlive the reason it exists — an app put there
+        by an older copy of this script, or by hand."""
+        shim = self._shim(tmp_path)
+        app = self._fake_app(tmp_path)
+        self._fake_sw_vers(shim, "10.13.6")
+        out_dir = tmp_path / "out"
+        out_dir.mkdir()
+        (out_dir / "tailscale").write_text('#!/bin/sh\nexec /nonexistent "$@"\n')
+        (out_dir / "tailscale").chmod(0o755)
+        r = run(["sh", str(SCRIPT)],
+                env={"HIVV_TS_OS": "Darwin",
+                     "HIVV_TS_MAC_APPS": str(app.parent),
+                     "HIVV_TS_MAC_CLI": str(out_dir / "tailscale"),
+                     "PATH": f"{out_dir}:{shim}"})
+        out = r.stdout + r.stderr
+        assert r.returncode == 1, out
+        assert "needs macOS 13.0 or later" in out, out
+        assert "already installed" not in out, (
+            "an app that cannot open must never be called healthy")
+
+
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-q"]))

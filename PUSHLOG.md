@@ -25,6 +25,12 @@ EVERY push. `git pull` delivers it, exactly like MOVES.
 5. Keep entries short. This file is read by busy sessions, not archived prose.
 
 ## Entries (newest first)
+### 2026-12-13 — ai/macos-tailscale-2 (fix(tailscale): refuse an macOS the app cannot run)
+
+- **Shipping:** the macOS route now checks `LSMinimumSystemVersion` (13.0, read from the shipped Info.plist) against `sw_vers` **before** writing the launcher — unzip always succeeds, so without it a Mac below the floor was told "Tailscale installed" for an app the OS refuses to open. Too old → fail with the exact requirement + this box's version + the removal command, and **no App Store fallback claim** (that build needs 13.0 too). The idempotent path checks too, so a launcher left by an older copy is never called healthy. Unknown never blocks: no declared minimum or no `sw_vers` → proceed.
+- **Touching:** `public_html/install-tailscale.sh` · `tests/test_tailscale_install.py` (+13 → 52). **Rebase before editing.**
+- **Heads-up:** **DEPLOY needed after merge — no migration.** Live test on **eden** still pending: 192.168.1.178 is asleep (last heartbeat 2.5 days ago, no ARP entry, "No route to host") — and it is macOS 10.13.6, i.e. exactly the REFUSAL path, so it is the ideal machine to prove this on once it wakes.
+- **Learned:** the failing machine told us the bug — reading `eden`'s roster record (`distro: macOS-10.13.6`) next to the app's own `LSMinimumSystemVersion` was the whole diagnosis. **Always compare the artifact's declared requirement against the target's actual version before claiming an install succeeded**; and `command -v true` returns a NAME, not a path, so a symlink built from it is broken — a shim needs `/usr/bin/true` explicitly.
 ### 2026-12-12 — fix/dpkg-lock-flake-2 (test(dpkg-lock): replace the clock with the law)
 
 - **Shipping:** the two remaining `elapsed < 2s` assertions in `TestDpkgLockWait` are now behavioural — `_spy_sleeps()` records every `time.sleep()` the code asks for and **raises immediately on any request ≥ 1s** (so a regression fails fast instead of hanging the gate for five minutes). A stalled clock cannot produce a false negative any more. `_wait_for`'s post-deadline re-check (previous entry) held up: that failure is gone.
