@@ -25,6 +25,12 @@ EVERY push. `git pull` delivers it, exactly like MOVES.
 5. Keep entries short. This file is read by busy sessions, not archived prose.
 
 ## Entries (newest first)
+### 2026-12-13 — ai-coldpath (router: never end a stream bare — dead streams fail over instead of hanging)
+
+- **Shipping:** dead-stream instant failover + lazy response open + ONE `_closeStream` exit that always synthesizes `finish_reason` and terminates with `[DONE]` + a 30s first-frame cold budget — a stream that dies before its first frame rotates to the next candidate instead of leaving the client hanging on an unclosed body.
+- **Touching:** `api/lib/router.js` · `api/tests/stream-termination.test.js` (NEW, 6 tests) · `api/tests/route-factors.test.js` (stall phase B) · regenerated `tests/TESTMAP.json|md`, `FILE_INDEX.md`, `HIVV_DATA_CATALOG.md`. **Rebase before editing.**
+- **Heads-up:** pairs with `ai-overflow-fast` — no migration. Expect PUSHLOG/FILE_INDEX/DATA_CATALOG conflicts when merging after the other branch: regenerate via `scripts/refresh-generated.sh`, keep both PUSHLOG entries newest-first.
+- **Learned:** OpenCode hard-fails a stream with no `finish_reason` (the literal string is in its binary); three bare-end routes existed in router.js; `warmer.js` already exists, so the 30s first-frame budget was the only cold lever left.
 ### 2026-12-13 — ai-overflow-fast (dial door: an oversized prompt never dials a bee that cannot hold it)
 
 - **Shipping:** context fast-reject on the dial door — `_candidateCtx` + `dialLib.skipOversized` refuse `prompt_est > ctx * 0.8` before dialing. A candidate whose ctx is UNKNOWN is never skipped, so the ladder always comes back with at least one direct candidate (never-empty law).

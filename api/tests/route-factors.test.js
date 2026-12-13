@@ -638,9 +638,20 @@ test('a bee that sends headers then STALLS is cut off at its budget and failed o
   // cleared its timer at the headers, so `reader.read()` had no deadline and
   // the client's socket stayed open forever (nothing had been written to the
   // client, so failover had not been given the chance to happen).
-  // Two stall shapes, both must burn ONE candidate's budget, then answer
-  // from the next bee: (A) headers and then nothing — the reported bug;
-  // (B) one frame and then silence mid-answer — the idle deadline.
+  // Two stall shapes, both must burn ONE candidate's budget:
+  // (A) headers and then nothing — the reported bug: nothing reached the
+  //     client, so the response is still un-committed and the request
+  //     ROTATES; the next bee answers.
+  // (B) one frame and then silence mid-answer — the idle deadline fires with
+  //     content already on the wire. Rotation is no longer available (a
+  //     second bee's answer would be MASHED onto a half-delivered one, and
+  //     on a raw response setHeader-after-send throws), so the stream is
+  //     TERMINATED instead: partial content + a synthesized finish_reason +
+  //     [DONE], with the interruption reported. (Before 2026-12-13 this
+  //     phase asserted the failover answer — an assertion that only ever
+  //     held against a mock res whose setHeader is a no-op; in production
+  //     the same path left the client with a bare stream and OpenCode's
+  //     "ended without finish_reason" retry.)
   const mkStall = (firstBytes) => http.createServer((req, res) => {
     res.writeHead(200, { 'Content-Type': 'text/event-stream' });
     res.flushHeaders();          // headers reach the client...
@@ -687,11 +698,30 @@ test('a bee that sends headers then STALLS is cut off at its budget and failed o
       new Promise((_, rej) => setTimeout(() => rej(new Error('tryLocalAI HUNG — no deadline on reader.read()')), 8000)),
     ]);
     const took = Date.now() - started;
+    const text = chunks.join('');
     assert.ok(took >= 450, `phase ${phase}: the stalled candidate's 500ms budget must be burned, returned in ${took}ms`);
     assert.ok(took < 5000, `phase ${phase}: a stalled candidate must be cut off, not hang — ${took}ms`);
-    assert.ok(out.ok, `phase ${phase}: the healthy second candidate must answer after the stall: ${JSON.stringify(out)}`);
-    assert.ok(chunks.join('').includes('second bee answered'),
-              `phase ${phase}: the failover answer never reached the client`);
+    if (phase.startsWith('A')) {
+      // Nothing reached the client → rotation is free and must happen.
+      assert.ok(out.ok, `phase ${phase}: the healthy second candidate must answer after the stall: ${JSON.stringify(out)}`);
+      assert.ok(text.includes('second bee answered'),
+                `phase ${phase}: the failover answer never reached the client`);
+    } else {
+      // Content was already on the wire → the stream is closed properly and
+      // NEVER handed to a second bee.
+      assert.strictEqual(out.ok, false,
+        `phase ${phase}: an interrupted stream is not a success: ${JSON.stringify(out)}`);
+      assert.strictEqual(out.interrupted, true,
+        `phase ${phase}: the interruption must be reported: ${JSON.stringify(out)}`);
+      assert.ok(text.includes('partial'),
+        `phase ${phase}: the partial content must reach the client: ${text}`);
+      assert.ok(text.includes('"finish_reason":"stop"'),
+        `phase ${phase}: a started stream must end with a finish_reason (the OpenCode law): ${text}`);
+      assert.ok(text.includes('data: [DONE]'),
+        `phase ${phase}: a started stream must end with [DONE]: ${text}`);
+      assert.ok(!text.includes('second bee answered'),
+        `phase ${phase}: a half-delivered answer must never be mashed together with a second bee's: ${text}`);
+    }
     const stallRec = recorded.find(r => r.ok === false && r.timeout);
     assert.ok(stallRec, `phase ${phase}: the stalled bee was not recorded as a timeout: ${JSON.stringify(recorded)}`);
   };
