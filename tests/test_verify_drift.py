@@ -111,26 +111,40 @@ class TestVerifyCommand:
             hivv.cmd_verify(argparse.Namespace(diff=False, review=False))
         assert e.value.code != 0
 
-    @pytest.mark.skipif(os.environ.get("HIVV_VERIFY_RUNNING") == "1",
-                        reason="already inside a `hivv verify` run — "
-                               "re-entering would recurse forever")
-    def test_verify_passes_on_this_repo(self):
-        """The suite the CLI runs must be the suite that passes — a verify
-        command that always fails (or always passes) is worthless.
+    def test_verify_passes_on_a_green_repo(self, tmp_path, monkeypatch, capsys):
+        """`hivv verify` must exit 0 and say VERIFIED when the suite passes.
 
-        GUARD: this test spawns `hivv verify`, which runs the suite, which
-        includes this test. Without the skipif above it would recurse
-        forever (it did — the first run hung)."""
-        # "hivv verify" itself runs the whole suite (~1800s as of 2026-12-03),
-        # so this outer cap must sit comfortably above that. 900s made this
-        # test fail on a GREEN tree — the inner run was simply slower than the
-        # cap, which reads as "you broke it" and blocks every ship and deploy.
-        # See the matching comment in cmd_verify.
-        r = subprocess.run([sys.executable, str(CLI_PATH), "verify"],
-                           capture_output=True, text=True, timeout=3600,
-                           cwd=str(REPO))
-        assert r.returncode == 0, r.stdout[-2000:] + r.stderr[-2000:]
-        assert "VERIFIED" in r.stdout
+        WHY A FIXTURE, NOT THE REAL TREE (2026-12-13). This used to spawn
+        `hivv verify` on THIS repo — which runs the WHOLE suite — from
+        inside a suite that was already running it. Every deploy gate and
+        every CI leg therefore ran the suite twice, concurrently, and the
+        box went into a page-in storm (46 GB with ~1 GB free, zram 12/12 G,
+        6.4 G of swapfile in use): a fresh `python -c` took longer than
+        TestDpkgLockWait's 15 s holder wait, and that false negative rolled
+        THREE green merges back out of production before anyone looked.
+
+        What the real-tree run actually checked splits cleanly:
+          * "is this repo green?" — the run ALREADY executing this file
+            answers it, and CI answers it on every push;
+          * "does the command map a green suite to exit 0 + VERIFIED?" —
+            answered HERE, against a fixture, in about a second.
+        The red half of the same contract (test_verify_reports_failure_
+        nonzero) has always used a fixture. Two fixtures, two directions,
+        no nested suite — a check that costs half an hour and destabilises
+        every gate is not buying coverage, it is buying flakes.
+        """
+        repo = tmp_path / "repo"
+        (repo / "tests").mkdir(parents=True)
+        (repo / ".git").mkdir()
+        (repo / "tests" / "test_green.py").write_text(
+            "def test_passes():\n    assert True\n")
+        monkeypatch.setattr(hivv, "_find_repo_root", lambda: repo)
+        import argparse
+        with pytest.raises(SystemExit) as e:
+            hivv.cmd_verify(argparse.Namespace(diff=False, review=False))
+        out = capsys.readouterr().out
+        assert e.value.code == 0, out[-2000:]
+        assert "VERIFIED" in out, out[-2000:]
 
     def test_verify_reports_failure_as_nonzero(self, tmp_path, monkeypatch):
         """A broken test must produce a non-zero exit — that is the whole
