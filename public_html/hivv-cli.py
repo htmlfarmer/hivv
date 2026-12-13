@@ -32276,7 +32276,9 @@ def cmd_kwaai(args) -> None:
     the HMAC, ttl, nonce and op-allowlist gates for free instead of opening a
     second, weaker way to push instructions at a bee.
     """
-    action = str(getattr(args, "action", None) or "status").strip().lower()
+    # `verb`, not `action`: see the parser comment — `_normalize_bool_args`
+    # rewrites an attribute NAMED action when its value is a start/stop word.
+    action = str(getattr(args, "verb", None) or "status").strip().lower()
     if action not in KWAAI_ACTIONS:
         die(f"unrecognised action {action!r} — use {' / '.join(KWAAI_ACTIONS)}")
     as_json = bool(getattr(args, "json_output", False))
@@ -44603,7 +44605,14 @@ def build_parser() -> argparse.ArgumentParser:
     # but has no way to come back after a reboot, which is how masjid woke up
     # with a working GPU and a dead mesh door (2026-12-13).
     sp_kw = sub.add_parser("kwaai", help="start/stop/restart KwaaiNet — then ask whether to boot it automatically")
-    sp_kw.add_argument("action", nargs="?", default="status",
+    # NAMED `verb`, NOT `action` — `_normalize_bool_args` rewrites any string
+    # attribute whose NAME is in _BOOL_ARG_NAMES (which contains `action`, for
+    # commands like `watch on|off`) when its VALUE is a yes/no word. `_bool_arg`
+    # maps start->True and stop->False because they ARE start/stop words, so
+    # an arg literally named `action` turned `hivv kwaai start` into
+    # action="yes" and every verb except restart/status died on its own usage
+    # line (found live, 2026-12-13). `verb` is not a bool-slot name.
+    sp_kw.add_argument("verb", nargs="?", default="status",
                        choices=["start", "stop", "restart", "status"],
                        help="what to do (default: status)")
     sp_kw.add_argument("--node", default=None, metavar="BEE",

@@ -65,14 +65,14 @@ def test_command_is_registered():
 
 def test_parser_defaults_to_status():
     ns = hivv.build_parser().parse_args(["kwaai"])
-    assert ns.action == "status"
+    assert ns.verb == "status"
     assert ns.node is None and ns.boot == "" and ns.no_boot is False
 
 
 def test_parser_takes_every_action_and_flag():
     ns = hivv.build_parser().parse_args(
         ["kwaai", "start", "--node", "masjid", "--boot", "yes", "--json"])
-    assert ns.action == "start"
+    assert ns.verb == "start"
     assert ns.node == "masjid"
     assert ns.boot == "yes"
     assert ns.json_output is True
@@ -332,3 +332,51 @@ def test_boot_is_optional_on_the_wire():
     at someone else's box must not silently rewrite their boot setup."""
     src = CLI_PATH.read_text()
     assert 'isinstance(op.get("boot"), bool)' in src
+
+
+def test_the_verbs_survive_bool_normalisation():
+    """THE bug this renames around, found by running the command for real.
+
+    `_normalize_bool_args` rewrites any string attribute whose NAME is in
+    `_BOOL_ARG_NAMES` (which contains `action`, for commands like `watch on|off`)
+    when its VALUE is a yes/no word — and `_bool_arg('start') is True while
+    `_bool_arg('stop') is False, because they ARE start/stop words.
+
+    So an arg literally named `action` turned `hivv kwaai start` into
+    action="yes" and `hivv kwaai stop` into "no". Both then died on their own
+    usage line: "unrecognised action 'yes' — use start / stop / restart /
+    status". Only restart and status survived, which is exactly the shape of a
+    bug nobody notices until they type the common verb.
+
+    `verb` is not a bool-slot name, so the normaliser leaves it alone.
+    """
+    for v in ("start", "stop", "restart", "status"):
+        ns = hivv.build_parser().parse_args(["kwaai", v])
+        assert ns.verb == v, f"parse_args lost {v!r} -> {ns.verb!r}"
+        hivv._normalize_bool_args(ns)
+        assert ns.verb == v, (
+            f"_normalize_bool_args rewrote {v!r} -> {ns.verb!r}: the arg is "
+            f"named so the bool normaliser can see it")
+
+
+def test_the_arg_is_not_named_action():
+    """Pin the name itself — the fix is the rename, and renaming it back is
+    the regression. `action` is in _BOOL_ARG_NAMES on purpose (watch on|off),
+    so it cannot simply be removed from that set."""
+    # Read the FILE, not inspect.getsource: the latter does not reliably
+    # return build_parser's body when the module was loaded from a path by
+    # importlib (it returned nothing at all here).
+    src = CLI_PATH.read_text()
+    line = [l for l in src.splitlines() if 'sp_kw.add_argument("verb"' in l]
+    assert line, "the kwaai verb argument must exist"
+    assert 'nargs="?"' in line[0], line[0]
+    # and the attribute must NOT be named action
+    assert 'add_argument("action"' not in src.split('sp_kw = sub.add_parser("kwaai"')[1][:600], (
+        "naming it 'action' puts it back under _normalize_bool_args")
+
+
+def test_start_and_stop_are_recognised_as_bool_words():
+    """Documents WHY the rename was needed: these two are the dangerous ones."""
+    assert hivv._bool_arg("start") is True
+    assert hivv._bool_arg("stop") is False
+    assert "action" in hivv._BOOL_ARG_NAMES
