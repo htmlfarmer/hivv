@@ -25,6 +25,12 @@ EVERY push. `git pull` delivers it, exactly like MOVES.
 5. Keep entries short. This file is read by busy sessions, not archived prose.
 
 ## Entries (newest first)
+### 2026-12-13 — ai-overflow-fast (dial door: an oversized prompt never dials a bee that cannot hold it)
+
+- **Shipping:** context fast-reject on the dial door — `_candidateCtx` + `dialLib.skipOversized` refuse `prompt_est > ctx * 0.8` before dialing. A candidate whose ctx is UNKNOWN is never skipped, so the ladder always comes back with at least one direct candidate (never-empty law).
+- **Touching:** `api/routes/dial-routes.js` · `api/lib/dial.js` · `api/tests/dial.test.js` (42/42). **Rebase before editing.**
+- **Heads-up:** pairs with `ai-coldpath` — ship both, no migration, no generated-file regen on this branch. Probes: 346 JS, 78 py.
+- **Learned:** a candidate's ctx comes from the heartbeat `ctx_slot`; with no heartbeat data the ladder falls back to 16384, so the skip line reads `prompt_est > 0.8 * ctx` against that fallback.
 ### 2026-12-12 — fix/dpkg-lock-flake-2 (test(dpkg-lock): replace the clock with the law)
 
 - **Shipping:** the two remaining `elapsed < 2s` assertions in `TestDpkgLockWait` are now behavioural — `_spy_sleeps()` records every `time.sleep()` the code asks for and **raises immediately on any request ≥ 1s** (so a regression fails fast instead of hanging the gate for five minutes). A stalled clock cannot produce a false negative any more. `_wait_for`'s post-deadline re-check (previous entry) held up: that failure is gone.
