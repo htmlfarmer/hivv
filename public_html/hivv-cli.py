@@ -32129,9 +32129,45 @@ def _kwaai_shard_ctl(action: str) -> tuple[bool, str]:
     except Exception as e:
         return False, f"shard-api: {e}"
     if r.returncode == 0:
-        return True, f"shard-api {action}ed"
+        # "stoped" — the -ed concat was fine for start/restart and wrong for
+        # stop. Map them rather than concatenate.
+        return True, "shard-api " + {"start": "started", "stop": "stopped",
+                                     "restart": "restarted"}[action]
     err = ((r.stderr or r.stdout or "").strip().splitlines() or [""])[-1]
-    return False, f"shard-api {action} failed: {err[:120]}"
+    # Stopping something that is not running is SUCCESS, not failure — and it
+    # has to be: cmd_kwaai skips the boot question when the verb fails, so a
+    # no-op stop silently swallowed `--boot no` and left autostart enabled
+    # (measured 2026-12-13: `kwaai stop --boot no` printed a red X and boot
+    # stayed `enabled`).
+    low = err.lower()
+    if action == "stop" and ("not running" in low or "no daemon" in low
+                             or "not active" in low):
+        return True, "shard-api already stopped"
+
+
+def _kwaai_last_error() -> str:
+    """The most recent ERROR from kwaainet's own log — why it died.
+
+    The daemon reports its failures THERE (a bind conflict, a missing model)
+    and the CLI cannot see them any other way: `kwaainet start --daemon` forks,
+    so the parent exits 0 while the child fails seconds later. Without this we
+    would print "node started (PID …)" for a process that is already gone —
+    measured on this box, where p2pd could not bind :8080 because llama-server
+    already owns it.
+    """
+    for cand in (Path.home() / ".kwaainet" / "logs" / "kwaainet.log",
+                 Path.home() / ".kwaainet" / "logs" / "node.log"):
+        try:
+            lines = cand.read_text(errors="replace").splitlines()[-300:]
+        except OSError:
+            continue
+        for line in reversed(lines):
+            low = line.lower()
+            if "error" in low or "failed" in low or "address already in use" in low:
+                msg = re.sub(r"\x1b\[[0-9;]*m", "", line)
+                msg = re.sub(r"^\S+T\S+Z\s+", "", msg)
+                return msg.strip()[:200]
+    return "no reason in the log — run: kwaainet logs"
 
 
 def _kwaai_do(action: str) -> tuple[bool, str]:
@@ -32157,11 +32193,33 @@ def _kwaai_do(action: str) -> tuple[bool, str]:
                 ok_all = False
                 parts.append(f"node {action} failed: {e}")
                 continue
+            if r.returncode != 0 and action == "stop":
+                # Already stopped is SUCCESS — same reasoning as the shard-api
+                # half below: cmd_kwaai skips the boot question when the verb
+                # fails, so a no-op stop would silently swallow `--boot no`.
+                _e = ((r.stderr or r.stdout or "").strip().lower())
+                if "not running" in _e or "no daemon" in _e:
+                    parts.append("node already stopped")
+                    continue
             if r.returncode == 0:
-                if action == "start":
-                    m = re.search(r"PID\s*[:=]?\s*(\d+)",
-                                  (r.stdout or "") + (r.stderr or ""))
-                    parts.append("node started" + (f" (PID {m.group(1)})" if m else ""))
+                # VERIFIED, NOT ASSUMED. `kwaainet start --daemon` (and
+                # `restart`) FORK: the parent returns 0 and the CHILD can die
+                # seconds later. Measured 2026-12-13 on this box — p2pd could
+                # not bind :8080 (llama-server already owns it) and we still
+                # printed "node started (PID 3186219)" for a process that was
+                # gone by the time the command returned. A success message for
+                # a dead process is worse than no message, so re-probe.
+                if action in ("start", "restart"):
+                    time.sleep(2.5)
+                    after = _kwaai_probe()
+                    if after.get("node_running"):
+                        _pid = after.get("node_pid")
+                        parts.append("node started"
+                                     + (f" (PID {_pid})" if _pid else ""))
+                    else:
+                        ok_all = False
+                        parts.append("node failed to stay up — "
+                                     + _kwaai_last_error())
                 else:
                     parts.append(f"node {action}ed")
             else:

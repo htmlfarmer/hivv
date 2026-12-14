@@ -226,7 +226,11 @@ def _fake_do_env(monkeypatch, calls):
     the stop test then saw the node go first (a false failure).
     """
     monkeypatch.setattr(hivv, "_kwaai_bin", lambda: "/usr/bin/kwaainet")
-    monkeypatch.setattr(hivv, "_kwaai_probe", lambda: {"bin": "/usr/bin/kwaainet"})
+    # node_running: True — after a successful start the verifier re-probes and
+    # must see it up (see test_a_node_that_dies_immediately_below).
+    monkeypatch.setattr(hivv, "_kwaai_probe",
+                        lambda: {"bin": "/usr/bin/kwaainet",
+                                 "node_running": True, "node_pid": 4242})
 
     def shard(action):
         calls.append(("shard", action))
@@ -382,3 +386,69 @@ def test_start_and_stop_are_recognised_as_bool_words():
     assert hivv._bool_arg("start") is True
     assert hivv._bool_arg("stop") is False
     assert "action" in hivv._BOOL_ARG_NAMES
+
+def test_a_node_that_dies_immediately_is_reported_as_failure(monkeypatch):
+    """THE bug this verifies: kwaainet start --daemon FORKS, so the parent
+    returns 0 and the CHILD can die seconds later.
+
+    Measured 2026-12-13 on the hub: p2pd could not bind :8080 (llama-server
+    already owns it), the child exited, and hivv kwaai start still printed
+    "node started (PID 3186219)" for a process that was already gone. A
+    success message for a dead process is worse than no message - and because
+    the boot question only runs after a SUCCESSFUL verb, it then offered to
+    autostart something that cannot start.
+    """
+    monkeypatch.setattr(hivv, "_kwaai_bin", lambda: "/usr/bin/kwaainet")
+    monkeypatch.setattr(hivv, "_kwaai_probe",
+                        lambda: {"bin": "/usr/bin/kwaainet", "node_running": False})
+    monkeypatch.setattr(hivv, "_kwaai_last_error",
+                        lambda: "failed to listen on any addresses: "
+                                "[listen tcp4 0.0.0.0:8080: bind: address already in use]")
+    monkeypatch.setattr(hivv, "_kwaai_shard_ctl",
+                        lambda a: (True, "shard-api ok"))
+
+    class _R:
+        returncode = 0          # the parent DID exit 0 - that is the trap
+        stdout = "started"
+        stderr = ""
+
+    monkeypatch.setattr(hivv.subprocess, "run", lambda *a, **k: _R())
+
+    ok, msg = hivv._kwaai_do("start")
+    assert ok is False, "a node that died must not read as success"
+    assert "failed to stay up" in msg
+    assert "address already in use" in msg, "the REASON must reach the operator"
+
+
+def test_the_boot_question_is_skipped_when_start_failed(monkeypatch, capsys):
+    """Offering to persist a start that did not happen is how a box ends up
+    configured for a state it is not in."""
+    monkeypatch.setattr(hivv, "_kwaai_do", lambda a: (False, "node failed to stay up"))
+
+    def boom(*a, **k):
+        raise AssertionError("the boot question must NOT be asked")
+
+    monkeypatch.setattr(hivv, "_kwaai_ask_boot", boom)
+    with pytest.raises(SystemExit):
+        hivv.cmd_kwaai(_args(verb="start"))
+    assert "failed" in capsys.readouterr().out
+
+
+def test_stopping_something_already_stopped_is_success(monkeypatch):
+    """Idempotent stop - and it has to be: cmd_kwaai skips the boot question
+    when the verb fails, so a no-op stop silently swallowed --boot no and left
+    autostart enabled (measured 2026-12-13)."""
+    monkeypatch.setattr(hivv, "_kwaai_bin", lambda: "/usr/bin/kwaainet")
+    monkeypatch.setattr(hivv, "_kwaai_probe",
+                        lambda: {"bin": "/usr/bin/kwaainet", "node_running": False})
+    monkeypatch.setattr(hivv, "_kwaai_shard_ctl", lambda a: (True, "shard-api stopped"))
+
+    class _R:
+        returncode = 1
+        stdout = ""
+        stderr = "Error: No daemon is running"
+
+    monkeypatch.setattr(hivv.subprocess, "run", lambda *a, **k: _R())
+    ok, msg = hivv._kwaai_do("stop")
+    assert ok is True, "already stopped is not a failure"
+    assert "already stopped" in msg
