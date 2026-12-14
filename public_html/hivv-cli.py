@@ -6536,6 +6536,12 @@ def cmd_agent(stop_event) -> None:
         _llm_issues_reg = llm_selfcheck(local_models)
     except Exception:
         _llm_issues_reg = []
+    # Peer-handoff listener follows the state flag BEFORE we announce — so
+    # the very first register already carries the port when it is enabled.
+    try:
+        _handoff_sync(read_state() or {})
+    except Exception as _he:
+        print(f"[{time.strftime('%H:%M:%S')}] handoff sync error: {_he}", file=log_path)
     body = {"id": stable_id, "token": stable_id,
             "hostname": hostname, "version": VERSION,
             # The LABEL the operator chose (hivv name wild), else the hostname.
@@ -6561,6 +6567,9 @@ def cmd_agent(stop_event) -> None:
             # flag lands whether or not the bee ever re-registers.
             "share_card": st.get("share_card", True),
             "tools": _tools_reg, "tools_port": TOOLS_PORT if _tools_reg else 0,
+            # Peer-handoff carrier port — 0 when the listener is down, so the
+            # hub never offers a bee that cannot accept a ticket.
+            "handoff_port": HANDOFF_PORT if _handoff_active() else 0,
             "local_models": local_models,
             "llm_issues": _llm_issues_reg}
     if _known_node_id:
@@ -6632,6 +6641,13 @@ def cmd_agent(stop_event) -> None:
         node_id = (read_state() or {}).get("node_id")
         # Track stats delta since last heartbeat
         st = read_state() or {}
+        # Peer-handoff follows the state flag every cycle — enabling or
+        # disabling takes effect within one heartbeat, and the heartbeat
+        # below announces whatever the listener is doing RIGHT NOW.
+        try:
+            _handoff_sync(st)
+        except Exception as _he:
+            print(f"[{time.strftime('%H:%M:%S')}] handoff sync error: {_he}", file=log_path)
         prev = st.get("_stats", {})
         # monotonic counters: never let a wiped/rolled-back state key re-mint history
         for _k in ("tasks_completed", "tasks_failed", "tokens_processed", "local_requests", "local_cost"):
@@ -6710,6 +6726,9 @@ def cmd_agent(stop_event) -> None:
                                        # is the truth, same law as volunteer.
                                        "share_card": st.get("share_card", True),
                                        "tools": _tools_hb, "tools_port": TOOLS_PORT if _tools_hb else 0,
+                                       # Peer-handoff carrier port — re-announced
+                                       # every beat like tools_port: 0 when down.
+                                       "handoff_port": HANDOFF_PORT if _handoff_active() else 0,
                                        "quality_score": (st.get("exam") or {}).get("score"),
                                        "selftest": st.get("selftest"),
                                        "exam_summary": (
@@ -10426,6 +10445,10 @@ def cmd_ping(args) -> None:
         die(f"hub unreachable (HTTP {code}) after {elapsed_ms:.0f}ms")
 
 TOOLS_PORT = 18789
+# Peer-handoff listener (hivv handoff on): ticket-verified SSE forwarder the
+# agent runs so a caller that cannot reach the target can stream THROUGH a
+# peer instead of falling back to the store-and-forward hub relay.
+HANDOFF_PORT = 18790
 TOOLS_PID_FILE = STATE_DIR / "tools.pid"
 
 def _tools_running() -> bool:
@@ -17860,6 +17883,464 @@ def _relay_chat_to_bee(node_id: str, msg: str, timeout: float = 80.0) -> tuple[s
     return "failed", f"no answer within {int(timeout)}s"
 
 
+
+
+# ── PEER HANDOFF — the middle path for hivv ask ──────────────────────────────
+# DIRECT dials the bee (streams, needs a routable address). HUB RELAY works
+# for anyone but is store-and-forward: the whole reply lands at once and both
+# legs ride hivv.org. The handoff sits between: the hub only INTRODUCES
+# (ranks roster-truth paths caller→peer→target and signs a short-lived ticket
+# with the PEER's node secret), the caller then dials the peer directly and
+# streams — the payload never touches hivv.org. Every failure falls through
+# to the hub relay, so this layer can only ever ADD a path.
+#
+# The ticket is the whole security model (mirrors the repair-plan contract):
+#   · only the hub can mint it (it knows every node's secret)
+#   · only the named peer can verify it (its own secret)
+#   · it binds ONE request (req_hash) and expires in 60s
+#   · its signed t_addr/t_port are the SSRF boundary — the peer dials ONLY
+#     what the hub signed, never an address from the request body
+#   · nonce is single-use (in-memory; a restart clears it, which is fine —
+#     the 60s window already bounds replay)
+# The canonical is newline-joined SCALARS (never JSON) so the JS hub and the
+# Python peer cannot disagree about key order — the exact trap that broke
+# every cli_update plan (masjid 2026-11-14). Both sides pin the same vector:
+# api/tests/handoff.test.js + tests/test_handoff.py.
+
+_handoff_srv = None              # ThreadingHTTPServer while listening
+_handoff_thread = None           # daemon thread running it
+_handoff_nonces = {}             # nonce -> exp (single-use tickets)
+_handoff_nonces_lock = threading.Lock()
+_handoff_slots = threading.Semaphore(4)   # concurrent forwards — bounds threads
+
+
+def _handoff_canonical(ticket) -> str:
+    """The signed string — SCALARS ONLY, newline-joined, byte-identical to
+    api/lib/handoff.js ticketCanonical()."""
+    return "\n".join([
+        str(ticket.get("peer") or ""),
+        str(ticket.get("target") or ""),
+        str(ticket.get("t_addr") or ""),
+        str(int(ticket.get("t_port") or 0)),
+        str(ticket.get("req_hash") or ""),
+        str(int(ticket.get("exp") or 0)),
+        str(ticket.get("nonce") or ""),
+    ])
+
+
+def _handoff_req_hash(request) -> str:
+    """sha256 of the canonical request. Both ends are Python (caller CLI and
+    peer CLI), so sort_keys + compact separators is deterministic across the
+    JSON round-trip — ints, bools, strings and nested dicts survive exactly.
+    The hub only ever echoes this hash; it never sees the payload."""
+    return hashlib.sha256(
+        json.dumps(request, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+
+
+def _handoff_verify(secret, ticket, sig, request, now=None):
+    """None when the ticket is valid for THIS request; else the refusal reason.
+    Pure — the handler only adds the nonce burn. The peer field lives inside
+    the signed canonical, so a ticket minted for another bee fails the
+    signature check here without a separate comparison."""
+    if not isinstance(ticket, dict) or not isinstance(sig, str):
+        return "bad ticket"
+    try:
+        want = hmac.new(str(secret).encode(),
+                        _handoff_canonical(ticket).encode("utf-8"),
+                        hashlib.sha256).hexdigest()
+    except Exception:
+        return "bad ticket"
+    if not hmac.compare_digest(want, sig):
+        return "bad signature"
+    now = int(time.time()) if now is None else int(now)
+    if int(ticket.get("exp") or 0) < now:
+        return "expired"
+    if _handoff_req_hash(request if isinstance(request, dict) else {}) != str(ticket.get("req_hash") or ""):
+        return "request mismatch"
+    return None
+
+
+def _handoff_burn(nonce, exp, now=None) -> bool:
+    """Single-use enforcement: True when this nonce is NEW (and now recorded).
+    Expired entries are pruned as we go — the store only holds live tickets."""
+    if not nonce:
+        return False
+    now = int(time.time()) if now is None else int(now)
+    with _handoff_nonces_lock:
+        if nonce in _handoff_nonces:
+            return False
+        if len(_handoff_nonces) > 4096:
+            for k in [k for k, v in _handoff_nonces.items() if v < now]:
+                del _handoff_nonces[k]
+            if len(_handoff_nonces) > 4096:      # still huge: drop oldest half
+                for k in list(_handoff_nonces)[:2048]:
+                    del _handoff_nonces[k]
+        _handoff_nonces[nonce] = int(exp)
+    return True
+
+
+def _handoff_addrs(c) -> list:
+    """Dial order for a candidate: _dial_ip's law first (VPN when we have one),
+    then every other address it published — a dead primary must not kill an
+    otherwise reachable peer."""
+    out = []
+    for a in (_dial_ip(c), c.get("lan_ip"), c.get("tailscale_ip")):
+        if a and a not in out:
+            out.append(a)
+    return out
+
+
+def _handoff_active() -> bool:
+    return _handoff_thread is not None and _handoff_thread.is_alive()
+
+
+def _handoff_stop() -> None:
+    global _handoff_srv, _handoff_thread
+    if _handoff_srv is not None:
+        try:
+            _handoff_srv.shutdown()
+            _handoff_srv.server_close()
+        except Exception:
+            pass
+    _handoff_srv, _handoff_thread = None, None
+
+
+def _handoff_start() -> bool:
+    """Start the ticket-verified listener (idempotent). Returns True when up.
+    Runs INSIDE the agent — no second process to supervise, and handoff
+    availability tracks heartbeat freshness: no agent → no announcement →
+    the hub never offers this bee as a carrier."""
+    global _handoff_srv, _handoff_thread
+    if _handoff_active():
+        return True
+    from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
+
+    class _HandoffHandler(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass          # the agent log line is the record; stay quiet
+
+        def _json(self, code, obj):
+            body = json.dumps(obj).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_POST(self):
+            if self.path.split("?")[0].rstrip("/") != "/handoff":
+                return self._json(404, {"error": "not found"})
+            if not _handoff_slots.acquire(blocking=False):
+                return self._json(429, {"error": "busy — try again"})
+            try:
+                self._forward()
+            finally:
+                _handoff_slots.release()
+
+        def _forward(self):
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+                if n > 65536:
+                    return self._json(413, {"error": "request too large"})
+                payload = json.loads((self.rfile.read(n) if n else b"{}").decode("utf-8") or "{}")
+            except Exception:
+                return self._json(400, {"error": "bad json"})
+            ticket, sig, request = payload.get("ticket"), payload.get("sig"), payload.get("request")
+            if not isinstance(ticket, dict) or not isinstance(sig, str) or not isinstance(request, dict):
+                return self._json(400, {"error": "ticket, sig and request required"})
+            st = read_state() or {}
+            secret = st.get("node_secret")
+            if not secret:
+                return self._json(503, {"error": "not enrolled (no node_secret)"})
+            why = _handoff_verify(secret, ticket, sig, request)
+            if why:
+                print(f"[handoff] refused: {why}", flush=True)
+                return self._json(403, {"error": "ticket refused: " + why})
+            if not _handoff_burn(str(ticket.get("nonce") or ""), int(ticket.get("exp") or 0)):
+                print("[handoff] refused: replayed nonce", flush=True)
+                return self._json(403, {"error": "ticket refused: replayed"})
+            # shape caps — the same law as the relay's _validateRequest
+            msgs = request.get("messages")
+            if not isinstance(msgs, list) or not msgs or len(msgs) > 50:
+                return self._json(400, {"error": "messages must be an array of 1..50"})
+            try:
+                if sum(len(str(m.get("content") or "")) for m in msgs
+                       if isinstance(m, dict)) > 32000:
+                    return self._json(400, {"error": "prompt too large (max 32000 chars)"})
+            except Exception:
+                return self._json(400, {"error": "bad messages"})
+            # Dial ONLY what the ticket signed — never an address from the body.
+            t_addr, t_port = str(ticket.get("t_addr") or ""), int(ticket.get("t_port") or 0)
+            if not t_addr or not (0 < t_port < 65536):
+                return self._json(403, {"error": "ticket refused: no target"})
+            url = f"http://{t_addr}:{t_port}/v1/chat/completions"
+            body = dict(request)
+            body["stream"] = True          # this endpoint IS a streaming proxy
+            body["model"] = _real_model(url)
+            try:
+                body["max_tokens"] = min(int(body.get("max_tokens") or 500), 2000)
+            except Exception:
+                body["max_tokens"] = 500
+            req = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"),
+                                         headers={"Content-Type": "application/json"},
+                                         method="POST")
+            try:
+                upstream = urllib.request.urlopen(req, timeout=60)
+            except urllib.error.HTTPError as e:
+                detail = ""
+                try:
+                    detail = e.read().decode("utf-8", "replace")[:300]
+                except Exception:
+                    pass
+                print(f"[handoff] target {t_addr}:{t_port} HTTP {e.code}", flush=True)
+                return self._json(502, {"error": f"target HTTP {e.code}: {detail or e.reason}"})
+            except Exception as e:
+                print(f"[handoff] target {t_addr}:{t_port} unreachable: {e}", flush=True)
+                return self._json(502, {"error": f"target unreachable: {e}"})
+            # Pipe the target's SSE straight through — the whole point: the
+            # CALLER streams, the hub never sees a byte.
+            started = time.time()
+            forwarded = 0
+            try:
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Cache-Control", "no-cache")
+                self.end_headers()
+                for line in upstream:
+                    self.wfile.write(line)
+                    self.wfile.flush()
+                    forwarded += len(line)
+            except (BrokenPipeError, ConnectionResetError):
+                pass          # caller hung up — stop pulling
+            finally:
+                try:
+                    upstream.close()
+                except Exception:
+                    pass
+                print(f"[handoff] {t_addr}:{t_port} {forwarded}B {time.time() - started:.1f}s",
+                      flush=True)
+
+    host = os.environ.get("HIVV_HANDOFF_HOST", "0.0.0.0")
+    try:
+        srv = ThreadingHTTPServer((host, HANDOFF_PORT), _HandoffHandler)
+    except OSError as e:
+        print(f"[handoff] cannot listen on {host}:{HANDOFF_PORT} ({e})", flush=True)
+        return False
+    srv.daemon_threads = True
+    th = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.5},
+                          name="handoff", daemon=True)
+    th.start()
+    _handoff_srv, _handoff_thread = srv, th
+    return True
+
+
+def _handoff_sync(st) -> None:
+    """Follow the state flag: on → listen, off → stop. Called at agent startup
+    (before register, so the FIRST register already announces the port) and
+    every cycle (so enabling handoff takes effect within one heartbeat)."""
+    want = bool((st or {}).get("handoff_on"))
+    if want and not _handoff_active():
+        if _handoff_start():
+            print(f"[handoff] listening on 0.0.0.0:{HANDOFF_PORT} "
+                  f"(hub-signed tickets only)", flush=True)
+    elif not want and _handoff_active():
+        _handoff_stop()
+        print("[handoff] listener stopped", flush=True)
+
+
+def _handoff_chat_to_bee(match, msg, *, think_off, as_json, quiet, details,
+                         show_ui, reasoning=False, sink=None) -> bool:
+    """PEER HANDOFF — try it, present on success, return True (caller returns).
+
+    False means "no path or every candidate failed" — the caller falls through
+    to the hub relay, which is the always-works floor. Reasons land in `sink`
+    (the tx error list) so --json shows the whole chain, and in one dim line
+    for humans when anything was actually attempted."""
+    target_id = str(match.get("id") or match.get("node_id") or "")
+    label = str(match.get("name") or target_id)
+    request = {
+        "messages": [{"role": "user", "content": msg}],
+        "max_tokens": 500,
+        "stream": True,
+    }
+    if think_off:
+        request["chat_template_kwargs"] = {"enable_thinking": False}
+    req_hash = _handoff_req_hash(request)
+
+    # 1) ask the hub for paths — only the hash travels, never the payload
+    code, p = http("POST", "/api/relay/handoff", body={
+        "target_id": target_id,
+        "caller": {"lan_ip": _local_ip() or "", "tailscale_ip": _tailscale_ip() or ""},
+        "req_hash": req_hash,
+    }, timeout=10)
+    if code != 200 or not isinstance(p, dict):
+        # old hub (404), policy ask (202), rate limit — the relay handles all
+        if sink is not None:
+            sink.append(f"handoff: hub said {code}")
+        return False
+    candidates = p.get("candidates") or []
+    if not candidates:
+        if sink is not None:
+            sink.append("handoff: no peer path (nobody bridges the networks)")
+        return False        # silent for humans — the relay line follows anyway
+    if show_ui:
+        print(f"  \033[2mpeer handoff → {len(candidates)} candidate(s), "
+              f"payload travels P2P\033[0m")
+
+    errors = []
+    for c in candidates:
+        peer_id = str(c.get("peer_id") or "?")
+        port = int(c.get("handoff_port") or 0)
+        if not port:
+            errors.append(f"{peer_id}: no handoff port")
+            continue
+        url = None
+        for ip in _handoff_addrs(c):
+            if _tcp_ok(ip, port, timeout=0.6):
+                url = f"http://{ip}:{port}/handoff"
+                break
+        if not url:
+            errors.append(f"{peer_id}: unreachable")
+            continue
+        body = json.dumps({"ticket": c.get("ticket"), "sig": c.get("sig"),
+                           "request": request}).encode("utf-8")
+        # 2) stream through the peer — the same reader as the direct path
+        t0 = time.time()
+        ttft = None
+        tokens = 0
+        buf = []
+        model = ""
+        _rp = _ReasoningPrinter(reasoning and not (as_json or quiet))
+        try:
+            req = urllib.request.Request(url, data=body, method="POST",
+                                         headers={"Content-Type": "application/json"})
+            with urllib.request.urlopen(req, timeout=70) as resp:
+                for line in resp:
+                    line = line.decode("utf-8", errors="replace").strip()
+                    if not line.startswith("data: ") or "[DONE]" in line:
+                        continue
+                    try:
+                        evt = json.loads(line[6:])
+                    except (json.JSONDecodeError, IndexError, KeyError):
+                        continue
+                    if not model and evt.get("model"):
+                        model = os.path.basename(str(evt["model"]))
+                    delta = (evt.get("choices") or [{}])[0].get("delta", {})
+                    rc = delta.get("reasoning_content")
+                    if rc:
+                        _rp.feed(rc)
+                    content = delta.get("content") or ""
+                    if content:
+                        _rp.handoff()
+                        if ttft is None:
+                            ttft = time.time() - t0
+                        if as_json:
+                            buf.append(content)
+                        else:
+                            print(content, end="", flush=True)
+                        tokens += 1
+            _rp.handoff()      # stream ended mid-thought: close the dim block
+        except urllib.error.HTTPError as e:
+            detail = ""
+            try:
+                detail = e.read().decode("utf-8", "replace")[:200]
+            except Exception:
+                pass
+            errors.append(f"{peer_id}: HTTP {e.code} {detail or e.reason}")
+            continue
+        except Exception as e:
+            errors.append(f"{peer_id}: {e}")
+            continue
+        if tokens == 0:
+            errors.append(f"{peer_id}: empty stream")
+            continue
+
+        # 3) presented — mirror the direct path's three presentations
+        elapsed = time.time() - t0
+        tps = tokens / elapsed if elapsed > 0 else 0
+        reply = "".join(buf)
+        if sink is not None:
+            sink.extend(errors)
+        if as_json:
+            print(json.dumps({
+                "ok": True, "bee": label, "transport": "handoff",
+                "endpoint": f"peer {peer_id} → {label}",
+                "reply": reply, "model": model,
+                "duration_s": round(elapsed, 2),
+                "ttft_s": round(ttft, 2) if ttft is not None else None,
+                "tokens": tokens, "tok_per_s": round(tps, 1),
+                "errors": errors,
+            }))
+            return True
+        if details:
+            print(f"\n  \033[1m── transaction ──\033[0m")
+            print(f"  endpoint   {url} → {label}")
+            if model:
+                print(f"  model      {model}")
+            print(f"  thinking   {'off (hivv thinking on to enable)' if think_off else 'ON'}")
+            print(f"  transport  handoff (P2P via {peer_id}; payload never touched hivv.org)")
+            if ttft is not None:
+                print(f"  first tok  {ttft:.2f}s")
+            print(f"  full reply {elapsed:.1f}s · {tokens} tokens · {tps:.1f} tok/s")
+            print()
+        elif not quiet:
+            _tnoun = "token" if tokens == 1 else "tokens"
+            foot = f"{tokens} {_tnoun} · {tps:.1f} tok/s · {elapsed:.1f}s"
+            if model:
+                foot = f"{model} · " + foot
+            if ttft is not None:
+                foot += f" · first token {ttft:.2f}s"
+            print(f"\n  \033[2m{foot}\033[0m")
+            _tip = _thinking_tip(ttft, think_off, quiet)
+            if _tip:
+                print(f"  \033[33m· {_tip}\033[0m")
+            print()
+        return True
+
+    # every candidate failed → the hub relay below is the honest fallback
+    if sink is not None:
+        sink.extend(errors)
+    if show_ui:
+        print(f"  \033[33m!\033[0m peer handoff failed ({'; '.join(errors[:4])})")
+    return False
+
+
+def cmd_handoff(args) -> None:
+    """hivv handoff on|off|status — the peer-handoff listener (P2P middle path)."""
+    action = getattr(args, "action", None) or "status"
+    st = read_state() or {}
+    if action == "on":
+        st["handoff_on"] = True
+        write_state(st)
+        print("handoff: ENABLED — the agent starts the listener within one heartbeat (~60s).")
+        print(f"  what it does: accepts hub-signed tickets on port {HANDOFF_PORT} and")
+        print("  streams hivv ask through this bee to a target it can reach —")
+        print("  the payload travels peer-to-peer, never through hivv.org.")
+        print("  only a hub-minted, single-use, 60s ticket gets past the door.")
+        try:
+            if not _agent_pids():
+                print("  NOTE: the agent is not running — start it: hivv start")
+        except Exception:
+            pass
+    elif action == "off":
+        st["handoff_on"] = False
+        write_state(st)
+        print("handoff: disabled — the agent stops the listener within one heartbeat (~60s).")
+    else:
+        on = bool(st.get("handoff_on"))
+        listening = _tcp_ok("127.0.0.1", HANDOFF_PORT, timeout=0.4)
+        state = "ENABLED" if on else "disabled"
+        live = "listening" if listening else "not listening"
+        print(f"handoff: {state} · listener {live} on port {HANDOFF_PORT}")
+        if on and not listening:
+            print("  (the agent activates it within one heartbeat — ~60s; "
+                  "is the agent running? hivv status)")
+        if listening:
+            print("  forwards hivv ask P2P for other bees — hub-signed tickets only,")
+            print("  single-use, 60s expiry. Turn off: hivv handoff off")
+
+
 def _ask_hive(name: str, msg: str, as_json: bool = False,
                quiet: bool = False) -> int | None:
     """open-hives/0.1 doorbell: ask a WHOLE HIVE when the name is not a bee.
@@ -18359,6 +18840,15 @@ def cmd_node_chat(args) -> None:
         tx["errors"].append("every open port failed")
         if show_ui:
             print(f"\n  \033[31m✗\033[0m every open port on {label} failed")
+
+    # PEER HANDOFF — the middle path: a reachable peer carries the payload
+    # P2P (the hub only introduced us). Tried BEFORE the hub relay because it
+    # streams and never touches hivv.org with the bytes; any failure falls
+    # through to the relay below, so this can only ever ADD a path.
+    if _handoff_chat_to_bee(match, msg, think_off=think_off, as_json=as_json,
+                            quiet=quiet, details=details, show_ui=show_ui,
+                            reasoning=_show_reasoning, sink=tx["errors"]):
+        return
 
     # Fallback: the HUB RELAY, pinned to this bee — the only path that reaches
     # a localhost-bound model. Never a plain /api/chat (that answers from
@@ -44456,6 +44946,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     sp_v = sub.add_parser("volunteer", help="relay jobs — ON by default; on|off|status (opt out: volunteer off)")
     sp_v.add_argument("action", nargs="?", choices=["on", "off", "status"], default="status")
+    sp_hf = sub.add_parser("handoff", help="peer-handoff listener — P2P middle path for hivv ask: on|off|status")
+    sp_hf.add_argument("action", nargs="?", choices=["on", "off", "status"], default="status")
     sp_sh = sub.add_parser("share", help="broadcast what you're working on to the hive 🐝")
     sp_sh.add_argument("message", nargs="?", help="what you're working on (max 280 chars)")
     sp_sh.add_argument("--problem", dest="problem", metavar="ID", help="link a problem ID")
@@ -48806,6 +49298,7 @@ COMMANDS = _resolve_cmds({
     "selftest":        "cmd_selftest",
     "test":            "cmd_test",
     "volunteer":       "cmd_volunteer",
+    "handoff":         "cmd_handoff",
     "set":             "cmd_set",
     "clear":           "cmd_clear",
     "name":            "cmd_set_name",
@@ -49816,6 +50309,7 @@ def _print_sub_help(cmd: str) -> None:
         "add-ai":   "alias for add — same flags, same honesty\n  usage: hivv add-ai <provider> <key> [--endpoint URL] [--personal]",
         "prefs":    "YOUR routing defaults — filled in only when a request doesn't say (K3/K4)\n  usage: hivv prefs [show|set MODE|privacy P|self BEE...|clear]\n  set fast        default route mode for YOUR chats\n  privacy self    ONLY your own bees (+ hub local) may answer you\n  self <bee>      claim a bee for self-routing (replaces your list) · self off releases\n  clear           wipe everything you've set\n  an explicit --mode on a chat always wins over a pref",
         "volunteer": "relay jobs (cross-NAT compute) — ON by default since 2026-11-18\n  usage: hivv volunteer [on|off|status]   ·  opt out: hivv volunteer off",
+        "handoff":   "peer-handoff listener — hivv ask streams P2P instead of via hivv.org\n  usage: hivv handoff [on|off|status]\n  on: the agent listens on port 18790 for hub-signed, single-use tickets\n       and carries another bee's ask to a target it can reach — the hub\n       only introduces; the payload never touches hivv.org\n  every failure falls back to the hub relay (the always-works floor)",
         "setup":     "configure OpenCode + VS Code + local LLM with hivv\n  setup auto      SET this box up: repair + start + verify the safe things,\n                  then list what still needs YOUR call (--yes runs those too)\n  setup <tool>    detect + wire ONE client: opencode · vscode · codex · claude · grok\n  flags: --write [PATH]  write/merge ./opencode.jsonc (default)\n         --global        with --write: use ~/.config/opencode/opencode.jsonc\n         --json          detection dict + config as JSON\n         --profile P    local | hybrid | hive | cloud (default hybrid)\n         --backend M    pin one specific local model\n         --tools IDS    only these tool ids, comma-separated\n         --gui          also write the GUI tool configs\n         --dry-run      show what would be written, write nothing",
         "capabilities": "what can this HIVV instance do? (capability discovery)\n  shows the OpenAI surface, route modes, deterministic tools, hive tools, MCP\n  flag: --json   machine-readable",
         "problems":  "what is breaking globally? (live error log + open incidents)\n  flag: --window N   look-back seconds (default 3600)\n  flag: --json\n  alias: errors",

@@ -408,6 +408,10 @@ class Orchestrator {
       // so an agent restart that hasn't re-announced yet doesn't wipe the tools
       tools: Array.isArray(nodeData.tools) ? nodeData.tools : (existing?.tools || []),
       tools_port: nodeData.tools_port || existing?.tools_port || 0,
+      // Peer-handoff listener (explicit-key rule: a NEW CLI always sends the
+      // key — 0 when off, so a re-register cleanly un-announces; an OLD CLI
+      // never sends it, so we preserve whatever we knew instead of wiping it).
+      handoff_port: nodeData.handoff_port !== undefined ? (nodeData.handoff_port | 0) : (existing?.handoff_port || 0),
       // Exam/IQ identity + human ratings must survive re-registration — this
       // object is rebuilt on EVERY register (same trap as secret/tools): a bee
       // re-registering after `hivv iq` lost its score, and human votes were
@@ -621,6 +625,10 @@ class Orchestrator {
       node.tools = data.tools;
       node.tools_port = data.tools.length ? (data.tools_port || node.tools_port || 0) : 0;
     }
+    // Peer-handoff listener port rides every beat the same way: explicit 0
+    // un-announces (handoff off), an absent key (old CLI) preserves the last
+    // known value — same trap as tools_port, same rule.
+    if (data.handoff_port !== undefined) node.handoff_port = data.handoff_port | 0;
     // monotonic cumulative counters from the agent (survive gateway restarts &
     // re-registrations; the honey sweep prefers these over in-memory deltas)
     if (data.cumulative && typeof data.cumulative === 'object') {

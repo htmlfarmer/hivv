@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**916 files** · **877 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**919 files** · **880 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -200,6 +200,7 @@ _the engines — router, policy gate, toolkit, honey, telemetry, task queue, cli
 - `api/lib/github-relay.js` — api/lib/github-relay.js — THE ONLY SECRET-HOLDER.
 - `api/lib/graph.js` — api/lib/graph.js — THE KNOWLEDGE GRAPH, v1 (K5 of
 - `api/lib/guard.js` — api/lib/guard.js — HIVV-GUARD: trust & anomaly intelligence.
+- `api/lib/handoff.js` — api/lib/handoff.js — peer-handoff: the hub introduces, peers carry the payload.
 - `api/lib/hive-clients.js` — api/lib/hive-clients.js — ONE interface for reaching work that lives
 - `api/lib/hivv-mem.js` — api/lib/hivv-mem.js — HIVV-MEMORY: the record layer (HIVV_MEMORY_PLAN.md).
 - `api/lib/hivv-net.js` — api/lib/hivv-net.js — HIVV-NET's hot path: pure JS scoring, no torch.
@@ -463,6 +464,7 @@ _live-gateway test suite (node:test — needs a running gateway)_
 - `api/tests/github-relay.test.js` — api/tests/github-relay.test.js — the relay's OWN surface.
 - `api/tests/graph.test.js` — api/tests/graph.test.js — THE KNOWLEDGE GRAPH, v1 (K5 of
 - `api/tests/guard.test.js` — api/tests/guard.test.js — HIVV-GUARD: detection, scoring, and THE LAW.
+- `api/tests/handoff.test.js` — api/tests/handoff.test.js — the hub half of peer-handoff.
 - `api/tests/hivv-net-factor.test.js` — api/tests/hivv-net-factor.test.js — HIVV-NET's factor + loader contracts.
 - `api/tests/hivv-ownership.test.js` — api/tests/hivv-ownership.test.js — the cross-user laws of /api/hivv/*.
 - `api/tests/horizon.test.js` — api/tests/horizon.test.js — pins the physical-horizon layer:
@@ -1161,6 +1163,7 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_guard_deep.py` — HIVV-GUARD Phase 3A — the ae-deep trainer: end-to-end + Python→JS parity.
 - `tests/test_gui_e2e.py` — End-to-end test: a GUI tool pointed at HIVV actually gets answers.
 - `tests/test_gui_setup.py` — Tests for the HIVV GUI-tool setup matrix.
+- `tests/test_handoff.py` — Peer-handoff: the ticket contract and the wiring that carries an ask P2P.
 - `tests/test_hive_insight.py` — The seven synthesis commands: now . brain . wow . cost . story . mood . trivia.
 - `tests/test_hivv_key_share.py` — tests/test_hivv_key_share.py — HIVV-KEYS (HIVV_KEYS_PLAN.md): your keys,
 - `tests/test_hivv_keys.py` — tests/test_hivv_keys.py — `hivv keys`: the operator's OWN API keys.

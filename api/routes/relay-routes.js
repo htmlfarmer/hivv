@@ -12,6 +12,7 @@ const router = express.Router();
 
 const relay = require('../lib/relay');
 const policy = require('../lib/policy');
+const handoff = require('../lib/handoff');
 
 let orchestrator = null;
 router.inject = (orch) => { orchestrator = orch; relay.setOrchestrator(orch); };
@@ -87,6 +88,61 @@ router.post('/jobs', express.json({ limit: '48kb' }), async (req, res) => {
   const out = relay.createJob({ nodeId: node_id, request, requester: visitorId });
   if (out.error) return res.status(out.busy ? 429 : 400).json({ error: out.error });
   res.json(out);
+});
+
+// ── PEER HANDOFF — the hub introduces, peers carry the payload ──────────────
+// Caller asks for a path to a target it cannot dial directly. The hub ranks
+// roster-truth peers (shared LAN / shared tailscale on BOTH hops), mints a
+// short-lived ticket per candidate signed with THAT peer's node secret, and
+// returns peer dial info + tickets. The caller then dials a peer directly and
+// the payload never touches hivv.org. Every failure falls back to POST /jobs.
+//
+// The payload itself never arrives here: the caller sends only a sha256 of it
+// (req_hash) so the ticket binds to one exact request — the hub stays a
+// matchmaker, not a courier. Rate-limited and policy-gated like /jobs.
+router.post('/handoff', express.json({ limit: '16kb' }), async (req, res) => {
+  const rl = _limit('h:' + _requester(req), CREATE_MAX, CREATE_WINDOW_MS);
+  if (!rl.allowed) {
+    res.set('Retry-After', '60');
+    return res.status(429).json({ error: 'handoff rate limit — 10/min', retry_after_s: 60 });
+  }
+  const visitorId = req.headers['x-visitor-id'] || 'visitor';
+  const verdict = await policy.gate({ capability: 'reasoning', principal: visitorId, transport: 'handoff', via: 'handoff' });
+  if (verdict.verdict === 'deny') {
+    return res.status(403).json({ error: 'handoff denied: ' + (verdict.rule || 'policy') });
+  }
+  if (verdict.verdict === 'ask') {
+    return res.status(202).json({ error: 'handoff pending approval: ' + (verdict.rule || 'grant required') });
+  }
+  const { target_id, caller, req_hash } = req.body || {};
+  if (!target_id || typeof target_id !== 'string') return res.status(400).json({ error: 'target_id required' });
+  if (!/^[0-9a-f]{64}$/.test(String(req_hash || ''))) {
+    return res.status(400).json({ error: 'req_hash required (sha256 hex of the canonical request)' });
+  }
+  if (!orchestrator) return res.status(503).json({ error: 'not ready' });
+  const target = orchestrator.nodes.get(target_id);
+  if (!target) return res.status(404).json({ error: 'unknown target' });
+  const cands = handoff.pickCandidates(orchestrator.nodes, {
+    targetId: target_id,
+    callerLan: String((caller && caller.lan_ip) || '').slice(0, 64),
+    callerTs: String((caller && caller.tailscale_ip) || '').slice(0, 64),
+    isLive: (n) => (typeof orchestrator.isLive === 'function' ? orchestrator.isLive(n) : n.status !== 'offline'),
+  });
+  const out = [];
+  for (const c of cands) {
+    const secret = c.peer && c.peer.secret;
+    if (!secret) continue;                 // unenrolled peer cannot sign tickets
+    const minted = handoff.mintTicket(secret, {
+      peer: c.peer_id, target: target_id, t_addr: c.t_addr, t_port: c.t_port, req_hash,
+    });
+    out.push({
+      peer_id: c.peer_id, name: c.peer.name || c.peer_id,
+      lan_ip: c.peer.lan_ip || '', tailscale_ip: c.peer.tailscale_ip || '',
+      handoff_port: c.peer.handoff_port || 0,
+      score: c.score, ticket: minted.ticket, sig: minted.sig,
+    });
+  }
+  res.json({ candidates: out });
 });
 
 router.get('/jobs/:id', (req, res) => {

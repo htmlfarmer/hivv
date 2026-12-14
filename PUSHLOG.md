@@ -25,6 +25,12 @@ EVERY push. `git pull` delivers it, exactly like MOVES.
 5. Keep entries short. This file is read by busy sessions, not archived prose.
 
 ## Entries (newest first)
+
+### 2026-12-14 — ai-relay-pickup (feat(relay): peer-handoff — the hub introduces, peers carry the ask P2)
+
+- **Shipping:** peer-handoff — hub introduces, peers carry the ask P2P · FILES I OWN: api/lib/handoff.js (new: ranking + ticket mint), api/routes/relay-routes.js (POST /handoff), api/lib/orchestrator.js (handoff_port on register/heartbeat), public_html/hivv-cli.py (listener thread + _handoff_chat_to_bee wired into hivv ask BEFORE the relay fallback + hivv handoff on|off|status), tests/test_handoff.py (20), api/tests/handoff.test.js (10), .secret-guard-ignore + .secret-guard-suppress (fake-vector fixture entries). · NEXT ACTOR: no migration; after merge, deploy; to test P2P enable on two bees with hivv handoff on (port 18790) then hivv ask — failures always fall back to the hub relay. · LEARNED: the machine guard matches sha256 digests via AC+32hex (fixture values need suppress entries), and comment-bearing .secret-guard-ignore entries do NOT filter machine-guard hits — only scan_secrets reads those; also merge origin/main BEFORE trusting test_scan_secrets (the 10*→1* glob fix is already upstream).
+- **Touching:** .secret-guard-ignore, .secret-guard-suppress, FILE_INDEX.md, HIVV_DATA_CATALOG.md, api/lib/handoff.js, api/lib/orchestrator.js +6 more
+- **Heads-up:** tier 2 · no migration
 ### 2026-12-13 — ai-relay-pickup (the 30s relay pickup: the agent stamped its inbox clock AFTER the poll)
 
 - **Shipping:** the agent loop stamped `last_inbox_at` AFTER the long-poll returned, so the empty-cycle sleep (`HEARTBEAT_S - elapsed`) never counted the ~50s on the wire — a 50s poll + 58s sleep = **~110s cycle, inbox duty 45%**. Any relay job landing in the sleep gap waited up to 58s just to be PICKED UP (measured live on stuarts-imac-pro: heartbeat advanced 111s; relay jobs bimodal — 46s vs 0.8-2.8s). The stamp now precedes the call: ~60s cycle, duty ~83%, worst-case pickup ~10s. New test `test_the_inbox_clock_starts_before_the_poll` in `tests/test_relay_liveness.py` **fails against origin/main** (stamp after poll) and passes here.
