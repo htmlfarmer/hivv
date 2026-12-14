@@ -509,3 +509,32 @@ try {
     Write-Warn "could not install the hivv command - you can still run it from the clone:"
     Write-Cmd "python `"$RepoRoot\public_html\hivv-cli.py`" chat `"hello`""
 }
+
+# ── 10. local tool server — this box's tools, for its chats AND the hive ────
+# Default YES: a box without its tool server answers "what time is it?" from
+# memory alone, and "hivv tools on" is what lets OTHERS use this box's tools
+# (a relayed ask runs them here). ASKed, not decided — the same law as the
+# scope / LLM / hive questions. Read-Choice takes its default silently when
+# piped, so an unattended install still ends up with tools ON.
+if (-not $Check) {
+    $hivvCmd = Get-Command hivv.cmd -ErrorAction SilentlyContinue
+    if (-not $hivvCmd) { $hivvCmd = Get-Command hivv -ErrorAction SilentlyContinue }
+    if ($hivvCmd) {
+        Write-Host ""
+        Write-Host "  Local tool server?" -ForegroundColor White
+        Write-Host "    Serves the clock, calculator, timezones and more - to your"
+        Write-Host "    chats on this box, and (when the hive is on) to other bees."
+        $c = Read-Choice "Enable it now? (hivv tools on)" @("Yes - start it now", "No - skip (enable later: hivv tools on)") 1
+        if ($c -eq 1) {
+            try {
+                & $hivvCmd.Source tools on
+                if ($LASTEXITCODE -eq 0) { Write-Ok "tool server on - check it: hivv tools status" }
+                else { Write-Warn "could not start it - try later: hivv tools on" }
+            } catch {
+                Write-Warn "could not start it - try later: hivv tools on"
+            }
+        } else {
+            Write-Ok "skipped - enable any time: hivv tools on"
+        }
+    }
+}

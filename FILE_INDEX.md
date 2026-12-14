@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**920 files** · **881 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**921 files** · **882 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -1226,6 +1226,7 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_pushlog.py` — tests/test_pushlog.py — the cross-session push channel.
 - `tests/test_redis_sessions.py` — Redis sessions — the REDIS_URL path, with local-first as the law.
 - `tests/test_relay_liveness.py` — Regression tests: a relay job must never stall the agent's loop.
+- `tests/test_relay_tools.py` — A relayed ask must know the time — tools + clock on the hub-relay path.
 - `tests/test_release_version.py` — tests/test_release_version.py — a tagged release must report its tag.
 - `tests/test_repo_scripts.py` — Repo workflow scripts: deploy.sh · sync-mirrors.sh · MOVES.md.
 - `tests/test_rescue.py` — Tests for public_html/rescue — the ONE emergency command.

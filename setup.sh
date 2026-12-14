@@ -631,6 +631,30 @@ if [[ "$MODE" == "local" ]]; then
         fi
         echo ""
     fi
+
+    # ── local tool server — this box's tools, for its chats AND the hive ────
+    # ASK, don't decide (the same law as scope / LLM / hive) — but the
+    # default is YES: a box without its tool server answers "what time is
+    # it?" from memory alone, and "hivv tools on" is what lets OTHERS use
+    # this box's tools (a relayed ask runs them here). It survives a
+    # reboot (systemd unit / pm2 save) — see hivv tools.
+    if [[ "$CHECK_ONLY" -eq 0 ]] && command -v hivv >/dev/null 2>&1; then
+        echo ""
+        echo "  ${BOLD}Local tool server?${NC}"
+        echo "    Serves the clock, calculator, timezones and more — to your"
+        echo "    chats on this box, and (when the hive is on) to other bees."
+        echo ""
+        if d_ask_yesno "Enable it now? (hivv tools on)" "y"; then
+            if hivv tools on; then
+                print_success "Tool server on — check it: hivv tools status"
+            else
+                print_warning "Could not start it — try later: hivv tools on"
+            fi
+        else
+            echo "  ${DIM}Skipped — enable any time: hivv tools on${NC}"
+        fi
+        echo ""
+    fi
     exit 0
 fi
 

@@ -861,6 +861,7 @@
    "tests/test_public_ip.py",
    "tests/test_pushlog.py",
    "tests/test_relay_liveness.py",
+   "tests/test_relay_tools.py",
    "tests/test_release_version.py",
    "tests/test_repo_scripts.py",
    "tests/test_resume_not_reregister.py",
@@ -1083,6 +1084,7 @@
    "tests/test_install_handoff.py",
    "tests/test_install_scope.py",
    "tests/test_no_auto_download.py",
+   "tests/test_relay_tools.py",
    "tests/test_repo_scripts.py",
    "tests/test_scan_secrets.py",
    "tests/test_setup_auto.py",
@@ -2096,6 +2098,10 @@
   ],
   "tests/test_relay_liveness.py": [
    "public_html/hivv-cli.py"
+  ],
+  "tests/test_relay_tools.py": [
+   "public_html/hivv-cli.py",
+   "setup.sh"
   ],
   "tests/test_release_version.py": [
    "public_html/hivv-cli.py"

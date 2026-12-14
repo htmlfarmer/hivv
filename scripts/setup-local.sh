@@ -522,6 +522,29 @@ else
     exit 1
 fi
 
+# ── local tool server — this box's tools, for its chats AND the hive ──────
+# Default YES: a box without its tool server answers "what time is it?" from
+# memory alone, and "hivv tools on" is what lets OTHERS use this box's tools
+# (a relayed ask runs them here). ASKed, not decided — the same law as the
+# scope / LLM / hive questions above. Survives a reboot; off any time:
+# hivv tools off
+if [[ "$CHECK_ONLY" -eq 0 ]] && command -v hivv >/dev/null 2>&1; then
+    echo "  ${BLD}Local tool server?${RST}"
+    echo "    Serves the clock, calculator, timezones and more — to your"
+    echo "    chats on this box, and (when the hive is on) to other bees."
+    echo ""
+    if d_ask_yesno "Enable it now? (hivv tools on)" "y"; then
+        if hivv tools on; then
+            ok "tool server on — check it: hivv tools status"
+        else
+            warn "could not start it — try later: hivv tools on"
+        fi
+    else
+        info "skipped — enable any time: hivv tools on"
+    fi
+    echo ""
+fi
+
 # ── contributor tools (optional) ─────────────────────────────────────────
 # HIVV's source is open and AI agents are welcome to change it. git + gh are
 # NOT needed to RUN the hive — only to CONTRIBUTE to it. So this is asked,

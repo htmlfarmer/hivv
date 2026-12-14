@@ -7828,6 +7828,39 @@ def _run_relay_job(payload: dict, log_path) -> None:
     tools = request.get("tools") or payload.get("tools")
     if not isinstance(tools, list) or not tools:
         tools = None
+    # TWO CONTRACTS, chosen by who sent the tools:
+    #
+    #   HUB-PROVIDED tools → the OLD contract, unchanged: one round, forward
+    #   the schemas, return tool_calls for the HUB's loop to run under the
+    #   ORIGINAL requester's identity (its policy gate, its principal).
+    #
+    #   BARE ask (`hivv ask`'s relay fallback sends only the user message) →
+    #   this bee attaches what the direct path attaches — the fast-profile
+    #   toolkit and the measured clock — and RUNS any tool the model asks
+    #   for HERE, on this box (allow-tier only, so no ask-tier call ever
+    #   rides the bee's identity). Without this the relayed answer to
+    #   "what time is it?" was "I do not have access to real-time
+    #   information" (yalla → stuarts-imac-pro, 2026-12-13) while the direct
+    #   path on the same command answered fine: this path attached NOTHING.
+    _hub_tools = tools is not None
+    if not _hub_tools:
+        try:
+            tools = _tool_schemas(os.environ.get("HIVV_TOOL_PROFILE") or "fast") or None
+        except Exception:
+            tools = None
+    # The clock rides EVERY bare relayed ask that looks about time — even
+    # when the toolkit does not fit the slot (a model with the measured
+    # clock in front of it can answer time without any tool at all).
+    _clock = None
+    try:
+        _last_user = ""
+        for _m in reversed(messages):
+            if (_m or {}).get("role") == "user":
+                _last_user = str(_m.get("content") or "")
+                break
+        _clock = _time_context_system(_last_user)
+    except Exception:
+        _clock = None
     # Use the ALIVE-CHECKED list, not the raw legacy one.
     #
     # THE BUG (yalla, 2026-11-22): this looped over the raw
@@ -7853,33 +7886,82 @@ def _run_relay_job(payload: dict, log_path) -> None:
                       f"({_RELAY_JOB_BUDGET_S}s) — reporting what we have",
                       file=log_path)
                 break
-            # same rule as _bee_tool_round: a slice ending on a tool RESULT
-            # must not force thinking off (Gemma 4 emits no turn opener after
-            # tool_response then → empty reply).
             _slice = messages[-6:]
-            _last_role = (_slice[-1] or {}).get("role") if _slice else None
-            req_body = {"model": _real_model(ep), "messages": _slice,
-                        "max_tokens": min(int(request.get("max_tokens") or 500), 1000),
-                        "stream": False,
-                        "chat_template_kwargs": {"enable_thinking": _last_role == "tool"}}
-            if tools:
-                req_body["tools"] = tools
-            r_ = urllib.request.Request(
-                ep, data=json.dumps(req_body).encode(), method="POST",
-                headers={"Content-Type": "application/json"})
-            with urllib.request.urlopen(r_, timeout=40) as r:
-                data = json.loads(r.read().decode("utf-8", errors="replace"))
-            choice = (data.get("choices") or [{}])[0]
-            msg = choice.get("message") or {}
-            c = msg.get("content") or msg.get("reasoning_content")  # some GGUF chats put it all in reasoning
-            tc = msg.get("tool_calls")
-            # a tool_calls-only answer (empty content) still counts as served
-            if c or tc:
-                content = c
-                model_used = data.get("model") or model_used
-                tool_calls = tc if isinstance(tc, list) and tc else None
-                fr = choice.get("finish_reason")
-                finish_reason = fr if isinstance(fr, str) and fr else None
+            if _hub_tools:
+                # same rule as _bee_tool_round: a slice ending on a tool RESULT
+                # must not force thinking off (Gemma 4 emits no turn opener after
+                # tool_response then → empty reply).
+                _last_role = (_slice[-1] or {}).get("role") if _slice else None
+                req_body = {"model": _real_model(ep), "messages": _slice,
+                            "max_tokens": min(int(request.get("max_tokens") or 500), 1000),
+                            "stream": False,
+                            "chat_template_kwargs": {"enable_thinking": _last_role == "tool"}}
+                if tools:
+                    req_body["tools"] = tools
+                r_ = urllib.request.Request(
+                    ep, data=json.dumps(req_body).encode(), method="POST",
+                    headers={"Content-Type": "application/json"})
+                with urllib.request.urlopen(r_, timeout=40) as r:
+                    data = json.loads(r.read().decode("utf-8", errors="replace"))
+                choice = (data.get("choices") or [{}])[0]
+                msg = choice.get("message") or {}
+                c = msg.get("content") or msg.get("reasoning_content")  # some GGUF chats put it all in reasoning
+                tc = msg.get("tool_calls")
+                # a tool_calls-only answer (empty content) still counts as served
+                if c or tc:
+                    content = c
+                    model_used = data.get("model") or model_used
+                    tool_calls = tc if isinstance(tc, list) and tc else None
+                    fr = choice.get("finish_reason")
+                    finish_reason = fr if isinstance(fr, str) and fr else None
+                    break
+                continue                       # no text → next endpoint (as before)
+
+            # ── BARE ask: identity + clock, then the local tool loop ────────
+            # Identity FIRST — the KV cache is keyed on the first token, and a
+            # constant prefix is what lets a busy relay stay warm (the same
+            # law as HUB_IDENTITY_MSG on the hub path). The clock only rides
+            # questions that look about time (_time_context_system gates on
+            # _TIME_RE before any hub call), so ordinary chat is unchanged.
+            _msgs = [{"role": "system", "content": HUB_IDENTITY_MSG}]
+            if _clock:
+                _msgs.append({"role": "system", "content": _clock})
+            _msgs.extend(_slice)
+            _max_out = min(int(request.get("max_tokens") or 500), 1000)
+            _ep_tools = tools
+            if _ep_tools:
+                # CONTEXT PRE-FLIGHT — the same rule every other path applies:
+                # llama-server 400s an oversized prompt and never truncates
+                # (llama.cpp #17284). Tools that do not fit are dropped; the
+                # CLOCK STAYS — it is ~60 tokens and is the whole fix for a
+                # time question even on a 1024-token slot.
+                try:
+                    _u = urllib.parse.urlsplit(ep)
+                    _slot = _ctx_size(_u.hostname, _u.port, margin=0)
+                    _tt = _tool_tokens(_u.hostname, _u.port, _ep_tools)
+                    _need = _tt + (sum(len(str(_s.get("content") or ""))
+                                       for _s in _slice) // 4) + _max_out + 64
+                    if _slot and _need > _slot:
+                        _ep_tools = None
+                except Exception:
+                    pass
+            answer = _bee_chat_with_tools(ep, _msgs, _ep_tools, _max_out, True,
+                                          max_rounds=2,
+                                          deadline=started_at + _RELAY_JOB_BUDGET_S)
+            if not answer and _ep_tools:
+                # 400 (the server rejected the SHAPE) or a tool round that
+                # never produced text — retry BARE, clock kept. An answer
+                # beats a correct failure; the direct path's bare retry is
+                # the same trade (see the _bare_retry set in cmd_ask).
+                answer = _bee_chat_with_tools(ep, _msgs, None, _max_out, True,
+                                              max_rounds=1,
+                                              deadline=started_at + _RELAY_JOB_BUDGET_S)
+            if answer:
+                content = answer
+                try:
+                    model_used = _real_model(ep) or model_used
+                except Exception:
+                    pass
                 break
         except Exception as e:
             print(f"[{ts}] relay {job_id}: {ep} failed ({e})", file=log_path)
@@ -18641,12 +18723,22 @@ def cmd_node_chat(args) -> None:
     # SHAPE of the request, not the endpoint).
     _ports_queue = list(open_ports)
     _bare_retry: set = set()
+    # The measured clock, fetched ONCE for the whole attempt (not per port —
+    # a time question would otherwise hit the hub again for every candidate).
+    # It rides EVERY direct attempt as a system message: the bare retry drops
+    # the toolkit, and a model with the clock in front of it can answer a
+    # time question with no tool at all. Non-time questions: _time_context_
+    # system returns None before any hub call, so their prompt is unchanged.
+    _clock_line = _time_context_system(msg)
     while _ports_queue:
         port = _ports_queue.pop(0)
         url = f"http://{ip}:{port}/v1/chat/completions"
+        _msgs = [{"role": "user", "content": msg}]
+        if _clock_line:
+            _msgs.insert(0, {"role": "system", "content": _clock_line})
         payload_dict = {
             "model": _real_model(url),
-            "messages": [{"role": "user", "content": msg}],
+            "messages": _msgs,
             "stream": True,
             "max_tokens": 500
         }
@@ -23239,7 +23331,8 @@ def _bee_tool_round(url: str, messages: list, tools: list | None,
 
 def _bee_chat_with_tools(url: str, messages: list, tools: list | None, max_tok: int,
                          think_off: bool, max_rounds: int = 3,
-                         show_reasoning: bool = False) -> str:
+                         show_reasoning: bool = False,
+                         deadline: float | None = None) -> str:
     """Chat with a bee and RUN any tools it asks for.
 
     The direct path bypasses the hub, so the hub's tool loop is not there to
@@ -23254,6 +23347,12 @@ def _bee_chat_with_tools(url: str, messages: list, tools: list | None, max_tok: 
     """
     answer = ""
     for _round in range(max_rounds):
+        # A relay job has a 70s budget and the hub expires it at 90s — a tool
+        # loop that outlives the job answers nobody. Checked BEFORE every
+        # round (including the first) so a caller that enters already past
+        # its deadline gets an honest empty result instead of a late one.
+        if deadline is not None and time.time() >= deadline:
+            break
         try:
             content, calls = _bee_tool_round(url, messages, tools, max_tok, think_off,
                                              show_reasoning=show_reasoning)
@@ -25579,10 +25678,16 @@ def _do_chat(msg: str, stream: bool = True, mode: str | None = None,
                                 payload_dict.pop("tools", None)
                                 # The briefing names tools we are no longer
                                 # sending — never instruct a model to use
-                                # something it was not given.
+                                # something it was not given. It is NOT at
+                                # index 0 (the identity line is), so the old
+                                # _m[0] check never fired and the briefing
+                                # survived exactly when it must not — find
+                                # it by content.
                                 _m = payload_dict.get("messages") or []
-                                if _briefing_line and _m and _m[0].get("content") == _briefing_line:
-                                    _m.pop(0)
+                                for _i, _mm in enumerate(_m):
+                                    if _briefing_line and _mm.get("content") == _briefing_line:
+                                        _m.pop(_i)
+                                        break
                                 _warn_tool_fit(name, port, _slot_raw, _need, _tool_tok)
                             else:
                                 payload_dict["tools"] = _tool_schemas_list
