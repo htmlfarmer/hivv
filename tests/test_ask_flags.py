@@ -441,3 +441,97 @@ class TestThinkingTip:
 
     def test_no_measurement_is_not_a_slow_measurement(self):
         assert hivv._thinking_tip(None, think_off=True, quiet=False) == ""
+
+
+class TestPortOrdering:
+    """hivv ask must try the FASTEST port first, not the registry's first.
+
+    khoji is the case: :8080 (gemma-4-E2B) averages 73.8s latency with 196
+    failed attempts while :8081 (Qwen3-0.6B) answers in 0.4s — but the roster
+    lists 8080 first, so every `hivv ask` burned the full 30s timeout before
+    failing over. Measured live 2026-12-13: the fix took the same question
+    from 30s+ (timeout, then a second attempt) to 0.6s.
+    """
+
+    MODELS = [
+        {"port": 8080, "model": "gemma-4-E2B-it-Q4_K_M.gguf"},
+        {"port": 8081, "model": "Qwen3-0.6B-Q4_K_M.gguf"},
+        {"port": 8082, "model": "Qwen3-1.7B-Q4_K_M.gguf"},
+    ]
+    # khoji's real rows: (model stem, tps, ok, err)
+    SAMPLES = [
+        {"node_id": "khoji", "model": "gemma-4-E2B-it-Q4_K_M",
+         "ewma_tps": 11.25, "ok_count": 24, "err_count": 196},
+        {"node_id": "khoji", "model": "Qwen3-0.6B-Q4_K_M",
+         "ewma_tps": 20.5, "ok_count": 160, "err_count": 49},
+        {"node_id": "khoji", "model": "Qwen3-1.7B-Q4_K_M",
+         "ewma_tps": 8.0, "ok_count": 32, "err_count": 187},
+    ]
+
+    def test_the_working_port_goes_first(self):
+        out = hivv._order_ports_by_perf([8080, 8081, 8082], self.SAMPLES,
+                                        self.MODELS, {"khoji"})
+        assert out[0] == 8081, (
+            "8081 is the only port that answers in 0.4s — going first is the "
+            "whole point (registry order put the 73.8s one first)")
+
+    def test_never_drops_a_port(self):
+        """A measurement is HISTORY: a port with no row may be new, and
+        dropping it would hide a model nobody has tried yet."""
+        out = hivv._order_ports_by_perf([8080, 8081, 8082], self.SAMPLES,
+                                        self.MODELS, {"khoji"})
+        assert sorted(out) == [8080, 8081, 8082]
+
+    def test_reliability_beats_raw_speed(self):
+        """A port that answers instantly HALF the time is worse than one that
+        answers reliably — the key is tps x ok_rate, not tps alone."""
+        samples = [
+            {"node_id": "x", "model": "fast-but-flaky",
+             "ewma_tps": 50.0, "ok_count": 10, "err_count": 90},
+            {"node_id": "x", "model": "steady",
+             "ewma_tps": 20.0, "ok_count": 90, "err_count": 10},
+        ]
+        models = [{"port": 1, "model": "fast-but-flaky"},
+                  {"port": 2, "model": "steady"}]
+        out = hivv._order_ports_by_perf([1, 2], samples, models, {"x"})
+        assert out[0] == 2, "50 t/s at 10% success loses to 20 t/s at 90%"
+
+    def test_unmeasured_ports_keep_their_relative_order_at_the_end(self):
+        out = hivv._order_ports_by_perf([7, 8081, 9], self.SAMPLES,
+                                        self.MODELS + [{"port": 7}, {"port": 9}],
+                                        {"khoji"})
+        # 8081 (measured) first; 7 and 9 unmeasured keep 7 before 9
+        assert out[0] == 8081
+        assert out[1:] == [7, 9]
+
+    def test_no_data_leaves_the_order_alone(self):
+        """A perf-door outage must never cost a working fallback its ordering."""
+        registry = [8080, 8081, 8082]
+        assert hivv._order_ports_by_perf(registry, None,
+                                         self.MODELS, {"khoji"}) == registry
+        assert hivv._order_ports_by_perf(registry, [],
+                                         self.MODELS, {"khoji"}) == registry
+        assert hivv._order_ports_by_perf(registry, self.SAMPLES,
+                                         [], {"khoji"}) == registry
+
+    def test_empty_inputs_are_safe(self):
+        assert hivv._order_ports_by_perf([], self.SAMPLES,
+                                         self.MODELS, {"khoji"}) == []
+        assert hivv._order_ports_by_perf([8080], None, None, None) == [8080]
+
+    def test_rows_for_another_bee_are_ignored(self):
+        """Only THIS bee's measurements may reorder ITS ports — using another
+        box's numbers would put the wrong port first."""
+        out = hivv._order_ports_by_perf([8080, 8081, 8082], self.SAMPLES,
+                                        self.MODELS, {"someone-else"})
+        assert out == [8080, 8081, 8082], "no rows for this bee → unchanged"
+
+    def test_zero_success_rows_never_reorder(self):
+        """_measured_perf drops zero-success rows (0 tok/s there would be a
+        lie), so a port whose every attempt failed stays in registry order
+        rather than being ranked as fastest."""
+        samples = [{"node_id": "y", "model": "dead",
+                    "ewma_tps": 0, "ok_count": 0, "err_count": 50}]
+        models = [{"port": 1, "model": "dead"}, {"port": 2, "model": "other"}]
+        out = hivv._order_ports_by_perf([1, 2], samples, models, {"y"})
+        assert out == [1, 2]

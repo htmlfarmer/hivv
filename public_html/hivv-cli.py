@@ -18629,6 +18629,27 @@ def cmd_node_chat(args) -> None:
     # look broken. Refused ports are summarised in ONE line instead.
     open_ports = [pt for pt in ports_to_try if _tcp_ok(ip, pt, timeout=0.6)]
 
+    # ORDER BY MEASURED SPEED — best effort, never drops a port.
+    #
+    # khoji is why: :8080 (gemma-4-E2B) averages 73.8s with 196 failed
+    # attempts while :8081 (Qwen3-0.6B) answers in 0.4s, but the roster lists
+    # 8080 FIRST — so every `hivv ask` burned the full 30s timeout before
+    # failing over to the port that works. The hub already measures this;
+    # the direct path simply was not reading it.
+    #
+    # A perf-door outage must never cost a working fallback its ordering, so
+    # every failure here falls through to the registry order unchanged.
+    if len(open_ports) > 1:
+        try:
+            _oc, _op = http("GET", "/api/hive/perf", timeout=4, sign=False)
+            if _oc == 200 and isinstance(_op, dict):
+                open_ports = _order_ports_by_perf(
+                    open_ports, _op.get("samples"),
+                    match.get("local_models") or [],
+                    {str(match.get("id") or ""), str(label)})
+        except Exception:
+            pass
+
     sent = False
     # The transaction we will report (json / --details / the footer all
     # read from this — one measurement, three presentations).
@@ -25037,6 +25058,66 @@ def _measured_perf(samples, mine) -> list:
         rows.append(s)
     rows.sort(key=lambda r: r["_tps"], reverse=True)
     return rows
+
+
+def _order_ports_by_perf(ports, perf_samples, models, mine):
+    """Fastest-answering port FIRST — best effort, never drops a port.
+
+    khoji is the case this exists for: :8080 (gemma-4-E2B) averages 73.8s
+    latency with 196 failed attempts while :8081 (Qwen3-0.6B) answers in
+    0.4s — but the roster lists 8080 first, so EVERY §hivv ask§ burned the
+    full 30s timeout before failing over to the port that works. The hub
+    already measures this; the direct path simply was not reading it.
+
+    The key is expected throughput INCLUDING failures: §tps x ok_rate§. A port
+    that answers instantly half the time is worse than one that answers
+    reliably, and khoji's own numbers show why — 8081 scores 15.7 while 8080
+    and 8082 both land near 1.2, so the working port goes first without the
+    terrible ones needing to be guessed at.
+
+    A port with NO row keeps its relative order at the END: a measurement is
+    history, and an unmeasured port may be new — dropping it would hide a
+    model nobody has tried yet. Returns the input unchanged whenever there is
+    nothing to sort by, so a perf-door outage can never cost a working
+    fallback its ordering.
+    """
+    if not ports or not perf_samples or not models:
+        return list(ports)
+    try:
+        rows = _measured_perf(perf_samples, mine)
+    except Exception:
+        return list(ports)
+    score = {}
+    for r in rows:
+        key = _model_key(r.get("model"))
+        tps = r.get("_tps")
+        if not key or not isinstance(tps, (int, float)) or tps <= 0:
+            continue
+        ok = r.get("ok_count")
+        if ok is None:
+            ok = r.get("ok")
+        err = r.get("err_count")
+        if err is None:
+            err = r.get("err")
+        # no failure counter in this row shape → treat as fully reliable
+        rate = (float(ok) / (float(ok) + float(err))
+                if isinstance(ok, (int, float)) and isinstance(err, (int, float))
+                and (ok + err) > 0 else 1.0)
+        score[key] = max(score.get(key, 0.0), float(tps) * rate)
+    if not score:
+        return list(ports)
+    port_of = {}
+    for m in models or []:
+        if isinstance(m, dict) and m.get("port"):
+            k = _model_key(m.get("model"))
+            if k and k in score:
+                port_of.setdefault(int(m["port"]), score[k])
+    if not port_of:
+        return list(ports)
+    ranked = sorted(enumerate(ports),
+                    key=lambda ip: (0 if ip[1] in port_of else 1,
+                                   -port_of.get(ip[1], 0.0), ip[0]))
+    return [p for _, p in ranked]
 
 
 def _expected_speeds(perf_samples, models, mine):
