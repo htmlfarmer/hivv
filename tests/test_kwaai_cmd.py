@@ -51,7 +51,9 @@ spec.loader.exec_module(hivv)
 
 
 def _args(**kw):
-    base = dict(action="status", node="", boot="", no_boot=False,
+    # `verb`, not `action` — cmd_kwaai reads args.verb since the bool
+    # normaliser ate action="start"/"stop" (see test_the_verbs_survive...).
+    base = dict(verb="status", node="", boot="", no_boot=False,
                 json_output=False)
     base.update(kw)
     return argparse.Namespace(**base)
@@ -97,7 +99,7 @@ def test_help_table_has_the_entry(capsys):
 
 def test_unknown_action_is_refused(capsys):
     with pytest.raises(SystemExit):
-        hivv.cmd_kwaai(_args(action="uninstall"))
+        hivv.cmd_kwaai(_args(verb="uninstall"))
     assert "unrecognised action" in capsys.readouterr().err
 
 
@@ -288,7 +290,7 @@ def test_remote_status_is_refused_with_guidance(capsys):
     """status reads THIS box — pretending otherwise would report the hub's
     own state as masjid's."""
     with pytest.raises(SystemExit):
-        hivv.cmd_kwaai(_args(action="status", node="masjid"))
+        hivv.cmd_kwaai(_args(verb="status", node="masjid"))
     err = capsys.readouterr().err
     assert "reads THIS box" in err
     assert "masjid" in err
