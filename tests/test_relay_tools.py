@@ -163,6 +163,8 @@ def _wire(cli, fake_llm, *, clock=True, time_hub_calls=None):
         {"type": "function", "function": {
             "name": "current_time", "description": "Get the current time",
             "parameters": {"type": "object", "properties": {}}}}]
+    cli._tool_briefing = lambda profile=None: (
+        "TOOL PRIORITY: use current_time for anything about the time.")
     # the tool loop runs tools HERE — stub the local executor
     cli._run_tool_calls = lambda calls: [
         {"role": "tool", "tool_call_id": c.get("id", "c1"),
@@ -196,13 +198,17 @@ class TestBareRelayAsks:
         log = io.StringIO()
         cli._run_relay_job(payload, log)
 
-        # 1) the FIRST round carried identity + clock + tools, in that order
+        # 1) the FIRST round carried identity → briefing → clock → user,
+        #    the hub's own order, then the tools
         first = fake_llm.requests[0]
         msgs = first["messages"]
         assert msgs[0]["role"] == "system"
         assert msgs[0]["content"] == cli.HUB_IDENTITY_MSG, "identity must lead (KV cache law)"
-        assert any(m.get("role") == "system" and m.get("content") == CLOCK_LINE
-                   for m in msgs), "the measured clock must ride a time question"
+        assert msgs[1]["content"].startswith("TOOL PRIORITY"), (
+            "briefing sits between identity and clock — schemas say WHAT may "
+            "be called, the briefing says to actually call them")
+        assert msgs[2]["content"] == CLOCK_LINE, "the measured clock must ride a time question"
+        assert msgs[3]["role"] == "user"
         assert first.get("tools"), "the fast-profile toolkit must be attached"
         assert first["tools"][0]["function"]["name"] == "current_time"
 
@@ -271,8 +277,10 @@ class TestBareRelayAsks:
         cli._run_relay_job(payload, io.StringIO())
         first = fake_llm.requests[0]
         assert not first.get("tools"), "tools that do not fit must be dropped"
-        assert any(m.get("role") == "system" and m.get("content") == CLOCK_LINE
-                   for m in first["messages"]), "the clock must survive the drop"
+        contents = [m.get("content") or "" for m in first["messages"]]
+        assert any(c == CLOCK_LINE for c in contents), "the clock must survive the drop"
+        assert not any(c.startswith("TOOL PRIORITY") for c in contents), (
+            "the briefing names tools we just dropped — it goes with them")
 
     def test_the_loop_respects_the_relay_budget(self, cli):
         """deadline is checked BEFORE every round — a job past its 70s budget

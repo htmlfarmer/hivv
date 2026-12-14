@@ -36,20 +36,26 @@ CLI = Path(__file__).resolve().parents[1] / "public_html" / "hivv-cli.py"
 
 def _targets(nodes: list, only: list = None) -> list:
     """Pick push targets: ONLINE bees (a stale/offline bee can't receive an
-    inbox plan anyway), optionally filtered by --node names/ids."""
-    only = set(only or [])
+    inbox plan anyway), optionally filtered by --node names/ids.
+
+    Returns node IDS: the hub keys inboxes by id, and a bee whose display
+    name differs from its id (stuarts-imac-pro vs Stuarts-iMac-Pro) used to
+    be found by name and then 404 at the repair door — matched AND pushed
+    with the same canonical token now. --node accepts either spelling."""
+    only = {str(x).lower() for x in (only or [])}
     out = []
     for n in nodes or []:
         if not isinstance(n, dict):
             continue
         name = str(n.get("name") or n.get("id") or "")
-        if not name:
+        nid = str(n.get("id") or "")
+        if not name and not nid:
             continue
-        if only and name not in only:
+        if only and name.lower() not in only and nid.lower() not in only:
             continue
         if str(n.get("status") or "") != "online":
             continue
-        out.append(name)
+        out.append(nid or name)
     return out
 
 

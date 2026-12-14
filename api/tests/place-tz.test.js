@@ -175,6 +175,12 @@ test('a time question with no place still gets the clock, and the rule', () => {
     assert.ok(ctx.includes('UTC is not an answer'), 'must forbid labelling UTC as a place');
     // The tools accept place names now, so the model never has to guess a zone.
     assert.ok(ctx.includes('pass the PLACE name'), 'must tell the model the tools take place names');
+    // CONDITIONAL RULES ALONE ARE NOT ENOUGH: with only "if this question
+    // names a place…", a small model waited for a place it was never given —
+    // "what time is it?" came back "please specify a place or timezone"
+    // (relay, 2026-12-14) with the measured clock right in front of it.
+    assert.ok(ctx.includes('never ask which time is meant'),
+        'must COMMAND the direct answer for a placeless question');
 });
 
 // ── 3 · the tools must never answer in UTC for a zone they could not honour ─

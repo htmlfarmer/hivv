@@ -7924,9 +7924,6 @@ def _run_relay_job(payload: dict, log_path) -> None:
             # questions that look about time (_time_context_system gates on
             # _TIME_RE before any hub call), so ordinary chat is unchanged.
             _msgs = [{"role": "system", "content": HUB_IDENTITY_MSG}]
-            if _clock:
-                _msgs.append({"role": "system", "content": _clock})
-            _msgs.extend(_slice)
             _max_out = min(int(request.get("max_tokens") or 500), 1000)
             _ep_tools = tools
             if _ep_tools:
@@ -7945,6 +7942,22 @@ def _run_relay_job(payload: dict, log_path) -> None:
                         _ep_tools = None
                 except Exception:
                     pass
+            if _ep_tools:
+                # Briefing BETWEEN identity and clock — the hub's own order
+                # (identity → briefing → clock → user). The A/B that fixed
+                # the timezone lies measured briefing+clock correct and clock
+                # alone unusable: the schemas say WHAT the model may call,
+                # the briefing tells it to actually CALL them. Dropped with
+                # the tools (never name tools the model was not given).
+                try:
+                    _brief = _tool_briefing(os.environ.get("HIVV_TOOL_PROFILE") or "fast")
+                    if _brief:
+                        _msgs.append({"role": "system", "content": _brief})
+                except Exception:
+                    pass
+            if _clock:
+                _msgs.append({"role": "system", "content": _clock})
+            _msgs.extend(_slice)
             answer = _bee_chat_with_tools(ep, _msgs, _ep_tools, _max_out, True,
                                           max_rounds=2,
                                           deadline=started_at + _RELAY_JOB_BUDGET_S)
@@ -23412,6 +23425,10 @@ def _utc_clock_line() -> str:
     return (
         "MEASURED CLOCK — trust this over your own memory; it comes from the hub's clock, not a guess. "
         f"now (UTC): {stamp} ({weekday}). "
+        # NO PLACE NAMED: command the direct answer first — the conditional
+        # rule alone left a small model waiting for a place it was never
+        # given ("please specify a place or timezone", relay 2026-12-14).
+        "If no place is named, answer with the UTC time above immediately — never ask which time is meant. "
         "If this question names a place, answer with THAT place's local time — resolve it to its IANA "
         'zone first. UTC is not an answer to "what time is it in X", and an IANA zone must never be '
         'invented: real ones look like "Africa/Kampala".'

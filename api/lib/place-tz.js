@@ -483,6 +483,12 @@ function timeContext(text, now) {
         // exactly how a question about Uganda came back citing "Africa/Juno".
         head.push('Answer with the LOCAL time above, copied exactly — no tool call is needed for the current time. Never label a UTC value with a place\'s name, and never construct an IANA zone name: use the zone written above verbatim.');
     } else {
+        // NO PLACE NAMED: the conditional rule below alone left a small model
+        // waiting for a place it was never given — "what time is it?" came
+        // back as "please specify a place or timezone" (relay, 2026-12-14)
+        // with the measured clock sitting right in front of it. Command the
+        // direct answer FIRST; the place rule still governs when one is named.
+        head.push('If no place is named, answer with the UTC time above immediately — never ask which time is meant.');
         head.push('If this question names a place, answer with THAT place\'s local time: pass the PLACE name to current_time or timezone_convert and the hive resolves the zone for you. UTC is not an answer to "what time is it in X", and never invent an IANA zone name.');
     }
     return head.join(' ');
