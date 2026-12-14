@@ -51,7 +51,9 @@ spec.loader.exec_module(hivv)
 
 
 def _args(**kw):
-    base = dict(action="status", node="", boot="", no_boot=False,
+    # `verb`, not `action` — cmd_kwaai reads args.verb since the bool
+    # normaliser ate action="start"/"stop" (see test_the_verbs_survive...).
+    base = dict(verb="status", node="", boot="", no_boot=False,
                 json_output=False)
     base.update(kw)
     return argparse.Namespace(**base)
@@ -65,14 +67,14 @@ def test_command_is_registered():
 
 def test_parser_defaults_to_status():
     ns = hivv.build_parser().parse_args(["kwaai"])
-    assert ns.action == "status"
+    assert ns.verb == "status"
     assert ns.node is None and ns.boot == "" and ns.no_boot is False
 
 
 def test_parser_takes_every_action_and_flag():
     ns = hivv.build_parser().parse_args(
         ["kwaai", "start", "--node", "masjid", "--boot", "yes", "--json"])
-    assert ns.action == "start"
+    assert ns.verb == "start"
     assert ns.node == "masjid"
     assert ns.boot == "yes"
     assert ns.json_output is True
@@ -97,7 +99,7 @@ def test_help_table_has_the_entry(capsys):
 
 def test_unknown_action_is_refused(capsys):
     with pytest.raises(SystemExit):
-        hivv.cmd_kwaai(_args(action="uninstall"))
+        hivv.cmd_kwaai(_args(verb="uninstall"))
     assert "unrecognised action" in capsys.readouterr().err
 
 
@@ -224,7 +226,11 @@ def _fake_do_env(monkeypatch, calls):
     the stop test then saw the node go first (a false failure).
     """
     monkeypatch.setattr(hivv, "_kwaai_bin", lambda: "/usr/bin/kwaainet")
-    monkeypatch.setattr(hivv, "_kwaai_probe", lambda: {"bin": "/usr/bin/kwaainet"})
+    # node_running: True — after a successful start the verifier re-probes and
+    # must see it up (see test_a_node_that_dies_immediately_below).
+    monkeypatch.setattr(hivv, "_kwaai_probe",
+                        lambda: {"bin": "/usr/bin/kwaainet",
+                                 "node_running": True, "node_pid": 4242})
 
     def shard(action):
         calls.append(("shard", action))
@@ -288,7 +294,7 @@ def test_remote_status_is_refused_with_guidance(capsys):
     """status reads THIS box — pretending otherwise would report the hub's
     own state as masjid's."""
     with pytest.raises(SystemExit):
-        hivv.cmd_kwaai(_args(action="status", node="masjid"))
+        hivv.cmd_kwaai(_args(verb="status", node="masjid"))
     err = capsys.readouterr().err
     assert "reads THIS box" in err
     assert "masjid" in err
@@ -332,3 +338,117 @@ def test_boot_is_optional_on_the_wire():
     at someone else's box must not silently rewrite their boot setup."""
     src = CLI_PATH.read_text()
     assert 'isinstance(op.get("boot"), bool)' in src
+
+
+def test_the_verbs_survive_bool_normalisation():
+    """THE bug this renames around, found by running the command for real.
+
+    `_normalize_bool_args` rewrites any string attribute whose NAME is in
+    `_BOOL_ARG_NAMES` (which contains `action`, for commands like `watch on|off`)
+    when its VALUE is a yes/no word — and `_bool_arg('start') is True while
+    `_bool_arg('stop') is False, because they ARE start/stop words.
+
+    So an arg literally named `action` turned `hivv kwaai start` into
+    action="yes" and `hivv kwaai stop` into "no". Both then died on their own
+    usage line: "unrecognised action 'yes' — use start / stop / restart /
+    status". Only restart and status survived, which is exactly the shape of a
+    bug nobody notices until they type the common verb.
+
+    `verb` is not a bool-slot name, so the normaliser leaves it alone.
+    """
+    for v in ("start", "stop", "restart", "status"):
+        ns = hivv.build_parser().parse_args(["kwaai", v])
+        assert ns.verb == v, f"parse_args lost {v!r} -> {ns.verb!r}"
+        hivv._normalize_bool_args(ns)
+        assert ns.verb == v, (
+            f"_normalize_bool_args rewrote {v!r} -> {ns.verb!r}: the arg is "
+            f"named so the bool normaliser can see it")
+
+
+def test_the_arg_is_not_named_action():
+    """Pin the name itself — the fix is the rename, and renaming it back is
+    the regression. `action` is in _BOOL_ARG_NAMES on purpose (watch on|off),
+    so it cannot simply be removed from that set."""
+    # Read the FILE, not inspect.getsource: the latter does not reliably
+    # return build_parser's body when the module was loaded from a path by
+    # importlib (it returned nothing at all here).
+    src = CLI_PATH.read_text()
+    line = [l for l in src.splitlines() if 'sp_kw.add_argument("verb"' in l]
+    assert line, "the kwaai verb argument must exist"
+    assert 'nargs="?"' in line[0], line[0]
+    # and the attribute must NOT be named action
+    assert 'add_argument("action"' not in src.split('sp_kw = sub.add_parser("kwaai"')[1][:600], (
+        "naming it 'action' puts it back under _normalize_bool_args")
+
+
+def test_start_and_stop_are_recognised_as_bool_words():
+    """Documents WHY the rename was needed: these two are the dangerous ones."""
+    assert hivv._bool_arg("start") is True
+    assert hivv._bool_arg("stop") is False
+    assert "action" in hivv._BOOL_ARG_NAMES
+
+def test_a_node_that_dies_immediately_is_reported_as_failure(monkeypatch):
+    """THE bug this verifies: kwaainet start --daemon FORKS, so the parent
+    returns 0 and the CHILD can die seconds later.
+
+    Measured 2026-12-13 on the hub: p2pd could not bind :8080 (llama-server
+    already owns it), the child exited, and hivv kwaai start still printed
+    "node started (PID 3186219)" for a process that was already gone. A
+    success message for a dead process is worse than no message - and because
+    the boot question only runs after a SUCCESSFUL verb, it then offered to
+    autostart something that cannot start.
+    """
+    monkeypatch.setattr(hivv, "_kwaai_bin", lambda: "/usr/bin/kwaainet")
+    monkeypatch.setattr(hivv, "_kwaai_probe",
+                        lambda: {"bin": "/usr/bin/kwaainet", "node_running": False})
+    monkeypatch.setattr(hivv, "_kwaai_last_error",
+                        lambda: "failed to listen on any addresses: "
+                                "[listen tcp4 0.0.0.0:8080: bind: address already in use]")
+    monkeypatch.setattr(hivv, "_kwaai_shard_ctl",
+                        lambda a: (True, "shard-api ok"))
+
+    class _R:
+        returncode = 0          # the parent DID exit 0 - that is the trap
+        stdout = "started"
+        stderr = ""
+
+    monkeypatch.setattr(hivv.subprocess, "run", lambda *a, **k: _R())
+
+    ok, msg = hivv._kwaai_do("start")
+    assert ok is False, "a node that died must not read as success"
+    assert "failed to stay up" in msg
+    assert "address already in use" in msg, "the REASON must reach the operator"
+
+
+def test_the_boot_question_is_skipped_when_start_failed(monkeypatch, capsys):
+    """Offering to persist a start that did not happen is how a box ends up
+    configured for a state it is not in."""
+    monkeypatch.setattr(hivv, "_kwaai_do", lambda a: (False, "node failed to stay up"))
+
+    def boom(*a, **k):
+        raise AssertionError("the boot question must NOT be asked")
+
+    monkeypatch.setattr(hivv, "_kwaai_ask_boot", boom)
+    with pytest.raises(SystemExit):
+        hivv.cmd_kwaai(_args(verb="start"))
+    assert "failed" in capsys.readouterr().out
+
+
+def test_stopping_something_already_stopped_is_success(monkeypatch):
+    """Idempotent stop - and it has to be: cmd_kwaai skips the boot question
+    when the verb fails, so a no-op stop silently swallowed --boot no and left
+    autostart enabled (measured 2026-12-13)."""
+    monkeypatch.setattr(hivv, "_kwaai_bin", lambda: "/usr/bin/kwaainet")
+    monkeypatch.setattr(hivv, "_kwaai_probe",
+                        lambda: {"bin": "/usr/bin/kwaainet", "node_running": False})
+    monkeypatch.setattr(hivv, "_kwaai_shard_ctl", lambda a: (True, "shard-api stopped"))
+
+    class _R:
+        returncode = 1
+        stdout = ""
+        stderr = "Error: No daemon is running"
+
+    monkeypatch.setattr(hivv.subprocess, "run", lambda *a, **k: _R())
+    ok, msg = hivv._kwaai_do("stop")
+    assert ok is True, "already stopped is not a failure"
+    assert "already stopped" in msg

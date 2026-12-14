@@ -406,6 +406,7 @@
    "api/tests/route-factors.test.js",
    "api/tests/route-prefs.test.js",
    "api/tests/route-verdict.test.js",
+   "api/tests/stream-termination.test.js",
    "api/tests/thinking-strip.test.js",
    "api/tests/traffic-count.test.js",
    "api/tests/warm-cache.test.js",
@@ -1431,6 +1432,9 @@
   ],
   "api/tests/share-card.test.js": [
    "api/routes/honey-routes.js"
+  ],
+  "api/tests/stream-termination.test.js": [
+   "api/lib/router.js"
   ],
   "api/tests/stream-usage.test.js": [
    "api/lib/providers.js"
