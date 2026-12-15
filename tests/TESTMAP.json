@@ -854,6 +854,7 @@
    "tests/test_note_cmd.py",
    "tests/test_on_off.py",
    "tests/test_opencode_config_copies.py",
+   "tests/test_opencode_stream_probe.py",
    "tests/test_os_egress_profile.py",
    "tests/test_prefs_cli.py",
    "tests/test_propose_cli.py",
@@ -1996,6 +1997,9 @@
    "public_html/hivv-cli.py",
    "public_html/opencode-hivv.js",
    "public_html/opencode-hivv.jsonc"
+  ],
+  "tests/test_opencode_stream_probe.py": [
+   "public_html/hivv-cli.py"
   ],
   "tests/test_os_egress_profile.py": [
    "public_html/hivv-cli.py"

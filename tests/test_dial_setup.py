@@ -1717,3 +1717,224 @@ class TestContextOverflowRotation:
             plain.close()
             hub.close()
 
+
+
+# ── N. THE STREAM CONTRACT through the shim (2026-12-15) ────────────────────
+#
+# THE BUG: OpenCode died on every tool turn with "OpenAI Chat received
+# content after the finish reason". The hub served
+#     content → finish_reason → tool_calls → [DONE]
+# and the shim was a RAW BYTE PUMP, so it forwarded that verbatim.
+# Reproduced 2/2 live against https://hivv.org on 2026-12-15.
+#
+# THE FIX lives in SseFinishGuard: hold the finish, flush it right before
+# [DONE]. These tests come in two halves on purpose —
+#   · the PURE half runs the guard against the exact broken bytes;
+#   · the END-TO-END half drives a REAL shim against a fake bee, because a
+#     guard that is correct in isolation but never called by the pump would
+#     pass every unit test and fix nothing.
+# The fixture itself is asserted to be BROKEN: a fake bee serving a legal
+# stream would make the end-to-end gate pass against broken code.
+
+_SSE_C = (b'data: {"choices":[{"index":0,"delta":{"content":'
+          b'"Let me run that."},"finish_reason":null}]}\n\n')
+_SSE_T = (b'data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,'
+          b'"id":"c1","type":"function","function":{"name":"execute",'
+          b'"arguments":"{}"}}]},"finish_reason":null}]}\n\n')
+_SSE_F = (b'data: {"choices":[{"index":0,"delta":{},'
+          b'"finish_reason":"tool_calls"}]}\n\n')
+_SSE_U = b'data: {"choices":[],"usage":{"total_tokens":9}}\n\n'
+_SSE_D = b'data: [DONE]\n\n'
+_SSE_S = (b'data: {"choices":[{"index":0,"delta":{},'
+          b'"finish_reason":"stats","hivv_stats":{"total_tokens":3}}]}\n\n')
+
+# THE ORDER hivv actually served: the finish BEFORE the tools it describes.
+_SSE_BROKEN = [_SSE_C, _SSE_F, _SSE_U, _SSE_T, _SSE_D]
+# The legal order: the tools BEFORE the finish.
+_SSE_LEGAL = [_SSE_C, _SSE_T, _SSE_F, _SSE_U, _SSE_D]
+
+
+def _sse_kinds(blob: bytes) -> list:
+    """D / F(inish) / T(ool) / U(sage+stats) / C(ontent), in wire order."""
+    out = []
+    for f in blob.split(b"\n\n"):
+        if not f.strip():
+            continue
+        if b"[DONE]" in f:
+            out.append("D")
+        elif b'"finish_reason":"stats"' in f:
+            out.append("U")
+        elif b'"finish_reason":' in f and b'"finish_reason":null' not in f:
+            out.append("F")
+        elif b"tool_calls" in f:
+            out.append("T")
+        elif b'"usage"' in f:
+            out.append("U")
+        elif b'"content"' in f:
+            out.append("C")
+        else:
+            out.append("?")
+    return out
+
+
+class TestSseFinishGuard:
+    """The repair pass itself — no sockets, no subprocesses."""
+
+    @staticmethod
+    def _run(chunks, flush=True):
+        g = cli.SseFinishGuard()
+        out = b""
+        for c in chunks:
+            out += g.feed(c)
+        if flush:
+            out += g.flush()
+        return out
+
+    def test_the_broken_order_is_repaired(self):
+        kinds = _sse_kinds(self._run(_SSE_BROKEN))
+        assert kinds.index("T") < kinds.index("F"), (
+            "the tool frames must precede the finish: " + str(kinds))
+        assert kinds[-1] == "D", kinds
+
+    def test_a_legal_stream_passes_through_byte_identical(self):
+        """The guard must be invisible on a good stream — a repair pass that
+        rewrites healthy bytes is a repair pass nobody can trust."""
+        assert self._run(_SSE_LEGAL) == b"".join(_SSE_LEGAL)
+
+    def test_frame_boundaries_split_across_reads_are_handled(self):
+        """A TCP read can split a frame in half — the SSE rule the whole
+        shim is built on. Feed it one byte at a time."""
+        blob = b"".join(_SSE_BROKEN)
+        got = self._run([blob[i:i + 1] for i in range(len(blob))])
+        kinds = _sse_kinds(got)
+        assert kinds.index("T") < kinds.index("F"), kinds
+        # not a single byte is lost or duplicated
+        assert got.count(b"[DONE]") == 1
+        assert got.count(b'"finish_reason":"tool_calls"') == 1
+
+    def test_eof_without_done_still_flushes_the_finish(self):
+        """An upstream that dies after the finish must not leave the client
+        with a stream that ended without one — that is the OTHER strict-
+        client failure ("stream ended without finish_reason")."""
+        assert _sse_kinds(self._run([_SSE_C, _SSE_F])) == ["C", "F"]
+
+    def test_a_second_finish_keeps_arrival_order_and_done_stays_last(self):
+        assert _sse_kinds(self._run([_SSE_F, _SSE_S, _SSE_D])) == [
+            "F", "U", "D"]
+
+    def test_content_after_the_finish_is_spliced_in_front_of_it(self):
+        kinds = _sse_kinds(self._run([_SSE_F, _SSE_C, _SSE_D]))
+        assert kinds.index("C") < kinds.index("F"), kinds
+
+    def test_only_an_sse_content_type_arms_the_guard(self):
+        assert cli.SseFinishGuard.is_sse("text/event-stream")
+        assert cli.SseFinishGuard.is_sse("text/event-stream; charset=utf-8")
+        assert not cli.SseFinishGuard.is_sse("application/json")
+        assert not cli.SseFinishGuard.is_sse("")
+
+    def test_the_pathological_buffer_escapes_rather_than_holds_for_ever(self):
+        g = cli.SseFinishGuard(max_buf=16)
+        assert len(g.feed(b"x" * 64)) == 64
+
+
+class _SseBee:
+    """A bee that serves a FIXED SSE stream — the broken order by default.
+
+    The payload it put on the wire is recorded, so a test can assert the
+    FIXTURE was broken before asserting the shim repaired it.
+    """
+
+    def __init__(self, frames=None):
+        self.frames = list(_SSE_BROKEN if frames is None else frames)
+        self.payload = b"".join(self.frames)
+        self.served = None
+        self.hits = 0
+        self.port = _free_port()
+        owner = self
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def do_POST(h_self):
+                owner.hits += 1
+                n = int(h_self.headers.get("content-length") or 0)
+                h_self.rfile.read(n)
+                owner.served = owner.payload
+                h_self.send_response(200)
+                h_self.send_header("Content-Type", "text/event-stream")
+                h_self.send_header("Content-Length", str(len(owner.payload)))
+                h_self.end_headers()
+                h_self.wfile.write(owner.payload)
+
+            def log_message(h_self, *a):
+                pass
+
+        self.srv = http.server.HTTPServer(("127.0.0.1", self.port), H)
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+
+    @property
+    def endpoint(self) -> str:
+        return f"http://127.0.0.1:{self.port}/v1/chat/completions"
+
+    def close(self):
+        self.srv.shutdown()
+        self.srv.server_close()
+
+
+def _post_stream(port):
+    req = urllib.request.Request(
+        f"http://127.0.0.1:{port}/v1/chat/completions",
+        data=json.dumps({"model": "auto", "stream": True,
+                         "messages": [{"role": "user", "content": "hi"}],
+                         "tools": [{"type": "function", "function": {
+                             "name": "execute",
+                             "parameters": {"type": "object"}}}]}).encode(),
+        headers={"Content-Type": "application/json"}, method="POST")
+    with urllib.request.urlopen(req, timeout=30) as r:
+        return r.read()
+
+
+class TestTheShimRepairsTheStream:
+    """END TO END: fake bee → REAL shim → the bytes a client receives."""
+
+    def test_a_finish_before_the_tools_never_reaches_the_client(
+            self, tmp_path):
+        bee = _SseBee()
+        try:
+            # THE FIXTURE MUST BE BROKEN, or this gate proves nothing.
+            upstream = _sse_kinds(bee.payload)
+            assert upstream.index("F") < upstream.index("T"), (
+                "the fake bee is serving a legal stream — the gate would "
+                "pass against broken code: " + str(upstream))
+
+            state = tmp_path / "state"
+            _seed_routes(state, [_direct(bee.endpoint)])
+            proc, port, tail, fh = _spawn_shim(state, "http://127.0.0.1:1",
+                                               tmp_path)
+            try:
+                kinds = _sse_kinds(_post_stream(port))
+                assert kinds.index("T") < kinds.index("F"), (
+                    "the shim forwarded the broken order: " + str(kinds)
+                    + "\n--- shim output ---\n" + tail())
+                assert kinds[-1] == "D", kinds
+                assert bee.hits == 1, tail()
+            finally:
+                _stop_shim(proc, fh)
+        finally:
+            bee.close()
+
+    def test_a_legal_stream_is_forwarded_untouched(self, tmp_path):
+        bee = _SseBee(frames=_SSE_LEGAL)
+        try:
+            state = tmp_path / "state"
+            _seed_routes(state, [_direct(bee.endpoint)])
+            proc, port, tail, fh = _spawn_shim(state, "http://127.0.0.1:1",
+                                               tmp_path)
+            try:
+                got = _post_stream(port)
+                assert got == bee.payload, (
+                    "a good stream must arrive byte-identical\n"
+                    "--- shim output ---\n" + tail())
+            finally:
+                _stop_shim(proc, fh)
+        finally:
+            bee.close()
+

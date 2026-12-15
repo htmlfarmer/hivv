@@ -65,6 +65,15 @@
 //   · a TCP read can split a frame in half, so lines are BUFFERED
 //   · the stream ends with `data: [DONE]`
 //   · custom frames stay choice-less (top-level keys, never finish_reason)
+//   · THE FINISH IS HELD WITH THE TERMINATOR (2026-12-15): a frame carrying
+//     a truthy `choices[0].finish_reason` is held back exactly like [DONE].
+//     A finish frame has an EMPTY delta, so it classified as 'other' and was
+//     forwarded immediately — while the tool_call frames it described were
+//     still held for release(). The wire then read `finish → tool_calls`, and
+//     OpenCode (AI-SDK) threw "OpenAI Chat received content after the finish
+//     reason" on EVERY tool-using turn (reproduced 2/2 live against
+//     hivv.org, 2026-12-15). release() now emits:
+//     held tool frames → the finish → trailers → [DONE].
 
 // ── frame parsing ───────────────────────────────────────────────────────────
 
@@ -118,6 +127,27 @@ function classifyFrame(frame) {
 }
 
 /**
+ * The `finish_reason` a frame carries, or null.
+ *
+ * A finish frame has an EMPTY delta (or none at all), so classifyFrame()
+ * calls it 'other' — which is exactly how it used to be forwarded in front
+ * of the tool_call frames it describes. Truthy check: every content frame
+ * ships `finish_reason: null`.
+ * @returns {string|null}
+ */
+function finishReasonOf(frame) {
+    const payload = framePayload(frame);
+    if (!payload || !Array.isArray(payload.choices)) return null;
+    const fr = payload.choices[0] && payload.choices[0].finish_reason;
+    return fr ? String(fr) : null;
+}
+
+/** True for the `data: [DONE]` terminator. */
+function isDoneFrame(frame) {
+    return /data:\s*\[DONE\]/i.test(String(frame || ''));
+}
+
+/**
  * Merge OpenAI-style streamed tool_call deltas into complete tool calls.
  * Deltas arrive as {index, id?, type?, function:{name?, arguments?}} and must
  * be concatenated by index.
@@ -165,7 +195,8 @@ class ToolStreamInterceptor {
         this._decision = undefined;   // round owner, resolved once (lazily)
         this.buffer = '';             // partial frame, waiting for its separator
         this.heldTools = [];          // tool_call frames (never sent to the client)
-        this.heldEnd = [];            // the [DONE] terminator for this round
+        this.heldEnd = [];            // the finish + trailers + [DONE] for this round
+        this.sawFinish = false;       // a finish frame has been seen this round
         this.toolDeltas = [];         // tool_call deltas seen this round
         this.content = '';            // assistant content seen this round
         this.headers = {};
@@ -211,6 +242,11 @@ class ToolStreamInterceptor {
     /** Close the real response. Call this exactly once, at the very end. */
     finish() {
         if (this.finished) return;
+        // Safety net: never close the socket with frames still held. Every
+        // current call site releases first (so this is a no-op there), but a
+        // path that ends the stream without releasing must not produce the
+        // OTHER strict-client failure — "stream ended without finish_reason".
+        this.release();
         this.finished = true;
         try { this.real.end(); } catch (_e) { /* client gone */ }
     }
@@ -231,17 +267,43 @@ class ToolStreamInterceptor {
         }
         if (info.kind === 'content') {
             this.content += info.content;
+            // Content that arrives AFTER the finish would violate the same
+            // law — splice it in front of the finish instead of forwarding it.
+            if (this.sawFinish) { this._holdAfterFinish(frame); return; }
             this._forward(frame);
             return;
         }
-        // 'other' — the terminator, the stats frame, provider markers.
-        // The terminator belongs to the round we are in: hold it, because if
-        // this round turns out to be a tool call the stream must continue.
-        if (/data:\s*\[DONE\]/i.test(frame)) {
+        // 'other' — the terminator, the finish, the stats/usage frames,
+        // provider markers. All of them belong to the round we are in: hold
+        // them, because if this round turns out to be a tool call the stream
+        // must continue — and because the finish must never overtake the
+        // tool_call frames it describes.
+        if (isDoneFrame(frame)) {
             this.heldEnd.push(frame);
             return;
         }
+        if (finishReasonOf(frame)) {
+            this.sawFinish = true;
+            this.heldEnd.push(frame);
+            return;
+        }
+        if (this.sawFinish) { this._holdAfterFinish(frame); return; }  // a trailer (usage/stats)
         this._forward(frame);
+    }
+
+    /**
+     * Hold a frame that arrived AFTER the finish. A payload frame (content)
+     * goes in FRONT of the finish — the finish must be the last thing that
+     * describes the answer; a trailer (usage, stats) keeps its arrival order
+     * behind it. [DONE] always ends up last (see release()).
+     */
+    _holdAfterFinish(frame) {
+        if (!this.sawFinish) { this._forward(frame); return; }
+        if (classifyFrame(frame).kind === 'content') {
+            const fi = this.heldEnd.findIndex((f) => finishReasonOf(f));
+            if (fi >= 0) { this.heldEnd.splice(fi, 0, frame); return; }
+        }
+        this.heldEnd.push(frame);
     }
 
     _forward(frame) {
@@ -321,6 +383,13 @@ class ToolStreamInterceptor {
      * not for a tool call). Either way the held terminator is forwarded
      * LAST, so the client's SSE closes cleanly and finish_reason always
      * arrives after the frames it describes.
+     *
+     * ORDER (the 2026-12-15 law): held TOOL frames → the finish → trailers
+     * (usage/stats, in arrival order) → [DONE]. [DONE] is moved to the very
+     * end because the local-custom path writes the stats frame AFTER the
+     * upstream's own [DONE], and a frame after [DONE] is one some clients
+     * never read. Idempotent: a second call finds empty lists and forwards
+     * nothing (finish() calls it as a safety net).
      */
     release() {
         const decision = this._resolveRound();
@@ -328,10 +397,14 @@ class ToolStreamInterceptor {
         const held = this.heldEnd;
         this.heldTools = [];
         this.heldEnd = [];
+        this.sawFinish = false;
         if (decision === 'client') {
             for (const frame of heldTools) this._forward(frame);
         }
-        for (const frame of held) this._forward(frame);
+        const done = held.filter(isDoneFrame);
+        const rest = held.filter((f) => !isDoneFrame(f));
+        for (const frame of rest) this._forward(frame);
+        for (const frame of done) this._forward(frame);
         return held.length;
     }
 }
@@ -397,6 +470,8 @@ module.exports = {
     splitFrames,
     framePayload,
     classifyFrame,
+    finishReasonOf,
+    isDoneFrame,
     mergeToolCalls,
     ToolStreamInterceptor,
     toolOwnership,

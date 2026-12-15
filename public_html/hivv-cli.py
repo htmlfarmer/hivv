@@ -27431,6 +27431,28 @@ def _doctor_clients_section() -> None:
             print(f"  {label}" + _ok(str(r.get("note"))))
 
 
+def _doctor_stream_section(timeout: float = 30.0, probe=None) -> None:
+    """The STREAM line of hivv doctor — would OpenCode survive a TOOL turn?
+
+    Everything else in the clients section checks files and endpoints, and
+    every one of them was green on 2026-12-15 while OpenCode died on every
+    tool-using turn with "OpenAI Chat received content after the finish
+    reason". The config was perfect, the shim was answering, and the BYTES
+    were illegal — only a real stream can see that.
+
+    Read-only, one real streaming call per live endpoint (config + hub),
+    ~2-4s when healthy. Injectable so the tests never touch the network.
+    """
+    try:
+        p = (probe if probe is not None
+             else _stream_probe_for_connections(timeout=timeout))
+    except Exception as e:
+        print("  " + _fail(f"opencode stream: probe failed ({e})"))
+        return
+    for line in _stream_check_report(p):
+        print(line)
+
+
 def cmd_doctor(args) -> None:
     """One-glance health report: install + hub + agent + local bee + version.
     Output is pasteable for support — pure text + ANSI colors only."""
@@ -27563,6 +27585,7 @@ def cmd_doctor(args) -> None:
     # wonder why `hivv chat` printed nothing.
     _doctor_keys_section()
     _doctor_clients_section()
+    _doctor_stream_section()
     print("\n\033[1mlocal brain\033[0m")
     try:
         ncode, nresp = http("GET", "/api/control/nodes", timeout=8)
@@ -27899,6 +27922,12 @@ def cmd_doctor(args) -> None:
                 print(f"  \033[32m✓\033[0m {str(_m)[1:].lstrip()}")
             else:
                 print(f"  \033[33m!\033[0m {str(_m)[1:].lstrip()}")
+
+        # RE-PROBE THE STREAM after the repairs. A connection can be live
+        # and still hand OpenCode an illegal stream (2026-12-15) — fixing
+        # the endpoint without re-reading the bytes would report success on
+        # the exact failure this check exists for.
+        _doctor_stream_section()
 
         # TAILSCALE — the one repair --fix never offered. The report above
         # prints the four-step ladder every time the VPN is missing; this
@@ -42293,6 +42322,363 @@ def _fix_hivv_connections(paths=None) -> list:
     return msgs
 
 
+# ── the STREAM CONTRACT: what a strict client must never receive ───────────
+#
+# WHY THIS EXISTS (found 2026-12-15 — OpenCode broke on every tool turn)
+# ────────────────────────────────────────────────────────────────────────────
+# `hivv setup opencode` could prove the CONFIG was written and the SHIM was
+# answering, and OpenCode still died mid-session with:
+#
+#     AI.Error.InvalidProviderOutput: OpenAI Chat received content after the
+#     finish reason
+#
+# because none of that reads the BYTES. The hub put `finish_reason` on the
+# wire before the `tool_calls` frames it describes (they were held for
+# release()), so every tool-using turn was malformed — reproduced 2/2 live
+# against https://hivv.org. A config check cannot see a bad stream; a stream
+# check can, and that is what these two functions are.
+#
+# THE RULES ARE READ OUT OF OPENCODE'S OWN AI-SDK (v2.5.1 binary), not
+# guessed — the exact expression is:
+#
+#   if (n.finish !== void 0 && C.some(k => Boolean(k.id) || ...))
+#       throw "OpenAI Chat received content after the finish reason"
+#
+#   · `n.finish` is the ACCUMULATED finish (set by an EARLIER frame) and
+#     `C` is THIS frame's tool_calls → only a tool_call in a LATER frame
+#     throws. A frame carrying BOTH finish_reason and tool_calls (the hub's
+#     job-based path writes one) is legal and must NOT be flagged.
+#   · the OpenAI variant does not look at content at all; the Mistral
+#     variant throws the same message on content → content-after-finish is
+#     a WARNING, tool_calls-after-finish is an ERROR.
+#   · a stream with no finish at all throws "stream ended without
+#     finish_reason" → ERROR. No `data: [DONE]` is a WARN (clients treat
+#     it as truncated).
+
+_FINISH_JSON_RE = re.compile(r'"finish_reason"\s*:\s*"([^"]+)"')
+
+
+def _openai_stream_violations(frames) -> list[dict]:
+    """Judge a decoded OpenAI-style SSE stream the way OpenCode judges it.
+
+    `frames` is the raw frame texts (bytes or str) in WIRE order.
+    Returns [{kind, frame, severity, note}] — `` (empty) means legal.
+
+    Pure and offline: no network, no config, no side effects — which is
+    what lets the tests run it against the real broken trace captured from
+    hivv.org on 2026-12-15.
+    """
+    out: list[dict] = []
+    saw_finish: int | None = None
+    saw_done = False
+    saw_payload = False
+    for i, raw in enumerate(frames):
+        text = (raw.decode("utf-8", "replace")
+                if isinstance(raw, (bytes, bytearray)) else str(raw))
+        datas = [ln[5:].strip() for ln in text.split("\n")
+                 if ln.startswith("data:")]
+        if not datas:
+            continue
+        for d in datas:
+            if d == "[DONE]":
+                saw_done = True
+                continue
+            try:
+                p = json.loads(d)
+            except Exception:
+                out.append({"kind": "bad_json", "frame": i, "severity": "warn",
+                            "note": d[:60]})
+                continue
+            if not isinstance(p, dict) or not p.get("choices"):
+                continue          # usage/stats trailers: choice-less by law
+            ch = p["choices"][0] or {}
+            delta = ch.get("delta") or {}
+            fr = ch.get("finish_reason")
+            tc = delta.get("tool_calls") or []
+            has_tools = any(isinstance(k, dict) and (
+                k.get("id") or (k.get("function") or {}).get("name")
+                or (k.get("function") or {}).get("arguments")
+                or (k.get("custom") or {}).get("input")) for k in tc)
+            has_content = bool(delta.get("content"))
+            if has_tools or has_content:
+                saw_payload = True
+            if fr:
+                if saw_finish is None:
+                    saw_finish = i
+                continue          # a later finish (stats trailer) is legal
+            if saw_finish is not None and i > saw_finish:
+                if has_tools:
+                    out.append({"kind": "tool_calls_after_finish", "frame": i,
+                                "severity": "error",
+                                "note": "OpenAI Chat received content after the finish reason"})
+                elif has_content:
+                    out.append({"kind": "content_after_finish", "frame": i,
+                                "severity": "warn",
+                                "note": "content after the finish (Mistral-variant clients reject this)"})
+    if saw_payload and saw_finish is None:
+        out.append({"kind": "missing_finish", "frame": None, "severity": "error",
+                    "note": "stream ended without finish_reason"})
+    if saw_payload and not saw_done:
+        out.append({"kind": "missing_done", "frame": None, "severity": "warn",
+                    "note": "no data: [DONE] terminator"})
+    return out
+
+
+def _chat_url(base_url) -> str:
+    """Whatever shape a baseURL is in → its chat/completions URL."""
+    base = str(base_url or "").rstrip("/")
+    if not base:
+        return ""
+    if base.endswith("/chat/completions"):
+        return base
+    if base.endswith("/v1"):
+        return base + "/chat/completions"
+    return base + "/v1/chat/completions"
+
+
+def _stream_post(url, payload, headers, timeout):
+    """(status, content_type, body) — the real transport. Swappable in tests."""
+    req = urllib.request.Request(url, data=json.dumps(payload).encode(),
+                                 headers=headers, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            ct = resp.headers.get("Content-Type", "")
+            body = resp.read(2 << 20)      # 2 MB cap: a probe, not a download
+            return resp.status, ct, body
+    except urllib.error.HTTPError as e:
+        try:
+            body = e.read(4096)
+        except Exception:
+            body = b""
+        return e.code, e.headers.get("Content-Type", ""), body
+
+
+def _stream_probe(base_url, api_key=None, timeout=45.0, post=None) -> dict:
+    """ONE real streaming chat WITH tools — the only way to see this bug.
+
+    A plain "hi" stream never emits a tool_call, so it can never reproduce
+    the failure; this sends a forcing prompt plus a tools array, exactly the
+    shape OpenCode sends. Returns:
+
+      ok           True  — LEGAL and the tool path was exercised
+                   None  — legal, but no tool_call arrived (never a pass:
+                           the failing path was not reached)
+                   False — a violation, or the endpoint did not answer
+      exercised    a tool_call frame arrived (False ⇒ ok is False: a probe
+                   that never reached the failing path proves NOTHING, and
+                   silently passing it would be the vacuous pass)
+      frames       how many SSE frames came back
+      violations   _openai_stream_violations() of them
+      elapsed_ms, endpoint, error
+
+    401/403 is retried ONCE: measured 2026-12-15, a first-touch request to
+    hivv.org answered 403 and every one of the next five answered 200.
+    """
+    post = post or _stream_post
+    url = _chat_url(base_url)
+    payload = {
+        "model": "auto",
+        "stream": True,
+        "messages": [
+            {"role": "system",
+             "content": "You must call the provided tool."},
+            {"role": "user",
+             "content": "Call the get_time tool now. Do not reply with text."},
+        ],
+        "tools": [{"type": "function", "function": {
+            "name": "get_time", "description": "get the current time",
+            "parameters": {"type": "object", "properties": {}}}}],
+    }
+    headers = {"Content-Type": "application/json",
+               "Accept": "text/event-stream",
+               "User-Agent": f"{APP}-probe/{CLI_VERSION}"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+
+    t0 = time.time()
+    status, ct, body, err = 0, "", b"", None
+    for attempt in (1, 2):
+        try:
+            status, ct, body = post(url, payload, headers, timeout)
+        except Exception as e:
+            err = f"{e.__class__.__name__}: {e}"
+            break
+        if status in (401, 403) and attempt == 1:
+            time.sleep(0.5)      # the measured first-touch 403
+            continue
+        break
+
+    result = {"endpoint": url, "frames": 0, "violations": [],
+              "exercised": False, "ok": False,
+              "elapsed_ms": int((time.time() - t0) * 1000)}
+    if err:
+        result["error"] = err
+        return result
+    if status != 200:
+        result["error"] = f"HTTP {status}: {body[:120].decode('utf8', 'replace')}"
+        return result
+    if body and "text/event-stream" not in str(ct).lower() \
+            and b"data:" not in body:
+        result["error"] = f"not a stream (content-type {ct or 'unset'})"
+        return result
+
+    frames = [f for f in re.split(r"\n\n", body.decode("utf-8", "replace"))
+              if f.strip()]
+    result["frames"] = len(frames)
+    result["violations"] = _openai_stream_violations(frames)
+    result["exercised"] = any("tool_calls" in f for f in frames)
+    errs = [v for v in result["violations"] if v.get("severity") == "error"]
+    if errs:
+        result["ok"] = False
+    elif not result["exercised"]:
+        # LEGAL but the model never called a tool, so the failing path was
+        # never reached. This is a WARN, never a pass — ok is None ("unknown")
+        # precisely so no caller can print a green tick for a stream that was
+        # never asked the hard question.
+        result["ok"] = None
+        result["error"] = "no tool_call in the answer — the tool path was not exercised"
+    else:
+        result["ok"] = True
+    return result
+
+
+def _opencode_api_key(cfg_path=None) -> str | None:
+    """The bearer token an opencode config carries ({file:...} or the store)."""
+    try:
+        if cfg_path:
+            data = json.loads(_jsonc_to_json(
+                Path(cfg_path).read_text(encoding="utf-8", errors="replace")))
+            settings = (((data.get("providers") or {}).get("hivv") or {})
+                        .get("settings") or {})
+            raw = str(settings.get("apiKey") or "")
+            m = re.search(r"\{file:([^}]+)\}", raw)
+            if m:
+                p = Path(m.group(1).expanduser())
+                if p.exists():
+                    return p.read_text(encoding="utf-8", errors="replace").strip()
+            if raw and not raw.startswith("{"):
+                return raw.strip()
+    except Exception:
+        pass
+    try:
+        kf = _key_store_dir() / "hivv.key"
+        if kf.exists():
+            return kf.read_text(encoding="utf-8", errors="replace").strip()
+    except Exception:
+        pass
+    return None
+
+
+def _stream_probe_for_connections(paths=None, timeout=45.0, post=None) -> dict:
+    """Probe the endpoints an OpenCode session can actually be served by.
+
+    TWO checks, because they are NOT the same stream:
+
+      1. the endpoint the config NAMES (what opencode sends its request to)
+      2. the HUB itself, when the config names the shim
+
+    The shim relays whichever candidate ROUTING picks, and routing depends
+    on the payload: measured 2026-12-15, a small probe prompt was served by
+    a local bee with a perfectly clean stream while the same request against
+    the hub reproduced the violation — and OpenCode's own failing request
+    was prompt_est=114728, which skips EVERY local bee and can only reach
+    the hub. Checking only the shim would therefore pass on exactly the day
+    the hub is broken for every big prompt.
+
+    Skips (state "skipped", ok None) when no config is live — there is
+    nothing to probe, and inventing a failure there would be the false
+    alarm a doctor must never raise.
+
+    ok: True  — every check passed and exercised the tool path
+        None  — nothing failed, but at least one check never exercised it
+        False — a violation or an unreachable endpoint
+    """
+    try:
+        recs = _hivv_connection_state(paths)
+    except Exception as e:
+        return {"ok": None, "state": "skipped", "note": f"config unreadable: {e}"}
+    live = [r for r in recs if r.get("state") in ("shim", "hub")]
+    if not live:
+        return {"ok": None, "state": "skipped",
+                "note": "no live hivv endpoint in any opencode config"}
+    rec = live[0]
+    key = _opencode_api_key(rec.get("path"))
+    targets = [("config", rec.get("base_url"))]
+    if rec.get("state") == "shim" and HUB.rstrip("/") not in str(rec.get("base_url")):
+        targets.append(("hub", HUB))
+
+    checks = []
+    for label, url in targets:
+        p = _stream_probe(url, api_key=key, timeout=timeout, post=post)
+        p["label"] = label
+        checks.append(p)
+
+    # THE TOP-LEVEL RECORD DESCRIBES ONE CHECK — the failed one when there
+    # is a failure, otherwise the config's. Mixing the config's frame count
+    # with the hub's violations (the first version did) hands a reader two
+    # different streams' numbers under one heading.
+    failed = next((c for c in checks if c.get("ok") is False), None)
+    primary = dict(failed or checks[0])
+    primary["path"] = rec.get("path")
+    primary["checks"] = checks
+    if failed:
+        primary["ok"] = False
+        primary["state"] = ("violations" if failed.get("violations")
+                            else "unreachable")
+        primary["failed_on"] = failed.get("label")
+    elif any(c.get("ok") is None for c in checks):
+        primary["ok"] = None
+        primary["state"] = "not_exercised"
+    else:
+        primary["ok"] = True
+        primary["state"] = "ok"
+    return primary
+
+
+def _stream_check_report(probe, indent="  ") -> list[str]:
+    """The human lines for a _stream_probe_for_connections() result.
+
+    SHARED by `hivv doctor` and `hivv setup opencode` on purpose: two
+    renderings of one verdict can only ever drift apart, and the second one
+    to drift is the one nobody checks. Every line names the ACTION, never
+    just the failure — a doctor that says "broken" and stops has told the
+    reader nothing they can do.
+    """
+    if not probe or probe.get("state") == "skipped":
+        note = (probe or {}).get("note") or "nothing to probe"
+        return [f"{indent}\033[2mopencode stream: not probed — {note}\033[0m"]
+    state = probe.get("state")
+    secs = round((probe.get("elapsed_ms") or 0) / 1000, 1)
+    n = len(probe.get("checks") or []) or 1
+    if state == "ok":
+        return [f"{indent}" + _ok(
+            f"opencode stream: legal — {probe.get('frames', 0)} frames, "
+            f"tool path exercised ({n} endpoint(s), {secs}s)")]
+    if state == "not_exercised":
+        return [f"{indent}" + _warn(
+            f"opencode stream: legal, but no tool call arrived — the failing "
+            f"path was not exercised ({secs}s); re-run to confirm")]
+    if state == "violations":
+        v = (probe.get("violations") or [{}])[0]
+        where = probe.get("endpoint") or ""
+        return [
+            f"{indent}" + _fail(
+                f"opencode stream: {v.get('kind')} (frame {v.get('frame')}) "
+                f"— {v.get('note')}"),
+            f"{indent}  \033[2mwhere: {where}\033[0m",
+            f"{indent}  \033[2mfix: the HUB is serving a malformed stream — "
+            f"on the hub: {APP} update && pm2 restart hivv-ai-gateway\033[0m",
+            f"{indent}  \033[2m(the dial shim repairs it on the way through, "
+            f"so opencode keeps working meanwhile)\033[0m",
+        ]
+    # A transport failure is UNVERIFIED, not broken: the endpoint may be
+    # slow, and the connection section already reports a dead one. Printing
+    # a red cross for "we do not know" trains readers to ignore red crosses.
+    return [f"{indent}" + _warn(
+        f"opencode stream: could not verify — "
+        f"{probe.get('error') or 'probe failed'}")]
+
+
 def _detect_client_tools() -> list:
     """Which AI coding clients live on THIS box, and is each one connected
     to hivv? [{id, label, installed, path, config, state, note, fix}]
@@ -43102,6 +43488,7 @@ def cmd_setup_tool(args, tool: str) -> None:
         return
 
     actions: list = []
+    stream = None   # set for opencode only: the stream contract below
 
     if tool == "opencode":
         # Repair a dead/stale endpoint FIRST — that is the bug users hit
@@ -43132,6 +43519,20 @@ def cmd_setup_tool(args, tool: str) -> None:
                                                      install=True, hub=HUB)
                 info = _setup_write_config(target, _opencode_config_for(base_url))
                 actions = [f"{target}: {info.get('action')} (→ {base_url})"]
+
+        # THE STREAM CONTRACT (2026-12-15). Everything above proves the
+        # config is WRITTEN and the endpoint ANSWERS; neither can see that
+        # the bytes are illegal, and on 2026-12-15 both were green while
+        # OpenCode died on every tool turn with "received content after the
+        # finish reason". So this command ends by sending one real
+        # streaming request WITH tools — the shape OpenCode sends — and
+        # printing the verdict. Read-only, so --dry-run runs it too; the
+        # probe itself writes nothing.
+        try:
+            stream = _stream_probe_for_connections(timeout=30.0)
+        except Exception as e:
+            stream = {"state": "unreachable", "ok": False,
+                      "error": f"{type(e).__name__}: {e}"}
 
     elif tool == "vscode":
         if rec.get("state") == "ok":
@@ -43199,8 +43600,10 @@ def cmd_setup_tool(args, tool: str) -> None:
                        "nothing to write"]
 
     if as_json:
-        print(json.dumps({"tool": tool, "record": rec, "actions": actions},
-                         indent=2))
+        payload = {"tool": tool, "record": rec, "actions": actions}
+        if stream is not None:
+            payload["stream"] = stream
+        print(json.dumps(payload, indent=2, default=str))
         return
 
     print(f"\n\033[1m{APP} setup {tool}\033[0m — {rec['label']}")
@@ -43216,6 +43619,9 @@ def cmd_setup_tool(args, tool: str) -> None:
             print(f"  \033[33m!\033[0m {str(a)[1:].lstrip()}")
         else:
             print(f"  \033[32m✓\033[0m {a}")
+    if stream is not None:
+        for _line in _stream_check_report(stream):
+            print(_line)
 
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -43281,7 +43687,7 @@ def _setup_auto_probe() -> dict:
 
 
 def _setup_auto(yes: bool = False, probe: dict | None = None, do=None,
-                 check=None) -> list:
+                 check=None, stream: dict | None = None) -> list:
     """Run the safe steps, decide the consent ones. Returns step records:
     {id, kind: safe|consent, state: ok|fixed|needs-you|error, note, cmd}.
 
@@ -43417,6 +43823,35 @@ def _setup_auto(yes: bool = False, probe: dict | None = None, do=None,
             _add("connection", "safe", "ok",
                  "no OpenCode config yet — nothing to repair")
 
+    # ── 4c. the STREAM CONTRACT (2026-12-15) ─────────────────────────────
+    # Everything above proves the config is written and the endpoint
+    # answers. Neither reads the BYTES: on 2026-12-15 every one of those
+    # was green while OpenCode died on every tool turn with "received
+    # content after the finish reason". The probe is PASSED IN (never
+    # opened here) — this function must stay injectable, and the tests run
+    # it offline (see test_setup_auto's no-re-probe canary).
+    if stream is None:
+        _add("stream", "safe", "ok", "not probed (offline run)")
+    elif not p.get("opencode"):
+        _add("stream", "safe", "ok",
+             "OpenCode not installed — nothing to probe")
+    elif stream.get("state") == "skipped":
+        _add("stream", "safe", "ok",
+             stream.get("note") or "no live hivv endpoint to probe")
+    elif stream.get("ok") is True:
+        _add("stream", "safe", "ok",
+             f"stream legal — {stream.get('frames', 0)} frames, "
+             f"tool path exercised")
+    elif stream.get("ok") is None:
+        _add("stream", "safe", "ok",
+             "stream legal, but no tool call arrived — re-run to confirm")
+    else:
+        _v = (stream.get("violations") or [{}])[0]
+        _add("stream", "safe", "error",
+             (_v.get("kind") or stream.get("error")
+              or "malformed stream")[:120],
+             f"{APP} update && pm2 restart hivv-ai-gateway")
+
     # ── 5. an EXISTING local LLM: verify it, start it if it is installed ──
     answering = list(p.get("local_llm") or [])
     if answering:
@@ -43495,14 +43930,26 @@ def _setup_auto(yes: bool = False, probe: dict | None = None, do=None,
     return out
 
 
-def cmd_setup_auto(args, *, probe=None, do=None, check=None) -> None:
+def cmd_setup_auto(args, *, probe=None, do=None, check=None, stream=None) -> None:
     """hivv setup auto [--yes] — set this box up, and say what is left.
 
-    probe/do/check are injectable so the printer can be exercised without
-    running a single action against the machine the tests are on.
+    probe/do/check/stream are injectable so the printer can be exercised
+    without running a single action against the machine the tests are on.
     """
     yes = bool(getattr(args, "yes", False))
-    steps = _setup_auto(yes=yes, probe=probe, do=do, check=check)
+    # THE STREAM PROBE RUNS HERE, NOT IN _setup_auto: a caller that injects
+    # a probe is exercising decisions offline, and opening a real network
+    # stream from inside the decision function would put a live HTTP call
+    # in the middle of every test (the no-re-probe canary forbids it). The
+    # real CLI injects nothing, so the real CLI gets the real probe.
+    if stream is None and probe is None:
+        try:
+            stream = _stream_probe_for_connections(timeout=30.0)
+        except Exception as e:
+            stream = {"state": "unreachable", "ok": False,
+                      "error": f"{type(e).__name__}: {e}"}
+    steps = _setup_auto(yes=yes, probe=probe, do=do, check=check,
+                        stream=stream)
     as_json = bool(getattr(args, "json_output", False))
     if as_json:
         print(json.dumps({"yes": yes, "steps": steps}, indent=2, default=str))
@@ -43835,6 +44282,142 @@ def _fwd_payload(raw: bytes, body: dict, cand: dict) -> bytes:
         return json.dumps(b).encode()
     except (TypeError, ValueError):
         return raw
+
+
+class SseFinishGuard:
+    """Hold a `finish_reason` frame until nothing can follow it.
+
+    WHY THIS EXISTS (found 2026-12-15, OpenCode broken on every tool turn)
+    ─────────────────────────────────────────────────────────────────────
+    The dial shim is a RAW byte pump: whatever the hub sends goes to the
+    client untouched. The hub's stream used to put the `finish_reason`
+    frame on the wire BEFORE the `tool_calls` frames it describes (they
+    are held back for release()), and OpenCode's AI-SDK validator rejects
+    exactly that:
+
+        OpenAI Chat received content after the finish reason
+
+    Reproduced 2/2 live against https://hivv.org: finish at frame 4,
+    tool_calls at 6-7. Content-only rounds were fine, which is why it
+    looked intermittent — and no config check can see it, because the
+    config is perfect.
+
+    THE RULE
+      · everything from the FINISH onwards is HELD (the finish, the
+        usage/stats trailers, any late tool_call) until the round is
+        provably over
+      · every other frame is forwarded immediately — content never waits,
+        and a good stream passes through BYTE-IDENTICAL
+      · `data: [DONE]` flushes the held frames, then itself
+      · EOF flushes too, so a stream that never sends [DONE] still ends
+        with its finish (the other strict-client failure)
+      · ON FLUSH, a payload frame (tool_calls / content) that arrived after
+        the finish is moved IN FRONT of it — the finish must be the last
+        thing that describes the answer. Everything else keeps its arrival
+        order, and [DONE] is always last.
+
+    This is what lets `hivv setup opencode` say "fixed" against a hub that
+    has not been updated (or a remote hive the operator does not control).
+    Only ever active for `content-type: text/event-stream`; JSON bodies are
+    pumped raw, untouched.
+    """
+
+    __slots__ = ("_buf", "_held", "_saw_finish", "_max_buf")
+
+    # A finish frame is ~100 bytes. The buffer only ever holds ONE partial
+    # frame, so 512 KB is a pathological-overflow escape hatch, not a limit
+    # any real stream approaches: if it is ever hit, the bytes are flushed
+    # as-is rather than buffered for ever.
+    MAX_BUF = 1 << 19
+
+    _FINISH_RE = re.compile(rb'"finish_reason"\s*:\s*"[^"]+"')
+    _DONE_RE = re.compile(rb'\[DONE\]')
+
+    def __init__(self, max_buf: int = MAX_BUF):
+        self._buf = b""
+        self._held: list = []          # frames seen since the finish
+        self._saw_finish = False
+        self._max_buf = int(max_buf)
+
+    @classmethod
+    def is_sse(cls, content_type: str) -> bool:
+        return "text/event-stream" in str(content_type or "").lower()
+
+    @classmethod
+    def _is_finish(cls, frame: bytes) -> bool:
+        # Quoted value only: `"finish_reason": null` (every content frame)
+        # must pass straight through.
+        return bool(cls._FINISH_RE.search(frame))
+
+    @classmethod
+    def _is_done(cls, frame: bytes) -> bool:
+        return bool(cls._DONE_RE.search(frame))
+
+    def feed(self, data: bytes) -> bytes:
+        """Accumulate a read; return the bytes that may go out NOW."""
+        if not data:
+            return b""
+        self._buf += data
+        out = bytearray()
+        while True:
+            i = self._buf.find(b"\n\n")
+            if i < 0:
+                break
+            frame = self._buf[:i + 2]
+            self._buf = self._buf[i + 2:]
+            out += self._handle(frame)
+        if len(self._buf) > self._max_buf:
+            # No separator in half a megabyte: not an SSE frame we can
+            # reason about. Forward it rather than hold it for ever.
+            out += self._buf
+            self._buf = b""
+        return bytes(out)
+
+    def _is_payload(self, frame: bytes) -> bool:
+        """True when the frame carries tool_calls or content — the two
+        things a strict client refuses to see after a finish."""
+        return bool(re.search(rb'"tool_calls"\s*:', frame)
+                    or re.search(rb'"content"\s*:\s*"', frame))
+
+    def _handle(self, frame: bytes) -> bytes:
+        if self._is_done(frame):
+            return self._flush_held() + frame
+        if self._saw_finish:
+            self._held.append(frame)      # trailer, late tool_call, finish
+            return b""
+        if self._is_finish(frame):
+            self._saw_finish = True
+            self._held.append(frame)
+            return b""
+        return frame                      # content: never delayed
+
+    def _flush_held(self) -> bytes:
+        """Emit the held frames in a LEGAL order, then forget them.
+
+        Arrival order is kept EXCEPT for payload frames that arrived after
+        the finish — those move in front of it. [DONE] is never in here
+        (the caller appends it), so the finish always ends up the last
+        descriptive frame on the wire.
+        """
+        held, self._held, self._saw_finish = self._held, [], False
+        if not held:
+            return b""
+        fi = next((i for i, f in enumerate(held) if self._is_finish(f)), None)
+        if fi is None:
+            return b"".join(held)
+        late = {i for i, f in enumerate(held)
+                if i > fi and self._is_payload(f)}
+        if not late:
+            return b"".join(held)
+        pre = [f for i, f in enumerate(held) if i in late]
+        rest = [f for i, f in enumerate(held) if i not in late]
+        return b"".join(pre + rest)
+
+    def flush(self) -> bytes:
+        """EOF: release whatever is held, then any partial trailing frame."""
+        out = self._flush_held() + self._buf
+        self._buf = b""
+        return out
 
 
 def cmd_dial(args) -> None:
@@ -44284,6 +44867,14 @@ def cmd_dial(args) -> None:
                         #    client's problem, not a reason to re-roll) ──
                         chosen = cand
                         status = resp.status
+                        # SSE REPAIR (SseFinishGuard): a streaming body is
+                        # frame-checked on the way through so the client can
+                        # never see a payload frame after a finish_reason.
+                        # JSON bodies keep the raw pump — untouched.
+                        _ctype = next((v for k, v in resp.getheaders()
+                                       if k.lower() == "content-type"), "")
+                        guard = (SseFinishGuard()
+                                 if SseFinishGuard.is_sse(_ctype) else None)
                         try:
                             self.send_response_only(status)
                             skip = ("content-length", "transfer-encoding", "connection")
@@ -44312,6 +44903,8 @@ def cmd_dial(args) -> None:
                         except OSError as e:
                             stream_err = e
                             break
+                        if guard is not None:
+                            pre = guard.feed(pre)
                         if pre:
                             # we already read (part of) the body above — it has
                             # to go out before the rest of the stream does
@@ -44333,12 +44926,27 @@ def cmd_dial(args) -> None:
                                 break
                             if not chunk:
                                 break
+                            if guard is not None:
+                                chunk = guard.feed(chunk)
+                                if not chunk:
+                                    continue
                             try:
                                 self.wfile.write(chunk)
                                 self.wfile.flush()
                             except (BrokenPipeError, ConnectionResetError, OSError):
                                 client_gone = True
                                 break
+                        if guard is not None:
+                            # EOF with the finish still held (an upstream that
+                            # never sent [DONE]): flush it, or the client sees
+                            # a stream that ended without a finish_reason.
+                            tail = guard.flush()
+                            if tail:
+                                try:
+                                    self.wfile.write(tail)
+                                    self.wfile.flush()
+                                except (BrokenPipeError, ConnectionResetError, OSError):
+                                    client_gone = True
                         break
                     except (OSError, socket.timeout, http_client.HTTPException):
                         continue     # connect / send timeout → next candidate

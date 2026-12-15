@@ -175,6 +175,144 @@ test('server.js: BOTH non-streaming loops hand client-owned tool_calls back unto
   assert.strictEqual(ownCalls.length, 2, 'both /v1 and /api/chat must compute ownership');
 });
 
+
+// ── THE FINISH-ORDER LAW (2026-12-15) ──────────────────────────────────────
+//
+// THE BUG THIS PINS (reproduced 2/2 live against https://hivv.org on
+// 2026-12-15, and it is what broke OpenCode):
+//   a finish_reason frame has an EMPTY delta → classifyFrame() called it
+//   'other' → _forward() put it on the wire at once, while the tool_call
+//   frames it describes were still held for release(). The client received
+//     ... finish_reason:"tool_calls" … tool_calls … [DONE]
+//   and AI-SDK threw "OpenAI Chat received content after the finish reason"
+//   on every tool-using turn. Content-only rounds were fine, which is why
+//   it looked intermittent.
+//
+// THE LAW: no payload frame (content or tool_calls) may be written after a
+// finish frame. release() emits: held tools → finish → trailers → [DONE].
+
+const finFrame = (reason) =>
+  `data: ${JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: reason }] })}\n\n`;
+const usageFrame = `data: ${JSON.stringify({ id: 'chatcmpl-x', choices: [], usage: { total_tokens: 7 } })}\n\n`;
+
+// The frame kinds, in the order they were WRITTEN to the client.
+// Read the JSON, never substrings: a finish frame reading
+// finish_reason:"tool_calls" also contains the letters "tool_calls".
+function kindOf(f) {
+  if (f.includes('[DONE]')) return 'D';
+  let p = null;
+  const m = /data:\s*(\{.*\})\s*$/s.exec(f);
+  if (m) { try { p = JSON.parse(m[1]); } catch (_e) { p = null; } }
+  const ch = p && Array.isArray(p.choices) ? p.choices[0] : null;
+  const d = (ch && ch.delta) || {};
+  if (ch && ch.finish_reason === 'stats') return 'U';      // the stats trailer
+  if (ch && ch.finish_reason) return 'F';
+  if (Array.isArray(d.tool_calls) && d.tool_calls.length) return 'T';
+  if (p && (p.hivv_stats || p.usage)) return 'U';
+  if (typeof d.content === 'string' && d.content) return 'C';
+  return '?';
+}
+function kinds(sent) { return sent.map(kindOf); }
+
+// The AI-SDK rule itself: once a finish is on the wire, nothing that carries
+// content or tool_calls may follow it.
+function violationsAfterFinish(sent) {
+  const k = kinds(sent);
+  const out = [];
+  k.forEach((kind, i) => {
+    if (kind !== 'F') return;
+    for (let j = i + 1; j < k.length; j++) {
+      if (k[j] === 'T' || k[j] === 'C') out.push(`${k[j]}@${j} after F@${i}`);
+    }
+  });
+  return out;
+}
+
+test('THE FIX: a client-owned round puts the tool frames BEFORE the finish (the live OpenCode trace)', () => {
+  const { sent, res } = fakeRes();
+  const i = new s.ToolStreamInterceptor(res, { clientOwnedTools: true });
+  // the exact shape the hub served live: content, tool frames, finish,
+  // a usage frame, then [DONE]
+  i.write(frame({ content: 'Let me run that.' }));
+  i.write(frame({ tool_calls: [{ index: 0, id: 'c9', function: { name: 'execute', arguments: '{}' } }] }));
+  i.write(finFrame('tool_calls'));
+  i.write(usageFrame);
+  i.write(DONE);
+  assert.deepStrictEqual(kinds(sent), ['C'], 'nothing but content may be live before release()');
+  i.release();
+  assert.deepStrictEqual(kinds(sent), ['C', 'T', 'F', 'U', 'D'],
+    'tools must be written BEFORE the finish, [DONE] last');
+  assert.deepStrictEqual(violationsAfterFinish(sent), [], 'the AI-SDK rule: no payload after the finish');
+});
+
+test('THE FIX: a hub-owned round never leaks its finish in front of the next round content', () => {
+  // A hub round that continues does NOT call release() — the interceptor is
+  // discarded and a fresh one takes over. Nothing may have reached the wire.
+  const { sent, res } = fakeRes();
+  const i = new s.ToolStreamInterceptor(res, { hubToolNames: ['calculator'] });
+  i.write(frame({ tool_calls: [{ index: 0, id: 'c10', function: { name: 'calculator', arguments: '{}' } }] }));
+  i.write(finFrame('tool_calls'));
+  i.write(DONE);
+  assert.deepStrictEqual(sent, [], 'a continuing round must emit NOTHING — the old code leaked the finish here');
+  // round 2, a fresh interceptor on the same response
+  const i2 = new s.ToolStreamInterceptor(res, { hubToolNames: ['calculator'] });
+  i2.write(frame({ content: 'The answer is 4.' }));
+  i2.write(finFrame('stop'));
+  i2.write(DONE);
+  i2.release();
+  assert.deepStrictEqual(kinds(sent), ['C', 'F', 'D']);
+  assert.deepStrictEqual(violationsAfterFinish(sent), []);
+});
+
+test('THE FIX: finish() without release() still closes the stream cleanly (no held frames lost)', () => {
+  const { sent, res } = fakeRes();
+  const i = new s.ToolStreamInterceptor(res, { clientOwnedTools: true });
+  i.write(frame({ tool_calls: [{ index: 0, id: 'c11', function: { name: 'execute', arguments: '{}' } }] }));
+  i.write(finFrame('tool_calls'));
+  i.write(DONE);
+  i.finish();   // no release() on purpose — the safety net must flush
+  assert.deepStrictEqual(kinds(sent), ['T', 'F', 'D'],
+    'finish() must release first, or the client sees a stream with no finish at all');
+  assert.deepStrictEqual(violationsAfterFinish(sent), []);
+  i.finish();   // idempotent
+  assert.strictEqual(sent.filter((f) => f.includes('[DONE]')).length, 1, '[DONE] exactly once');
+});
+
+test('THE FIX: a second release() forwards nothing (release is idempotent)', () => {
+  const { sent, res } = fakeRes();
+  const i = new s.ToolStreamInterceptor(res, { clientOwnedTools: true });
+  i.write(frame({ tool_calls: [{ index: 0, id: 'c12', function: { name: 'execute', arguments: '{}' } }] }));
+  i.write(finFrame('tool_calls'));
+  i.write(DONE);
+  i.release();
+  const first = kinds(sent);
+  i.release();
+  assert.deepStrictEqual(kinds(sent), first, 'a repeated release() must not duplicate frames');
+});
+
+test('THE FIX: a stats trailer behind the finish keeps its order, and [DONE] is always last', () => {
+  const { sent, res } = fakeRes();
+  const i = new s.ToolStreamInterceptor(res, { clientOwnedTools: true });
+  i.write(frame({ content: 'hi' }));
+  i.write(finFrame('stop'));
+  i.write(`data: ${JSON.stringify({ choices: [{ finish_reason: 'stats', index: 0, delta: {}, hivv_stats: { total_tokens: 3 } }] })}\n\n`);
+  i.write(DONE);
+  i.release();
+  assert.deepStrictEqual(kinds(sent), ['C', 'F', 'U', 'D']);
+  assert.deepStrictEqual(violationsAfterFinish(sent), []);
+});
+
+test('THE FIX: content that arrives after the finish is spliced in FRONT of it', () => {
+  const { sent, res } = fakeRes();
+  const i = new s.ToolStreamInterceptor(res, { clientOwnedTools: true });
+  i.write(finFrame('stop'));
+  i.write(frame({ content: 'late' }));
+  i.write(DONE);
+  i.release();
+  assert.deepStrictEqual(kinds(sent), ['C', 'F', 'D']);
+  assert.deepStrictEqual(violationsAfterFinish(sent), [], 'a late content frame must not survive the finish');
+});
+
 test('server.js: the opted-out branch still guards before any ownership forwarding', () => {
   const src = stripJsComments(serverSrc);
   const optOuts = [...src.matchAll(/if \(!toolsAttached\) \{/g)];
