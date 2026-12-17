@@ -71,13 +71,46 @@ def test_every_select_names_a_table():
 
 def test_the_activity_query_names_its_table_before_it_joins():
     """The exact query that broke, pinned by shape: FROM must come first, or
-    the JOIN has nothing to join against."""
+    the JOIN has nothing to join against.
+
+    THE TABLE MOVED (2026-12-17): the feed now reads hivv_request_provenance,
+    the request ledger, because usage_logs never sees traffic that bypasses the
+    router (the dial shim) — a morning of real requests and a feed frozen on
+    yesterday. The SHAPE law is unchanged and still pinned here."""
     i = SRC.index("app.get('/api/public/activity'")
     marker = "pool.query(" + TICK
     q = SRC.index(marker, i) + len(marker)
     sql = SRC[q:SRC.index(TICK, q)]
-    assert "FROM usage_logs u" in sql, "the activity door lost its table"
-    assert sql.index("FROM") < sql.index("LEFT JOIN"), "FROM must precede the JOIN"
+    assert "FROM hivv_request_provenance" in sql, "the activity door lost its table"
+    # The feed needs no JOIN any more (provenance carries provider as text),
+    # but if one ever comes back it must still come AFTER the FROM.
+    if "JOIN" in sql:
+        assert sql.index("FROM") < sql.index("JOIN"), "FROM must precede the JOIN"
+
+
+def test_the_public_counters_read_the_same_ledger_as_the_feed():
+    """/api/public/status must count today from the table /api/public/activity
+    lists from. Two ledgers on one page is a page that disagrees with itself."""
+    status = SRC[SRC.index("app.get('/api/public/status'"):SRC.index("app.get('/api/public/activity'")]
+    for needle in ("WHERE created_at > CURRENT_DATE",
+                   "WHERE created_at > NOW() - INTERVAL '1 hour'",
+                   "WHERE created_at > NOW() - INTERVAL '5 minutes'"):
+        q = status.index(needle)
+        block = status[:q]
+        table = block[block.rindex("FROM") + 4:].split()[0]
+        assert table == "hivv_request_provenance", (
+            f"{needle!r} counts from {table}, the activity feed lists from "
+            "hivv_request_provenance — the card and the ticker will disagree")
+
+
+def test_the_public_token_counts_are_input_plus_output():
+    """provenance's total_tokens column carries INPUT ONLY (buildRow), so any
+    public token figure built from it under-reports by the whole output side."""
+    status = SRC[SRC.index("app.get('/api/public/status'"):SRC.index("app.get('/api/public/activity'")]
+    assert "SUM(input_tokens + output_tokens)" in status, "status tokens must sum both sides"
+    assert "SUM(total_tokens)" not in status, "total_tokens is input-only — do not publish it"
+    act = SRC[SRC.index("app.get('/api/public/activity'"):][:4000]
+    assert "(input_tokens + output_tokens) AS tokens" in act, "the feed must sum both sides"
 
 
 def test_the_activity_catch_logs_its_failure():

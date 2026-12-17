@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**922 files** · **883 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**923 files** · **884 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -1185,6 +1185,7 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_kwaai_cmd.py` — Tests for `hivv kwaai` — start/stop/restart KwaaiNet, and ASK about boot.
 - `tests/test_lan_ip_truth.py` — The LAN address is the HEARTBEAT'S TRUTH — on both sides of the wire.
 - `tests/test_leaderboard.py` — tests/test_leaderboard.py — THE AI LEADERBOARD (hivv.org/leaderboard/).
+- `tests/test_live_security.py` — tests/test_live_security.py — the /live/ security view, and the request that
 - `tests/test_llm_build_tools.py` — Regression tests: installing the local LLM must NEVER dead-end.
 - `tests/test_llm_factory.py` — Regression tests: the LLM FACTORY — Phase 1 (HIVV_LLM_FACTORY_PLAN.md).
 - `tests/test_llm_selfcheck.py` — The LLM self-check: an advertised model that can never answer must SAY SO.

@@ -75,6 +75,12 @@ th,td{text-align:left;padding:7px 10px;border-bottom:1px solid var(--line)}th{co
 <p class="sub" style="margin:-4px 0 8px;font-size:12.5px">click any row for its full record — date, time, age and all</p>
 <div id="ticker">loading…</div>
 
+<h2>🛡 Security <span class="wire-tag" id="sec-tag">poll</span><span class="asof" id="asof-security">…</span></h2>
+<p class="sub" style="margin:-4px 0 8px;font-size:12.5px">counts and closed taxonomies only — no ip, no principal, no error text. operator detail (endpoints · audit · error messages) renders below <b>only</b> when the same response says you are an operator: this page never asks for a view it cannot have, so it never fires a request that can only 401.</p>
+<div class="grid" id="sec-grid"></div>
+<div id="sec-detail"></div>
+<div id="sec-sources" class="mono" style="color:var(--dim);font-size:12px;margin-top:-6px"></div>
+
 <style>
 .wire{font-family:ui-monospace,Menlo,monospace;font-size:12.5px;background:#0d1120;border:1px solid #1e2637;border-radius:10px;padding:8px 10px;min-height:64px;max-height:220px;overflow-y:auto}
 .wire-line{padding:2px 0;color:#b9c4da;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;animation:cmd-fade-up .3s ease-out}
@@ -239,6 +245,7 @@ async function tick(){
     renderTicker((a.activity||[]).slice(0,14));
     setAsof('asof-activity', (a.ts ? Date.parse(a.ts) : 0) || Date.now());
   }catch(e){ document.getElementById('ticker').textContent = 'activity feed unavailable'; }
+  renderSecurity();
 }
 
 // ── the ticker: date, time AND age on every row, and the row is clickable ──
@@ -265,6 +272,159 @@ function renderTicker(list){
       + (x.latency_ms||0) + 'ms  ' + (x.status||'')));
     box.appendChild(row);
   });
+}
+
+// ── the security strip: ONE response, two projections ─────────────────────
+// The door returns the view THIS caller is allowed (this page never sends
+// ?view), so an operator gets the drill-down inside the same payload a visitor
+// gets as a strip. Nothing here can 401 — that is the whole design.
+function _secCard(k, v, cls, n){
+  const c = document.createElement('div');
+  c.className = 'card';
+  const kk = document.createElement('div'); kk.className='k'; kk.textContent = k;
+  const vv = document.createElement('div'); vv.className = 'v ' + (cls||''); vv.textContent = v;
+  const nn = document.createElement('div'); nn.className='n'; nn.textContent = n||'';
+  c.appendChild(kk); c.appendChild(vv); c.appendChild(nn);
+  return c;
+}
+function _secTable(head, rows, cls){
+  const t = document.createElement('table');
+  const thead = document.createElement('thead');
+  const tr = document.createElement('tr');
+  head.forEach(function(h){ const th=document.createElement('th'); th.textContent=h; tr.appendChild(th); });
+  thead.appendChild(tr); t.appendChild(thead);
+  const tb = document.createElement('tbody');
+  if(!rows.length){
+    const r = document.createElement('tr'); const td = document.createElement('td');
+    td.colSpan = head.length; td.className='warn'; td.textContent='none in this window';
+    r.appendChild(td); tb.appendChild(r);
+  }
+  rows.forEach(function(row){
+    const r = document.createElement('tr');
+    row.forEach(function(cell, i){
+      const td = document.createElement('td');
+      td.textContent = cell==null ? '—' : String(cell);
+      if(i>0) td.className = 'mono';
+      r.appendChild(td);
+    });
+    tb.appendChild(r);
+  });
+  t.appendChild(tb);
+  if(cls) t.classList.add(cls);
+  return t;
+}
+function _secHead(text){
+  const h = document.createElement('h2');
+  h.textContent = text;
+  return h;
+}
+async function renderSecurity(){
+  const grid = document.getElementById('sec-grid');
+  const detail = document.getElementById('sec-detail');
+  const srcEl = document.getElementById('sec-sources');
+  const tag = document.getElementById('sec-tag');
+  if(!grid) return;
+  let s;
+  try { s = await J('/api/live/security'); }
+  catch(e){
+    grid.textContent = '';
+    grid.appendChild(_secCard('Security', '—', '', 'the security door did not answer'));
+    setAsof('asof-security', 0);
+    return;
+  }
+  grid.textContent = '';
+  detail.textContent = '';
+  srcEl.textContent = '';
+  if(!s || !s.ok){ setAsof('asof-security', 0); return; }
+
+  const http = s.http;
+  if(http){
+    const cls = http.status_classes || {};
+    const rej = (cls['4xx']||0) + (cls['5xx']||0);
+    const notable = Object.keys(http.notable||{})
+      .sort(function(a,b){ return http.notable[b]-http.notable[a]; })
+      .map(function(k){ return k + '×' + http.notable[k]; }).join('  ·  ');
+    grid.appendChild(_secCard('Rejected 4xx/5xx', rej, rej? 'bad':'ok',
+      notable || (http.total ? http.total + ' requests measured' : 'no http series yet')));
+  } else {
+    grid.appendChild(_secCard('Rejected 4xx/5xx', '—', '', 'source unavailable'));
+  }
+
+  const pol = s.policy;
+  if(pol){
+    const v = pol.verdicts || {};
+    grid.appendChild(_secCard('Policy said NO', v.deny||0, (v.deny? 'bad':'ok'),
+      (v.allow||0) + ' allow · ' + (v.ask||0) + ' ask · ' + (v.deny||0) + ' deny'));
+  } else {
+    grid.appendChild(_secCard('Policy said NO', '—', '', 'source unavailable'));
+  }
+
+  const err = s.errors;
+  if(err){
+    const by = Object.keys(err.by_class||{}).sort(function(a,b){ return err.by_class[b]-err.by_class[a]; })
+      .slice(0,3).map(function(k){ return k + '×' + err.by_class[k]; }).join('  ·  ');
+    grid.appendChild(_secCard('Errors (1h)', err.total||0, (err.total? 'warn':'ok'),
+      by || (err.total ? '' : 'no errors recorded in the last hour')));
+  } else {
+    grid.appendChild(_secCard('Errors (1h)', '—', '', 'source unavailable'));
+  }
+
+  const wire = s.wire;
+  if(wire){
+    const wcls = Object.keys(wire.by_error_class||{}).sort(function(a,b){ return wire.by_error_class[b]-wire.by_error_class[a]; })
+      .slice(0,3).map(function(k){ return k + '×' + wire.by_error_class[k]; }).join('  ·  ');
+    grid.appendChild(_secCard('Wire failures', wire.failed||0, (wire.failed? 'bad':'ok'),
+      (wire.results||0) + ' results in the last ' + (wire.window||0) + ' events' + (wcls ? '  ·  ' + wcls : '')));
+  } else {
+    grid.appendChild(_secCard('Wire failures', '—', '', 'source unavailable'));
+  }
+
+  const g = s.guard;
+  if(g && g.bands){
+    const b = g.bands;
+    const bad = (b.suspect||0) + (b.shaky||0);
+    const sig = (g.active_signals||[]).reduce(function(a,x){ return a + (x.n||0); }, 0);
+    grid.appendChild(_secCard('Guard: shaky/suspect', bad, (bad? 'warn':'ok'),
+      sig + ' active signals · ' + (b.excellent||0) + ' excellent · ' + (b.unproven||0) + ' unproven'));
+  } else {
+    grid.appendChild(_secCard('Guard: shaky/suspect', '—', '', (s.unavailable && s.unavailable.guard) || 'source unavailable'));
+  }
+
+  if(s.view === 'operator'){
+    if(tag) tag.textContent = 'operator view';
+    const ep = (http && http.by_endpoint) || [];
+    if(ep.length){
+      detail.appendChild(_secHead('Rejections by endpoint'));
+      detail.appendChild(_secTable(['Endpoint','Status','Count'],
+        ep.map(function(r){ return [r.endpoint, r.status, r.n]; })));
+    }
+    const aud = s.audit || [];
+    detail.appendChild(_secHead('Policy audit (last ' + aud.length + ')'));
+    detail.appendChild(_secTable(['When','Actor','Action','Verdict','Rule'],
+      aud.map(function(r){
+        return [T.stamp(Date.parse(r.at) || 0), r.actor, r.action, r.verdict, r.rule];
+      })));
+    const re = s.recent_errors || [];
+    detail.appendChild(_secHead('Recent errors (last ' + re.length + ')'));
+    detail.appendChild(_secTable(['When','Class','Endpoint','Client','Message'],
+      re.map(function(r){
+        return [T.stamp(Date.parse(r.at) || 0), r.class, r.endpoint, r.client, r.message];
+      })));
+  } else if(tag){
+    tag.textContent = 'public view';
+  }
+
+  const un = Object.keys(s.unavailable||{});
+  const parts = [];
+  if(s.sources){
+    Object.keys(s.sources).forEach(function(k){
+      if(s.sources[k] === 'unavailable') parts.push(k + ': unavailable (' + ((s.unavailable&&s.unavailable[k])||'?') + ')');
+      else if(k === 'audit') parts.push('audit: ' + s.sources[k] + (un.indexOf('audit')>=0 && s.unavailable.audit === 'operator_only' ? ' (operator only)' : ''));
+      else parts.push(k + ': ' + s.sources[k]);
+    });
+  }
+  srcEl.textContent = parts.join('  ·  ');
+  setAsof('asof-security', Date.parse(s.generated_at) || Date.now());
 }
 
 // ── click anything → the whole story of it, in a drawer ───────────────────

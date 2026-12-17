@@ -13,6 +13,7 @@ const express = require('express');
 const crypto = require('crypto');
 const os = require('os');
 const dialLib = require('../lib/dial');   // normalizeChatUrl / isChatUrl (the dial-shim 404)
+const provenance = require('../lib/request-provenance');   // the ledger + the LIVE wire
 
 const router = express.Router();
 
@@ -25,12 +26,17 @@ const HUB_BASE = (process.env.HIVV_HUB || 'https://hivv.org').replace(/\/+$/, ''
 const MODES = ['balanced', 'quality', 'fast', 'cost', 'private', 'trusted'];
 const DIAL_SECRET = crypto.randomBytes(32); // per-boot: tickets are freshness tokens, not identity
 
-// simple per-IP dial limiter (dials are rare; 120/min is generous)
+// Simple per-IP limiter (dials are rare; 120/min is generous).
+// TWO BUCKETS, ON PURPOSE: /report fires once per completion while /dial fires
+// once per few — sharing one counter would let a busy chat session spend the
+// whole budget on reports and then get its DIALS refused, which breaks the
+// chat path instead of the telemetry. Same ceiling, separate accounts.
 const _hits = new Map();
-function _rateLimited(ip) {
+function _rateLimited(ip, bucket = 'dial') {
   const now = Date.now();
-  const e = _hits.get(ip);
-  if (!e || now > e.reset) { _hits.set(ip, { n: 1, reset: now + 60000 }); return false; }
+  const key = bucket + '|' + ip;
+  const e = _hits.get(key);
+  if (!e || now > e.reset) { _hits.set(key, { n: 1, reset: now + 60000 }); return false; }
   e.n++;
   if (_hits.size > 5000) for (const [k, v] of _hits) if (now > v.reset) _hits.delete(k);
   return e.n > 120;
@@ -194,9 +200,25 @@ router.post('/dial', async (req, res) => {
 // Async result from the shim: keeps perf + warm-sticky working while the hot
 // path bypasses us. Report-only signal — never blocks, never trusted blindly
 // (spoofing your own reports only poisons your own routing reputation).
+//
+// WHY THIS DOOR NOW ALSO KEEPS THE LEDGER (2026-12-17)
+// The shim forwards the completion STRAIGHT TO THE BEE, so the router never
+// runs and nothing else in the hub learns the request happened. Found live:
+// seven real requests in one morning left no provenance row, no usage row and
+// no live-bus event — /live/ showed yesterday, /api/public/status said
+// "0 today", and the honest page was the only one lying by omission. This
+// door is the hub's ONLY per-request signal about that traffic, so it records
+// it here. Two laws it keeps:
+//   * transport 'hub' is EXCLUDED — that request passed through the hub and
+//     was already recorded there; writing it again would double-count.
+//   * it is still report-only telemetry: a spoofed report poisons the
+//     reporter's own routing reputation and their own row, never anyone else's.
 router.post('/report', async (req, res) => {
   const b = req.body || {};
   try {
+    if (_rateLimited(req.ip || '', 'report')) {
+      return res.status(429).json({ ok: false, error: 'report rate limit' });
+    }
     const nodeId = String(b.node_id || '').slice(0, 128);
     const model = String(b.model || '').slice(0, 256);
     const stick = String(b.stick_key || '').slice(0, 320);
@@ -204,7 +226,10 @@ router.post('/report', async (req, res) => {
     const latencyMs = Math.max(0, parseInt(b.latency_ms, 10) || 0);
     const tps = Math.max(0, parseInt(b.tps, 10) || 0);
     const promptTps = Math.max(0, parseInt(b.prompt_tps, 10) || 0);
-    const via = b.transport === 'relay' ? 'relay' : 'direct';
+    // The RAW transport decides who served it; 'via' is the perf label.
+    const rawTransport = String(b.transport || '');
+    const via = rawTransport === 'relay' ? 'relay' : 'direct';
+    const hubServed = rawTransport === 'hub' || rawTransport === 'local-key';
     if (nodeId && model) {
       perfLib?.record({
         node: nodeId, model, tps, latencyMs, ok, via, promptTps,
@@ -213,6 +238,27 @@ router.post('/report', async (req, res) => {
     if (stick && ok) {
       const shim = String(b.shim || 'anon').slice(0, 64);
       aiRouter?._stickySet({ principal: `shim:${shim}` }, stick);
+    }
+    if (nodeId && model && !hubServed) {
+      // Fires the live-bus RESULT (the wire above) even with no database —
+      // record() emits before it ever looks for a pool, which is exactly what
+      // a local-first install needs. No prompt, no tokens we never measured:
+      // who answered, how long, did it work.
+      provenance.recordAsync({
+        request_id: crypto.randomUUID(),
+        endpoint: '/v1/chat/completions',
+        method: 'POST',
+        feature: 'dial',
+        status: ok ? 'success' : 'error',
+        ip_address: req.ip || null,
+        user_agent: req.headers && req.headers['user-agent'],
+        model,
+        answered_by: nodeId,
+        answered_by_node: nodeId,
+        transport: via,
+        duration_ms: latencyMs,
+        success: ok,
+      });
     }
     res.json({ ok: true });
   } catch (e) {

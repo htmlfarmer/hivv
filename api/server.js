@@ -1413,28 +1413,33 @@ app.get('/api/public/status', async (req, res) => {
         const [providers, recent, todayActivity, lastHour, latency5m] = await Promise.all([
             pool.query('SELECT name, display_name, is_cloud, supported_models FROM ai_providers WHERE is_active = TRUE ORDER BY name'),
             pool.query(`
-                SELECT model, provider_id, total_tokens, latency_ms, status, created_at
-                FROM usage_logs
+                SELECT model, (input_tokens + output_tokens) AS tokens,
+                       duration_ms AS latency_ms, success, created_at
+                FROM hivv_request_provenance
                 ORDER BY created_at DESC
                 LIMIT 6
             `),
+            // The SAME request ledger as /api/public/activity. A page that
+            // counts today's requests from one table and lists them from another
+            // eventually disagrees with itself. Tokens are input+output (see the
+            // note on /api/public/activity).
             pool.query(`
-                SELECT COUNT(*) AS requests, COALESCE(SUM(total_tokens), 0)::bigint AS tokens
-                FROM usage_logs
+                SELECT COUNT(*) AS requests, COALESCE(SUM(input_tokens + output_tokens), 0)::bigint AS tokens
+                FROM hivv_request_provenance
                 WHERE created_at > CURRENT_DATE
             `),
             pool.query(`
-                SELECT COUNT(*) AS requests, COALESCE(SUM(total_tokens), 0)::bigint AS tokens
-                FROM usage_logs
+                SELECT COUNT(*) AS requests, COALESCE(SUM(input_tokens + output_tokens), 0)::bigint AS tokens
+                FROM hivv_request_provenance
                 WHERE created_at > NOW() - INTERVAL '1 hour'
             `),
             // true 5-minute window average (the page used to average the last 6
             // rows regardless of age and mislabel it "5m" — batch jobs skewed it)
             pool.query(`
                 SELECT COUNT(*)::int AS requests,
-                       COALESCE(AVG(latency_ms) FILTER (WHERE status = 'success' AND latency_ms > 0), 0)::int AS avg_ms,
-                       COUNT(*) FILTER (WHERE status = 'success')::int AS ok
-                FROM usage_logs
+                       COALESCE(AVG(duration_ms) FILTER (WHERE COALESCE(success, TRUE) AND duration_ms > 0), 0)::int AS avg_ms,
+                       COUNT(*) FILTER (WHERE COALESCE(success, TRUE))::int AS ok
+                FROM hivv_request_provenance
                 WHERE created_at > NOW() - INTERVAL '5 minutes'
             `)
         ]);
@@ -1490,9 +1495,9 @@ app.get('/api/public/status', async (req, res) => {
             })),
             recent: recent.rows.map(r => ({
                 model: r.model,
-                tokens: r.total_tokens,
+                tokens: r.tokens,
                 latency_ms: r.latency_ms,
-                status: r.status,
+                status: r.success === false ? 'error' : 'success',
                 ts: r.created_at
             }))
         };
@@ -1540,12 +1545,18 @@ app.get('/api/public/activity', async (req, res) => {
         });
     }
     try {
+        // ONE LEDGER for "is the network alive". usage_logs is the per-user
+        // quota ledger; hivv_request_provenance is the REQUEST ledger, and it is
+        // the only one that sees traffic which bypasses the router — the dial
+        // shim forwards straight to the bee (found live 2026-12-17: a morning of
+        // real requests and a feed frozen on yesterday). Tokens are summed here
+        // on purpose: provenance's total_tokens column carries input only
+        // (buildRow), and this panel means TOTAL.
         const result = await pool.query(`
-            SELECT u.model, u.total_tokens, u.latency_ms, u.status, u.created_at,
-                   p.display_name AS provider
-            FROM usage_logs u
-            LEFT JOIN ai_providers p ON u.provider_id = p.id
-            ORDER BY u.created_at DESC
+            SELECT model, (input_tokens + output_tokens) AS tokens,
+                   duration_ms AS latency_ms, success, created_at, provider
+            FROM hivv_request_provenance
+            ORDER BY created_at DESC
             LIMIT 20
         `);
         const payload = {
@@ -1554,9 +1565,9 @@ app.get('/api/public/activity', async (req, res) => {
             activity: result.rows.map(r => ({
                 provider: r.provider || 'unknown',
                 model: r.model || 'unknown',
-                tokens: r.total_tokens || 0,
+                tokens: r.tokens || 0,
                 latency_ms: r.latency_ms || 0,
-                status: r.status || 'unknown',
+                status: r.success === false ? 'error' : 'success',
                 ts: r.created_at
             }))
         };
