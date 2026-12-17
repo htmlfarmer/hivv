@@ -19,6 +19,7 @@ const crypto = require('crypto');
 const bus = require('../lib/live-bus');
 const telemetry = require('../lib/telemetry');
 const errorLog = require('../lib/error-log');
+const securityFeed = require('../lib/security-feed');   // windowed, IP-bearing
 
 const router = express.Router();
 
@@ -322,7 +323,21 @@ router.get('/security', async (req, res) => {
     unavailable.guard = String(e.message).slice(0, 120);
   }
 
-  // 6 — the audit tail (operator only): WHO asked for WHAT, and what the
+  // 6 — THE WINDOW. Rates and buckets, not since-boot totals: 60 one-minute
+  // buckets, a per-minute rate, the endpoints being refused right now — and,
+  // for an operator, the addresses doing it and the named events (loop shield,
+  // MCP handshakes, SSRF refusals, policy denials) that used to be console.log
+  // lines nobody read. The projection itself keeps the ip off the public half.
+  try {
+    payload.window = securityFeed.snapshot({ view, windowMinutes: 60, limit: 40 });
+    sources.window = 'security-feed';
+  } catch (e) {
+    payload.window = null;
+    sources.window = 'unavailable';
+    unavailable.window = String(e.message).slice(0, 120);
+  }
+
+  // 7 — the audit tail (operator only): WHO asked for WHAT, and what the
   // gate said. The hash chain lives in policy.js; this is the read.
   if (view === 'operator') {
     try {

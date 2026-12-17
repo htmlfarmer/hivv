@@ -6,7 +6,7 @@
 > bundle is listed below; files marked *(not in hivv.zip …)* exist in the
 > repository but were deliberately left out of the bundle.
 
-**923 files** · **884 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
+**925 files** · **886 in hivv.zip** · **39** excluded (reasons below) — bundle built by `python3 scripts/gen_file_index.py --zip`
 
 ## The 60-second tour
 
@@ -269,6 +269,7 @@ _the engines — router, policy gate, toolkit, honey, telemetry, task queue, cli
 - `api/lib/router.js` — THE PRIVACY CONTRACT (api/lib/privacy-mode.js) - edition + privacy mode are
 - `api/lib/salah.js` — api/lib/salah.js — regional prayer times: pure solar math, no deps, no
 - `api/lib/sandbox.js` — api/lib/sandbox.js — isolated execution backend for the `coding.execute`
+- `api/lib/security-feed.js` — api/lib/security-feed.js — WHO IS KNOCKING, in a window you can read.
 - `api/lib/ssrf.js` — api/lib/ssrf.js — guard outbound requests against internal addresses.
 - `api/lib/suggestions.js` — api/lib/suggestions.js — ONE suggestions engine.
 - `api/lib/system-metrics.js` — api/lib/system-metrics.js — THIS box's own metric history.
@@ -1236,6 +1237,7 @@ _THE pytest regression gate — runs with no network and no $HOME writes (deploy
 - `tests/test_rollback.py` — Tests for `hivv rollback` and the known-good version pin.
 - `tests/test_salah_cli.py` — The salah CLI surface: hivv salah / hivv sala (HIVV_RITUAL_PLAN.md #1).
 - `tests/test_scan_secrets.py` — Regression tests for the pre-push secret scanner (scripts/scan_secrets.py).
+- `tests/test_security_feed.py` — tests/test_security_feed.py — "who is knocking", made visible.
 - `tests/test_set_command.py` — hivv set · name · clear — ONE catalog for every knob this tool can turn.
 - `tests/test_setup_auto.py` — hivv setup auto — one command that tries to set everything up.
 - `tests/test_setup_prompts.py` — Interactive-prompt regression tests for the HIVV setup scripts.

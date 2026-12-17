@@ -163,7 +163,7 @@ function isPrivateAddress(ip) {
  * Decide whether a URL is safe to fetch.
  * Returns { ok: true } or { ok: false, reason: string }.
  */
-async function checkUrl(rawUrl) {
+async function _checkUrlInner(rawUrl) {
     let parsed;
     try {
         parsed = new URL(String(rawUrl));
@@ -254,6 +254,22 @@ async function checkCallerUrl(rawUrl, { local = false } = {}) {
     }
     if (local) return { ok: true, reason: 'local caller' };
     return checkUrl(rawUrl);
+}
+
+// ONE choke point for the note: however a caller reached the guard, a
+// refusal is a refusal and the feed should see it. §detail§ carries the
+// reason (operator-only — it can name a hostname); the public projection
+// and the bus never receive it.
+async function checkUrl(rawUrl) {
+    const r = await _checkUrlInner(rawUrl);
+    if (r && r.ok === false) {
+        try {
+            require('./security-feed').note('ssrf', {
+                class: 'ssrf_refused', detail: r.reason,
+            });
+        } catch (_e) { /* the guard must never fail because of the feed */ }
+    }
+    return r;
 }
 
 module.exports = { checkUrl, safeFetch, checkCallerUrl,

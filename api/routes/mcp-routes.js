@@ -849,6 +849,15 @@ async function _handlePost(req, res) {
     await server.connect(transport);
     if (req.body && !Array.isArray(req.body) && req.body.method === 'initialize') {
       console.log(`[MCP] initialize from ${ip} as ${ctx.principal}`);
+      // ...and now somewhere other than the console log. An MCP handshake is
+      // the first thing an unfamiliar client does with this hive.
+      try {
+          require('../lib/security-feed').note('mcp', {
+              ip, endpoint: '/mcp', class: 'mcp_initialize',
+              client: require('../lib/error-log').classifyClient(
+                  req.headers && req.headers['user-agent']),
+          });
+      } catch (_e) { /* never break the handshake over telemetry */ }
     }
     await transport.handleRequest(req, res, req.body);
   } catch (e) {

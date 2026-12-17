@@ -806,6 +806,14 @@ router.post('/requests', async (req, res) => {
     const guard = loopGuard(req);
     if (guard) {
         telemetry.counter('bridge_requests_total', { status: 'rejected', error_class: 'loop_detected' });
+        // The loop shield used to exist only as this response and a test —
+        // nothing counted it, so nobody could see a peer bouncing off us.
+        try {
+            require('../lib/security-feed').note('loop', {
+                status: 409, ip: req.ip, endpoint: '/api/bridge/requests',
+                class: 'loop_detected', detail: guard.detail,
+            });
+        } catch (_e) { /* the feed must never break the shield */ }
         return res.status(409).json({
             error: { message: `loop: ${guard.detail}`, type: 'loop_detected', code: 409 },
         });

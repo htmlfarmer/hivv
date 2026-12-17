@@ -90,6 +90,39 @@ function emitThinking(f = {}) {
   pub('thinking', ev);
 }
 
+// SECURITY — "something got refused". The bus is PUBLIC BY CONSTRUCTION
+// (/api/live/stream needs no auth), so this event carries the SHAPE of the
+// refusal and never its subject: no ip, no principal, no user-agent, no
+// detail text. §class§ is a SLUG (^[a-z0-9_]{1,32}$) rather than a closed set
+// so the taxonomy can grow without a bus change — and a slug cannot smuggle
+// a sentence the way a free-form string could.
+const SECURITY_SLUG = /^[a-z0-9_]{1,32}$/;
+const SECURITY_KINDS = new Set([
+  'http', 'auth', 'rate_limit', 'policy', 'loop', 'ssrf', 'mcp', 'a2a',
+  'bridge', 'sandbox', 'guard', 'egress',
+]);
+
+/** Something was REFUSED — the wire's security line.
+ *
+ *  THE FIELD IS §category§, NEVER §kind§: §pub()§ stamps the envelope with the
+ *  event kind, and a payload key called §kind§ would OVERWRITE it — the frame
+ *  would go out as §event: policy§ instead of §event: security§ and the page's
+ *  security branch would never match. (Found by reading pub(), not by a test.) */
+function emitSecurity(f = {}) {
+  const category = typeof f.category === 'string' ? f.category : '';
+  if (!SECURITY_KINDS.has(category)) return;
+  const ev = { category };
+  const status = num(f.status);
+  if (status !== undefined) ev.status = status;
+  const endpoint = str(f.endpoint, 120);
+  if (endpoint) ev.endpoint = endpoint;
+  const cls = typeof f.class === 'string' && SECURITY_SLUG.test(f.class) ? f.class : undefined;
+  if (cls) ev.class = cls;
+  const verdict = str(f.verdict, 16);
+  if (verdict && SECURITY_SLUG.test(verdict)) ev.verdict = verdict;
+  pub('security', ev);
+}
+
 /** A request ENTERED the router (before any decision was made). */
 function emitRequest(f = {}) {
   pub('request', {
@@ -131,8 +164,10 @@ module.exports = {
   emitResult,
   emitThinking,
   emitRefresh,
+  emitSecurity,
   REFRESH_TOPICS,   // the closed vocabulary, exported so tests pin it
   THINK_PHASES,     // 'start' | 'done' — pinned by test, never silently grows
+  SECURITY_KINDS,   // the note vocabulary — pinned, never silently grows
   /** The last n events, oldest first — what a new stream replays. */
   recent(n = 50) {
     const take = Math.max(0, Math.min(200, Number(n) || 50));

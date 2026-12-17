@@ -341,6 +341,7 @@ test('the stream client listens for refresh and delivers it to listeners', () =>
   const S = global.HIVVStream;
   try {
     assert.ok(S.KINDS.includes('refresh'), 'the client must SUBSCRIBE to the kind');
+    assert.ok(S.KINDS.includes('security'), 'a refusal frame must be SUBSCRIBED to — an unregistered kind is dropped by the browser and the wire looks silent while the hub refuses things');
     let got = null;
     S.on('refresh', (ev) => { got = ev; });
     assert.ok(FakeES.last, 'the first listener opens the feed');

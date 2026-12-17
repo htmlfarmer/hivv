@@ -264,6 +264,14 @@ function _countDecision(verdict, dryRun) {
     require('./telemetry').counter('policy_decisions_total', {
       policy_verdict: verdict === 'ask' ? 'ask' : (verdict === 'deny' ? 'deny' : 'allow'),
     });
+    // A DENY is the gate doing its job — and the one decision worth seeing as
+    // it happens. Allows are noise; a refusal is news. No principal here: the
+    // audit row already carries one, operator-only.
+    if (verdict === 'deny') {
+      require('./security-feed').note('policy', {
+        class: 'policy_denied', verdict: 'deny',
+      });
+    }
   } catch (_e) { /* ignore */ }
 }
 

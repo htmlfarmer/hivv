@@ -33,6 +33,8 @@
 const crypto = require('crypto');
 const { AsyncLocalStorage } = require('async_hooks');
 const telemetry = require('./telemetry');
+const errorLog = require('./error-log');
+const securityFeed = require('./security-feed');   // who is knocking (windowed)
 
 const als = new AsyncLocalStorage();
 
@@ -106,6 +108,23 @@ function middleware(req, res, next) {
                 const isSse = String(res.getHeader('Content-Type') || '').includes('text/event-stream');
 
                 telemetry.counter('http_requests_total', { endpoint, status });
+
+                // THE SECURITY FEED, from the same hook — no second middleware,
+                // no per-request allocation beyond the notable rows. This is the
+                // only write path for HTTP rows: status + endpoint + ip, bucketed
+                // per minute so a panel can show a RATE instead of a since-boot
+                // total. Never throws.
+                if (!aborted) {
+                    securityFeed.record({
+                        status: res.statusCode,
+                        method: req.method,
+                        endpoint,
+                        ip: req.ip,
+                        client: errorLog.classifyClient(
+                            req.headers && req.headers['user-agent']),
+                        ms: durationMs,
+                    });
+                }
                 // A stream's lifetime is connection time, not request
                 // latency — one 2-hour SSE sample would own every p95.
                 if (isSse) {

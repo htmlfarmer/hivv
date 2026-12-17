@@ -80,6 +80,7 @@ th,td{text-align:left;padding:7px 10px;border-bottom:1px solid var(--line)}th{co
 <div class="grid" id="sec-grid"></div>
 <div id="sec-detail"></div>
 <div id="sec-sources" class="mono" style="color:var(--dim);font-size:12px;margin-top:-6px"></div>
+<div id="sec-window" style="margin-top:10px"></div>
 
 <style>
 .wire{font-family:ui-monospace,Menlo,monospace;font-size:12.5px;background:#0d1120;border:1px solid #1e2637;border-radius:10px;padding:8px 10px;min-height:64px;max-height:220px;overflow-y:auto}
@@ -318,6 +319,60 @@ function _secHead(text){
   h.textContent = text;
   return h;
 }
+// ── the sparkline: 60 one-minute buckets, drawn with the DOM ──────────────
+// Inline SVG built node-by-node: the CSP forbids a CDN chart library, and a
+// bar chart of REAL buckets is the only way "is it getting worse right now"
+// is answerable at a glance. No Math.random — a measurement must not jitter.
+const SVG_NS = 'http://www.w3.org/2000/svg';
+function _sparkline(win){
+  const box = document.getElementById('sec-window');
+  if(!box) return;
+  box.textContent = '';
+  const buckets = (win && win.buckets) || [];
+  if(!buckets.length) return;
+  let max = 1;
+  buckets.forEach(function(b){ if(b.n > max) max = b.n; });
+
+  const n = buckets.length, W = 100, H = 30;
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('viewBox', '0 0 ' + W + ' ' + H);
+  svg.setAttribute('preserveAspectRatio', 'none');
+  svg.setAttribute('role', 'img');
+  svg.setAttribute('aria-label', 'requests per minute for the last ' + n + ' minutes');
+  svg.style.cssText = 'width:100%;height:52px;display:block;background:#0d1120;border:1px solid #1e2637;border-radius:8px';
+  const bw = W / n;
+  buckets.forEach(function(b, i){
+    const hTot = (b.n / max) * (H - 2);
+    const base = document.createElementNS(SVG_NS, 'rect');
+    base.setAttribute('x', (i * bw).toFixed(3));
+    base.setAttribute('width', Math.max(0.5, bw - 0.2).toFixed(3));
+    base.setAttribute('y', (H - hTot).toFixed(3));
+    base.setAttribute('height', Math.max(0, hTot).toFixed(3));
+    base.setAttribute('fill', '#1e2637');
+    svg.appendChild(base);
+    if(b.notable > 0){
+      const hNot = (b.notable / max) * (H - 2);
+      const r = document.createElementNS(SVG_NS, 'rect');
+      r.setAttribute('x', (i * bw).toFixed(3));
+      r.setAttribute('width', Math.max(0.5, bw - 0.2).toFixed(3));
+      r.setAttribute('y', (H - hNot).toFixed(3));
+      r.setAttribute('height', Math.max(0.5, hNot).toFixed(3));
+      r.setAttribute('fill', b.notable >= 5 ? '#ff6b6b' : '#f5c542');
+      svg.appendChild(r);
+    }
+  });
+  const wrap = document.createElement('div');
+  wrap.appendChild(svg);
+  const cap = document.createElement('div');
+  cap.className = 'mono';
+  cap.style.cssText = 'color:var(--dim);font-size:11.5px;margin-top:4px';
+  cap.textContent = 'last ' + n + ' minutes · one bar per minute · dim = all requests, '
+    + 'amber/red = refused (red at ≥5 in a minute) · '
+    + (win.rate_per_min || 0) + ' req/min, ' + (win.notable_per_min || 0) + ' refused/min';
+  wrap.appendChild(cap);
+  box.appendChild(wrap);
+}
+
 async function renderSecurity(){
   const grid = document.getElementById('sec-grid');
   const detail = document.getElementById('sec-detail');
@@ -390,6 +445,17 @@ async function renderSecurity(){
     grid.appendChild(_secCard('Guard: shaky/suspect', '—', '', (s.unavailable && s.unavailable.guard) || 'source unavailable'));
   }
 
+  // ── THE WINDOW: a rate and a shape, never a since-boot total ──────────
+  const win = s.window;
+  if(win){
+    grid.appendChild(_secCard('Refused / min (60m)',
+      win.notable_per_min == null ? '—' : win.notable_per_min,
+      (win.notable_total ? 'warn' : 'ok'),
+      (win.notable_total||0) + ' refused · ' + (win.rate_per_min||0)
+        + ' req/min · last ' + (win.window_minutes||0) + ' min'));
+  }
+  _sparkline(win);
+
   if(s.view === 'operator'){
     if(tag) tag.textContent = 'operator view';
     const ep = (http && http.by_endpoint) || [];
@@ -410,6 +476,23 @@ async function renderSecurity(){
       re.map(function(r){
         return [T.stamp(Date.parse(r.at) || 0), r.class, r.endpoint, r.client, r.message];
       })));
+
+    const tc = (win && win.top_clients) || [];
+    if(tc.length){
+      detail.appendChild(_secHead('Who is knocking (last ' + (win.window_minutes||60) + ' min)'));
+      detail.appendChild(_secTable(['Client IP','Requests','Notable','Last seen','Class'],
+        tc.map(function(c){
+          return [c.ip, c.n, c.notable, T.ago(c.last), c.client || '—'];
+        })));
+    }
+    const nt = (win && win.notes) || [];
+    if(nt.length){
+      detail.appendChild(_secHead('Named events (' + nt.length + ') — loop · mcp · ssrf · policy · rate_limit'));
+      detail.appendChild(_secTable(['When','Kind','Class','Endpoint','Client IP','Detail'],
+        nt.map(function(r){
+          return [T.stamp(Date.parse(r.at) || 0), r.kind, r.class, r.endpoint, r.ip, r.detail];
+        })));
+    }
   } else if(tag){
     tag.textContent = 'public view';
   }
@@ -544,6 +627,18 @@ HIVVcadence.register({ name: 'live-clock', mechanism: 'poll', intervalMs: 1000, 
       txt = '→ request' + (ev.capability ? ' · ' + ev.capability : '') + (ev.mode ? ' · ' + ev.mode : '');
     } else if (ev.kind === 'routing') {
       txt = '⇢ ' + (ev.via || '?') + ' → ' + (ev.node || '?') + (ev.model ? ' · ' + ev.model : '');
+    } else if (ev.kind === 'security') {
+      // A refusal, as it happens. No ip on the wire — the bus is public by
+      // construction; the address lives behind the operator view.
+      // An SSRF refusal has no endpoint (the guard only ever sees a URL) and
+      // a policy DENY has no status — so the headline is whichever of the two
+      // actually exists, never a row of blanks.
+      const head = ev.status
+        ? (ev.status + ' ' + (ev.endpoint || '?'))
+        : (ev.endpoint || ev.category || 'security');
+      txt = '\u26a0 ' + head
+        + (ev.class ? ' \u00b7 ' + ev.class : '')
+        + (ev.status && ev.category && ev.category !== 'http' ? ' \u00b7 ' + ev.category : '');
     } else if (ev.kind === 'thinking') {
       // Metrics only, by law: how long and how much — never a word of the
       // reasoning itself (that streams dim in the requester's own terminal).
