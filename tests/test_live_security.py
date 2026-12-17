@@ -297,6 +297,44 @@ def test_the_ledger_row_carries_no_prompt_and_no_tokens_we_never_measured():
 
 # ── 5. the public feed reads the ledger that sees everything ────────────────
 
+def test_the_audit_tail_asks_for_columns_that_exist():
+    """THE DEAD FEATURE THAT STILL RETURNED 200.
+
+    The operator audit tail first selected `created_at`. hivv_audit's clock
+    column is `ts`. The query threw, per-source degradation swallowed it into
+    `unavailable.audit`, and the door stayed 200 — the degradation law held
+    perfectly while the feature was simply DEAD, green panel over a broken
+    feature. Found by reading the response, which is why the columns are now
+    derived from the MIGRATION rather than asserted from memory: any future
+    query against any table gets checked against the schema that defines it.
+    """
+    mig = _read("api", "migrations", "008_hivv_capabilities_policy.sql")
+    i = mig.index("CREATE TABLE IF NOT EXISTS hivv_audit (")
+    body = mig[i:mig.index(");", i)]
+    cols = set()
+    for raw in body.splitlines():
+        line = raw.strip().rstrip(",")
+        if not line or line.startswith(("CREATE TABLE", ")", "--")):
+            continue
+        first = line.split()[0].strip('"')
+        if first.upper() in {"PRIMARY", "FOREIGN", "UNIQUE", "CONSTRAINT", "CHECK"}:
+            continue
+        cols.add(first)
+    assert {"ts", "actor", "action", "verdict", "rule", "risk"} <= cols, (
+        f"could not parse hivv_audit from its migration: {sorted(cols)}")
+
+    src = _read("api", "routes", "live-routes.js")
+    at = src.index("FROM hivv_audit")
+    sel_at = src.rindex("SELECT", 0, at)
+    picked = [t.strip() for t in src[sel_at:at].replace("SELECT", "", 1).split(",")]
+    picked = [t for t in picked if t]
+    assert picked, "the audit SELECT must name its columns explicitly"
+    missing = [c for c in picked if c not in cols]
+    assert not missing, (
+        f"the audit tail selects columns hivv_audit does not have: {missing} "
+        f"— the table has {sorted(cols)}")
+
+
 def test_the_feed_and_the_counters_read_one_ledger():
     """The link between the two halves of this file — the same fix, seen from
     the page: /live/ must count today from the table it lists today from."""

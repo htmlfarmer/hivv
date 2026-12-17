@@ -345,12 +345,17 @@ router.get('/security', async (req, res) => {
       if (!pool) {
         unavailable.audit = 'no database';
       } else {
+        // `ts`, NOT `created_at` — hivv_audit's clock column is named ts. The
+        // first version asked for created_at, the query threw, and per-source
+        // degradation swallowed it into unavailable.audit: the door stayed 200
+        // (the law held) while the audit tail was simply DEAD. Found by reading
+        // the response, not by a test — which is why there is one now.
         const r = await pool.query(
-          `SELECT id, actor, action, verdict, rule, risk, created_at
+          `SELECT id, actor, action, verdict, rule, risk, ts
              FROM hivv_audit ORDER BY id DESC LIMIT 30`);
         payload.audit = r.rows.map((row) => ({
           id: row.id,
-          at: row.created_at,
+          at: row.ts,
           actor: row.actor,
           action: row.action,
           verdict: row.verdict,
