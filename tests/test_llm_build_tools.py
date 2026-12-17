@@ -2917,11 +2917,28 @@ class TestDpkgLockWait:
         proc = self._holder(lock, ready)
         real_sleep = mod.time.sleep
 
+        def reap_without_sleeping():
+            """Kill and reap the holder WITHOUT touching time.sleep.
+
+            `mod.time` IS the shared time module, so the setattr below patches
+            subprocess's own sleep too — and Popen._wait calls it. Calling
+            `proc.wait()` from inside this region therefore recurses:
+            wait → _wait → sleep → wait → … RecursionError. It only bites when
+            the holder is STILL ALIVE at that instant, which is why this test
+            passed 12/12 alone and failed under the gate's load (and why it has
+            already rolled back three green merges — see 3dc191c). poll() reaps
+            without sleeping, so the loop below can never re-enter."""
+            if proc.poll() is not None:
+                return
+            proc.terminate()
+            for _ in range(200):        # ~2s at 10ms, reaping as we go
+                if proc.poll() is not None:
+                    return
+                real_sleep(0.01)
+
         def sleep_then_release(_s):
             # the holder finishes while we sleep → the next probe is free
-            if proc.poll() is None:
-                proc.terminate()
-                proc.wait(timeout=10)
+            reap_without_sleeping()
             real_sleep(0.05)
 
         try:
@@ -2934,9 +2951,9 @@ class TestDpkgLockWait:
                 assert mod._pkg_lock_wait([str(lock)]) is True
             assert "free" in out.getvalue(), out.getvalue()
         finally:
-            if proc.poll() is None:
-                proc.terminate()
-                proc.wait(timeout=10)
+            # Same law as above: monkeypatch is undone only at TEARDOWN, so
+            # time.sleep is still patched in here. wait() would recurse.
+            reap_without_sleeping()
 
     def test_a_zero_budget_never_waits(self, tmp_path, monkeypatch):
         mod = _load_cli()
