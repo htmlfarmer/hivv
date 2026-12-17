@@ -41,6 +41,7 @@
    "tests/test_hivv_key_share.py",
    "tests/test_knowledge_observatory.py",
    "tests/test_leaderboard.py",
+   "tests/test_live_security.py",
    "tests/test_memory.py",
    "tests/test_mind.py",
    "tests/test_public_ip.py",
@@ -1884,6 +1885,9 @@
    "api/routes/honey-routes.js",
    "public_html/js/hivv-nav.js",
    "public_html/leaderboard/index.html"
+  ],
+  "tests/test_live_security.py": [
+   "api"
   ],
   "tests/test_llm_build_tools.py": [
    "api/routes/control-routes.js",
